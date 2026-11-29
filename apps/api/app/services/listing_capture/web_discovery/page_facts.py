@@ -243,6 +243,42 @@ def page_facts_from_html(html: str, url: str = "", *, locale: str | None = None)
     )
 
 
+_SHOP_TYPES = frozenset({"Product", "Offer"})
+
+
+def _type_leaf(kind: str) -> str:
+    return kind.rstrip("/").rsplit("/", 1)[-1].rsplit("#", 1)[-1]
+
+
+def shop_evidence_from_html(html: str, url: str = "", *, locale: str | None = None) -> dict[str, bool]:
+    """Whether a fetched page is a shop page. Uses the same extruct parse as ``page_facts_from_html``.
+
+    A schema.org Product or Offer counts. A price counts when that parse yields one. Untyped
+    identity keys do not count as a Product.
+    """
+    extracted = extruct.extract(
+        _document(html or ""),
+        base_url=url or None,
+        syntaxes=["json-ld", "microdata", "opengraph"],
+        errors="ignore",
+    )
+    has_product_or_offer = False
+    for syntax in ("json-ld", "microdata"):
+        for node in _nodes(extracted.get(syntax) or []):
+            types = tuple(_texts(node.get("@type", node.get("type"))))
+            if any(_type_leaf(kind) in _SHOP_TYPES for kind in types):
+                has_product_or_offer = True
+                break
+        if has_product_or_offer:
+            break
+    facts = page_facts_from_html(html, url, locale=locale)
+    return {
+        "checked": True,
+        "has_product_or_offer": has_product_or_offer,
+        "has_price": facts.price_amount is not None,
+    }
+
+
 _EMBEDDED_SCRIPT = re.compile(
     r"<script\b[^>]*\btype\s*=\s*[\"']application/json[\"'][^>]*>(.*?)</script>",
     re.IGNORECASE | re.DOTALL,

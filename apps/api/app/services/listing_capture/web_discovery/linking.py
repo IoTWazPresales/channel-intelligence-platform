@@ -36,6 +36,8 @@ from app.services.listing_capture.identity import (
 from app.services.listing_capture.links import listing_link_state
 from app.services.listing_capture.web_discovery.homepage import parse_home
 from app.services.listing_capture.web_discovery.polite import DEFAULT_SPACING_SECONDS
+from app.services.listing_capture.web_discovery.scoring import REASON_BLOCKED
+from app.services.listing_capture.web_discovery.search_parsers import detect_block
 
 AUTO_LINK = "auto_link"
 QUEUE = "steward_queue"
@@ -290,7 +292,13 @@ def link_unlinked_listings(
                         refused=fetched.refused,
                         final_url=fetched.final_url,
                     )
-                    if fetched.status == 200 and fetched.body and not fetched.refused:
+                    if fetched.refused is None and detect_block(int(fetched.status or 0), fetched.body or ""):
+                        decision = LinkDecision(
+                            "blocked_by_site",
+                            reason=REASON_BLOCKED,
+                            evidence=evidence,
+                        )
+                    elif fetched.status == 200 and fetched.body and not fetched.refused:
                         facts = page_facts_from_html(fetched.body)
                         exact = decide(facts, index)
                         decision = LinkDecision(

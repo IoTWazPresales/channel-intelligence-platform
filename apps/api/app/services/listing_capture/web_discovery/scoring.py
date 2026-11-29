@@ -7,8 +7,9 @@ A site is saved automatically only on exact evidence from three independent sign
 - ``country_match``: the tenant's country, from the domain ending or the home page,
 - ``found_by_product_search``: a web search for one of the customer's products returned the site.
 
-Anything less that loaded goes to a steward queue with the evidence. The ranking of the queue is a
-display order, not a score.
+A review queue holds only a site with an exact identity signal for that customer. A product-search
+hit with no identity is another seller. A loaded page with no shop evidence is dropped. The ranking
+of the queue is a display order, not a score.
 """
 
 from __future__ import annotations
@@ -28,6 +29,14 @@ OUTCOME_QUEUE = "steward_queue"
 OUTCOME_MONITORED = "already_monitored"
 OUTCOME_REJECTED = "already_rejected"
 OUTCOME_DROPPED = "dropped"
+OUTCOME_BLOCKED = "blocked_by_site"
+OUTCOME_OTHER_SELLER = "other_seller"
+
+REASON_BLOCKED = "This site blocks automated checks"
+REASON_NO_SHOP = "no shop evidence"
+REASON_PROVIDER_HOST = "This host is the search provider"
+REASON_OTHER_SELLER = "Found only by a product search"
+REASON_NO_IDENTITY = "No exact identity for this customer"
 
 SOURCE_ON_FILE = "on_file"
 SOURCE_EMAIL = "email"
@@ -204,6 +213,106 @@ def _bool(value: Any) -> bool:
     return value is True
 
 
+def _sources(evidence: dict[str, Any]) -> set[str]:
+    return {str(item) for item in (evidence.get("sources") or [])}
+
+
+def has_exact_identity(evidence: dict[str, Any]) -> bool:
+    """Exact signals only: domain-name equality, the homepage name match, or a known source.
+
+    Homepage match is ``og:site_name``, an organisation name, or a title segment, each compared
+    by the existing key equality. Nothing here is a substring or a similarity score.
+    """
+    names = evidence.get("name_match") or {}
+    keys = [str(key) for key in names.get("customer_keys") or []]
+    domain_key = str(names.get("domain_key") or "")
+    if domain_key and domain_key in keys:
+        return True
+    if (evidence.get("homepage") or {}).get("match") is True:
+        return True
+    return bool(_sources(evidence) & {SOURCE_ON_FILE, SOURCE_EMAIL, SOURCE_USER})
+
+
+def _queue_reason(evidence: dict[str, Any]) -> str:
+    names = evidence.get("name_match") or {}
+    if names.get("exact") is True:
+        return "The domain name matches this customer"
+    homepage = evidence.get("homepage") or {}
+    if homepage.get("match") is True:
+        via = homepage.get("via")
+        if via == "og_site_name":
+            return "The home page site name matches this customer"
+        if via == "org_name":
+            return "The home page organisation name matches this customer"
+        if via == "title":
+            return "The home page title matches this customer"
+        return "The home page names this customer"
+    sources = _sources(evidence)
+    if SOURCE_ON_FILE in sources:
+        return "This domain is on file for this customer"
+    if SOURCE_EMAIL in sources:
+        return "This domain is on an email for this customer"
+    if SOURCE_USER in sources:
+        return "Entered for this customer"
+    return "Exact identity is on file for this customer"
+
+
+def _shop_missing(evidence: dict[str, Any]) -> bool:
+    """True when a checked page had neither a Product/Offer nor a parsed price.
+
+    A product-search hit is not shop evidence until its page has been parsed into ``shop``.
+    """
+    shop = evidence.get("shop")
+    if not isinstance(shop, dict) or shop.get("checked") is not True:
+        return False
+    return shop.get("has_product_or_offer") is not True and shop.get("has_price") is not True
+
+
+def explain(
+    evidence: dict[str, Any],
+    *,
+    user_entered: bool = False,
+    rejected: bool = False,
+    already_monitored: bool = False,
+) -> tuple[str, str | None]:
+    """Outcome and the plain reason. Preview, Apply and the queue read all use this.
+
+    A stored plan cannot raise an item to ``auto_accept`` by editing its outcome: the outcome is
+    derived from the evidence. Exact identity, country, a product-search hit, a loaded home page
+    and robots allowed still auto-accept, unless the site blocked the fetch or the host is the
+    search provider.
+    """
+    if rejected:
+        return OUTCOME_REJECTED, None
+    if already_monitored:
+        return OUTCOME_MONITORED, None
+    if evidence.get("blocked_by_site") is True or (evidence.get("homepage") or {}).get("blocked") is True:
+        return OUTCOME_BLOCKED, REASON_BLOCKED
+    if evidence.get("provider_host") is True:
+        return OUTCOME_DROPPED, REASON_PROVIDER_HOST
+    if not has_exact_identity(evidence) and SOURCE_PRODUCT_SEARCH in _sources(evidence):
+        return OUTCOME_OTHER_SELLER, REASON_OTHER_SELLER
+    names = evidence.get("name_match") or {}
+    keys = [str(key) for key in names.get("customer_keys") or []]
+    domain_key = str(names.get("domain_key") or "")
+    exact = bool(domain_key) and domain_key in keys
+    country = _bool((evidence.get("country_match") or {}).get("value"))
+    searched = bool(evidence.get("product_search_hits"))
+    home_ok = int((evidence.get("homepage") or {}).get("http_status") or 0) == 200
+    robots_ok = evidence.get("robots") == "allowed"
+    if user_entered:
+        if _shop_missing(evidence):
+            return OUTCOME_DROPPED, REASON_NO_SHOP
+        return OUTCOME_USER, "Entered for this customer"
+    if exact and country and searched and home_ok and robots_ok:
+        return OUTCOME_AUTO, None
+    if _shop_missing(evidence):
+        return OUTCOME_DROPPED, REASON_NO_SHOP
+    if not has_exact_identity(evidence):
+        return OUTCOME_DROPPED, REASON_NO_IDENTITY
+    return OUTCOME_QUEUE, _queue_reason(evidence)
+
+
 def decide(
     evidence: dict[str, Any],
     *,
@@ -211,25 +320,13 @@ def decide(
     rejected: bool = False,
     already_monitored: bool = False,
 ) -> str:
-    """The outcome for a candidate that loaded. Preview and Apply both call this, so a stored plan
-    cannot raise an item to ``auto_accept`` by editing its outcome."""
-    if rejected:
-        return OUTCOME_REJECTED
-    if already_monitored:
-        return OUTCOME_MONITORED
-    if user_entered:
-        return OUTCOME_USER
-    names = evidence.get("name_match") or {}
-    keys = [str(k) for k in names.get("customer_keys") or []]
-    key = str(names.get("domain_key") or "")
-    exact = bool(key) and key in keys
-    country = _bool((evidence.get("country_match") or {}).get("value"))
-    searched = bool(evidence.get("product_search_hits"))
-    home_ok = int((evidence.get("homepage") or {}).get("http_status") or 0) == 200
-    robots_ok = evidence.get("robots") == "allowed"
-    if exact and country and searched and home_ok and robots_ok:
-        return OUTCOME_AUTO
-    return OUTCOME_QUEUE
+    """The outcome for a candidate that loaded."""
+    return explain(
+        evidence,
+        user_entered=user_entered,
+        rejected=rejected,
+        already_monitored=already_monitored,
+    )[0]
 
 
 def rank_key(evidence: dict[str, Any]) -> tuple[int, int, int, int, int, int]:

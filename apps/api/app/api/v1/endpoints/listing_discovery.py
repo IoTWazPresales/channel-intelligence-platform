@@ -259,7 +259,15 @@ def get_site_candidates(
     if status not in (WEB_SITE_PROPOSED, WEB_SITE_CONFIRMED, WEB_SITE_REJECTED):
         return _error(422, "status_invalid", "status must be proposed, confirmed or rejected")
     with SessionLocal() as session:
-        return {"items": web_apply.list_site_candidates(session, tenant_id_from_user(user), status)}
+        tenant_id = tenant_id_from_user(user)
+        if status == WEB_SITE_PROPOSED:
+            grouped = web_apply.read_proposed_queue(session, tenant_id)
+            session.rollback()
+            return grouped
+        return {
+            "items": web_apply.list_site_candidates(session, tenant_id, status),
+            "no_longer_qualifies": [],
+        }
 
 
 @router.post("/site-candidates/{candidate_id}")

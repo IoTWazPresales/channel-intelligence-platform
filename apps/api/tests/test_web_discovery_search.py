@@ -418,6 +418,19 @@ def test_cache_failure_does_not_lose_successful_ddgs_results(monkeypatch):
     assert outcome.status == "ok" and outcome.results
 
 
+def test_a_tenant_search_host_does_not_drop_its_siblings() -> None:
+    endpoint = "https://search.example.test/search"
+    hosts = search.configured_provider_hosts(["searxng"], endpoint)
+    results = search.build_results(
+        [
+            ParsedHit("https://search.example.test/about"),
+            ParsedHit("https://shop.example.test/item"),
+        ],
+        extra_engine_hosts=hosts,
+    )
+    assert [result.host for result in results] == ["shop.example.test"]
+
+
 def test_result_validation_deduplication_engine_filtering_and_rank_limit():
     hits = [
         ParsedHit("https://duckduckgo.com/help"),
@@ -428,7 +441,9 @@ def test_result_validation_deduplication_engine_filtering_and_rank_limit():
     hits += [ParsedHit(f"https://{ALPHA}/p/{index}") for index in range(12)]
     hits.insert(5, hits[4])
     results = search.build_results(
-        hits, extra_engine_hosts=frozenset({"searx.example.test"})
+        hits,
+        extra_engine_hosts=search.configured_provider_hosts(["ddg_html"], None)
+        | frozenset({"searx.example.test"}),
     )
     assert len(results) == 10
     assert [result.rank for result in results] == list(range(1, 11))
