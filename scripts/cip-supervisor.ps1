@@ -984,8 +984,9 @@ function Invoke-Tunnel {
         }
         foreach ($t in (Get-QuickTunnels (Get-AllProcesses))) { Stop-Tree $t.ProcessId 'starting the named tunnel' }
         $tunnel.Mode = 'named'
-        Start-Component $c $cf @('tunnel', 'run', '--token-file', $TunnelTokenFile, '--protocol', 'http2',
-            '--metrics', ("127.0.0.1:{0}" -f $MetricsPort), '--no-autoupdate') $repo
+        # cloudflared 2026.9.1 treats --metrics as a tunnel flag and exits if it follows run.
+        Start-Component $c $cf @('tunnel', '--metrics', ("127.0.0.1:{0}" -f $MetricsPort), '--protocol', 'http2',
+            '--no-autoupdate', 'run', '--token-file', $TunnelTokenFile) $repo
     } else {
         $tunnel.Mode = 'quick'
         Stop-QuickTunnels 'starting a fresh quick tunnel'
