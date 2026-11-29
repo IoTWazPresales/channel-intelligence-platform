@@ -111,6 +111,7 @@ const apiGetMock = vi.fn(async (url: string) => {
     if (o instanceof Error) throw o;
     return o ?? listPayload;
   }
+  if (url.includes('/cpor/settlement/book')) return { currency_code: 'ZAR' };
   if (url.includes('/aged-stock')) {
     return {
       lines: [

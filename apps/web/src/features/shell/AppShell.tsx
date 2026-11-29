@@ -38,6 +38,7 @@ import { railNavGroups, roleMayAccess } from '@/features/shell/navConfig';
 import { activeNavGroup } from '@/features/shell/navPageChrome';
 import { useNavQueryWarmup } from '@/features/shell/prefetch/useNavQueryWarmup';
 import { useBriefSignals } from '@/features/shell/useBriefSignals';
+import { ObservedTenantConfigNotice } from '@/features/workbench-ui/TenantConfigNotice';
 import { useCurrentUser, useInvalidateCurrentUser, AUTH_ME_QUERY_KEY } from '@/features/shell/useCurrentUser';
 import { apiPost } from '@/lib/api';
 import { clearAuthToken } from '@/lib/authSession';
@@ -307,6 +308,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
           data-testid="app-shell-main"
           sx={{ flex: 1, minHeight: 0, overflow: 'auto', pb: { xs: 9, md: 0 } }}
         >
+          <ObservedTenantConfigNotice />
           {children}
         </Box>
         {isAdmin ? <LogDock /> : null}

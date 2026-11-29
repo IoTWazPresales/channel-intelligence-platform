@@ -34,6 +34,7 @@ import { DualMoney } from '@/features/cpor/DualMoney';
 import { CaseMarginPanel } from '@/features/promotions-funding/CaseMarginPanel';
 import { PLANNER_CAPABILITIES } from '@/features/promotions-funding/capabilities';
 import { fmtCompact, fmtInt, fmtMoney, fmtPct } from '@/features/promotions-funding/format';
+import { notConfiguredCodes, TenantConfigNotice, userFacingError } from '@/features/workbench-ui/TenantConfigNotice';
 import {
   ACTION_LABELS,
   estimateQtyFromLines,
@@ -142,7 +143,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
   });
 
   const editable = !!data && EDITABLE.has(data.status);
-  const ccy = data?.currency_code ?? 'ZAR';
+  const ccy = (data?.currency_code ?? '').trim() || null;
   const lines = data?.lines ?? [];
   const line = lines.find((l) => l.id === selectedLine) ?? null;
   const support = data ? (data.ttl_support_zar ?? supportFromLines(lines)) : 0;
@@ -161,7 +162,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
       await qc.invalidateQueries({ queryKey: ['cpor', 'case', caseId] });
       await qc.invalidateQueries({ queryKey: ['cpor', 'cases'] });
     },
-    onError: (e) => setToast(e instanceof Error ? e.message : String(e)),
+    onError: (e) => setToast(userFacingError(e)),
   });
 
   const transition = useMutation({
@@ -183,7 +184,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
       await invalidateClashSummary(qc);
       await refetch();
     },
-    onError: (e) => setToast(e instanceof Error ? e.message : String(e)),
+    onError: (e) => setToast(userFacingError(e)),
   });
 
   // N-0044 (BACKLOG-202): FX mode and proposed rate were editable only in the retired
@@ -195,7 +196,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
       setProposedEdit('');
       await qc.invalidateQueries({ queryKey: ['cpor', 'case', caseId] });
     },
-    onError: (e) => setToast(e instanceof Error ? e.message : String(e)),
+    onError: (e) => setToast(userFacingError(e)),
   });
 
   const addLine = useMutation({
@@ -203,7 +204,6 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
       apiPost(`/api/v1/cpor/cases/${caseId}/lines`, {
         product_id: product!.id,
         srp: Number(srp),
-        vat_rate: 0.15,
         estimate_qty: Number(estimate),
       }),
     onSuccess: async () => {
@@ -214,7 +214,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
       await invalidateAfterCaseWrite(qc);
       await refetch();
     },
-    onError: (e) => setToast(e instanceof Error ? e.message : String(e)),
+    onError: (e) => setToast(userFacingError(e)),
   });
 
   const qtyPreview = useQuery({
@@ -242,7 +242,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
       await qc.invalidateQueries({ queryKey: ['cpor', 'cip-quantities', caseId] });
       await refetch();
     },
-    onError: (e) => setToast(e instanceof Error ? e.message : String(e)),
+    onError: (e) => setToast(userFacingError(e)),
   });
 
   const profilesQuery = useQuery({
@@ -274,7 +274,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
       return created;
     },
     onSuccess: () => setToast(`${data?.case_code ?? caseId} exported in the stored column layout.`),
-    onError: (e) => setToast(e instanceof Error ? e.message : String(e)),
+    onError: (e) => setToast(userFacingError(e)),
   });
 
   const onCell = (e: CellValueChangedEvent<CporCaseLine>) => {
@@ -991,6 +991,9 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
         <DialogTitle>Add line</DialogTitle>
         <DialogContent>
           <Stack spacing={1.5} sx={{ pt: 1 }}>
+            {notConfiguredCodes(addLine.error).length ? (
+              <TenantConfigNotice codes={notConfiguredCodes(addLine.error)} />
+            ) : null}
             <EntitySearchAutocomplete<ProductPick>
               label="Product"
               value={product}
@@ -1033,7 +1036,7 @@ function LineEvidencePanel({
   line: CporCaseLine | null;
   suggestion?: CipQtyLine;
   caseCode: string;
-  currency: string;
+  currency: string | null;
   caseId: number;
   onClose: () => void;
 }) {

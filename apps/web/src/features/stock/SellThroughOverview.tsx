@@ -22,6 +22,7 @@ import { StoreMap } from '@/features/store-dc/StoreMap';
 import { PairedBars, RankedBars, TrendChart } from '@/features/workbench-ui/charts';
 import { HeadlineFigure, HeadlineStrip } from '@/features/workbench-ui/HeadlineFigure';
 import { Panel } from '@/features/workbench-ui/Panel';
+import { notConfiguredCodes, TenantConfigNotice } from '@/features/workbench-ui/TenantConfigNotice';
 import { apiGet, safeDisplayError } from '@/lib/api';
 
 import { SellThroughCoverageGrid } from './SellThroughCoverageGrid';
@@ -117,6 +118,8 @@ export function SellThroughOverview() {
     setFilters({ customers: filters.customers.includes(id) ? filters.customers.filter((c) => c !== id) : [...filters.customers, id] });
 
   if (options.isError) {
+    const codes = notConfiguredCodes(options.error);
+    if (codes.length) return <TenantConfigNotice codes={codes} />;
     return (
       <Alert severity="error" sx={{ mt: 2 }}>
         Sell-through could not be loaded: {safeDisplayError(options.error)}
@@ -262,7 +265,13 @@ export function SellThroughOverview() {
           No customer sell-through has been loaded yet.
         </Alert>
       ) : null}
-      {overview.isError ? <Alert severity="error">{safeDisplayError(overview.error)}</Alert> : null}
+      {overview.isError ? (
+        notConfiguredCodes(overview.error).length ? (
+          <TenantConfigNotice codes={notConfiguredCodes(overview.error)} />
+        ) : (
+          <Alert severity="error">{safeDisplayError(overview.error)}</Alert>
+        )
+      ) : null}
 
       {data ? (
         <>

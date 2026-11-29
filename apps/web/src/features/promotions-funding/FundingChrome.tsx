@@ -45,7 +45,8 @@ export function fundingLensFromPath(pathname: string): FundingLens {
 
 type SettlementBook = {
   book_total?: number;
-  currency_code?: string;
+  currency_code?: string | null;
+  currency_not_configured?: boolean;
   open_case_count?: number;
 };
 

@@ -65,7 +65,7 @@ type SettlementBook = {
   outstanding_usd_booked?: number | null;
   open_booked_count?: number;
   open_unbooked_count?: number;
-  currency_code?: string;
+  currency_code?: string | null;
   by_evidence_basis?: Record<
     string,
     { case_count?: number; owed?: number; paid?: number; outstanding?: number }
@@ -204,7 +204,7 @@ export function CaseBookSurface() {
 
   const counts = data?.status_counts ?? {};
   const proposedN = counts.proposed ?? 0;
-  const ccy = book?.currency_code ?? 'ZAR';
+  const ccy = (book?.currency_code ?? '').trim() || null;
   const allItems = data?.items ?? [];
   const fxBlockedRows = allItems.filter(isFxBlocked);
   const fxBlockedPositive = fxBlockedRows.filter(
@@ -469,7 +469,11 @@ export function CaseBookSurface() {
           }
           compact
           severity="good"
-          caption="Same-currency payment evidence only (paid/processed/closed). USD pending-report rows do not pay this ZAR book — R0 is expected until FX is declared."
+          caption={
+            ccy
+              ? `Same-currency payment evidence only (paid/processed/closed). USD pending-report rows do not pay this ${ccy} book — a zero is expected until FX is declared.`
+              : 'Same-currency payment evidence only (paid/processed/closed). A zero is expected until FX is declared.'
+          }
         />
         <HeadlineFigure
           label="Outstanding"
@@ -630,7 +634,9 @@ export function CaseBookSurface() {
               // Other currencies keep bare ticks; the title names the currency (N-0114).
               unit={ccy === 'ZAR' ? 'zar' : ccy === 'USD' ? 'usd' : 'number'}
               xAxisTitle={hasClaimAge ? 'Age since claim sale date (days)' : 'Age since window end (days)'}
-              yAxisTitle={`Outstanding (${ccy === 'ZAR' ? 'R' : ccy === 'USD' ? 'US$' : ccy})`}
+              yAxisTitle={
+                ccy === 'ZAR' ? 'Outstanding (R)' : ccy === 'USD' ? 'Outstanding (US$)' : ccy ? `Outstanding (${ccy})` : 'Outstanding'
+              }
               // Age buckets are ordered: no top N or re-sort.
               controls={false}
               colorBy={(r) =>

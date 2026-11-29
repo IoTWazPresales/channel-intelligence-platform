@@ -20,6 +20,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 
+import { notConfiguredCodes, TenantConfigNotice } from '@/features/workbench-ui/TenantConfigNotice';
 import { apiGet, apiPost, apiPut, safeDisplayError } from '@/lib/api';
 
 /**
@@ -302,7 +303,13 @@ export function BusinessCalendarPanel({ canEdit }: { canEdit: boolean }) {
           Each customer&apos;s prices are converted from the basis they report in. Screens can switch per view.
         </Typography>
 
-        {preview.isError ? <Alert severity="warning">{safeDisplayError(preview.error)}</Alert> : null}
+        {preview.isError ? (
+          notConfiguredCodes(preview.error).length ? (
+            <TenantConfigNotice codes={notConfiguredCodes(preview.error)} />
+          ) : (
+            <Alert severity="warning">{safeDisplayError(preview.error)}</Alert>
+          )
+        ) : null}
         {preview.data ? (
           <Box data-testid="bc-preview">
             <Typography variant="body2" sx={{ mb: 0.5 }}>

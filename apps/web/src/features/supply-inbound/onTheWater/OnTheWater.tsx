@@ -10,6 +10,7 @@ import { buildOnTheWaterUrl, type ShippingFilterParams } from '@/app/(app)/shipp
 import { DEFAULT_MAP_SIZE, MapAside, MapCanvas, MapLayout, MapPanel } from '@/features/maps/MapCanvas';
 import { MapHoverCard, MapHoverSectionLabel, MapHoverTitleRow } from '@/features/maps/mapHover';
 import { MapMarker } from '@/features/maps/MapMarker';
+import { notConfiguredCodes, TenantConfigNotice } from '@/features/workbench-ui/TenantConfigNotice';
 import { apiGet, safeDisplayError } from '@/lib/api';
 import { tokensFor } from '@/theme/cipTokens';
 
@@ -67,6 +68,15 @@ export function OnTheWater({ filterParams, selectedKey, onSelectVessel, onOpenNe
     );
   }
   if (isError || !data || !data.tiles || !Array.isArray(data.vessels)) {
+    const codes = notConfiguredCodes(error);
+    if (codes.length) {
+      return (
+        <Box data-testid="on-the-water" sx={{ mt: 1.5, ...card }}>
+          <TenantConfigNotice codes={codes} />
+          <Box sx={{ mt: 1 }}>{byDistributor}</Box>
+        </Box>
+      );
+    }
     return (
       <Box data-testid="on-the-water" sx={{ mt: 1.5, ...card }}>
         <Typography variant="body2" color="error">

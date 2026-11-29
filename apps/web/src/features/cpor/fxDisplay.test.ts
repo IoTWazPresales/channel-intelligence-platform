@@ -35,6 +35,11 @@ describe('formatLocalMoney', () => {
   it('prefixes USD with $', () => {
     expect(formatLocalMoney(100, 'USD')).toMatch(/^\$ /);
   });
+
+  it('does not invent ZAR when the currency is missing', () => {
+    expect(formatLocalMoney(100, null)).not.toMatch(/R|ZAR/);
+    expect(formatLocalMoney(100, null)).not.toBe('—');
+  });
 });
 
 describe('buildUsdBasisLine', () => {

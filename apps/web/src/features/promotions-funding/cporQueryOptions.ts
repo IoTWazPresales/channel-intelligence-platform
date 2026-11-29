@@ -4,7 +4,8 @@ import type { CporCasesPage } from '@/features/promotions-funding/types';
 
 type SettlementBook = {
   book_total?: number;
-  currency_code?: string;
+  currency_code?: string | null;
+  currency_not_configured?: boolean;
   open_case_count?: number;
 };
 

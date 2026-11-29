@@ -37,8 +37,9 @@ export function formatLocalMoney(
   currencyCode: string | null | undefined,
 ): string {
   if (amount == null || Number.isNaN(amount)) return '—';
-  const ccy = (currencyCode || 'ZAR').toUpperCase();
+  const ccy = (currencyCode ?? '').trim().toUpperCase();
   const formatted = moneyFmt.format(amount);
+  if (!ccy) return formatted;
   if (ccy === 'ZAR') return `R ${formatted}`;
   if (ccy === 'USD') return `$ ${formatted}`;
   return `${ccy} ${formatted}`;
@@ -68,7 +69,7 @@ export function buildFxMoneyDisplay(input: {
   usdAmount?: number | null;
   localLabel?: string;
 }): FxMoneyDisplay {
-  const currencyCode = input.currencyCode ?? 'ZAR';
+  const currencyCode = input.currencyCode ?? null;
   const fxUndeclared = !isFxDeclared(input.roeSnapshot, input.missingRoe);
   return {
     localLabel: input.localLabel ?? 'Case support',

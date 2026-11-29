@@ -260,7 +260,7 @@ export function SettlementDesk({
         }
         title={`${view.caseCode} · ${view.customerName}`}
         description={`${view.programme} · ${view.windowLabel} · ${view.distributorName}. Ken’s desk: the next commercial action is visible without opening tabs.`}
-        meta={`Opened ${view.openedOn ?? '—'} · Ended ${view.endedOn ?? '—'} · ${view.currency}${
+        meta={`Opened ${view.openedOn ?? '—'} · Ended ${view.endedOn ?? '—'}${view.currency ? ` · ${view.currency}` : ''}${
           view.fxSettleAllowed && view.fxBasisLine ? ` · ${view.fxBasisLine}` : ''
         }`}
         actions={

@@ -154,7 +154,7 @@ export function mapSettlementDeskView(
         ? `${detail.window_start ?? '…'} → ${detail.window_end ?? '…'}`
         : '—',
     distributorName: distiNames.length === 1 ? distiNames[0] : distiNames.join(', ') || '—',
-    currency: detail.currency_code || 'ZAR',
+    currency: (detail.currency_code ?? '').trim(),
     openedOn: detail.created_at?.slice(0, 10) ?? null,
     endedOn: detail.window_end,
     stage: stageFromCaseStatus(detail.status, hasCip),

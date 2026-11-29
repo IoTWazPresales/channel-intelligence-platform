@@ -105,7 +105,7 @@ export function PaymentEvidenceOverlayPanel() {
       </HeadlineStrip>
       <Alert severity="warning" variant="outlined" data-testid="cpor-payment-paid-note">
         {data?.paid_note ??
-          'Paid on the ZAR open book only sums same-currency linked evidence. USD pending-report rows do not move R0 paid.'}{' '}
+          'Paid figures sum same-currency linked evidence only. A row in another currency does not move the paid or outstanding figures until FX is declared.'}{' '}
         This is payment and credit-note evidence, not claim lines. Unmatched closed or paid case
         codes below come from the file — they are not promotion cases. Ageing stays on claim lines;
         uplift stays blocked.
@@ -160,7 +160,7 @@ export function PaymentEvidenceOverlayPanel() {
                   severity="neutral"
                   primary={`${r.external_case_code} · ${evidenceBasisLabel(r.evidence_basis)}`}
                   secondary={`${r.customer_token ?? '—'} · ${r.payment_status ?? 'blank'}`}
-                  figure={fmtCompact(r.amount, r.currency_code ?? 'USD')}
+                  figure={fmtCompact(r.amount, r.currency_code)}
                   href={paymentEvidenceRowHref(r)}
                 />
               ))}

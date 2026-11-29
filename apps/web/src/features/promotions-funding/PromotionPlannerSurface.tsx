@@ -99,6 +99,8 @@ import { PlannerKpiCard } from '@/features/promotions-funding/planner/PlannerKpi
 import { PlannerQueueSection, type PlannerQueueCard } from '@/features/promotions-funding/planner/PlannerQueueSection';
 import type { CporCaseListRow, CporCasesPage } from '@/features/promotions-funding/types';
 import { clashSummaryKey, invalidateClashSummary } from '@/features/promotions-funding/calendarClashKeys';
+import { cporSettlementBookQueryOptions } from '@/features/promotions-funding/cporQueryOptions';
+import { notConfiguredCodes, TenantConfigNotice, userFacingError } from '@/features/workbench-ui/TenantConfigNotice';
 import { apiGet, apiPost } from '@/lib/api';
 import { CapabilityLedger } from '@/features/workbench-ui/CapabilityLedger';
 import { HeadlineFigure, HeadlineStrip } from '@/features/workbench-ui/HeadlineFigure';
@@ -378,6 +380,8 @@ function PlannerList({
     if (endedError) void refetchEnded();
   };
   const agedUnplanned = unplannedAgedStock(aged.data);
+  const settlementBook = useQuery(cporSettlementBookQueryOptions());
+  const moneyCode = settlementBook.data?.currency_code ?? null;
 
   // At risk (Warren, 27 Nov): an open promotion whose sell-through is behind plan for the time elapsed. Read from the
   // open book on its own (window started by today: `window_to` filters on window start), so stage chips and History
@@ -649,7 +653,7 @@ function PlannerList({
             testId="planner-card-drafts"
             state={countsState}
             stateNote={baseCountsError ? 'Could not be loaded. Click to retry.' : undefined}
-            caption={`${fmtCompact(inPlanningSupport)} support in draft / proposed / approved / rejected`}
+            caption={`${fmtCompact(inPlanningSupport, moneyCode)} support in draft / proposed / approved / rejected`}
             onClick={baseCountsError ? () => void refetchBaseCounts() : () => setParam('stage', 'draft')}
           />
           <HeadlineFigure
@@ -702,7 +706,7 @@ function PlannerList({
             value={
               agedUnplanned.valued
                 ? agedUnplanned.value != null
-                  ? fmtCompact(agedUnplanned.value)
+                  ? fmtCompact(agedUnplanned.value, moneyCode)
                   : '—'
                 : fmtInt(agedUnplanned.units)
             }
@@ -1232,13 +1236,16 @@ function CreateCaseDialog({
         fx_proposed_rate: fxRate.trim() ? Number(fxRate) : null,
       }),
     onSuccess: (row) => onCreated(row.id),
-    onError: (e) => onError(e instanceof Error ? e.message : String(e)),
+    onError: (e) => onError(userFacingError(e)),
   });
   return (
     <Dialog open={open} onClose={() => !create.isPending && onClose()} fullWidth maxWidth="sm">
       <DialogTitle>New promotion plan</DialogTitle>
       <DialogContent>
         <Stack spacing={1.5} sx={{ pt: 1 }}>
+          {notConfiguredCodes(create.error).length ? (
+            <TenantConfigNotice codes={notConfiguredCodes(create.error)} />
+          ) : null}
           <EntitySearchAutocomplete<CustomerPick>
             label="Customer"
             value={cust}

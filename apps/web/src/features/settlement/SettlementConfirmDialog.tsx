@@ -25,7 +25,7 @@ type Props = {
   customerLabel: string;
   periodLabel?: string;
   outstandingAmount: number | null | undefined;
-  currencyCode?: string;
+  currencyCode?: string | null;
   settleReadiness?: SettleReadiness;
   claimRowCount?: number;
   unresolvedProductCount?: number;
@@ -40,7 +40,7 @@ export function SettlementConfirmDialog({
   customerLabel,
   periodLabel,
   outstandingAmount,
-  currencyCode = 'ZAR',
+  currencyCode,
   settleReadiness,
   claimRowCount = 0,
   unresolvedProductCount = 0,

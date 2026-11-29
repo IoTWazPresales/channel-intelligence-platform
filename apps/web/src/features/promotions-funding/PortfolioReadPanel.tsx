@@ -62,7 +62,7 @@ function fmtRatio(v: number | null | undefined): string {
  *
  * Collapsed by default: the body (and its two queries) mounts only when opened.
  */
-export function PortfolioReadPanel({ currencyCode }: { currencyCode: string }) {
+export function PortfolioReadPanel({ currencyCode }: { currencyCode: string | null }) {
   const [open, setOpen] = useState(false);
   const bodyId = useId();
   return (
@@ -91,7 +91,7 @@ export function PortfolioReadPanel({ currencyCode }: { currencyCode: string }) {
   );
 }
 
-function PortfolioReadBody({ currencyCode }: { currencyCode: string }) {
+function PortfolioReadBody({ currencyCode }: { currencyCode: string | null }) {
   // Same key as the FundingChrome delivery-rate meta, so this is normally a cache hit.
   const q = useQuery({
     queryKey: ['cpor', 'intelligence', 'portfolio'],
@@ -203,7 +203,7 @@ function PortfolioReadBody({ currencyCode }: { currencyCode: string }) {
   );
 }
 
-function SupportNorms({ currencyCode }: { currencyCode: string }) {
+function SupportNorms({ currencyCode }: { currencyCode: string | null }) {
   const q = useQuery({
     queryKey: ['cpor', 'intelligence', 'norms'],
     queryFn: ({ signal }) => apiGet<NormsPayload>('/api/v1/cpor/intelligence/norms', { signal }),

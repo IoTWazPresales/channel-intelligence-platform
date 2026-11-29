@@ -21,9 +21,10 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/promotions/claims',
 }));
 
-const { gate, urls } = vi.hoisted(() => ({
+const { gate, urls, settlementBody } = vi.hoisted(() => ({
   gate: { release: null as null | (() => void) },
   urls: [] as string[],
+  settlementBody: { current: null as null | Record<string, unknown> },
 }));
 
 const casesPage = {
@@ -42,6 +43,9 @@ vi.mock('@/lib/api', () => ({
         gate.release = () => resolve(casesPage);
       });
     }
+    if (url.includes('/api/v1/cpor/settlement/book')) {
+      return Promise.resolve(settlementBody.current ?? {});
+    }
     return Promise.resolve({});
   },
   apiPost: vi.fn(),
@@ -51,6 +55,7 @@ describe('FundingChrome header counts (N9, live audit 2026-11-19)', () => {
   beforeEach(() => {
     gate.release = null;
     urls.length = 0;
+    settlementBody.current = null;
   });
 
   it('shares the brief/signals request with the app shell (one call) and skips portfolio when the header is hidden', async () => {
@@ -82,5 +87,23 @@ describe('FundingChrome header counts (N9, live audit 2026-11-19)', () => {
     expect(await screen.findByText(/74 ended/)).toBeInTheDocument();
     expect(screen.getByText(/3 live/)).toBeInTheDocument();
     expect(screen.queryByText(/Loading counts…/)).not.toBeInTheDocument();
+  });
+
+  it('shows the book total when currency is unset and does not throw', async () => {
+    settlementBody.current = {
+      book_total: 1_200_000,
+      currency_code: null,
+      currency_not_configured: true,
+    };
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={qc}>
+        <FundingChrome />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(gate.release).not.toBeNull());
+    gate.release?.();
+    expect(await screen.findByText(/book 1\.2m/)).toBeInTheDocument();
+    expect(screen.queryByText(/book R1\.2m/)).not.toBeInTheDocument();
   });
 });
