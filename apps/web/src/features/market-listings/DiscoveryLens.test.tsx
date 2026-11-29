@@ -168,6 +168,36 @@ describe('DiscoveryLens', () => {
     expect(banner).toHaveTextContent('1 of 4');
     expect(screen.getByRole('button', { name: 'Discover all reporting customers' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
+      '/api/v1/listing-capture/discovery/previews/job-9/cancel',
+    ));
+  });
+
+  it('cancels the server run when this tab still remembers an older preview', async () => {
+    vi.mocked(apiPost).mockImplementationOnce(async () => {
+      state.current = {
+        preview_id: 'job-b',
+        status: 'running',
+        progress: { done: 2, total: 4 },
+        created_at: '2026-11-29T13:41:00.000Z',
+        finished_at: null,
+        started_by: { id: 'steward-2', name: 'Bea' },
+        error: null,
+        scope: 'reporting',
+      };
+      return { preview_id: 'job-a', status: 'queued' as const };
+    });
+    mount();
+    const button = await screen.findByRole('button', { name: 'Discover all reporting customers' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(await screen.findByTestId('discovery-running')).toHaveTextContent('Bea');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
+      '/api/v1/listing-capture/discovery/previews/job-b/cancel',
+    ));
+    expect(vi.mocked(apiPost).mock.calls.some(([url]) => String(url).includes('job-a'))).toBe(false);
   });
 
   it('opens the preview the server says is already running', async () => {

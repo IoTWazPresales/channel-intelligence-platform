@@ -336,6 +336,18 @@ export function discoveryRunActive(status: string | null | undefined): boolean {
   return status === 'queued' || status === 'running';
 }
 
+/** The running server run wins over a preview id this tab remembered. */
+export function visiblePreviewId(
+  localId: string | null,
+  run: { preview_id?: string | null; status?: string | null } | null,
+  dismissedId: string | null,
+): string | null {
+  if (run && discoveryRunActive(run.status) && run.preview_id) return run.preview_id;
+  if (localId) return localId;
+  if (run?.preview_id && run.preview_id !== dismissedId) return run.preview_id;
+  return null;
+}
+
 export function previewIdFromConflict(error: unknown): string | null {
   if (!error || typeof error !== 'object') return null;
   const id = (error as { previewId?: unknown }).previewId;

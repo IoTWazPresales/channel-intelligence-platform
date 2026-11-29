@@ -81,8 +81,25 @@ class StoreUnavailable(RuntimeError):
 # --------------------------------------------------------------------------- plan store
 
 
+# Refreshes the latest-run pointer only when this preview already owns it.
+_REFRESH_LATEST_IF_OWNER = """
+local current = redis.call('GET', KEYS[1])
+if current == ARGV[1] then
+  redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]))
+end
+return current
+"""
+
+
 class PlanStore(Protocol):
-    def save(self, tenant_id: str, preview_id: str, plan: dict[str, Any]) -> None: ...
+    def save(
+        self,
+        tenant_id: str,
+        preview_id: str,
+        plan: dict[str, Any],
+        *,
+        promote_latest: bool = False,
+    ) -> None: ...
 
     def load(self, tenant_id: str, preview_id: str) -> dict[str, Any] | None: ...
 
@@ -97,7 +114,7 @@ class PlanStore(Protocol):
         ...
 
     def latest(self, tenant_id: str) -> str | None:
-        """The preview id last saved for this tenant, including one that has finished."""
+        """The preview id accepted as this tenant's current run, including one that has finished."""
         ...
 
     def request_cancel(self, tenant_id: str, preview_id: str) -> None: ...
@@ -124,16 +141,37 @@ class RedisPlanStore:
     def _cancel_key(self, tenant_id: str, preview_id: str) -> str:
         return f"{self._prefix}wd:cancel:{tenant_id}:{preview_id}"
 
-    def save(self, tenant_id: str, preview_id: str, plan: dict[str, Any]) -> None:
+    def save(
+        self,
+        tenant_id: str,
+        preview_id: str,
+        plan: dict[str, Any],
+        *,
+        promote_latest: bool = False,
+    ) -> None:
         try:
             self._client.set(
                 self._plan_key(tenant_id, preview_id),
                 json.dumps(plan, default=str),
                 ex=PLAN_TTL_SECONDS,
             )
-            self._client.set(self._latest_key(tenant_id), preview_id, ex=PLAN_TTL_SECONDS)
+            self._note_latest(tenant_id, preview_id, promote_latest)
         except (redis.exceptions.RedisError, OSError) as exc:
             raise StoreUnavailable(type(exc).__name__) from exc
+
+    def _note_latest(self, tenant_id: str, preview_id: str, promote_latest: bool) -> None:
+        """A new run takes the pointer. A later save only refreshes it when this run still owns it."""
+        key = self._latest_key(tenant_id)
+        if promote_latest:
+            self._client.set(key, preview_id, ex=PLAN_TTL_SECONDS)
+            return
+        self._client.eval(
+            _REFRESH_LATEST_IF_OWNER,
+            1,
+            key,
+            preview_id,
+            str(PLAN_TTL_SECONDS),
+        )
 
     def load(self, tenant_id: str, preview_id: str) -> dict[str, Any] | None:
         try:
@@ -213,9 +251,18 @@ class MemoryPlanStore:
         self.latest_ids: dict[str, str] = {}
         self.cancels: set[tuple[str, str]] = set()
 
-    def save(self, tenant_id: str, preview_id: str, plan: dict[str, Any]) -> None:
+    def save(
+        self,
+        tenant_id: str,
+        preview_id: str,
+        plan: dict[str, Any],
+        *,
+        promote_latest: bool = False,
+    ) -> None:
         self.plans[(tenant_id, preview_id)] = json.loads(json.dumps(plan, default=str))
-        self.latest_ids[tenant_id] = preview_id
+        current = self.latest_ids.get(tenant_id)
+        if promote_latest or current == preview_id:
+            self.latest_ids[tenant_id] = preview_id
 
     def load(self, tenant_id: str, preview_id: str) -> dict[str, Any] | None:
         plan = self.plans.get((tenant_id, preview_id))
@@ -313,7 +360,11 @@ def new_preview_id() -> str:
 
 def mark_failed(store: PlanStore, tenant_id: str, preview_id: str, error: str) -> None:
     """Record a failed preview; error is a code or exception class, never a message."""
+    if store.cancel_requested(tenant_id, preview_id):
+        return
     plan = store.load(tenant_id, preview_id) or new_plan(tenant_id, preview_id, {})
+    if plan.get("status") == STATUS_CANCELLED:
+        return
     plan["status"] = STATUS_FAILED
     plan["error"] = error
     plan["finished_at"] = datetime.now(UTC).isoformat()
@@ -756,6 +807,8 @@ def run_preview(
             )
         )
         plan["progress"] = {"done": index + 1, "total": len(customers)}
+        if stop_if_cancelled(plan_store, tenant_id, preview_id, plan, clock()):
+            return plan
         plan_store.save(tenant_id, preview_id, plan)
 
     listings: list[dict[str, Any]] = []
