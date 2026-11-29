@@ -154,7 +154,13 @@ def test_product_and_name_search_use_the_country_name_and_keep_three_hosts_per_q
     assert "four.example.test" not in hosts
     assert hosts["one.example.test"].sources == {SOURCE_PRODUCT_SEARCH}
     assert hosts["one.example.test"].product_hits == [
-        {"product_id": 10, "product_label": "Model A", "query": '"Model A" Testland', "rank": 1}
+        {
+            "product_id": 10,
+            "product_label": "Model A",
+            "query": '"Model A" Testland',
+            "rank": 1,
+            "url": "https://one.example.test/p",
+        }
     ]
     assert hosts["two.example.test"].sources == {SOURCE_PRODUCT_SEARCH, SOURCE_NAME_SEARCH}
     assert hosts["five.example.test"].sources == {SOURCE_NAME_SEARCH}
@@ -205,7 +211,10 @@ def test_excluded_domains_engine_hosts_and_unusable_hosts_are_never_candidates()
         resolve=_no_dns,
         engine_hosts=frozenset({"engine.example.test"}),
     )
-    assert {c.host for c in found} == {"fine.example.test"}
+    by_host = {c.host: c for c in found}
+    assert set(by_host) == {"fine.example.test", "engine.example.test"}
+    assert by_host["engine.example.test"].outcome_hint == OUTCOME_DROPPED
+    assert by_host["engine.example.test"].drop_reason == cand.DROP_PROVIDER_HOST
 
 
 def test_excluded_domains_also_remove_on_file_and_email_sources() -> None:
@@ -291,6 +300,97 @@ def test_home_pages_load_through_the_getter_with_the_right_gate_keys() -> None:
         c.http_status == 200 and c.robots == "allowed" and c.home is not None for c in loaded
     )
     assert loaded[1].home.title == "Alpha Gadgets"
+
+
+def test_a_product_page_found_by_search_supplies_shop_evidence_the_homepage_lacks() -> None:
+    product = (
+        '<html><script type="application/ld+json">'
+        '{"@type":"Product","offers":{"@type":"Offer","price":"10.00","priceCurrency":"XXX"}}'
+        "</script></html>"
+    )
+    getter = FakeGetter(
+        {
+            "https://shop.example.test/": Fetched(200, "<html><title>Shop</title></html>", "https://shop.example.test/"),
+            "https://shop.example.test/p": Fetched(200, product, "https://shop.example.test/p"),
+        }
+    )
+    item = cand.Candidate(
+        host="shop.example.test",
+        product_hits=[{"product_id": 1, "url": "https://shop.example.test/p", "rank": 1}],
+    )
+    (loaded,) = cand.load_homepages([item], getter)
+    assert loaded.extra["shop"]["has_product_or_offer"] is True
+    assert loaded.extra["shop"]["has_price"] is True
+    assert ("https://shop.example.test/p", "host:shop.example.test") in getter.calls
+
+
+def test_a_product_page_with_no_shop_evidence_stays_negative() -> None:
+    getter = FakeGetter(
+        {
+            "https://shop.example.test/": Fetched(200, "<html><title>Shop</title></html>", "https://shop.example.test/"),
+            "https://shop.example.test/p": Fetched(200, "<html><title>Item</title></html>", "https://shop.example.test/p"),
+        }
+    )
+    item = cand.Candidate(
+        host="shop.example.test",
+        product_hits=[{"product_id": 1, "url": "https://shop.example.test/p", "rank": 1}],
+    )
+    (loaded,) = cand.load_homepages([item], getter)
+    assert loaded.extra["shop"] == {
+        "checked": True,
+        "has_product_or_offer": False,
+        "has_price": False,
+    }
+
+
+def test_a_homepage_without_a_product_or_a_price_records_the_negative_check() -> None:
+    getter = FakeGetter(
+        {
+            "https://shop.example.test/": Fetched(
+                200,
+                "<html><title>Shop</title></html>",
+                "https://shop.example.test/",
+            )
+        }
+    )
+    (loaded,) = cand.load_homepages([cand.Candidate(host="shop.example.test")], getter)
+    assert loaded.extra["shop"] == {
+        "checked": True,
+        "has_product_or_offer": False,
+        "has_price": False,
+    }
+
+
+def test_a_non_200_challenge_body_is_blocked_rather_than_dropped_for_status() -> None:
+    getter = FakeGetter(
+        {
+            "https://shop.example.test/": Fetched(
+                403,
+                "<html><body>challenge-form</body></html>",
+                "https://shop.example.test/",
+            )
+        }
+    )
+    (loaded,) = cand.load_homepages([cand.Candidate(host="shop.example.test")], getter)
+    assert loaded.extra.get("blocked_by_site") is True
+    assert loaded.drop_reason is None
+
+
+def test_a_challenge_homepage_is_recorded_and_is_not_a_loaded_shop() -> None:
+    getter = FakeGetter(
+        {
+            "https://shop.example.test/": Fetched(
+                200,
+                "<html><body><form id='challenge-form'></form></body></html>",
+                "https://shop.example.test/",
+            )
+        }
+    )
+    (loaded,) = cand.load_homepages([cand.Candidate(host="shop.example.test")], getter)
+    assert loaded.extra.get("blocked_by_site") is True
+    assert loaded.home is None
+    assert loaded.drop_reason is None
+    assert loaded.outcome_hint is None
 
 
 def test_unreachable_refused_and_non_200_candidates_are_dropped_with_a_reason() -> None:

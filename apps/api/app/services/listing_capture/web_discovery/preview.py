@@ -18,8 +18,6 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Protocol
-from urllib.parse import urlsplit
-
 import redis
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -31,14 +29,17 @@ from app.services.listing_capture.web_discovery import candidates as cand
 from app.services.listing_capture.web_discovery.scoring import (
     MAX_QUEUED_PER_CUSTOMER,
     OUTCOME_AUTO,
+    OUTCOME_BLOCKED,
     OUTCOME_DROPPED,
     OUTCOME_MONITORED,
+    OUTCOME_OTHER_SELLER,
     OUTCOME_QUEUE,
     OUTCOME_REJECTED,
     OUTCOME_USER,
+    REASON_PROVIDER_HOST,
     SOURCE_USER,
     build_evidence,
-    decide,
+    explain,
     normalize_host,
     rank_key,
 )
@@ -500,17 +501,10 @@ def default_search_fn(
 
 
 def engine_hosts_for(settings: DiscoverySettings) -> frozenset[str]:
-    """Search-engine hosts are never proposed as a customer's site."""
-    hosts: set[str] = set()
-    try:
-        from app.services.listing_capture.web_discovery import search as search_module
+    """Hosts of the tenant's configured search providers. They are not a customer's shop."""
+    from app.services.listing_capture.web_discovery.search import configured_provider_hosts
 
-        hosts |= {str(host) for host in getattr(search_module, "SEARCH_ENGINE_HOSTS", ())}
-    except ImportError:
-        pass
-    if settings.searxng_url:
-        hosts.add(urlsplit(settings.searxng_url).hostname or "")
-    return frozenset(normalize_host(host) for host in hosts if host)
+    return configured_provider_hosts(settings.search_providers, settings.searxng_url)
 
 
 # --------------------------------------------------------------------------- one customer
@@ -551,19 +545,22 @@ def _candidate_entry(
     user_entered = SOURCE_USER in item.sources
     if item.outcome_hint == OUTCOME_DROPPED:
         outcome = OUTCOME_DROPPED
+        reason = REASON_PROVIDER_HOST if item.drop_reason == cand.DROP_PROVIDER_HOST else item.drop_reason
     else:
-        outcome = decide(
+        outcome, reason = explain(
             evidence,
             user_entered=user_entered,
             rejected=item.host in ctx.rejected_hosts and not user_entered,
             already_monitored=item.outcome_hint == OUTCOME_MONITORED,
         )
+    evidence["reason"] = reason
     state, site_key = _site_state(item.host, ctx)
     entry = {
         "item_id": f"c-{item_no}",
         "domain": item.host,
         "outcome": outcome,
-        "drop_reason": item.drop_reason if outcome == OUTCOME_DROPPED else None,
+        "reason": reason,
+        "drop_reason": (item.drop_reason or reason) if outcome == OUTCOME_DROPPED else None,
         "proposed_site_key": (
             site_key or discovery._site_key_from_origin(f"https://{item.host}")  # noqa: SLF001
         ),
@@ -585,9 +582,11 @@ def _order_and_limit(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         OUTCOME_AUTO: 0,
         OUTCOME_USER: 0,
         OUTCOME_QUEUE: 1,
-        OUTCOME_MONITORED: 2,
-        OUTCOME_REJECTED: 3,
-        OUTCOME_DROPPED: 4,
+        OUTCOME_OTHER_SELLER: 2,
+        OUTCOME_BLOCKED: 2,
+        OUTCOME_MONITORED: 3,
+        OUTCOME_REJECTED: 4,
+        OUTCOME_DROPPED: 5,
     }
     queue_rank = {id(entry): index for index, entry in enumerate(queued)}
     return sorted(

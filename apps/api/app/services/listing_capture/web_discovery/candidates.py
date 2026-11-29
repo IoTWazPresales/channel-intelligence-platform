@@ -38,7 +38,9 @@ from app.services.customer_reporting import is_reporting
 from app.services.listing_capture import discovery
 from app.services.listing_capture.site_onboarding import SiteOnboardError, normalize_domain
 from app.services.listing_capture.web_discovery.homepage import HomeSignals, parse_home
+from app.services.listing_capture.web_discovery.page_facts import shop_evidence_from_html
 from app.services.listing_capture.web_discovery.polite import DEFAULT_SPACING_SECONDS, Fetched
+from app.services.listing_capture.web_discovery.search_parsers import detect_block
 from app.services.listing_capture.web_discovery.scoring import (
     OUTCOME_DROPPED,
     OUTCOME_MONITORED,
@@ -62,6 +64,7 @@ DROP_ROBOTS = "robots_disallowed"
 DROP_UNREACHABLE = "unreachable"
 DROP_OTHER_CUSTOMER_SITE = "site_of_other_customer"
 DROP_NOT_CHECKED = "not_checked_over_limit"
+DROP_PROVIDER_HOST = "search_provider_host"
 
 Search = Callable[[str], Any]
 Resolve = Callable[[str], list[str]]
@@ -354,7 +357,7 @@ def name_query(name: str, country_name: str) -> str:
     return f'"{name.strip()}" {country_name}'
 
 
-def _result_hosts(outcome: Any, limit: int = HOSTS_PER_QUERY) -> list[tuple[str, int]]:
+def _result_hosts(outcome: Any, limit: int = HOSTS_PER_QUERY) -> list[tuple[str, int, str]]:
     """The first ``limit`` distinct result hosts with their rank (from 1)."""
     found: list[tuple[str, int]] = []
     for index, result in enumerate(getattr(outcome, "results", None) or [], start=1):
@@ -363,9 +366,9 @@ def _result_hosts(outcome: Any, limit: int = HOSTS_PER_QUERY) -> list[tuple[str,
             or urlsplit(getattr(result, "url", "") or "").hostname
             or ""
         )
-        if not host or any(host == existing for existing, _rank in found):
+        if not host or any(host == existing for existing, _rank, _url in found):
             continue
-        found.append((host, int(getattr(result, "rank", None) or index)))
+        found.append((host, int(getattr(result, "rank", None) or index), str(getattr(result, "url", "") or "")))
         if len(found) >= limit:
             break
     return found
@@ -387,12 +390,13 @@ class _Pool:
         self.excluded = [d.lower() for d in settings.excluded_domains]
         self.engine_hosts = engine_hosts
 
+    def _provider_host(self, host: str) -> bool:
+        return any(host == engine or host.endswith("." + engine) for engine in self.engine_hosts)
+
     def _skip(self, host: str) -> bool:
         if not host or not _usable_hostname(host):
             return True
-        if host in self.engine_hosts:
-            return True
-        return any(host == d or host.endswith("." + d) for d in self.excluded)
+        return any(host == domain or host.endswith("." + domain) for domain in self.excluded)
 
     def add(
         self,
@@ -403,6 +407,13 @@ class _Pool:
         extra: dict[str, Any] | None = None,
     ) -> None:
         host = normalize_host(raw_host)
+        if self._provider_host(host):
+            item = self.items.get(host)
+            if item is None:
+                item = Candidate(host=host, outcome_hint=OUTCOME_DROPPED, drop_reason=DROP_PROVIDER_HOST)
+                item.extra["provider_host"] = True
+                self.items[host] = item
+            return
         if self._skip(host):
             return
         item = self.items.get(host)
@@ -467,7 +478,7 @@ def assemble_candidates(
     if search is not None and country_name:
         for product in chosen:
             for query in product_queries(product, country_name):
-                for host, rank in _result_hosts(search(query)):
+                for host, rank, url in _result_hosts(search(query)):
                     pool.add(
                         host,
                         SOURCE_PRODUCT_SEARCH,
@@ -476,10 +487,11 @@ def assemble_candidates(
                             "product_label": product.label,
                             "query": query,
                             "rank": rank,
+                            "url": url,
                         },
                     )
         if ctx.name.strip():
-            for host, rank in _result_hosts(search(name_query(ctx.name, country_name))):
+            for host, rank, _url in _result_hosts(search(name_query(ctx.name, country_name))):
                 pool.add(host, SOURCE_NAME_SEARCH, extra={"name_search_rank": rank})
 
     # DNS guesses are not a source. ``resolve`` stays on the signature for callers.
@@ -522,6 +534,13 @@ def _apply_fetch(item: Candidate, fetched: Fetched) -> None:
         item.drop_reason = DROP_ROBOTS if fetched.refused == "robots" else str(fetched.refused)
         item.robots = "disallowed" if fetched.refused == "robots" else "unknown"
         return
+    body = fetched.body or ""
+    if detect_block(item.http_status, body):
+        # A challenge page is not a loaded shop, and its title is not identity evidence.
+        item.extra["blocked_by_site"] = True
+        item.home = None
+        item.robots = "allowed" if item.http_status == 200 else "unknown"
+        return
     if item.http_status == 0:
         item.drop_reason = DROP_UNREACHABLE
         return
@@ -529,7 +548,47 @@ def _apply_fetch(item: Candidate, fetched: Fetched) -> None:
         item.drop_reason = f"http_{item.http_status}"
         return
     item.robots = "allowed"
-    item.home = parse_home(fetched.body)
+    item.home = parse_home(body)
+    item.extra["shop"] = shop_evidence_from_html(body, fetched.final_url or "")
+
+
+def _product_page_url(item: Candidate) -> str | None:
+    """The first product-search URL on this host. A hit without a URL has no page to parse."""
+    for hit in item.product_hits:
+        url = str(hit.get("url") or "")
+        if not url:
+            continue
+        try:
+            host = normalize_host(urlsplit(url).hostname or "")
+        except ValueError:
+            continue
+        if host == item.host or host.endswith("." + item.host):
+            return url
+    return None
+
+
+def _check_product_page(item: Candidate, getter: Any) -> None:
+    """Parse one product-search page when the homepage had neither a Product/Offer nor a price."""
+    shop = item.extra.get("shop")
+    if not isinstance(shop, dict):
+        return
+    if shop.get("has_product_or_offer") or shop.get("has_price"):
+        return
+    url = _product_page_url(item)
+    if url is None:
+        return
+    fetched = getter.get(url, gate_key=item.gate_key, spacing=DEFAULT_SPACING_SECONDS)
+    if fetched.refused is not None:
+        return
+    body = fetched.body or ""
+    if detect_block(int(fetched.status or 0), body):
+        item.extra["blocked_by_site"] = True
+        return
+    if int(fetched.status or 0) != 200 or not body:
+        return
+    page_shop = shop_evidence_from_html(body, fetched.final_url or url)
+    if page_shop["has_product_or_offer"] or page_shop["has_price"]:
+        item.extra["shop"] = page_shop
 
 
 def load_homepages(
@@ -557,6 +616,8 @@ def load_homepages(
             f"https://{item.host}/", gate_key=item.gate_key, spacing=DEFAULT_SPACING_SECONDS
         )
         _apply_fetch(item, fetched)
+        if item.drop_reason is None and item.extra.get("blocked_by_site") is not True:
+            _check_product_page(item, getter)
         if item.drop_reason is not None and item.outcome_hint != OUTCOME_MONITORED:
             item.outcome_hint = OUTCOME_DROPPED
     return merge_redirects(candidates)

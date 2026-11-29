@@ -46,7 +46,8 @@ from app.services.listing_capture.web_discovery.linking import (
     decide,
 )
 from app.services.listing_capture.web_discovery.polite import DEFAULT_SPACING_SECONDS
-from app.services.listing_capture.web_discovery.scoring import normalize_host
+from app.services.listing_capture.web_discovery.scoring import REASON_BLOCKED, normalize_host
+from app.services.listing_capture.web_discovery.search_parsers import detect_block
 
 PRODUCTS_PER_SITE = 5
 QUERIES_PER_PRODUCT = 4
@@ -386,7 +387,11 @@ def _item_id(customer_id: int, product_id: int, url: str) -> str:
 
 def _read_page(state: _Site, url: str) -> tuple[dict[str, Any], crawl.PageResult | None, bool]:
     page = state.fetch([url]).get(url)
-    if page is None or page.refused or page.status != 200:
+    if page is None or page.refused:
+        return {}, page, False
+    if detect_block(int(page.status or 0), page.body or ""):
+        return {"blocked_by_site": True}, page, False
+    if page.status != 200:
         return {}, page, False
     facts = page_facts_from_html(page.body)
     if _has_identity(facts) or not looks_client_rendered(page.body):
@@ -394,6 +399,8 @@ def _read_page(state: _Site, url: str) -> tuple[dict[str, Any], crawl.PageResult
     rendered = state.render(url)
     if rendered is None or not rendered.body:
         return facts, page, True
+    if detect_block(int(getattr(rendered, "status", None) or 200), rendered.body):
+        return {"blocked_by_site": True}, rendered, False
     return page_facts_from_html(rendered.body), rendered, False
 
 
@@ -414,6 +421,20 @@ def _process(state: _Site, config: SiteConfig, index: CatalogueIndex, info: Any,
     recorded = False
     for url, found_by, pattern in found:
         facts, page, needs_browser = _read_page(state, url)
+        if facts.get("blocked_by_site"):
+            pages.append({
+                "item_id": _item_id(customer_id, int(info.id), url),
+                "url": url,
+                "product_id": int(info.id),
+                "outcome": "blocked_by_site",
+                "how": None,
+                "reason": REASON_BLOCKED,
+                "candidates": [],
+                "facts": {},
+                "found_by": found_by,
+            })
+            recorded = True
+            continue
         if needs_browser:
             pages.append({
                 "item_id": _item_id(customer_id, int(info.id), url),

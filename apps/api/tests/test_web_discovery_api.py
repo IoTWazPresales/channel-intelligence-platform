@@ -256,7 +256,12 @@ def test_apply_saves_what_the_preview_showed_and_a_second_apply_changes_nothing(
     first = env.client.post(f"{BASE}/previews/{pid}/apply", headers=STEWARD)
     assert first.status_code == 200, first.text
     body = first.json()
-    assert (body["sites_confirmed"], body["sites_queued"], body["sites_created"], body["skipped"]) == (1, 1, 1, [])
+    # Auto-accept stays the outcome. Apply still saves it as proposed until a steward confirms;
+    # only a user-entered domain increments sites_confirmed. That contract is unchanged.
+    assert (body["sites_confirmed"], body["sites_queued"], body["sites_created"], body["skipped"]) == (0, 2, 0, [])
+    shown = env.client.get(f"{BASE}/previews/{pid}", headers=VIEWER).json()
+    stored = shown["result"]["customers"][0]["candidates"]
+    assert next(item["outcome"] for item in stored if item["domain"] == ALPHA_HOST) == "auto_accept"
     assert env.audit[-1]["action"] == "discovery_apply"
 
     second = env.client.post(f"{BASE}/previews/{pid}/apply", headers=STEWARD)
@@ -267,12 +272,18 @@ def test_apply_saves_what_the_preview_showed_and_a_second_apply_changes_nothing(
 
     with SessionLocal() as session:
         rows = session.execute(
-            text("SELECT domain, status FROM customer_web_site WHERE tenant_id = :t ORDER BY domain"), {"t": env.tenant}
+            text(
+                "SELECT domain, status, source FROM customer_web_site WHERE tenant_id = :t ORDER BY domain"
+            ),
+            {"t": env.tenant},
         ).all()
         sites = session.scalar(text("SELECT count(*) FROM listing_site WHERE tenant_id = :t"), {"t": env.tenant})
         session.rollback()
-    assert [tuple(r) for r in rows] == [(ALPHA_HOST, "confirmed"), ("other.example.test", "proposed")]
-    assert sites == 1
+    assert [tuple(r) for r in rows] == [
+        (ALPHA_HOST, "proposed", "auto"),
+        ("other.example.test", "proposed", "auto"),
+    ]
+    assert sites == 0
 
 
 def test_changed_settings_and_unfinished_previews_are_refused(env: Env) -> None:
@@ -307,7 +318,8 @@ def test_the_review_queue_lists_confirms_and_rejects(env: Env) -> None:
     assert confirmed.status_code == 200 and confirmed.json() == {"id": candidate_id, "status": "confirmed", "site_created": True}
     again = env.client.post(f"{BASE}/site-candidates/{candidate_id}", json={"action": "confirm"}, headers=STEWARD)
     assert again.status_code == 409 and again.json()["code"] == "not_proposed"
-    assert env.client.get(f"{BASE}/site-candidates", headers=VIEWER).json()["items"] == []
+    remaining = env.client.get(f"{BASE}/site-candidates", headers=VIEWER).json()["items"]
+    assert [i["domain"] for i in remaining] == [ALPHA_HOST]
     rejected = env.client.post(f"{BASE}/site-candidates/{candidate_id}", json={"action": "reject"}, headers=STEWARD)
     assert rejected.status_code == 200 and rejected.json()["status"] == "rejected"
     listed = env.client.get(f"{BASE}/site-candidates?status=rejected", headers=VIEWER).json()["items"]
@@ -325,7 +337,10 @@ def test_the_review_queue_is_tenant_scoped(env: Env) -> None:
         i["id"] for i in env.client.get(f"{BASE}/site-candidates", headers=VIEWER).json()["items"] if i["domain"] == "other.example.test"
     )
     env.tenant = f"wd-other-{uuid.uuid4().hex[:8]}"
-    assert env.client.get(f"{BASE}/site-candidates", headers=VIEWER).json() == {"items": []}
+    assert env.client.get(f"{BASE}/site-candidates", headers=VIEWER).json() == {
+        "items": [],
+        "no_longer_qualifies": [],
+    }
     hidden = env.client.post(f"{BASE}/site-candidates/{candidate_id}", json={"action": "confirm"}, headers=STEWARD)
     assert hidden.status_code == 404 and hidden.json()["code"] == "not_found"
     assert env.client.post(f"{BASE}/site-candidates/{candidate_id}", json={"action": "nope"}, headers=STEWARD).status_code == 404
@@ -336,6 +351,12 @@ def test_the_review_queue_is_tenant_scoped(env: Env) -> None:
 def test_a_confirmed_site_is_read_by_discovery_after_apply(env: Env) -> None:
     pid = _auto_plan(env, str(uuid.uuid4()))
     assert env.client.post(f"{BASE}/previews/{pid}/apply", headers=STEWARD).status_code == 200
+    items = env.client.get(f"{BASE}/site-candidates", headers=VIEWER).json()["items"]
+    alpha = next(item for item in items if item["domain"] == ALPHA_HOST)
+    confirmed = env.client.post(
+        f"{BASE}/site-candidates/{alpha['id']}", json={"action": "confirm"}, headers=STEWARD
+    )
+    assert confirmed.status_code == 200
     with SessionLocal() as session:
         keys = discovery._site_keys(session, tenant_id=env.tenant, customer_id=env.world.alpha_id, seed={})
         session.rollback()

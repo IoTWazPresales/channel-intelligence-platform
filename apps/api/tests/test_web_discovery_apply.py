@@ -473,6 +473,42 @@ def test_the_queue_lists_proposals_with_the_customer_name_only(outer_tx_session:
     assert web_apply.list_site_candidates(session, world.tenant, WEB_SITE_CONFIRMED) == []
 
 
+def test_a_stored_row_that_no_longer_qualifies_is_grouped_and_not_written(
+    outer_tx_session: Session, world: World
+) -> None:
+    session = outer_tx_session
+    evidence = scoring.build_evidence(
+        host="seller.example.test",
+        customer_name=ALPHA_NAME,
+        sources={scoring.SOURCE_PRODUCT_SEARCH},
+        endings=ENDINGS,
+        country=COUNTRY,
+        home=parse_home("<html><title>Another seller</title></html>"),
+        http_status=200,
+        final_url="https://seller.example.test/",
+        robots="allowed",
+        product_hits=[{"product_id": world.product_id, "product_label": "Widget One", "query": "q", "rank": 1}],
+    )
+    row = CustomerWebSite(
+        tenant_id=world.tenant,
+        customer_id=world.alpha_id,
+        domain="seller.example.test",
+        status=WEB_SITE_PROPOSED,
+        source="auto",
+        evidence=evidence,
+        preview_id=PID,
+    )
+    session.add(row)
+    session.flush()
+    grouped = web_apply.read_proposed_queue(session, world.tenant)
+    session.refresh(row)
+    assert row.status == WEB_SITE_PROPOSED
+    assert [item["domain"] for item in grouped["no_longer_qualifies"]] == ["seller.example.test"]
+    assert grouped["no_longer_qualifies"][0]["reason"] == scoring.REASON_OTHER_SELLER
+    assert grouped["no_longer_qualifies"][0]["group"] == "no_longer_qualifies"
+    assert all(item["domain"] != "seller.example.test" for item in grouped["items"])
+
+
 def test_a_steward_confirms_a_proposal_then_rejects_it_without_deleting_the_site(
     outer_tx_session: Session, world: World, audit_calls
 ) -> None:

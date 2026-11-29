@@ -166,7 +166,12 @@ def test_auto_accept_truth_table(name_ok: bool, country_ok: bool, product_ok: bo
     evidence = _combination(name_ok, country_ok, product_ok)
     assert evidence["name_match"]["exact"] is name_ok
     assert evidence["country_match"]["value"] is country_ok
-    expected = scoring.OUTCOME_AUTO if (name_ok and country_ok and product_ok) else scoring.OUTCOME_QUEUE
+    if name_ok and country_ok and product_ok:
+        expected = scoring.OUTCOME_AUTO
+    elif name_ok:
+        expected = scoring.OUTCOME_QUEUE
+    else:
+        expected = scoring.OUTCOME_DROPPED
     assert scoring.decide(evidence) == expected
 
 
@@ -191,9 +196,19 @@ def test_a_rejected_site_is_never_auto_accepted() -> None:
     assert scoring.decide(evidence, rejected=True, user_entered=True) == scoring.OUTCOME_REJECTED
 
 
+def test_a_typed_domain_does_not_override_a_challenge_or_the_provider_host() -> None:
+    blocked = _evidence("alphagadgets.zz", hits=[dict(HIT)])
+    blocked["blocked_by_site"] = True
+    assert scoring.decide(blocked, user_entered=True) == scoring.OUTCOME_BLOCKED
+    provider = _evidence("alphagadgets.zz", hits=[dict(HIT)])
+    provider["provider_host"] = True
+    assert scoring.decide(provider, user_entered=True) == scoring.OUTCOME_DROPPED
+
+
 def test_a_user_entered_domain_is_confirmed_by_the_user_even_without_evidence() -> None:
     evidence = _evidence("nothing-alike.example.test")
-    assert scoring.decide(evidence) == scoring.OUTCOME_QUEUE
+    assert scoring.decide(evidence) == scoring.OUTCOME_DROPPED
+    assert scoring.explain(evidence)[1] == scoring.REASON_NO_IDENTITY
     assert scoring.decide(evidence, user_entered=True) == scoring.OUTCOME_USER
 
 
@@ -206,7 +221,7 @@ def test_the_decision_ignores_any_outcome_written_into_the_evidence() -> None:
     evidence = _evidence("othername.example.test")
     evidence["outcome"] = scoring.OUTCOME_AUTO
     evidence["auto_accept"] = True
-    assert scoring.decide(evidence) == scoring.OUTCOME_QUEUE
+    assert scoring.decide(evidence) == scoring.OUTCOME_DROPPED
 
 
 # --------------------------------------------------------------------------- evidence and ranking
@@ -242,3 +257,85 @@ def test_rank_key_orders_name_country_hits_homepage_file_email() -> None:
 def test_normalize_host() -> None:
     assert scoring.normalize_host(" WWW.Alpha.ZZ. ") == "alpha.zz"
     assert scoring.normalize_host("") == ""
+
+
+def test_a_challenge_page_is_never_auto_accepted() -> None:
+    evidence = _evidence("alphagadgets.zz", hits=[dict(HIT)])
+    evidence["blocked_by_site"] = True
+    outcome, reason = scoring.explain(evidence)
+    assert outcome == scoring.OUTCOME_BLOCKED
+    assert reason == "This site blocks automated checks"
+    assert outcome != scoring.OUTCOME_AUTO
+
+
+def test_product_search_only_is_another_seller() -> None:
+    evidence = _evidence(
+        "other.example.test",
+        hits=[dict(HIT)],
+        sources={scoring.SOURCE_PRODUCT_SEARCH},
+    )
+    outcome, reason = scoring.explain(evidence)
+    assert outcome == scoring.OUTCOME_OTHER_SELLER
+    assert reason == scoring.REASON_OTHER_SELLER
+
+
+def test_no_shop_evidence_is_dropped_and_a_price_still_queues() -> None:
+    missing = _evidence("alphagadgets.example.test")
+    missing["shop"] = {"checked": True, "has_product_or_offer": False, "has_price": False}
+    outcome, reason = scoring.explain(missing)
+    assert outcome == scoring.OUTCOME_DROPPED
+    assert reason == "no shop evidence"
+    assert scoring.decide(missing, user_entered=True) == scoring.OUTCOME_DROPPED
+    priced = _evidence("alphagadgets.example.test")
+    priced["shop"] = {"checked": True, "has_product_or_offer": False, "has_price": True}
+    assert scoring.decide(priced) == scoring.OUTCOME_QUEUE
+    unparsed = _evidence("alphagadgets.example.test", hits=[dict(HIT)])
+    unparsed["shop"] = {"checked": True, "has_product_or_offer": False, "has_price": False}
+    assert scoring.decide(unparsed) == scoring.OUTCOME_DROPPED
+    auto = _evidence("alphagadgets.zz", hits=[dict(HIT)])
+    auto["shop"] = {"checked": True, "has_product_or_offer": False, "has_price": False}
+    assert scoring.decide(auto) == scoring.OUTCOME_AUTO
+
+
+def test_the_search_provider_host_is_dropped_even_when_auto_signals_match() -> None:
+    evidence = _evidence("alphagadgets.zz", hits=[dict(HIT)])
+    evidence["provider_host"] = True
+    outcome, reason = scoring.explain(evidence)
+    assert outcome == scoring.OUTCOME_DROPPED
+    assert reason == scoring.REASON_PROVIDER_HOST
+
+
+def test_exact_identity_without_one_auto_signal_still_queues() -> None:
+    home = parse_home(fixture_text("home_org_jsonld.html"))
+    by_page = _evidence("other.example.test", home=home)
+    assert by_page["name_match"]["exact"] is False
+    assert by_page["homepage"]["match"] is True
+    assert scoring.decide(by_page) == scoring.OUTCOME_QUEUE
+    on_file = _evidence("other.example.test", sources={scoring.SOURCE_ON_FILE})
+    assert scoring.decide(on_file) == scoring.OUTCOME_QUEUE
+    by_email = _evidence("other.example.test", sources={scoring.SOURCE_EMAIL})
+    assert scoring.decide(by_email) == scoring.OUTCOME_QUEUE
+
+
+def test_shop_evidence_reads_schema_product_and_a_parsed_price() -> None:
+    from app.services.listing_capture.web_discovery.page_facts import shop_evidence_from_html
+
+    empty = shop_evidence_from_html("<html><title>Hello</title></html>")
+    assert empty == {"checked": True, "has_product_or_offer": False, "has_price": False}
+    page = (
+        '<html><head><script type="application/ld+json">'
+        '{"@context":"https://schema.org","@type":"Product","name":"Widget",'
+        '"offers":{"@type":"Offer","price":"10.00","priceCurrency":"XXX"}}'
+        "</script></head></html>"
+    )
+    found = shop_evidence_from_html(page)
+    assert found["checked"] is True
+    assert found["has_product_or_offer"] is True
+    assert found["has_price"] is True
+
+
+def test_a_title_substring_is_not_identity() -> None:
+    home = HomeSignals(title="The alphagadgetsoutlet")
+    assert scoring.homepage_match(home, ["alphagadgets"])["match"] is False
+    evidence = _evidence("other.example.test", home=home)
+    assert scoring.decide(evidence) == scoring.OUTCOME_DROPPED

@@ -50,11 +50,13 @@ from app.services.listing_capture.web_discovery.link_apply import apply_link_ite
 from app.services.listing_capture.web_discovery.preview import STATUS_DONE, PlanStore
 from app.services.listing_capture.web_discovery.scoring import (
     OUTCOME_AUTO,
+    OUTCOME_MONITORED,
     OUTCOME_QUEUE,
     OUTCOME_USER,
     SOURCE_USER,
     country_match,
     decide,
+    explain,
     homepage_match,
     matched_ending,
     name_match,
@@ -417,6 +419,37 @@ def list_site_candidates(session: Session, tenant_id: str, status: str = WEB_SIT
         }
         for row, name in rows
     ]
+
+
+def _provider_host(domain: str, hosts: frozenset[str]) -> bool:
+    host = normalize_host(domain)
+    return any(host == engine or host.endswith("." + engine) for engine in hosts)
+
+
+def read_proposed_queue(session: Session, tenant_id: str) -> dict[str, list[dict[str, Any]]]:
+    """Re-decide each proposed row from its stored evidence. Nothing is written.
+
+    Rows that no longer qualify for the customer's queue are returned under
+    ``no_longer_qualifies`` with the new reason. Their status stays proposed.
+    """
+    from app.services.listing_capture.web_discovery.search import configured_provider_hosts
+
+    settings = load_discovery_settings(session, tenant_id)
+    hosts = configured_provider_hosts(settings.search_providers, settings.searxng_url)
+    items: list[dict[str, Any]] = []
+    stale: list[dict[str, Any]] = []
+    for row in list_site_candidates(session, tenant_id, WEB_SITE_PROPOSED):
+        evidence = dict(row.get("evidence") or {})
+        if _provider_host(str(row.get("domain") or ""), hosts):
+            evidence["provider_host"] = True
+        outcome, reason = explain(evidence)
+        shown = {**row, "outcome": outcome, "reason": reason, "evidence": evidence}
+        if outcome in (OUTCOME_QUEUE, OUTCOME_AUTO, OUTCOME_USER, OUTCOME_MONITORED):
+            items.append(shown)
+        else:
+            shown["group"] = "no_longer_qualifies"
+            stale.append(shown)
+    return {"items": items, "no_longer_qualifies": stale}
 
 
 def decide_site_candidate(

@@ -43,9 +43,6 @@ _DDGS_BACKENDS = {PROVIDER_DDG_HTML: "duckduckgo", PROVIDER_DDGS_AUTO: "auto"}
 
 # Protocol endpoint, not a tenant default. ddgs 9.16.1 POSTs to this HTML endpoint.
 DDG_HTML_URL = "https://html.duckduckgo.com/html/"
-SEARCH_ENGINE_HOSTS = frozenset(
-    {"duckduckgo.com", "html.duckduckgo.com", "lite.duckduckgo.com", "links.duckduckgo.com"}
-)
 MAX_RESULTS_PER_QUERY = ts.MAX_SEARCH_RESULTS
 _CACHE_ADAPTER = "ddgs-9.16.1"
 
@@ -83,10 +80,47 @@ def _attempt(
     return {"provider": provider, "status": status, "http_status": http_status, "reason": reason}
 
 
+def hosts_for_endpoint(url: str | None, *, include_registrable: bool = False) -> frozenset[str]:
+    """The endpoint host. The registrable parent is included only when asked.
+
+    A tenant search URL must not drop every other host under the same parent. The built-in
+    protocol endpoint asks for the parent so its own subdomains are dropped with it.
+    """
+    if not url:
+        return frozenset()
+    try:
+        host = normalize_host(urlsplit(url).hostname or "")
+    except ValueError:
+        return frozenset()
+    if not host:
+        return frozenset()
+    hosts = {host}
+    if include_registrable:
+        from app.services.listing_capture.web_discovery.scoring import _DOMAIN_EXTRACTOR
+
+        parts = _DOMAIN_EXTRACTOR(host)
+        if parts.suffix and parts.domain:
+            registrable = normalize_host(f"{parts.domain}.{parts.suffix}")
+            if registrable:
+                hosts.add(registrable)
+    return frozenset(hosts)
+
+
+def configured_provider_hosts(
+    providers: list[str] | tuple[str, ...], searxng_url: str | None
+) -> frozenset[str]:
+    """Hosts of the tenant's configured search providers. Results on these hosts are not shops."""
+    hosts: set[str] = set()
+    for provider in providers:
+        if provider in (PROVIDER_DDG_HTML, PROVIDER_DDGS_AUTO):
+            hosts |= set(hosts_for_endpoint(DDG_HTML_URL, include_registrable=True))
+        elif provider == PROVIDER_SEARXNG:
+            hosts |= set(hosts_for_endpoint(searxng_url, include_registrable=False))
+    return frozenset(host for host in hosts if host)
+
+
 def _is_engine_host(host: str, extra: frozenset[str]) -> bool:
-    return any(
-        host == engine or host.endswith("." + engine) for engine in SEARCH_ENGINE_HOSTS | extra
-    )
+    return any(host == engine or host.endswith("." + engine) for engine in extra)
 
 
 def build_results(
@@ -405,9 +439,7 @@ def web_search(
             attempts=[_attempt(provider, ATTEMPT_ERROR, None, reason) for provider in providers],
         )
     try:
-        extra_hosts = frozenset(
-            {normalize_host(urlsplit(searxng_url).hostname or "")} if searxng_url else set()
-        ) - {""}
+        extra_hosts = configured_provider_hosts(providers, searxng_url)
     except ValueError:
         extra_hosts = frozenset()
 
