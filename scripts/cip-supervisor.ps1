@@ -1,6 +1,8 @@
 # CIP always-on supervisor (N-0073).
 # Keeps the local stack running on this PC: WSL keeper, Redis (WSL), Celery worker + beat,
-# API on 127.0.0.1:8001, production web on 127.0.0.1:3000 and the Cloudflare quick tunnel.
+# API on 127.0.0.1:8001, production web on 127.0.0.1:3000 and the Cloudflare tunnel.
+# The named tunnel is primary when %LOCALAPPDATA%\cloudflared\cip-public.token exists.
+# A quick tunnel is the fallback only when that file is missing. No Windows service.
 #
 # Started hidden at logon by the per-user Startup shortcut (scripts/cip-supervisor-install.ps1).
 # Stop or restart it with scripts/cip-supervisor-stop.ps1.
@@ -14,7 +16,8 @@
 #   - The web must listen on 127.0.0.1 only; a 0.0.0.0 / :: listener on 3000 is replaced.
 #   - The tunnel starts only when CIP_AUTH_MODE=session and /api/v1/auth/me answers 401.
 #   - The tunnel is closed (and not restarted) on positive evidence that auth is open.
-#   - The public address comes from the cloudflared metrics endpoint /quicktunnel (.hostname).
+#   - A named tunnel's public host is the one line in %LOCALAPPDATA%\cloudflared\cip-public.origin.
+#     A quick tunnel's host still comes from the metrics endpoint /quicktunnel.
 #   - The supervisor never builds the web and changes no machine setting.
 #   - A network that drops outbound TCP 7844 (N-0107): when the cloudflared log shows repeated dial timeouts to
 #     port 7844 and no registered connection, the tunnel is held ('blocked'), not restarted; one fresh launch
@@ -49,6 +52,9 @@ $TunnelDeadMinutes = 10                       # /ready or public /login failing 
 $PublicEverySec    = 300
 $PublicFirstDelay  = 60                       # give a new hostname time to resolve before the first public check
 $MetricsPort       = 20241
+# Named tunnel. The token file is not in the repo. The origin file is one public https host.
+$TunnelTokenFile   = Join-Path $env:LOCALAPPDATA 'cloudflared\cip-public.token'
+$TunnelOriginFile  = Join-Path $env:LOCALAPPDATA 'cloudflared\cip-public.origin'
 # N-0107: a network that drops outbound TCP 7844 (cloudflared's edge port) cannot be fixed by a restart;
 # every restart only changes the public link. Hold the tunnel instead and try a fresh launch rarely.
 $TunnelBlockedDialErrors  = 6                 # '7844: i/o timeout' dial lines (2 per attempt) = blocked
@@ -343,6 +349,7 @@ $tunnel = @{
     LastReadyOk = $null; LastPublicOk = $null; LastPublicCheck = $null; PublicEverOk = $false
     PublicLogin = $null; PublicMe = $null; ClosedReason = $null; FirstPublicAfter = $null
     BlockedReason = $null; BlockedSince = $null; BlockedRetryAt = $null
+    Mode = $null
 }
 
 function Set-State {
@@ -665,6 +672,62 @@ function Stop-QuickTunnels {
     Clear-Process $Components.tunnel
 }
 
+function Get-NamedTunnels {
+    param($All)
+    return @(Find-Procs $All 'cloudflared.exe' @('tunnel', 'run', 'token-file'))
+}
+
+function Stop-NamedTunnels {
+    param([string]$Why)
+    foreach ($t in (Get-NamedTunnels (Get-AllProcesses))) { Stop-Tree $t.ProcessId $Why }
+    Clear-Process $Components.tunnel
+}
+
+function Test-NamedTunnelWanted {
+    return Test-Path -LiteralPath $TunnelTokenFile
+}
+
+function Get-ConfiguredPublicHost {
+    # One line, https://host, written by the operator. Not a trycloudflare name and not localhost.
+    if (-not (Test-Path -LiteralPath $TunnelOriginFile)) { return $null }
+    $line = ''
+    try { $line = [string](Get-Content -LiteralPath $TunnelOriginFile -TotalCount 1 -ErrorAction Stop) } catch { return $null }
+    $line = $line.Trim()
+    if ($line.StartsWith('https://')) { $line = $line.Substring(8) }
+    elseif ($line.StartsWith('http://')) { return $null }
+    $line = $line.TrimEnd('/')
+    if (-not $line -or $line.Contains('/') -or $line.Contains(' ') -or $line.Contains('@')) { return $null }
+    if ($line -eq 'localhost' -or $line.StartsWith('127.') -or $line.StartsWith('0.0.0.0')) { return $null }
+    if (-not $line.Contains('.')) { return $null }
+    return $line
+}
+
+function Stop-AllTunnels {
+    param([string]$Why)
+    foreach ($t in (Get-NamedTunnels (Get-AllProcesses))) { Stop-Tree $t.ProcessId $Why }
+    foreach ($t in (Get-QuickTunnels (Get-AllProcesses))) { Stop-Tree $t.ProcessId $Why }
+    Clear-Process $Components.tunnel
+}
+
+function Stop-ManagedTunnels {
+    # Named, when its token file is present. Quick only when the file is missing, so a hand-started
+    # named tunnel is left running if the supervisor cannot start it again.
+    param([string]$Why)
+    if (Test-NamedTunnelWanted) { Stop-AllTunnels $Why } else { Stop-QuickTunnels $Why }
+}
+function Set-NamedPublicHost {
+    $configured = Get-ConfiguredPublicHost
+    if (-not $configured -or $configured -eq $tunnel.Hostname) { return }
+    Write-Log ("tunnel: public link is now https://{0}" -f $configured)
+    $tunnel.Hostname = $configured
+    $tunnel.HostnameSince = Get-Date
+    $tunnel.FirstPublicAfter = (Get-Date).AddSeconds($PublicFirstDelay)
+    $tunnel.LastPublicCheck = $null
+    $tunnel.PublicLogin = $null
+    $tunnel.PublicMe = $null
+    Write-DesktopLink
+}
+
 function Get-AuthOpenEvidence {
     # Positive evidence only. A 5xx or a network error is NOT evidence that auth is open.
     if (-not (Test-SessionMode)) { return 'apps/api/.env no longer says CIP_AUTH_MODE=session' }
@@ -798,7 +861,7 @@ function Invoke-Tunnel {
     param($All)
     $c = $Components.tunnel
     if ($tunnel.ClosedReason) {
-        if (@(Get-QuickTunnels $All).Count -gt 0) { Stop-QuickTunnels 'auth open (latched)' }
+        if (@(Get-NamedTunnels $All).Count -gt 0 -or @(Get-QuickTunnels $All).Count -gt 0) { Stop-AllTunnels 'auth open (latched)' }
         Set-State $c 'closed' ("auth open: {0}. Fix auth, then restart the supervisor (cip-supervisor-stop.ps1 -Restart)." -f $tunnel.ClosedReason)
         return
     }
@@ -806,7 +869,7 @@ function Invoke-Tunnel {
     if ($evidence) {
         Write-Log "tunnel: CLOSING the public tunnel - $evidence"
         $tunnel.ClosedReason = $evidence
-        Stop-QuickTunnels $evidence
+        Stop-AllTunnels $evidence
         $tunnel.Hostname = $null
         Set-State $c 'closed' "auth open: $evidence"
         return
@@ -816,12 +879,24 @@ function Invoke-Tunnel {
     $alive = Test-CompAlive $c
     if (-not $alive) {
         Clear-Process $c
-        $running = @(Get-QuickTunnels $All)
+        $named = @(Get-NamedTunnels $All)
+        $quick = @(Get-QuickTunnels $All)
+        $running = @()
+        $mode = 'quick'
+        if ((Test-NamedTunnelWanted) -or $named.Count -gt 0) {
+            $running = $named
+            $mode = 'named'
+        } else {
+            $running = $quick
+        }
         if ($running.Count -gt 0) {
             $port = Get-MetricsPort $running[0].ProcessId
-            if ((Get-HttpStatus ("http://127.0.0.1:{0}/quicktunnel" -f $port)) -eq 200) {
+            $probe = "http://127.0.0.1:{0}/ready" -f $port
+            if ($mode -eq 'quick') { $probe = "http://127.0.0.1:{0}/quicktunnel" -f $port }
+            if ((Get-HttpStatus $probe) -eq 200) {
                 Set-Adopted $c $running[0].ProcessId
                 $c.MetricsPort = $port
+                $tunnel.Mode = $mode
                 $tunnel.LastReadyOk = $now
                 $tunnel.LastPublicOk = $now
                 $alive = $true
@@ -834,7 +909,12 @@ function Invoke-Tunnel {
         if ($c.MetricsPort) { $port = $c.MetricsPort }
         $ready = Get-HttpStatus ("http://127.0.0.1:{0}/ready" -f $port)
         if ($ready -eq 200) { $tunnel.LastReadyOk = $now }
-        Update-Hostname $port
+        if ($tunnel.Mode -eq 'named') {
+            Set-NamedPublicHost
+            foreach ($t in (Get-QuickTunnels (Get-AllProcesses))) { Stop-Tree $t.ProcessId 'named tunnel is up' }
+        } else {
+            Update-Hostname $port
+        }
         Invoke-PublicCheck
         $detail = "/ready {0}; public /login {1}, /auth/me {2}; pid {3}" -f $ready, $tunnel.PublicLogin, $tunnel.PublicMe, $c.Pid
         if ($tunnel.PublicMe -eq 200) { return }   # handled as auth-open evidence on the next cycle
@@ -865,7 +945,7 @@ function Invoke-Tunnel {
                 if (-not (Test-MayStart $c)) { return }
                 $why = "port 7844 blocked for {0} min; one fresh attempt" -f $TunnelBlockedRetryMinutes
                 Write-Log "tunnel: restarting ($why)"
-                Stop-QuickTunnels $why
+                Stop-ManagedTunnels $why
                 $blockedRetry = $true
             }
         }
@@ -884,7 +964,7 @@ function Invoke-Tunnel {
             $why = 'public /login failing for 10 min'
             if ($readyStale) { $why = '/ready failing for 10 min' }
             Write-Log "tunnel: restarting ($why)"
-            Stop-QuickTunnels $why
+            Stop-ManagedTunnels $why
         }
     } else {
         if ($c.LastStart -or $tunnel.Hostname) { Set-State $c 'dead' 'cloudflared is not running' }
@@ -896,10 +976,22 @@ function Invoke-Tunnel {
     $cf = Join-Path $env:LOCALAPPDATA 'cloudflared\cloudflared.exe'
     if (-not (Test-Path $cf)) { $cf = (Get-Command cloudflared.exe -ErrorAction SilentlyContinue).Source }
     if (-not $cf) { Set-State $c 'error' 'cloudflared.exe not found'; return }
-    Stop-QuickTunnels 'starting a fresh quick tunnel'
     $tunnel.Hostname = $null
-    Start-Component $c $cf @('tunnel', '--url', 'http://127.0.0.1:3000', '--protocol', 'http2',
-        '--metrics', ("127.0.0.1:{0}" -f $MetricsPort), '--no-autoupdate') $repo
+    if (Test-NamedTunnelWanted) {
+        if (@(Get-NamedTunnels (Get-AllProcesses)).Count -gt 0) {
+            Set-State $c 'starting' 'named tunnel is already running'
+            return
+        }
+        foreach ($t in (Get-QuickTunnels (Get-AllProcesses))) { Stop-Tree $t.ProcessId 'starting the named tunnel' }
+        $tunnel.Mode = 'named'
+        Start-Component $c $cf @('tunnel', 'run', '--token-file', $TunnelTokenFile, '--protocol', 'http2',
+            '--metrics', ("127.0.0.1:{0}" -f $MetricsPort), '--no-autoupdate') $repo
+    } else {
+        $tunnel.Mode = 'quick'
+        Stop-QuickTunnels 'starting a fresh quick tunnel'
+        Start-Component $c $cf @('tunnel', '--url', 'http://127.0.0.1:3000', '--protocol', 'http2',
+            '--metrics', ("127.0.0.1:{0}" -f $MetricsPort), '--no-autoupdate') $repo
+    }
     $c.MetricsPort = $MetricsPort
     $tunnel.LastReadyOk = Get-Date
     $tunnel.LastPublicOk = Get-Date
@@ -907,7 +999,7 @@ function Invoke-Tunnel {
     if ($tunnel.BlockedSince) { $tunnel.BlockedRetryAt = (Get-Date).AddMinutes($TunnelBlockedRetryMinutes) }
     foreach ($i in 1..30) {
         Start-Sleep -Seconds 1
-        Update-Hostname $MetricsPort
+        if ($tunnel.Mode -eq 'named') { Set-NamedPublicHost } else { Update-Hostname $MetricsPort }
         if ($tunnel.Hostname) { break }
     }
 }
@@ -1047,7 +1139,7 @@ function Stop-OneComponent {
     param([string]$Name, [string]$Why)
     $c = $Components[$Name]
     switch ($Name) {
-        'tunnel' { Stop-QuickTunnels $Why }
+        'tunnel' { Stop-ManagedTunnels $Why }
         'redis'  { Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d', 'Ubuntu', '-u', 'root', '--', 'service', 'redis-server', 'stop') -WindowStyle Hidden -Wait }
         default  {
             if ($c.Pid) { Stop-Tree $c.Pid $Why @() $c.StartTime }
@@ -1069,7 +1161,7 @@ function Invoke-StopFlag {
     if (-not $name) {
         Write-Log "stop requested ($action): stopping owned worker, api, web, then the tunnel; Redis and WSL stay up"
         foreach ($k in @('worker', 'api', 'web')) { if (-not $Components[$k].Adopted) { Stop-Owned $Components[$k] 'supervisor stop' } }
-        Stop-QuickTunnels 'supervisor stop'
+        Stop-ManagedTunnels 'supervisor stop'
         return 'exit'
     }
     if (-not $Components.Contains($name)) { Write-Log "stop.flag names unknown component '$name'; ignored"; return $null }
