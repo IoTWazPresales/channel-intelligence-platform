@@ -1,9 +1,24 @@
 # CURRENT state
 
-**Last updated:** 2026-11-28 morning SAST. Docs only. Deploy did not run. Live checkout was not pulled.
+**Last updated:** 2026-11-29 evening SAST.
 **Branch:** `feat/integrate-20261103`.
-**Trunk code tip:** `352a5f7a26ab81ea2f40a7ca1ae4e4ca94bedfc9` (before this docs commit). Do not treat a hash written here as this file's own commit.
-**Live checkout:** `f4feb367a8c8982d6e5a3c7b951a8b431f5af297` on the same branch name. Not pulled. The process on port 3000 is that checkout.
+**Integrate tip before this docs commit:** `f78682443950eed544d4bd84ffc4fefb696a1489`. Do not treat a hash written here as this file's own commit.
+**Live checkout:** `f78682443950eed544d4bd84ffc4fefb696a1489`. Web BUILD_ID `kIF7P8KGc65lis50EOqeF` (built from `ee76ef99`; the later commit is the cloudflared flag order only).
+**Database:** live `cip` was not migrated. 0067 was not applied. No margins write. Backup before deploy: `.tmp/backups/cip_20261129_pre-deploy.dump`, header `PGDMP`, 3379621993 bytes.
+
+## 29 Nov 2026 evening
+
+Units A, B and F were already deployed at `f26e96f3` / BUILD_ID `BFJqpUbLAb4CFNhChntie`. This session reviewed C, shipped D and E, then deployed.
+
+- C review merged `4094ffe23f383968a574eb73d1747561c87c64a0`. An older preview can no longer replace the current run. Codex re-review: no new findings.
+- D theme merged `561b2f97701fae0828f8c1c71cd21cb228a4fa33`. Shared type matches the dashboard mock-up. Login gradient and page-owned shadows and chips were left.
+- E targets merged `021aaf81`. Route `/dashboards/targets`. No new table. The tile uses `definition_v2.display.target`.
+- Preview plan type merged `ee76ef99c89138733acb538deef6bce791a50627` so `next build` accepts the cancelled status the API already stores.
+- Deploy `ee76ef99` -> BUILD_ID `kIF7P8KGc65lis50EOqeF`. Public proof on `https://cip-public.cursorclaudemcp.workers.dev`: Edge `/login` 200, `/api/v1/auth/me` 401, `/docs` `/redoc` `/openapi.json` 404. Signed-in `/brief` (h1 Dashboard), promotions, CPOR case book, Settings, Monitored listings, Discover sites and Targets, dark and light.
+- First supervisor restart did not restore the tunnel within 2 minutes. `cloudflared` 2026.9.1 rejects `--metrics` after `run`. Fix `f7868244`. Second restart: Edge `/login` 200 at about 60 seconds. A client with no browser user agent gets Cloudflare error 1010.
+- BACKLOG-275 warm-up is on the deployed shell. It prefetches after the page is idle. It does not render other pages. Warren's "pages do not seem to load in the background" matches that.
+
+**Next:** leave 0067 and margins until Warren asks. Do not restart the supervisor on a checkout older than `f7868244`. The separate `/dashboard` URL timed out through the public host; the dashboard screen is `/brief`.
 
 ## 28 Nov 2026 morning
 

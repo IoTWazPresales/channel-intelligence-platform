@@ -1,5 +1,15 @@
 # Pilot tunnel runbook — CIP over Cloudflare Quick Tunnel (R0/month)
 
+## 29 Nov 2026 — named tunnel is the one in use
+
+The supervisor starts a named tunnel when `%LOCALAPPDATA%\cloudflared\cip-public.token` exists. The public host is the single line in `%LOCALAPPDATA%\cloudflared\cip-public.origin`. On this machine that host is `https://cip-public.cursorclaudemcp.workers.dev`. The token file is not in git.
+
+`cloudflared` 2026.9.1 accepts `--metrics` on the `tunnel` command. It exits if `--metrics` is placed after `run`. `scripts/cip-supervisor.ps1` passes `--metrics`, `--protocol` and `--no-autoupdate` before `run`, and `--token-file` after `run`. A supervisor restart on the older order does not bring this host back.
+
+A request with no browser user agent is rejected by Cloudflare with error 1010. Check `/login` from a browser. `/docs`, `/redoc` and `/openapi.json` are 404 on this host. The sections below are the 21 Sep quick-tunnel pilot. They are not the current start path.
+
+## 21 Sep 2026 — quick tunnel pilot
+
 **Date:** 2026-09-21 · **EIF node:** N-0033 · **Scope:** infrastructure only. No CIP redesign, no business-logic change, no schema change. Quick Tunnel: free, no account, no domain, no DNS, HTTPS from Cloudflare's edge.
 
 > Code is evidence. Everything under "Verified" below was measured on 2026-09-21; anything else is a claim to re-verify.
