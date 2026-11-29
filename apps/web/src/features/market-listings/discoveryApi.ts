@@ -147,7 +147,7 @@ export type ApplyResult = {
 
 export type DiscoveryPlan = {
   preview_id: string;
-  status: 'queued' | 'running' | 'done' | 'failed' | 'expired';
+  status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'expired';
   progress: { done: number; total: number };
   applied: ApplyResult | null;
   result: DiscoveryResult | null;
