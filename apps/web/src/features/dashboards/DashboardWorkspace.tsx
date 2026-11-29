@@ -482,9 +482,14 @@ export function DashboardWorkspace({ hidePageHeader = false }: { hidePageHeader?
           }}
         >
         <Paper sx={{ p: 1.5, maxHeight: { md: 220 }, overflow: 'auto' }}>
-          <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1 }}>
-            Yours
-          </Typography>
+          <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+            <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }}>
+              Yours
+            </Typography>
+            <Button component={Link} href="/dashboards/targets" variant="outlined" size="small" data-testid="dashboard-set-target">
+              Set a target
+            </Button>
+          </Stack>
           <Stack spacing={1}>
             {(listQ.data?.items ?? []).map((d) => (
               <Button
