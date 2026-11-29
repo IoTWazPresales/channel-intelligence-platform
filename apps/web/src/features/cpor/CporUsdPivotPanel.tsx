@@ -19,6 +19,7 @@ import { useMemo } from 'react';
 
 import { ModuleDataSection } from '@/components/ModuleDataSection';
 import { formatUsdMoney } from '@/features/cpor/fxDisplay';
+import { declaredCaseRatePhrase } from '@/features/settings/moneyFormat';
 import { apiGet } from '@/lib/api';
 
 /** Shape of `GET /api/v1/cpor/cases/{id}/pivot`. Rows and columns are whatever grain the API pivots on. */
@@ -133,7 +134,7 @@ export function CporUsdPivotPanel({ caseId, roeSnapshot }: { caseId: number; roe
         </Box>
         {!withheld && roeSnapshot != null ? (
           <Typography variant="caption" color="text.secondary">
-            Grand total USD {formatUsdMoney(q.data?.grand_total_usd)} at declared case rate ZAR {roeSnapshot.toFixed(2)}{' '}
+            Grand total USD {formatUsdMoney(q.data?.grand_total_usd)} {declaredCaseRatePhrase(roeSnapshot)}{' '}
             (declared case terms)
           </Typography>
         ) : null}

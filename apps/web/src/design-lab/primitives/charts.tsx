@@ -17,6 +17,8 @@ import {
   Cell,
 } from 'recharts';
 
+import { formatGroupedInt } from '@/features/settings/moneyFormat';
+
 /**
  * Shared Recharts primitives with theme-bound axes/tooltips. Replace the hand-built <div> bars in
  * Lineup/Settlement/Stock and give every surface the same chart grammar.
@@ -77,7 +79,7 @@ export function CategoryBars({
   compact?: boolean;
 }) {
   const c = useChartTheme();
-  const fmt = format ?? ((v: number) => v.toLocaleString('en-ZA'));
+  const fmt = format ?? ((v: number) => formatGroupedInt(v));
   return (
     <ChartFrame height={height}>
       <BarChart data={data} layout={horizontal ? 'vertical' : 'horizontal'} margin={{ top: 8, right: 12, left: horizontal ? 8 : -12, bottom: 0 }}>
@@ -131,7 +133,7 @@ export function PairedBars({
   compact?: boolean;
 }) {
   const c = useChartTheme();
-  const fmt = format ?? ((v: number) => v.toLocaleString('en-ZA'));
+  const fmt = format ?? ((v: number) => formatGroupedInt(v));
   return (
     <ChartFrame height={height}>
       <BarChart data={data} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
@@ -172,7 +174,7 @@ export function TrendChart({
   yScale?: 'zero' | 'fit';
 }) {
   const c = useChartTheme();
-  const fmt = format ?? ((v: number) => v.toLocaleString('en-ZA'));
+  const fmt = format ?? ((v: number) => formatGroupedInt(v));
   const toneColor = (t?: string) => (t === 'secondary' ? c.secondary : t === 'muted' ? c.muted : t === 'warning' ? c.warning : c.primary);
   return (
     <ChartFrame height={height}>

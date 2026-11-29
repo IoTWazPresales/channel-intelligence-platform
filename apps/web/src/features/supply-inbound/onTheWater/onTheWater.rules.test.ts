@@ -1,10 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+
+import { setMoneyFormat } from '@/features/settings/moneyFormat';
 
 import { buildOnTheWaterUrl, type ShippingFilterParams } from '@/app/(app)/shipping/buildShippingLinesUrl';
 
 import { badgeText, daysText, fmtDay, fmtDayYear, fmtMoney, historyText, nameUnits, slipShort } from './format';
 import { LABEL_HEIGHT_PX, clusterChip, clusterVessels, etaRange, labelWidthPx, placeLabels, portsInUse } from './layout';
 import type { Vessel } from './types';
+
+beforeEach(() => setMoneyFormat({ locale: null, primaryCurrency: null }));
 
 function vessel(over: Partial<Vessel> = {}): Vessel {
   return {
@@ -23,11 +27,21 @@ describe('formatting', () => {
     expect(fmtDay(null)).toBe('–');
   });
 
-  it('value is per currency and US$ only when every line is USD', () => {
-    expect(fmtMoney([{ currency: 'USD', amount: 9_220_000 }])).toBe('US$9.22M');
-    expect(fmtMoney([{ currency: 'USD', amount: 784_170 }])).toBe('US$784k');
-    expect(fmtMoney([{ currency: 'USD', amount: 850 }])).toBe('US$850');
-    expect(fmtMoney([{ currency: 'EUR', amount: 70 }, { currency: 'USD', amount: 140 }])).toBe('EUR 70 · US$140');
+  it('value is per currency, with the locale symbol when a locale is set', () => {
+    setMoneyFormat({ locale: null, primaryCurrency: null });
+    expect(fmtMoney([{ currency: 'USD', amount: 9_220_000 }])).toBe('USD 9.22M');
+    expect(fmtMoney([{ currency: 'USD', amount: 784_170 }])).toBe('USD 784k');
+    expect(fmtMoney([{ currency: 'USD', amount: 850 }])).toBe('USD 850');
+    expect(fmtMoney([{ currency: 'EUR', amount: 70 }, { currency: 'USD', amount: 140 }])).toBe('EUR 70 · USD 140');
+    setMoneyFormat({ locale: 'en-ZA', primaryCurrency: 'ZAR' });
+    const symbol = (currency: string) =>
+      new Intl.NumberFormat('en-ZA', { style: 'currency', currency, currencyDisplay: 'narrowSymbol' })
+        .formatToParts(0)
+        .find((part) => part.type === 'currency')?.value;
+    expect(fmtMoney([{ currency: 'USD', amount: 850 }])).toBe(`${symbol('USD')}850`);
+    expect(fmtMoney([{ currency: 'EUR', amount: 70 }, { currency: 'USD', amount: 140 }])).toBe(
+      `${symbol('EUR')}70 · ${symbol('USD')}140`,
+    );
     expect(fmtMoney([])).toBe('–');
   });
 
@@ -59,7 +73,7 @@ describe('clusters and labels', () => {
   it('a cluster chip names the nearest port, the units and the ETA range', () => {
     const ports = [{ label: 'DURBAN', x: 33.54, y: 86.18 }, { label: 'SHANGHAI', x: 90, y: 26 }];
     const c = clusterVessels([vessel({ id: 'a', x: 33.5, y: 86.2, units: 3170, eta: '2026-10-27' }), vessel({ id: 'b', x: 31.2, y: 89.1, units: 843, eta: '2026-10-30' })], 4)[0];
-    expect(clusterChip(c, ports)).toEqual({ title: '2 vessels at or near Durban', sub: '4,013 u · ETA at port 27–30 Oct' });
+    expect(clusterChip(c, ports)).toEqual({ title: '2 vessels at or near Durban', sub: '4013 u · ETA at port 27–30 Oct' });
     expect(etaRange('2026-10-30', '2026-11-02')).toBe('30 Oct–2 Nov');
   });
 

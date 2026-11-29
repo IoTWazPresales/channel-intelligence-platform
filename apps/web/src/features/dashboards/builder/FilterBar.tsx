@@ -28,6 +28,8 @@ import {
 import { useTheme } from '@mui/material/styles';
 import { useEffect, useState } from 'react';
 
+import { formatGroupedInt } from '@/features/settings/moneyFormat';
+
 import { breakdownLabel } from './catalog';
 import type { ClickState } from './clickFilters';
 import { COMPARE_MODES, DATE_PRESETS, resolvePreset, windowLabel } from './dates';
@@ -139,7 +141,7 @@ export function FilterValuePicker({
           {...params}
           label={required ? `${label} (required)` : label}
           error={Boolean(required && !value.length)}
-          helperText={truncated && open ? `First ${(5000).toLocaleString('en-US')} values; type to search` : undefined}
+          helperText={truncated && open ? `First ${formatGroupedInt(5000)} values; type to search` : undefined}
           inputProps={{ ...params.inputProps, 'data-testid': `${testPrefix}-${filterKey}` }}
         />
       )}

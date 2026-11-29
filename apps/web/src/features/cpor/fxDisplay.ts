@@ -1,5 +1,7 @@
 /** FX display honesty helpers — NS-1a (no silent conversion). */
 
+import { declaredCaseRatePhrase, formatMoneyAmount } from '@/features/settings/moneyFormat';
+
 export type SettleReadiness = {
   fx_declared: boolean;
   roe_snapshot: number | null;
@@ -19,11 +21,6 @@ export type FxMoneyDisplay = {
   fxUndeclared: boolean;
 };
 
-const moneyFmt = new Intl.NumberFormat(undefined, {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
 export function isFxDeclared(
   roeSnapshot: number | null | undefined,
   missingRoe?: boolean,
@@ -36,18 +33,11 @@ export function formatLocalMoney(
   amount: number | null | undefined,
   currencyCode: string | null | undefined,
 ): string {
-  if (amount == null || Number.isNaN(amount)) return '—';
-  const ccy = (currencyCode ?? '').trim().toUpperCase();
-  const formatted = moneyFmt.format(amount);
-  if (!ccy) return formatted;
-  if (ccy === 'ZAR') return `R ${formatted}`;
-  if (ccy === 'USD') return `$ ${formatted}`;
-  return `${ccy} ${formatted}`;
+  return formatMoneyAmount(amount, currencyCode, { digits: 2 });
 }
 
 export function formatUsdMoney(amount: number | null | undefined): string {
-  if (amount == null || Number.isNaN(amount)) return '—';
-  return `$ ${moneyFmt.format(amount)}`;
+  return formatMoneyAmount(amount, 'USD', { digits: 2 });
 }
 
 export function buildUsdBasisLine(
@@ -57,8 +47,7 @@ export function buildUsdBasisLine(
 ): string | null {
   if (!isFxDeclared(roeSnapshot, missingRoe)) return null;
   if (usdAmount == null || Number.isNaN(usdAmount)) return null;
-  const roe = Number(roeSnapshot).toFixed(2);
-  return `USD ${moneyFmt.format(usdAmount)} at declared case rate ZAR ${roe}`;
+  return `${formatUsdMoney(usdAmount)} ${declaredCaseRatePhrase(Number(roeSnapshot))}`;
 }
 
 export function buildFxMoneyDisplay(input: {
@@ -186,10 +175,9 @@ export function formatDualMoneyLine(
   if (usd == null) {
     return { local, usdLine: '—', booked: true };
   }
-  const roe = Number(ctx.roeSnapshot).toFixed(2);
   return {
     local,
-    usdLine: `${formatUsdMoney(usd)} at booked ${roe}`,
+    usdLine: `${formatUsdMoney(usd)} at booked ${Number(ctx.roeSnapshot).toFixed(2)}`,
     booked: true,
   };
 }

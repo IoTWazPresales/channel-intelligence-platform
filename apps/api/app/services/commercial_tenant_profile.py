@@ -171,6 +171,12 @@ TENANT_PROFILE_OVERRIDE_KEYS: tuple[str, ...] = (
     "currency_code",
     # IANA zone that dates "today", upload days and week starts.
     "reporting_timezone",
+    # BCP 47 tag. Money grouping and currency symbols use this locale.
+    "formatting_locale",
+    # ISO 4217 codes kept beside the primary currency. Pricing still uses the primary.
+    "monitored_currency_codes",
+    # IANA zones kept beside the reporting time zone. Today still uses the reporting zone.
+    "monitored_timezones",
     # {"customer_margin_pct", "customer_rebate_pct", "distributor_margin_pct"} for lineup profit.
     "profit_reservation_margins",
     # CPOR commercial names. Empty means not configured: no built-in list.
@@ -859,6 +865,9 @@ PROFIT_RESERVATION_MARGIN_KEYS: tuple[str, ...] = (
     "distributor_margin_pct",
 )
 _CURRENCY_CODE_RE = re.compile(r"^[A-Z]{3}$")
+# Language, optional 4-letter script, then a region: 2 letters or 3 digits. Rejects en-12.
+_LOCALE_TAG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z]{4})?-(?:[A-Za-z]{2}|[0-9]{3})$")
+_MONITORED_LIST_MAX = 40
 
 
 def _rate_fraction(raw: object, *, key: str, strict: bool) -> float | None:
@@ -904,6 +913,49 @@ def _normalize_reporting_timezone(value: object, *, strict: bool) -> str | None:
             raise ValueError("reporting_timezone: an IANA timezone name is required") from exc
         return None
     return name
+
+
+def _normalize_formatting_locale(value: object, *, strict: bool) -> str | None:
+    tag = str(value).strip() if isinstance(value, str) else ""
+    if not _LOCALE_TAG_RE.match(tag):
+        if strict:
+            raise ValueError("formatting_locale: a language tag such as en-ZA is required")
+        return None
+    return tag
+
+
+def _normalize_monitored_list(
+    value: object,
+    *,
+    key: str,
+    strict: bool,
+    one: object,
+) -> list[str] | None:
+    if not isinstance(value, list):
+        if strict:
+            raise ValueError(f"{key}: a list is required")
+        return None
+    if len(value) > _MONITORED_LIST_MAX:
+        if strict:
+            raise ValueError(f"{key}: at most {_MONITORED_LIST_MAX} entries")
+        return None
+    normalize = one if callable(one) else None
+    if normalize is None:
+        return None
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        try:
+            code = normalize(item, strict=strict)
+        except ValueError as exc:
+            if strict:
+                raise ValueError(f"{key}: {exc}") from exc
+            continue
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        out.append(code)
+    return out or None
 
 
 def _normalize_vat_rate_by_country(value: object, *, strict: bool) -> dict[str, float] | None:
@@ -1015,6 +1067,25 @@ def load_tenant_profile_overrides(tenant_id: str = "default") -> dict[str, Any]:
             if zone:
                 out[key] = zone
             continue
+        if key == "formatting_locale":
+            tag = _normalize_formatting_locale(value, strict=False)
+            if tag:
+                out[key] = tag
+            continue
+        if key == "monitored_currency_codes":
+            codes = _normalize_monitored_list(
+                value, key=key, strict=False, one=_normalize_currency_code
+            )
+            if codes:
+                out[key] = codes
+            continue
+        if key == "monitored_timezones":
+            zones = _normalize_monitored_list(
+                value, key=key, strict=False, one=_normalize_reporting_timezone
+            )
+            if zones:
+                out[key] = zones
+            continue
         if key == "vat_rate_by_country":
             rates = _normalize_vat_rate_by_country(value, strict=False)
             if rates:
@@ -1108,6 +1179,21 @@ def save_tenant_profile_overrides(tenant_id: str, overrides: dict[str, object]) 
                 clean[key] = _normalize_currency_code(raw, strict=True)
             else:
                 clean[key] = _normalize_reporting_timezone(raw, strict=True)
+            continue
+        if key == "formatting_locale":
+            if raw is None or str(raw).strip() == "":
+                continue
+            clean[key] = _normalize_formatting_locale(raw, strict=True)
+            continue
+        if key in ("monitored_currency_codes", "monitored_timezones"):
+            if raw is None or raw == "" or raw == []:
+                continue
+            normalize_one = (
+                _normalize_currency_code if key == "monitored_currency_codes" else _normalize_reporting_timezone
+            )
+            items = _normalize_monitored_list(raw, key=key, strict=True, one=normalize_one)
+            if items:
+                clean[key] = items
             continue
         if key == "vat_rate_by_country":
             if raw is None or raw == "" or raw == {}:
@@ -1256,6 +1342,10 @@ def profile_snapshot(tenant_id: str = "default") -> dict[str, object]:
         "currency_not_configured": tenant_currency_code(tenant_id) is None,
         "reporting_timezone": reporting_timezone(tenant_id),
         "reporting_timezone_not_configured": reporting_timezone(tenant_id) is None,
+        "formatting_locale": formatting_locale(tenant_id),
+        "formatting_locale_not_configured": formatting_locale(tenant_id) is None,
+        "monitored_currency_codes": monitored_currency_codes(tenant_id),
+        "monitored_timezones": monitored_timezones(tenant_id),
         "profit_reservation_margins": profit_reservation_margins(tenant_id),
         "profit_reservation_margins_not_configured": profit_reservation_margins(tenant_id) is None,
         "open_book": {
@@ -1379,6 +1469,23 @@ def require_tenant_currency_code(tenant_id: str = "default") -> str:
 def reporting_timezone(tenant_id: str = "default") -> str | None:
     """IANA zone for "today" and upload days, or None when it is not set (``reporting_timezone_not_configured``)."""
     return load_tenant_profile_overrides(tenant_id).get("reporting_timezone")
+
+
+def formatting_locale(tenant_id: str = "default") -> str | None:
+    """BCP 47 tag for amount grouping and currency symbols, or None when it is not set."""
+    return load_tenant_profile_overrides(tenant_id).get("formatting_locale")
+
+
+def monitored_currency_codes(tenant_id: str = "default") -> list[str]:
+    """Currencies kept beside the primary. Empty when none are set. Does not price a case."""
+    raw = load_tenant_profile_overrides(tenant_id).get("monitored_currency_codes")
+    return list(raw) if isinstance(raw, list) else []
+
+
+def monitored_timezones(tenant_id: str = "default") -> list[str]:
+    """Time zones kept beside the reporting zone. Empty when none are set. Does not set today."""
+    raw = load_tenant_profile_overrides(tenant_id).get("monitored_timezones")
+    return list(raw) if isinstance(raw, list) else []
 
 
 def require_reporting_timezone(tenant_id: str = "default") -> str:

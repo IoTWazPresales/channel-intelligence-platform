@@ -23,6 +23,7 @@ import {
   Cell,
 } from 'recharts';
 
+import { currencyNarrowSymbol, moneyFormat } from '@/features/settings/moneyFormat';
 import { CONTROLS_MIN_ROWS, ChartControls, useChartControls, type ChartControlsProp, type ChartControlsState } from './ChartControls';
 import { applyTopN, sortRows, topNCaption, type RowSort, type TopN } from './chartRows';
 
@@ -58,7 +59,7 @@ export type ChartClickEvent = ReactMouseEvent | MouseEvent | undefined;
 
 export type MeasureUnit = 'zar' | 'weeks' | 'units' | 'percent' | 'usd' | 'count' | 'days' | 'quarters' | 'number';
 
-/** No-break space: groups ("1 092") and symbol/suffix gaps ("R 1.2 M") never wrap apart. */
+/** No-break space: groups ("1 092") and the compact suffix ("1.2 M") never wrap apart. */
 const GROUP = ' ';
 
 /**
@@ -75,11 +76,26 @@ export function formatNumber(v: number | null | undefined, opts: { digits?: numb
   return s.replace(/,/g, GROUP);
 }
 
+/**
+ * Chart series are denominated in ZAR or USD. The glyph comes from the tenant locale.
+ * With no locale, the ISO code is shown so a symbol is not invented.
+ */
+function measureSymbol(unit: 'zar' | 'usd'): string {
+  const code = unit === 'zar' ? 'ZAR' : 'USD';
+  const locale = moneyFormat().locale;
+  if (!locale) return code;
+  try {
+    return currencyNarrowSymbol(code, locale);
+  } catch {
+    return code;
+  }
+}
+
 /** Plain unit word for a measure; used in column headers ("Cover (weeks)") and KPI tiles. */
 export function unitWord(unit: MeasureUnit): string | null {
   switch (unit) {
     case 'zar':
-      return 'R';
+      return measureSymbol('zar');
     case 'weeks':
       return 'weeks';
     case 'units':
@@ -87,7 +103,7 @@ export function unitWord(unit: MeasureUnit): string | null {
     case 'percent':
       return '%';
     case 'usd':
-      return 'US$';
+      return measureSymbol('usd');
     case 'days':
       return 'days';
     case 'quarters':
@@ -121,7 +137,7 @@ export function formatMeasure(
     case 'usd':
     case 'zar': {
       const n = formatNumber(v, { digits: Math.abs(v) < 100 ? 2 : 0 });
-      return style === 'bare' ? n : `${unit === 'usd' ? 'US$' : 'R'}${GROUP}${n}`;
+      return style === 'bare' ? n : `${measureSymbol(unit)}${GROUP}${n}`;
     }
     case 'units':
     case 'count': {
@@ -173,7 +189,8 @@ function compactMagnitude(a: number, band = 0): string {
 /**
  * Chart text for a value by unit (N-0114). `tick` is compact for axes, `label` for bar ends and the
  * last point, `full` for tooltips and the hidden data table. Decimal point, space for thousands
- * ("R 1.2 M", "US$ 1 234 567"); the sign goes before the symbol ("-R 1.2 M"); percent takes ratios.
+ * ("1.2 M", "1 234 567"). A zar or usd series takes its symbol from the tenant locale when one
+ * is set, otherwise the ISO code. The sign goes before the symbol. Percent takes ratios.
  * Formatting only: the value itself is never rounded upstream of the text.
  */
 export function formatChartValue(v: number | null | undefined, unit: MeasureUnit = 'number', style: ChartValueStyle = 'full', band = 0): string {
@@ -183,7 +200,7 @@ export function formatChartValue(v: number | null | undefined, unit: MeasureUnit
   switch (unit) {
     case 'zar':
     case 'usd': {
-      const symbol = unit === 'zar' ? 'R' : 'US$';
+      const symbol = measureSymbol(unit);
       if (style !== 'full') return `${sign}${symbol}${GROUP}${compactMagnitude(a, band)}`;
       const d = a < 100 ? 2 : 0;
       return `${sign}${symbol}${GROUP}${formatNumber(a, { digits: d, minDigits: d })}`;

@@ -41,6 +41,8 @@ import {
 import { useTheme } from '@mui/material/styles';
 import { useEffect, useMemo, useState } from 'react';
 
+import { formatGroupedInt } from '@/features/settings/moneyFormat';
+
 import type { DashboardWidget, WidgetVisual } from '../types';
 import { VISUAL_ICON } from '../WidgetEditorDialog';
 import { useV2Query } from './BuilderData';
@@ -624,7 +626,7 @@ export function BuilderEditorDialog({
                 value={limit}
                 onChange={(e) => setLimit(Math.max(1, Math.min(catalog.limits?.max_limit ?? 5000, Number(e.target.value) || 1)))}
                 inputProps={{ min: 1, max: catalog.limits?.max_limit ?? 5000, 'data-testid': 'builder-editor-limit' }}
-                helperText={`Up to ${(catalog.limits?.max_limit ?? 5000).toLocaleString('en-US')}`}
+                helperText={`Up to ${formatGroupedInt(catalog.limits?.max_limit ?? 5000)}`}
                 sx={{ width: 150 }}
               />
             </Stack>

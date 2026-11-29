@@ -2,6 +2,7 @@ import { fireEvent, screen } from '@testing-library/react';
 import { cloneElement, type ReactElement } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { setMoneyFormat } from '@/features/settings/moneyFormat';
 import { builderCatalog as catalog } from '@/design-lab/fixtures/builder';
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
 
@@ -40,6 +41,7 @@ describe('v2 widget rendering', () => {
   // Reduced motion draws the final stroke at once; mid-animation recharts rewrites stroke-dasharray.
   const realMatchMedia = window.matchMedia;
   beforeAll(() => {
+    setMoneyFormat({ locale: 'en-ZA', primaryCurrency: 'ZAR' });
     window.matchMedia = ((query: string) => ({
       matches: query.includes('prefers-reduced-motion'), media: query, onchange: null,
       addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
@@ -94,7 +96,7 @@ describe('v2 widget rendering', () => {
   it('adds comparison table columns with the original currency and rate units', () => {
     renderWithProviders(<V2WidgetBody def={{ ...def, display: { compare: true } }} visual="table" catalog={catalog} result={result} loading={false} error={null} testKey="compare-table"
       comparison={{ result, window: null, previousWindow: null, label: 'previous period' }} />);
-    expect(screen.getByTestId('grid-boundary')).toHaveTextContent('Support USD, previous period (US$)');
+    expect(screen.getByTestId('grid-boundary')).toHaveTextContent('Support USD, previous period ($)');
     expect(screen.getByTestId('grid-boundary')).toHaveTextContent('Delivery rate, previous period (%)');
   });
   it.each(['dual_axis', 'scatter'] as const)('pauses %s safely when catalog metadata is unavailable', (visual) => {
@@ -104,7 +106,7 @@ describe('v2 widget rendering', () => {
   it('draws two real axes and formats each series with its own unit', () => {
     const { container } = renderWithProviders(<V2WidgetBody def={def} visual="dual_axis" catalog={catalog} result={result} loading={false} error={null} testKey="dual" />);
     expect(container.querySelectorAll('.recharts-yAxis')).toHaveLength(2);
-    expect(screen.getByTestId('chart-axis-title-top')).toHaveTextContent('Support USD (US$)');
+    expect(screen.getByTestId('chart-axis-title-top')).toHaveTextContent('Support USD ($)');
     expect(screen.getByTestId('chart-axis-title-right')).toHaveTextContent('Delivery rate (%)');
     expect(screen.getByRole('table')).toHaveTextContent('25.0%');
     expect(container.querySelectorAll('.recharts-bar-rectangle').length).toBeGreaterThan(0);

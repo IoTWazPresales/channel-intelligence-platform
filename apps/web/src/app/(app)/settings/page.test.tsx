@@ -62,6 +62,15 @@ describe('SettingsPage semantic overlay gate', () => {
   beforeEach(() => {
     roleState.current = 'admin';
     apiGet.mockImplementation(async (path: string) => {
+      if (String(path).includes('/reference/countries')) {
+        return {
+          countries: [
+            { alpha2: 'GB', name: 'United Kingdom' },
+            { alpha2: 'IE', name: 'Ireland' },
+            { alpha2: 'ZA', name: 'South Africa' },
+          ],
+        };
+      }
       if (String(path).includes('tenant-commercial-profile')) {
         return PROFILE;
       }
@@ -124,10 +133,12 @@ describe('SettingsPage semantic overlay gate', () => {
   it('leaves currency, time zone, VAT by country and margins empty until set (Warren 2026-11-27)', async () => {
     roleState.current = 'admin';
     wrap();
+    expect(screen.getByTestId('tenant-profile-vat-by-country')).toBeInTheDocument();
+    expect(screen.queryByTestId('tenant-profile-vat-country-rate')).not.toBeInTheDocument();
     for (const id of [
-      'tenant-profile-vat-by-country',
       'tenant-profile-currency-code',
       'tenant-profile-reporting-timezone',
+      'tenant-profile-formatting-locale',
       'tenant-profile-customer-margin',
       'tenant-profile-customer-rebate',
       'tenant-profile-distributor-margin',
@@ -143,14 +154,26 @@ describe('SettingsPage semantic overlay gate', () => {
     apiPut.mockImplementation(async () => ({ ...PROFILE, overrides_present: [] }));
     wrap();
     await screen.findByText(/Overrides currently set/);
+    const choose = async (testId: string, name: RegExp) => {
+      fireEvent.mouseDown(await screen.findByTestId(testId));
+      fireEvent.click(await screen.findByRole('option', { name }));
+    };
+    fireEvent.click(await screen.findByTestId('tenant-profile-vat-add'));
+    fireEvent.click(screen.getByTestId('tenant-profile-vat-add'));
+    const countryInputs = await screen.findAllByTestId('tenant-profile-vat-country');
+    fireEvent.mouseDown(countryInputs[0]);
+    fireEvent.click(await screen.findByRole('option', { name: /GB —/ }));
+    fireEvent.change(screen.getAllByTestId('tenant-profile-vat-country-rate')[0], { target: { value: '0.2' } });
+    fireEvent.mouseDown(screen.getAllByTestId('tenant-profile-vat-country')[1]);
+    fireEvent.click(await screen.findByRole('option', { name: /IE —/ }));
+    fireEvent.change(screen.getAllByTestId('tenant-profile-vat-country-rate')[1], { target: { value: '0.23' } });
+    await choose('tenant-profile-currency-code', /GBP —/);
+    await choose('tenant-profile-reporting-timezone', /Europe\/London/);
     const set = async (id: string, value: string) => {
       const el = (await screen.findByTestId(id)) as HTMLInputElement;
       fireEvent.change(el, { target: { value } });
       expect(el.value).toBe(value);
     };
-    await set('tenant-profile-vat-by-country', 'gb 0.2\nIE=0.23');
-    await set('tenant-profile-currency-code', 'gbp');
-    await set('tenant-profile-reporting-timezone', 'Europe/London');
     await set('tenant-profile-customer-margin', '0.1');
     await set('tenant-profile-customer-rebate', '0.02');
     await set('tenant-profile-distributor-margin', '0.05');

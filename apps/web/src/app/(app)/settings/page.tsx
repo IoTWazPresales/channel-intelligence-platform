@@ -23,6 +23,10 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { AdminChrome } from '@/features/administration/AdminChrome';
 import { BusinessCalendarPanel } from '@/features/settings/BusinessCalendarPanel';
+import { LocaleSettingsFields, recordToVatRows, vatRowsToRecord, type VatCountryRow } from '@/features/settings/LocaleSettingsFields';
+import type { CountryOption } from '@/features/settings/localeCatalog';
+import { TENANT_PROFILE_QUERY_ROOT } from '@/features/settings/MoneyFormatBridge';
+import { setMoneyFormat } from '@/features/settings/moneyFormat';
 import { MapSettingsPanel } from '@/features/settings/MapSettingsPanel';
 import { DashboardDefaultsPanel } from '@/features/settings/DashboardDefaultsPanel';
 import { DiscoverySettingsPanel } from '@/features/settings/DiscoverySettingsPanel';
@@ -71,6 +75,9 @@ type TenantCommercialProfile = {
   vat_rate_by_country?: Record<string, number>;
   currency_code?: string | null;
   reporting_timezone?: string | null;
+  formatting_locale?: string | null;
+  monitored_currency_codes?: string[];
+  monitored_timezones?: string[];
   profit_reservation_margins?: ProfitReservationMargins | null;
   cpor_promotion_types?: string[];
   cpor_channels?: string[];
@@ -97,25 +104,6 @@ const EMPTY_MARGINS: Record<keyof ProfitReservationMargins, string> = {
   customer_rebate_pct: '',
   distributor_margin_pct: '',
 };
-
-/** One "CC rate" pair per line ("GB 0.2", "GB=0.2" or "GB: 0.2"); blank lines are skipped. */
-function parseVatByCountry(text: string): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const match = /^([A-Za-z]{2})\s*[:=\s]\s*([0-9.]+)$/.exec(trimmed);
-    if (!match) throw new Error(`VAT by country: "${trimmed}" is not "country code rate".`);
-    out[match[1].toUpperCase()] = Number(match[2]);
-  }
-  return out;
-}
-
-function formatVatByCountry(rates: Record<string, number> | undefined): string {
-  return Object.entries(rates ?? {})
-    .map(([country, rate]) => `${country} ${rate}`)
-    .join('\n');
-}
 
 const CONSTRAINT_AXIS_OPTIONS: ConstraintAxis[] = ['money', 'support_pct', 'dual', 'none'];
 const OVER_BUDGET_ACTION_OPTIONS: OverBudgetAction[] = ['require_reapproval', 'warn', 'block'];
@@ -157,6 +145,21 @@ export default function SettingsPage() {
     queryFn: () => apiGet<TenantCommercialProfile>('/api/v1/auth/tenant-commercial-profile'),
     staleTime: 30_000,
   });
+  const isoCountryQuery = useQuery({
+    queryKey: ['reference', 'countries'],
+    queryFn: () => apiGet<{ countries: { alpha2: string; name: string }[] }>('/api/v1/reference/countries'),
+    staleTime: 300_000,
+  });
+  const isoCountries = useMemo<CountryOption[]>(
+    () =>
+      (isoCountryQuery.data?.countries ?? []).map((row) => ({
+        code: row.alpha2,
+        name: row.name,
+        label: `${row.alpha2} — ${row.name}`,
+      })),
+    [isoCountryQuery.data],
+  );
+  const isoCountriesStatus = isoCountryQuery.isError ? 'error' : isoCountryQuery.isPending ? 'loading' : 'ready';
 
   const [constraintAxis, setConstraintAxis] = useState<ConstraintAxis>('money');
   const [overBudgetAction, setOverBudgetAction] = useState<OverBudgetAction>('require_reapproval');
@@ -169,9 +172,12 @@ export default function SettingsPage() {
   // Opus R-05: shown only when the tenant set it; never pre-filled with a country rate.
   const [vatRatePct, setVatRatePct] = useState('');
   const [belowSrpTolerance, setBelowSrpTolerance] = useState('');
-  const [vatByCountryText, setVatByCountryText] = useState('');
+  const [vatRows, setVatRows] = useState<VatCountryRow[]>([]);
   const [currencyCode, setCurrencyCode] = useState('');
+  const [monitoredCurrencies, setMonitoredCurrencies] = useState<string[]>([]);
   const [reportingTimezone, setReportingTimezone] = useState('');
+  const [monitoredTimezones, setMonitoredTimezones] = useState<string[]>([]);
+  const [formattingLocale, setFormattingLocale] = useState('');
   const [margins, setMargins] = useState(EMPTY_MARGINS);
   const [promotionTypesText, setPromotionTypesText] = useState('');
   const [channelsText, setChannelsText] = useState('');
@@ -203,9 +209,12 @@ export default function SettingsPage() {
     ) {
       setBelowSrpTolerance(String(tenantProfileQuery.data.below_srp_tolerance));
     }
-    setVatByCountryText(formatVatByCountry(tenantProfileQuery.data.vat_rate_by_country));
+    setVatRows(recordToVatRows(tenantProfileQuery.data.vat_rate_by_country));
     setCurrencyCode(tenantProfileQuery.data.currency_code ?? '');
+    setMonitoredCurrencies(tenantProfileQuery.data.monitored_currency_codes ?? []);
     setReportingTimezone(tenantProfileQuery.data.reporting_timezone ?? '');
+    setMonitoredTimezones(tenantProfileQuery.data.monitored_timezones ?? []);
+    setFormattingLocale(tenantProfileQuery.data.formatting_locale ?? '');
     const savedMargins = tenantProfileQuery.data.profit_reservation_margins;
     setMargins(
       savedMargins
@@ -249,11 +258,18 @@ export default function SettingsPage() {
         below_srp_tolerance: belowSrpTolerance.trim()
           ? Number(belowSrpTolerance)
           : clearOrOmit('below_srp_tolerance'),
-        vat_rate_by_country: vatByCountryText.trim()
-          ? parseVatByCountry(vatByCountryText)
+        vat_rate_by_country: vatRows.some((row) => row.country || row.rate)
+          ? vatRowsToRecord(vatRows)
           : clearOrOmit('vat_rate_by_country'),
         currency_code: currencyCode.trim() ? currencyCode.trim().toUpperCase() : clearOrOmit('currency_code'),
+        monitored_currency_codes: monitoredCurrencies.length
+          ? monitoredCurrencies
+          : clearOrOmit('monitored_currency_codes'),
         reporting_timezone: reportingTimezone.trim() || clearOrOmit('reporting_timezone'),
+        monitored_timezones: monitoredTimezones.length
+          ? monitoredTimezones
+          : clearOrOmit('monitored_timezones'),
+        formatting_locale: formattingLocale.trim() || clearOrOmit('formatting_locale'),
         profit_reservation_margins: marginValues.every(Boolean)
           ? {
               customer_margin_pct: Number(margins.customer_margin_pct),
@@ -278,6 +294,11 @@ export default function SettingsPage() {
       setProfileSaveError(null);
       setProfileSaveOk('Saved.');
       qc.setQueryData(['auth', 'tenant-commercial-profile'], data);
+      if (me?.tenant_id) qc.setQueryData([...TENANT_PROFILE_QUERY_ROOT, me.tenant_id], data);
+      setMoneyFormat({
+        locale: data.formatting_locale ?? null,
+        primaryCurrency: data.currency_code ?? null,
+      });
     },
     onError: (err) => {
       setProfileSaveOk(null);
@@ -469,37 +490,22 @@ export default function SettingsPage() {
               helperText="Currency units a shelf price must be under SRP before it counts as below. Not set means that comparison is not configured. 0 means any amount under."
               inputProps={{ 'data-testid': 'tenant-profile-below-srp-tolerance', min: 0, step: 0.01 }}
             />
-            <TextField
-              label="VAT rate by country"
-              value={vatByCountryText}
-              onChange={(ev) => setVatByCountryText(ev.target.value)}
+            <LocaleSettingsFields
               disabled={!isAdmin}
-              fullWidth
-              multiline
-              minRows={2}
-              placeholder="Not set"
-              helperText="One per line: two-letter country code and the rate as a fraction of 1. A row with a country uses only that country's rate; a country not listed is not configured."
-              inputProps={{ 'data-testid': 'tenant-profile-vat-by-country' }}
-            />
-            <TextField
-              label="Currency"
-              value={currencyCode}
-              onChange={(ev) => setCurrencyCode(ev.target.value)}
-              disabled={!isAdmin}
-              fullWidth
-              placeholder="Not set"
-              helperText="Three-letter ISO 4217 code for cases, settlement and the daily FX quote. Not set means those show as not configured."
-              inputProps={{ 'data-testid': 'tenant-profile-currency-code', maxLength: 3 }}
-            />
-            <TextField
-              label="Reporting time zone"
-              value={reportingTimezone}
-              onChange={(ev) => setReportingTimezone(ev.target.value)}
-              disabled={!isAdmin}
-              fullWidth
-              placeholder="Not set"
-              helperText="IANA name, for example Europe/London. Sets today and upload days. Not set means date-based views show as not configured."
-              inputProps={{ 'data-testid': 'tenant-profile-reporting-timezone' }}
+              currencyCode={currencyCode}
+              onCurrencyCode={setCurrencyCode}
+              monitoredCurrencies={monitoredCurrencies}
+              onMonitoredCurrencies={setMonitoredCurrencies}
+              reportingTimezone={reportingTimezone}
+              onReportingTimezone={setReportingTimezone}
+              monitoredTimezones={monitoredTimezones}
+              onMonitoredTimezones={setMonitoredTimezones}
+              formattingLocale={formattingLocale}
+              onFormattingLocale={setFormattingLocale}
+              vatRows={vatRows}
+              onVatRows={setVatRows}
+              isoCountries={isoCountries}
+              isoCountriesStatus={isoCountriesStatus}
             />
             {MARGIN_FIELDS.map((field) => (
               <TextField

@@ -103,7 +103,7 @@ describe('FundingChrome header counts (N9, live audit 2026-11-19)', () => {
     );
     await waitFor(() => expect(gate.release).not.toBeNull());
     gate.release?.();
-    expect(await screen.findByText(/book 1\.2m/)).toBeInTheDocument();
-    expect(screen.queryByText(/book R1\.2m/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/book 1200000/)).toBeInTheDocument();
+    expect(screen.queryByText(/book R/)).not.toBeInTheDocument();
   });
 });

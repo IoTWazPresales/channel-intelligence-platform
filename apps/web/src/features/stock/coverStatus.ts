@@ -1,3 +1,5 @@
+import { formatGroupedInt } from '@/features/settings/moneyFormat';
+
 /** Cover-pair status from stored weeks_of_cover. Matches design-lab StockSurface. */
 
 export type CoverPairStatus = 'breach' | 'watch' | 'ok' | 'excess';
@@ -43,5 +45,5 @@ export function coverRowMatchesStatus(
 
 export function fmtCoverInt(v: number | null | undefined): string {
   if (v == null || Number.isNaN(Number(v))) return '—';
-  return Math.round(Number(v)).toLocaleString('en-ZA');
+  return formatGroupedInt(Number(v));
 }

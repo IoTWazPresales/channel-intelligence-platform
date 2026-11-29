@@ -214,7 +214,7 @@ describe('SettlementDesk', () => {
         view={view({ approvedAmount: 1878, approvedUsd: 100, fxMode: 'booked', fxBookedBy: 'ken' })}
       />,
     );
-    expect(screen.getByTestId('desk-approved-usd')).toHaveTextContent(/\$ 100[.,]00/);
+    expect(screen.getByTestId('desk-approved-usd')).toHaveTextContent('USD 100.00');
     expect(screen.getByText('Booked 18.78 · booked · by ken')).toBeInTheDocument();
     expect(screen.queryByTestId('settlement-desk-open-planner')).toBeNull();
   });
@@ -232,7 +232,7 @@ describe('SettlementDesk', () => {
       />,
     );
     expect(screen.getByTestId('settlement-desk-ledger')).toHaveTextContent('Ledger committed');
-    expect(screen.getByTestId('settlement-desk-ledger')).toHaveTextContent('US$574.5956');
+    expect(screen.getByTestId('settlement-desk-ledger')).toHaveTextContent('USD 574.5956');
     expect(screen.getByText('Historical payments were not loaded')).toBeInTheDocument();
     expect(screen.getByText(/Not in schema today/)).toBeInTheDocument();
   });

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { setMoneyFormat } from '@/features/settings/moneyFormat';
+
 import { coverPairStatus, coverRowMatchesStatus, coverStatusLabel, coverStatusTone, fmtCoverInt } from './coverStatus';
 
 describe('coverPairStatus', () => {
@@ -23,8 +25,11 @@ describe('coverPairStatus', () => {
     expect(coverStatusTone('excess')).toBe('info');
   });
 
-  it('formats integers in en-ZA', () => {
-    expect(fmtCoverInt(64121.2)).toBe((64121).toLocaleString('en-ZA'));
+  it('groups integers with the tenant locale and leaves them ungrouped when none is set', () => {
+    setMoneyFormat({ locale: 'en-ZA', primaryCurrency: null });
+    expect(fmtCoverInt(64121.2)).toBe(new Intl.NumberFormat('en-ZA', { maximumFractionDigits: 0 }).format(64121));
+    setMoneyFormat({ locale: null, primaryCurrency: null });
+    expect(fmtCoverInt(64121.2)).toBe('64121');
     expect(fmtCoverInt(null)).toBe('—');
   });
 

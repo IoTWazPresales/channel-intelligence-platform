@@ -1,3 +1,4 @@
+import { currencyNarrowSymbol, moneyFormat } from '@/features/settings/moneyFormat';
 import { axisTitle, type MeasureUnit } from '@/features/workbench-ui/charts';
 import { isAdditive, measureUnit } from './catalog';
 import { catOf, num, type Cat } from './shape';
@@ -9,7 +10,11 @@ export function semanticUnit(m: V2Measure): string {
 
 export function measureHeading(m: V2Measure): string {
   if (m.unit === 'units_per_week') return `${m.label} (units/week)`;
-  if (m.unit === 'usd_per_unit') return `${m.label} (US$/unit)`;
+  if (m.unit === 'usd_per_unit') {
+    const locale = moneyFormat().locale;
+    const symbol = locale ? currencyNarrowSymbol('USD', locale) : 'USD';
+    return `${m.label} (${symbol}/unit)`;
+  }
   const known = ['units', 'count', 'usd', 'zar', 'ratio'];
   if (m.unit && !known.includes(m.unit)) return `${m.label} (${m.unit.replace(/_/g, ' ')})`;
   return axisTitle(m.label, measureUnit(m));

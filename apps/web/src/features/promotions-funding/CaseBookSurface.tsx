@@ -23,6 +23,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useMemo, useState } from 'react';
 
+import { currencyNarrowSymbol, moneyFormat } from '@/features/settings/moneyFormat';
+
 import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
 import { ModuleDataSection } from '@/components/ModuleDataSection';
 import { DualMoney } from '@/features/cpor/DualMoney';
@@ -138,6 +140,17 @@ function bucketOutstanding(
     else buckets[3].value += v;
   }
   return buckets;
+}
+
+function outstandingAxisTitle(ccy: string | null): string {
+  if (!ccy) return 'Outstanding';
+  const locale = moneyFormat().locale;
+  if (!locale) return `Outstanding (${ccy})`;
+  try {
+    return `Outstanding (${currencyNarrowSymbol(ccy, locale)})`;
+  } catch {
+    return `Outstanding (${ccy})`;
+  }
 }
 
 export function CaseBookSurface() {
@@ -634,9 +647,7 @@ export function CaseBookSurface() {
               // Other currencies keep bare ticks; the title names the currency (N-0114).
               unit={ccy === 'ZAR' ? 'zar' : ccy === 'USD' ? 'usd' : 'number'}
               xAxisTitle={hasClaimAge ? 'Age since claim sale date (days)' : 'Age since window end (days)'}
-              yAxisTitle={
-                ccy === 'ZAR' ? 'Outstanding (R)' : ccy === 'USD' ? 'Outstanding (US$)' : ccy ? `Outstanding (${ccy})` : 'Outstanding'
-              }
+              yAxisTitle={outstandingAxisTitle(ccy)}
               // Age buckets are ordered: no top N or re-sort.
               controls={false}
               colorBy={(r) =>

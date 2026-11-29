@@ -12,6 +12,7 @@ import { useTheme } from '@mui/material/styles';
 import { useMemo } from 'react';
 
 import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
+import { formatGroupedInt } from '@/features/settings/moneyFormat';
 import { formatChartValue } from '@/features/workbench-ui/charts';
 
 import { useV2Query } from './BuilderData';
@@ -124,8 +125,8 @@ export function ViewRowsDrawer({
             <Typography variant="body2" sx={{ flex: 1 }}>
               {total != null ? `Total at this grouping: ${formatChartValue(total, unit, 'full')}. ` : ''}
               {q.data.truncated
-                ? `Showing ${shown.toLocaleString('en-US')} of ${count.toLocaleString('en-US')}; narrow the filters.`
-                : `${count.toLocaleString('en-US')} rows.`}
+                ? `Showing ${formatGroupedInt(shown)} of ${formatGroupedInt(count)}; narrow the filters.`
+                : `${formatGroupedInt(count)} rows.`}
             </Typography>
             <Button
               variant="outlined"

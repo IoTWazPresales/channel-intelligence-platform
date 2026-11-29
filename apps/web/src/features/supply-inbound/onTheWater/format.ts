@@ -1,3 +1,4 @@
+import { currencyNarrowSymbol, formatGroupedInt, moneyFormat } from '@/features/settings/moneyFormat';
 import type { MoneyPart, Vessel } from './types';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -15,21 +16,29 @@ export function fmtDayYear(iso: string | null | undefined): string {
 }
 
 export function fmtUnits(n: number): string {
-  return Math.round(n).toLocaleString('en-US');
+  return formatGroupedInt(n);
 }
 
-const SYMBOL: Record<string, string> = { USD: 'US$' };
+function moneyPrefix(currency: string): string {
+  const locale = moneyFormat().locale;
+  if (!locale) return `${currency} `;
+  try {
+    return currencyNarrowSymbol(currency, locale);
+  } catch {
+    return `${currency} `;
+  }
+}
 
 function oneCurrency({ currency, amount }: MoneyPart): string {
-  const prefix = SYMBOL[currency] ?? `${currency} `;
+  const prefix = moneyPrefix(currency);
   if (amount >= 1e6) return `${prefix}${(amount / 1e6).toFixed(2)}M`;
   if (amount >= 1e3) return `${prefix}${Math.round(amount / 1e3)}k`;
   return `${prefix}${Math.round(amount)}`;
 }
 
 /**
- * Value per currency, never summed across currencies. "US$" is shown only when every line in the figure is USD;
- * otherwise each currency is listed with its own code ("US$140 · EUR 70").
+ * Value per currency, never summed across currencies. With a formatting locale, each code uses
+ * Intl's narrow symbol. With no locale, the ISO code is shown.
  */
 export function fmtMoney(parts: MoneyPart[]): string {
   const real = parts.filter((p) => p.currency && p.currency !== '?');

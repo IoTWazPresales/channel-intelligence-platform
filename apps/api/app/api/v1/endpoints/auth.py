@@ -591,6 +591,10 @@ class TenantCommercialProfileUpdate(BaseModel):
     sales_value_vat_basis: str | None = None
     currency_code: str | None = None
     reporting_timezone: str | None = None
+    formatting_locale: str | None = None
+    monitored_currency_codes: list[str] | None = None
+    monitored_timezones: list[str] | None = None
+    below_srp_tolerance: float | None = None
     profit_reservation_margins: dict[str, float | None] | None = None
     cpor_promotion_types: list[str] | None = None
     cpor_channels: list[str] | None = None

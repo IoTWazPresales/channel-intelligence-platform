@@ -1,4 +1,5 @@
 import type { SettleReadiness } from '@/features/cpor/fxDisplay';
+import { formatGroupedInt } from '@/features/settings/moneyFormat';
 
 import { customerPrimaryName, customerSecondaryCode } from './customerDisplay';
 
@@ -140,7 +141,7 @@ export function stageFromCaseStatus(status: string, hasCip: boolean): SettleStag
 
 export function fmtInt(value: number | null | undefined): string {
   if (value == null || Number.isNaN(value)) return '—';
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value);
+  return formatGroupedInt(value);
 }
 
 export function lineAmount(qty: number | null | undefined, supportUnit: number | null | undefined): number | null {

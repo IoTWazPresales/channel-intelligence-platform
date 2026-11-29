@@ -30,6 +30,8 @@ import { useTheme } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import { formatGroupedInt } from '@/features/settings/moneyFormat';
+
 import { slotForSeries } from '../chartSlots';
 import { FigureAboutButton } from '../FigureAboutButton';
 import type { DashboardWidget } from '../types';
@@ -285,7 +287,7 @@ export function V2WidgetCard({
       ) : null}
       {data?.ok && data.truncated ? (
         <Typography variant="caption" color="text.secondary" data-testid={`dashboard-widget-truncated-${widget.id}`}>
-          First {data.rows.length.toLocaleString('en-US')} rows
+          First {formatGroupedInt(data.rows.length)} rows
         </Typography>
       ) : null}
       <Box sx={{ flex: 1 }} />

@@ -70,7 +70,7 @@ describe('CSV export', () => {
 
   it('file name and toast', () => {
     expect(exportFileName('Channel stock board', 'Units / week: Makro', 'csv', new Date(2026, 9, 23))).toBe('Channel-stock-board-Units-week-Makro-2026-10-23.csv');
-    expect(exportToast(500, 1678, true)).toBe('Exported 500 rows (first 500 of 1,678)');
+    expect(exportToast(500, 1678, true)).toBe('Exported 500 rows (first 500 of 1678)');
     expect(exportToast(12, 12, false)).toBe('Exported 12 rows');
   });
 });

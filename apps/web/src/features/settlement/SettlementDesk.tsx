@@ -7,6 +7,7 @@ import { useMemo, useRef, useState } from 'react';
 
 import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
 import { DualMoney } from '@/features/cpor/DualMoney';
+import { currencyNarrowSymbol, moneyFormat } from '@/features/settings/moneyFormat';
 import { buildSettleReadinessChips, formatLocalMoney, type ReadinessChip } from '@/features/cpor/fxDisplay';
 import { useLineIdentifierPreference } from '@/features/tenant/useLineIdentifierPreference';
 import { ScopeBar, StatusChip } from '@/features/workbench-ui/controls';
@@ -112,8 +113,12 @@ export function SettlementDesk({
   );
 
   const money = (amount: number | null) => formatMoney(amount, view.currency);
-  const ledgerUsd = (amount: number | null | undefined) =>
-    amount == null || Number.isNaN(amount) ? '—' : `US$${amount}`;
+  const ledgerUsd = (amount: number | null | undefined) => {
+    if (amount == null || Number.isNaN(amount)) return '—';
+    const locale = moneyFormat().locale;
+    // The stored ledger figure keeps every decimal. Currency style would round it.
+    return locale ? `${currencyNarrowSymbol('USD', locale)}${amount}` : `USD ${amount}`;
+  };
   const moneyDual = (amount: number | null, testId: string) => (
     <DualMoney
       amount={amount}

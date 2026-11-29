@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
 
+import { setMoneyFormat } from '@/features/settings/moneyFormat';
 import { PromotionPlannerSurface } from './PromotionPlannerSurface';
 
 const { replaceMock, pushMock, search } = vi.hoisted(() => ({
@@ -346,9 +347,9 @@ describe('PromotionPlannerSurface', () => {
     expect(screen.getByTestId('planner-side-claim')).toHaveAttribute('href', '/commercial-planner/cpor-cases/41');
     expect(screen.getByTestId('planner-side-more')).toHaveTextContent('More');
     await waitFor(() =>
-      expect(screen.getByTestId('planner-detail-sell-through')).toHaveTextContent('400 of 1 820 planned units sold in the window'),
+      expect(screen.getByTestId('planner-detail-sell-through')).toHaveTextContent('400 of 1820 planned units sold in the window'),
     );
-    expect(screen.getByTestId('planner-detail-pace')).toHaveTextContent(/Behind plan: about 1 668 expected with 92% of the window gone/);
+    expect(screen.getByTestId('planner-detail-pace')).toHaveTextContent(/Behind plan: about 1668 expected with 92% of the window gone/);
     fireEvent.click(screen.getByTestId('planner-side-more'));
     expect(await screen.findByRole('menuitem', { name: 'Open in case book' })).toHaveAttribute(
       'href',
@@ -426,13 +427,29 @@ describe('PromotionPlannerSurface', () => {
     expect(screen.getByTestId('planner-card-starting')).not.toHaveTextContent(/\+|at least/i);
   });
 
-  it('shows the aged-stock card as a rand value from the API, with units and the lines that have no cost', async () => {
-    renderPlanner();
-    await waitFor(() => expect(screen.getByTestId('planner-card-aged')).toHaveTextContent('R1.2m'));
-    const card = screen.getByTestId('planner-card-aged');
-    expect(card).toHaveTextContent(/151 units/);
-    expect(card).toHaveTextContent(/1 line has no cost/i);
-    expect(card).toHaveTextContent(/not valued/i);
+  it('shows the aged-stock card in the tenant currency format, with units and the lines that have no cost', async () => {
+    setMoneyFormat({ locale: 'en-ZA', primaryCurrency: 'ZAR' });
+    const aged = new Intl.NumberFormat('en-ZA', {
+      style: 'currency',
+      currency: 'ZAR',
+      currencyDisplay: 'narrowSymbol',
+      notation: 'compact',
+      compactDisplay: 'short',
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 1,
+    })
+      .format(1_200_000)
+      .replace(/\s+/g, ' ');
+    try {
+      renderPlanner();
+      await waitFor(() => expect(screen.getByTestId('planner-card-aged')).toHaveTextContent(aged));
+      const card = screen.getByTestId('planner-card-aged');
+      expect(card).toHaveTextContent(/151 units/);
+      expect(card).toHaveTextContent(/1 line has no cost/i);
+      expect(card).toHaveTextContent(/not valued/i);
+    } finally {
+      setMoneyFormat({ locale: null, primaryCurrency: null });
+    }
   });
 
   it('shows no value, not R0, when no unplanned aged line has a cost', async () => {

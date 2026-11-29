@@ -188,3 +188,44 @@ def test_below_srp_tolerance_default_save_and_reject() -> None:
         profile.save_tenant_profile_overrides("acme", {"below_srp_tolerance": "-1"})
     with pytest.raises(ValueError, match="below_srp_tolerance"):
         profile.save_tenant_profile_overrides("acme", {"below_srp_tolerance": "ten"})
+
+
+def test_locale_lists_round_trip_and_do_not_wipe_currency() -> None:
+    profile.save_tenant_profile_overrides("acme", {"currency_code": "ZAR", "vat_rate_pct": "0.15"})
+    saved = profile.save_tenant_profile_overrides(
+        "acme",
+        {
+            "formatting_locale": "en-ZA",
+            "monitored_currency_codes": ["USD", "usd", "EUR"],
+            "monitored_timezones": ["Africa/Johannesburg", "Europe/London"],
+        },
+    )
+    assert saved["currency_code"] == "ZAR"
+    # Load reads vat_rate_pct through the generic text path, so a later save echoes that text.
+    assert float(saved["vat_rate_pct"]) == 0.15
+    assert saved["formatting_locale"] == "en-ZA"
+    assert saved["monitored_currency_codes"] == ["USD", "EUR"]
+    assert profile.monitored_timezones("acme") == ["Africa/Johannesburg", "Europe/London"]
+    assert profile.profile_snapshot("acme")["formatting_locale_not_configured"] is False
+    from app.api.v1.endpoints.auth import TenantCommercialProfileUpdate
+
+    body = TenantCommercialProfileUpdate.model_validate(
+        {
+            "formatting_locale": "en-ZA",
+            "monitored_currency_codes": ["USD"],
+            "monitored_timezones": ["Africa/Johannesburg"],
+            "below_srp_tolerance": 1.5,
+        }
+    )
+    dumped = body.model_dump(exclude_unset=True)
+    assert dumped["formatting_locale"] == "en-ZA"
+    assert dumped["monitored_currency_codes"] == ["USD"]
+    assert dumped["monitored_timezones"] == ["Africa/Johannesburg"]
+    assert dumped["below_srp_tolerance"] == 1.5
+    with pytest.raises(ValueError, match="formatting_locale"):
+        profile.save_tenant_profile_overrides("acme", {"formatting_locale": "not a locale"})
+    with pytest.raises(ValueError, match="formatting_locale"):
+        profile.save_tenant_profile_overrides("acme", {"formatting_locale": "en-12"})
+    with pytest.raises(ValueError, match="monitored_timezones"):
+        profile.save_tenant_profile_overrides("acme", {"monitored_timezones": ["Not/AZone"]})
+

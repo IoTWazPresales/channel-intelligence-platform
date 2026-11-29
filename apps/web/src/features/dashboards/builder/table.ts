@@ -9,6 +9,7 @@
  * - CSV: UTF-8 BOM, RFC 4180 quoting, and a formula-injection guard on text cells.
  */
 
+import { formatGroupedInt } from '@/features/settings/moneyFormat';
 import { formatNumber, unitWord, type MeasureUnit } from '@/features/workbench-ui/charts';
 import { displayPartyName } from '@/features/workbench-ui/displayName';
 
@@ -180,8 +181,8 @@ export function downloadBlob(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** "Exported 500 rows" / "Exported 500 rows (first 500 of 1,678)". */
+/** "Exported 500 rows" / "Exported 500 rows (first 500 of 1678)". */
 export function exportToast(shown: number, total: number, truncated: boolean): string {
-  const n = (x: number) => x.toLocaleString('en-US');
+  const n = (x: number) => formatGroupedInt(x);
   return truncated && total > shown ? `Exported ${n(shown)} rows (first ${n(shown)} of ${n(total)})` : `Exported ${n(shown)} rows`;
 }

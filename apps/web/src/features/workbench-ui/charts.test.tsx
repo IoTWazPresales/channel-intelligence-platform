@@ -1,7 +1,8 @@
 import { fireEvent, screen, within } from '@testing-library/react';
 import { cloneElement, type ReactElement } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setMoneyFormat } from '@/features/settings/moneyFormat';
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
 
 import {
@@ -28,6 +29,8 @@ import {
   wrapLabel,
   type MeasureUnit,
 } from './charts';
+
+beforeEach(() => setMoneyFormat({ locale: 'en-ZA', primaryCurrency: 'ZAR' }));
 
 // jsdom has no layout, so ResponsiveContainer would draw nothing: give the drawing a fixed size so
 // ticks, <title> and legends render and can be asserted.
@@ -69,9 +72,9 @@ describe('number and unit helpers', () => {
     expect(formatMeasure(0.862, 'percent')).toBe('86.2%');
     expect(formatMeasure(15560, 'units')).toBe('15 560');
     expect(formatMeasure(15560, 'units', 'long')).toBe('15 560 units');
-    // N-0114: "US$" on charts, report tiles and headers alike (text only).
+    // The glyph is Intl's narrow symbol for the tenant locale.
     expect(formatMeasure(1200, 'zar', 'short')).toBe(nb('R 1 200'));
-    expect(formatMeasure(1200, 'usd', 'short')).toBe(nb('US$ ') + '1 200');
+    expect(formatMeasure(1200, 'usd', 'short')).toBe(nb('$ ') + '1 200');
     expect(formatMeasure(undefined, 'units')).toBe('—');
     expect(unitWord('weeks')).toBe('weeks');
     expect(unitWord('count')).toBeNull();
@@ -188,14 +191,14 @@ describe('formatChartValue', () => {
     expect(formatChartValue(1_234_567, 'zar', 'label')).toBe(nb('R 1.2 M'));
     expect(formatChartValue(1_234_567, 'zar', 'full')).toBe(nb('R 1 234 567'));
     expect(formatChartValue(12.5, 'zar', 'full')).toBe(nb('R 12.50'));
-    expect(formatChartValue(1_234_567, 'usd', 'tick')).toBe(nb('US$ 1.2 M'));
-    expect(formatChartValue(1_234_567, 'usd', 'label')).toBe(nb('US$ 1.2 M'));
-    expect(formatChartValue(1_234_567, 'usd', 'full')).toBe(nb('US$ 1 234 567'));
+    expect(formatChartValue(1_234_567, 'usd', 'tick')).toBe(nb('$ 1.2 M'));
+    expect(formatChartValue(1_234_567, 'usd', 'label')).toBe(nb('$ 1.2 M'));
+    expect(formatChartValue(1_234_567, 'usd', 'full')).toBe(nb('$ 1 234 567'));
   });
 
   it('negative values keep the sign before the symbol', () => {
     expect(formatChartValue(-1_234_567, 'zar', 'tick')).toBe(nb('-R 1.2 M'));
-    expect(formatChartValue(-50, 'usd', 'full')).toBe(nb('-US$ 50.00'));
+    expect(formatChartValue(-50, 'usd', 'full')).toBe(nb('-$ 50.00'));
     expect(formatChartValue(-12_345, 'units', 'tick')).toBe(nb('-12.3 k'));
     expect(formatChartValue(-1_234, 'count', 'full')).toBe(nb('-1 234'));
   });
@@ -252,16 +255,16 @@ describe('formatChartValue', () => {
     }
   });
 
-  it('unit words: R and US$', () => {
+  it('unit words follow the tenant locale', () => {
     expect(unitWord('zar')).toBe('R');
-    expect(unitWord('usd')).toBe('US$');
+    expect(unitWord('usd')).toBe('$');
   });
 
   it('axisTitle adds the unit unless the label already names it', () => {
     expect(axisTitle('Sales value', 'zar')).toBe('Sales value (R)');
     expect(axisTitle('Price', 'zar')).toBe('Price (R)');
     expect(axisTitle('Price (R)', 'zar')).toBe('Price (R)');
-    expect(axisTitle('Support spend', 'usd')).toBe('Support spend (US$)');
+    expect(axisTitle('Support spend', 'usd')).toBe('Support spend ($)');
     expect(axisTitle('Fill rate', 'percent')).toBe('Fill rate (%)');
     expect(axisTitle('Weeks of cover', 'weeks')).toBe('Weeks of cover');
     expect(axisTitle('Shipments', 'count')).toBe('Shipments');

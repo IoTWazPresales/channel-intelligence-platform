@@ -119,10 +119,10 @@ describe('OnTheWater', () => {
 
   it('shows the four tiles with the per-currency value, the air sub-line and the ETA history', async () => {
     setup(payload());
-    expect(await screen.findByTestId('otw-tile-at-sea')).toHaveTextContent('15,009');
-    expect(screen.getByTestId('otw-tile-at-sea')).toHaveTextContent('US$9.22M · 7 vessels · 178 lines');
+    expect(await screen.findByTestId('otw-tile-at-sea')).toHaveTextContent('15009');
+    expect(screen.getByTestId('otw-tile-at-sea')).toHaveTextContent('USD 9.22M · 7 vessels · 178 lines');
     expect(screen.getByTestId('otw-tile-at-sea')).toHaveTextContent('+120 units by air');
-    expect(screen.getByTestId('otw-tile-arrived')).toHaveTextContent('City Deep 5,108 · Port Louis 404');
+    expect(screen.getByTestId('otw-tile-arrived')).toHaveTextContent('City Deep 5108 · Port Louis 404');
     expect(screen.getByTestId('otw-tile-booked')).toHaveTextContent('34 lines with a future on-board date');
     expect(screen.getByTestId('otw-tile-eta-moved')).toHaveTextContent('ETA moved since 29 Sep');
     expect(screen.getByTestId('otw-tile-eta-moved')).toHaveTextContent('6 of 7');
@@ -195,12 +195,12 @@ describe('OnTheWater', () => {
     setup(payload());
     const markers = await screen.findAllByTestId('otw-vessel');
     const v4 = markers.find((m) => m.getAttribute('data-vessel') === 'v4')!;
-    expect(v4).toHaveAccessibleName('COSCO, ETA at port 5 Nov, 4,286 units');
+    expect(v4).toHaveAccessibleName('COSCO, ETA at port 5 Nov, 4286 units');
     fireEvent.mouseEnter(v4);
     let card = screen.getByTestId('otw-hover-card');
     expect(card).toHaveAttribute('role', 'tooltip');
-    expect(card).toHaveTextContent('ETA at port 5 Nov · 4,286 u · US$3.22M');
-    expect(card).toHaveTextContent('Rectron 1,498 · Mustek 1,350 · Pepkor 972');
+    expect(card).toHaveTextContent('ETA at port 5 Nov · 4286 u · USD 3.22M');
+    expect(card).toHaveTextContent('Rectron 1498 · Mustek 1350 · Pepkor 972');
     expect(card).toHaveTextContent('P1503CVAY 708 · X1504VAP 612 · M1502XA 612 · P1403CVAY 468');
     expect(card).toHaveTextContent('+17 more models · click to see every line');
     fireEvent.mouseLeave(v4);
@@ -242,7 +242,7 @@ describe('OnTheWater', () => {
     expect(ports).toHaveTextContent('Durban (ZADUR)');
     expect(ports).toHaveTextContent('No figure entered · Planned');
     expect(ports).toHaveTextContent('City Deep (ZAJNB)');
-    expect(ports).toHaveTextContent('5,108 units waiting');
+    expect(ports).toHaveTextContent('5108 units waiting');
     expect(ports).toHaveTextContent('15 days · entered by Warren, 29 Oct');
     expect(screen.getByTestId('otw-enter-condition')).toHaveAttribute('href', '/admin/port-conditions');
     expect(screen.getByTestId('otw-durban-note')).toHaveTextContent('Durban · No figure entered · Planned');

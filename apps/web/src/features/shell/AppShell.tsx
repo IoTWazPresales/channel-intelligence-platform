@@ -39,6 +39,7 @@ import { activeNavGroup } from '@/features/shell/navPageChrome';
 import { useNavQueryWarmup } from '@/features/shell/prefetch/useNavQueryWarmup';
 import { useBriefSignals } from '@/features/shell/useBriefSignals';
 import { ObservedTenantConfigNotice } from '@/features/workbench-ui/TenantConfigNotice';
+import { MoneyFormatBridge, MoneyFormatScope, releaseTenantMoney } from '@/features/settings/MoneyFormatBridge';
 import { useCurrentUser, useInvalidateCurrentUser, AUTH_ME_QUERY_KEY } from '@/features/shell/useCurrentUser';
 import { apiPost } from '@/lib/api';
 import { clearAuthToken } from '@/lib/authSession';
@@ -96,6 +97,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
     if (logoutBusy) return;
     setLogoutBusy(true);
     try {
+      releaseTenantMoney(qc);
       try {
         await apiPost('/api/v1/auth/logout');
       } catch {
@@ -308,8 +310,9 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
           data-testid="app-shell-main"
           sx={{ flex: 1, minHeight: 0, overflow: 'auto', pb: { xs: 9, md: 0 } }}
         >
+          <MoneyFormatBridge />
           <ObservedTenantConfigNotice />
-          {children}
+          <MoneyFormatScope>{children}</MoneyFormatScope>
         </Box>
         {isAdmin ? <LogDock /> : null}
       </Box>

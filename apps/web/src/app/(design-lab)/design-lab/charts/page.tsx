@@ -161,7 +161,7 @@ export default function DesignLabChartsPage() {
             variant="pie"
             controls={{ ...pieControls, onChange: setPieControls }}
             labelHeader="Customer"
-            valueHeader="Support spend (US$)"
+            valueHeader="Support spend"
             summary="Support spend by customer, share of the total"
           />
         </Panel>
@@ -171,7 +171,7 @@ export default function DesignLabChartsPage() {
             unit="usd"
             variant="donut"
             labelHeader="Customer"
-            valueHeader="Support spend (US$)"
+            valueHeader="Support spend"
             summary="Support spend by customer, share of the total"
           />
         </Panel>
@@ -181,11 +181,11 @@ export default function DesignLabChartsPage() {
         7. Each unit kind
       </Typography>
       <Box sx={grid}>
-        <Panel title="Rand" subtitle="R 1.2 M on ticks, full value in the tooltip">
-          <TrendChart data={unitSeries.zar} x="month" height={200} yScale="fit" unit="zar" xAxisTitle="Month" yAxisTitle="Sales value (R)" series={[{ key: 'v', label: 'Sales value', kind: 'line' }]} />
+        <Panel title="Rand" subtitle="The tick symbol comes from the tenant locale. Until a locale is set, the tick shows ZAR.">
+          <TrendChart data={unitSeries.zar} x="month" height={200} yScale="fit" unit="zar" xAxisTitle="Month" yAxisTitle="Sales value" series={[{ key: 'v', label: 'Sales value', kind: 'line' }]} />
         </Panel>
-        <Panel title="US dollar" subtitle="US$ on ticks and in the tooltip">
-          <TrendChart data={unitSeries.usd} x="month" height={200} unit="usd" xAxisTitle="Month" yAxisTitle="Support spend (US$)" series={[{ key: 'v', label: 'Support spend', kind: 'bar' }]} />
+        <Panel title="US dollar" subtitle="The tick symbol comes from the tenant locale. Until a locale is set, the tick shows USD.">
+          <TrendChart data={unitSeries.usd} x="month" height={200} unit="usd" xAxisTitle="Month" yAxisTitle="Support spend" series={[{ key: 'v', label: 'Support spend', kind: 'bar' }]} />
         </Panel>
         <Panel title="Units" subtitle="Bare ticks; the title carries the unit">
           <TrendChart data={unitSeries.units} x="month" height={200} unit="units" xAxisTitle="Month" yAxisTitle="Sell-out (units)" series={[{ key: 'v', label: 'Sell-out', kind: 'area' }]} />

@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+
+import { setMoneyFormat } from '@/features/settings/moneyFormat';
 
 import {
   buildFxMoneyDisplay,
@@ -28,12 +30,30 @@ describe('isFxDeclared', () => {
 });
 
 describe('formatLocalMoney', () => {
-  it('prefixes ZAR with R', () => {
-    expect(formatLocalMoney(1616231.52, 'ZAR')).toMatch(/^R /);
+  beforeEach(() => setMoneyFormat({ locale: 'en-ZA', primaryCurrency: 'ZAR' }));
+
+  it('formats ZAR with the tenant locale', () => {
+    expect(formatLocalMoney(1616231.52, 'ZAR')).toBe(
+      new Intl.NumberFormat('en-ZA', {
+        style: 'currency',
+        currency: 'ZAR',
+        currencyDisplay: 'narrowSymbol',
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      }).format(1616231.52),
+    );
   });
 
-  it('prefixes USD with $', () => {
-    expect(formatLocalMoney(100, 'USD')).toMatch(/^\$ /);
+  it('formats USD with the tenant locale', () => {
+    expect(formatLocalMoney(100, 'USD')).toBe(
+      new Intl.NumberFormat('en-ZA', {
+        style: 'currency',
+        currency: 'USD',
+        currencyDisplay: 'narrowSymbol',
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      }).format(100),
+    );
   });
 
   it('does not invent ZAR when the currency is missing', () => {
@@ -43,10 +63,12 @@ describe('formatLocalMoney', () => {
 });
 
 describe('buildUsdBasisLine', () => {
-  it('states declared case rate when FX is declared', () => {
+  beforeEach(() => setMoneyFormat({ locale: 'en-ZA', primaryCurrency: 'ZAR' }));
+
+  it('states the tenant primary currency when FX is declared', () => {
     const line = buildUsdBasisLine(18, 89790.64);
-    expect(line).toContain('USD');
     expect(line).toContain('declared case rate ZAR 18.00');
+    expect(line).not.toContain('declared case rate ZAR 18.00 ZAR');
   });
 
   it('returns null when FX undeclared', () => {
@@ -72,7 +94,18 @@ describe('buildFxMoneyDisplay', () => {
   });
 });
 
+function tenantMoney(amount: number, currency: string): string {
+  return new Intl.NumberFormat('en-ZA', {
+    style: 'currency',
+    currency,
+    currencyDisplay: 'narrowSymbol',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(amount);
+}
+
 describe('formatGridMoney', () => {
+  beforeEach(() => setMoneyFormat({ locale: 'en-ZA', primaryCurrency: 'ZAR' }));
   it('does not show USD amount when FX undeclared', () => {
     expect(
       formatGridMoney(1234.56, 'usd', { roeSnapshot: null, missingRoe: true }),
@@ -96,11 +129,12 @@ describe('formatGridMoney', () => {
   });
 
   it('shows USD with symbol when FX declared', () => {
-    expect(formatGridMoney(1234.56, 'usd', { roeSnapshot: 18 })).toMatch(/^\$ /);
+    expect(formatGridMoney(1234.56, 'usd', { roeSnapshot: 18 })).toBe(tenantMoney(1234.56, 'USD'));
   });
 });
 
 describe('usdAtBookedRate / formatDualMoneyLine', () => {
+  beforeEach(() => setMoneyFormat({ locale: 'en-ZA', primaryCurrency: 'ZAR' }));
   it('does not invent USD when unbooked', () => {
     expect(usdAtBookedRate(1878, null, true)).toBeNull();
     expect(formatDualMoneyLine(1878, { currencyCode: 'ZAR', roeSnapshot: null, missingRoe: true })).toEqual({
@@ -114,8 +148,8 @@ describe('usdAtBookedRate / formatDualMoneyLine', () => {
     expect(usdAtBookedRate(1878, 18.78)).toBeCloseTo(100, 6);
     const dual = formatDualMoneyLine(1878, { currencyCode: 'ZAR', roeSnapshot: 18.78 });
     expect(dual.booked).toBe(true);
-    expect(dual.local).toMatch(/^R /);
-    expect(dual.usdLine).toMatch(/^\$ /);
+    expect(dual.local).toBe(tenantMoney(1878, 'ZAR'));
+    expect(dual.usdLine.startsWith(tenantMoney(1878 / 18.78, 'USD'))).toBe(true);
     expect(dual.usdLine).toContain('at booked 18.78');
   });
 

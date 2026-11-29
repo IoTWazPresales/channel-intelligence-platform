@@ -1,3 +1,5 @@
+import { formatGroupedInt, formatMoneyAmount, moneyFormat } from '@/features/settings/moneyFormat';
+
 /**
  * Design-lab fixture data. Fictional distributors, retailers and products with figures that the
  * real CIP data layer can derive (SOH, weeks of cover, sell-out, plan vs shipped, funding book).
@@ -38,16 +40,15 @@ export const products: Product[] = [
   { id: 91, sku: 'PR-L2600', name: 'Laser Printer PR-L2600', family: 'Print', active: true },
 ];
 
-export const tenant = { name: 'Aurora Displays SA', period: 'FY26 P09 · W36', currency: 'R' };
+export const tenant = { name: 'Aurora Displays SA', period: 'FY26 P09 · W36' };
 
 export function fmtCurrency(v: number, opts: { compact?: boolean } = {}): string {
-  if (opts.compact) {
-    if (Math.abs(v) >= 1_000_000) return `${tenant.currency}${(v / 1_000_000).toFixed(1)}m`;
-    if (Math.abs(v) >= 1_000) return `${tenant.currency}${Math.round(v / 1_000)}k`;
-  }
-  return `${tenant.currency}${Math.round(v).toLocaleString('en-ZA')}`;
+  return formatMoneyAmount(v, moneyFormat().primaryCurrency, {
+    compact: opts.compact,
+    digits: opts.compact ? 1 : 0,
+  });
 }
 
 export function fmtInt(v: number): string {
-  return Math.round(v).toLocaleString('en-ZA');
+  return formatGroupedInt(v);
 }

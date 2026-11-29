@@ -2641,8 +2641,8 @@ function UploadLineupDialog({
   onCreated: () => void;
 }) {
   const [periodLabel, setPeriodLabel] = useState('');
-  const [currencyCode, setCurrencyCode] = useState('ZAR');
-  const [countryCode, setCountryCode] = useState('ZA');
+  const [currencyCode, setCurrencyCode] = useState('');
+  const [countryCode, setCountryCode] = useState('');
   const [notes, setNotes] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [creating, setCreating] = useState(false);
@@ -2658,10 +2658,10 @@ function UploadLineupDialog({
 
   useEffect(() => {
     if (!open) return;
-    const cc = (planCountryCode ?? '').trim() || 'ZA';
-    const cur = (planCurrencyCode ?? '').trim() || 'USD';
-    setCountryCode(cc.length <= 3 ? cc.toUpperCase() : 'ZA');
-    setCurrencyCode(cur.length >= 3 ? cur.toUpperCase().slice(0, 8) : 'USD');
+    const cc = (planCountryCode ?? '').trim().toUpperCase();
+    const cur = (planCurrencyCode ?? '').trim().toUpperCase();
+    setCountryCode(cc.length > 0 && cc.length <= 3 ? cc : '');
+    setCurrencyCode(cur.length >= 3 ? cur.slice(0, 8) : '');
   }, [open, planCountryCode, planCurrencyCode]);
 
   const handleClose = () => {

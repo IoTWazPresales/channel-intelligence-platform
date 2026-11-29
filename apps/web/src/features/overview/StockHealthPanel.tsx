@@ -4,6 +4,7 @@ import { Box, Button, Stack, Typography } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
 import NextLink from 'next/link';
 
+import { moneyFormat } from '@/features/settings/moneyFormat';
 import { Panel, PanelRow } from '@/features/workbench-ui/Panel';
 import { apiGet } from '@/lib/api';
 
@@ -50,8 +51,15 @@ export function replenishmentRows(items: CoverPair[] | undefined, n = ROWS): Cov
     .slice(0, n);
 }
 
-const num = (v: number | null | undefined, digits = 0) =>
-  v == null ? 'n/a' : v.toLocaleString('en-ZA', { maximumFractionDigits: digits, minimumFractionDigits: digits });
+const num = (v: number | null | undefined, digits = 0) => {
+  if (v == null) return 'n/a';
+  const locale = moneyFormat().locale;
+  if (!locale) return digits <= 0 ? String(Math.round(v)) : v.toFixed(digits);
+  return new Intl.NumberFormat(locale, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(v);
+};
 
 /** Dashboard V2: stock health below the sales charts. Replenishment (distributor stock) and aged stock (retailer stock). */
 export function StockHealthPanel() {
