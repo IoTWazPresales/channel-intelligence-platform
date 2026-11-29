@@ -1,44 +1,40 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SiteConfirmBar } from './SiteConfirmBar';
 
 const queue = {
-  data: { items: [] as { id: number; customer_name: string; domain: string }[] },
+  data: { items: [] as { id: number }[], no_longer_qualifies: [] as { id: number }[] },
   isPending: false,
   isError: false,
-  error: null as unknown,
-  refetch: vi.fn(),
 };
-const decide = { mutate: vi.fn(), isPending: false };
 
 vi.mock('./discoveryApi', () => ({
-  discoveryError: () => 'Could not load sites',
   useSiteCandidates: () => queue,
-  useDecideSiteCandidate: () => decide,
+}));
+
+vi.mock('next/link', () => ({
+  default: ({ href, children }: { href: string; children: ReactNode }) => <a href={href}>{children}</a>,
 }));
 
 describe('SiteConfirmBar', () => {
   beforeEach(() => {
-    queue.data = { items: [] };
+    queue.data = { items: [], no_longer_qualifies: [] };
     queue.isPending = false;
     queue.isError = false;
-    decide.mutate.mockClear();
-    decide.isPending = false;
   });
 
-  it('renders nothing when there is nothing to confirm', () => {
+  it('renders nothing when there is nothing to review', () => {
     const { container } = render(<SiteConfirmBar />);
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('confirms and rejects the proposed site', () => {
-    queue.data = { items: [{ id: 7, customer_name: 'North shop', domain: 'north.example.test' }] };
+  it('links to the review section and has no buttons', () => {
+    queue.data = { items: [{ id: 7 }, { id: 8 }], no_longer_qualifies: [] };
     render(<SiteConfirmBar />);
-    expect(screen.getByTestId('site-confirm-bar')).toHaveTextContent('North shop · north.example.test');
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
-    expect(decide.mutate).toHaveBeenNthCalledWith(1, { id: 7, action: 'confirm' });
-    expect(decide.mutate).toHaveBeenNthCalledWith(2, { id: 7, action: 'reject' });
+    const link = screen.getByRole('link', { name: '2 sites waiting for review → Review' });
+    expect(link).toHaveAttribute('href', '/listing-capture?tab=discovery#discover-section-queue');
+    expect(screen.queryByRole('button')).toBeNull();
   });
 });

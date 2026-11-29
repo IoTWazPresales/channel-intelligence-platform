@@ -291,9 +291,7 @@ describe('Wave 1 views behind a query parameter are in the matrix', () => {
       const tab = r.query!.split('=')[1];
       expect(chrome, `MarketChrome tab ${tab}`).toContain(`tab === '${tab}'`);
     }
-    expect(surface).toContain("lens === 'sites'");
-    expect(surface).toContain("lens === 'links'");
-    expect(surface).toContain("lens === 'coverage'");
+    expect(surface).toContain("lens === 'discover-link'");
     expect(read('app/(app)/admin/cst-steward/page.tsx')).toContain("requested === 'stock-gap'");
     expect(read('features/promotions-funding/PromotionPlannerSurface.tsx')).toContain("search.get('plan')");
   });

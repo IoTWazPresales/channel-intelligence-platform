@@ -238,7 +238,7 @@ describe('MarketSurface', () => {
     expect(screen.queryByTestId('listing-capture-health')).toBeNull();
   });
 
-  it('shows capture health on Feed proposals and Discover sites only', async () => {
+  it('does not mount capture health on Feed proposals or Discover & link', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     nav.search = 'tab=proposals';
     const proposals = renderWithProviders(
@@ -246,11 +246,8 @@ describe('MarketSurface', () => {
         <MarketSurface />
       </QueryClientProvider>,
     );
-    const proposalsHealth = await screen.findByTestId('listing-capture-health');
-    expect(screen.getByTestId('market-proposals-lens')).toContainElement(proposalsHealth);
-    await waitFor(() => expect(screen.getByTestId('listing-capture-health-due')).toHaveTextContent('3'));
-    expect(screen.getByText('No sites in capture health.')).toBeInTheDocument();
-    expect(screen.getByText('No link-pattern status yet.')).toBeInTheDocument();
+    await screen.findByTestId('market-proposals-lens');
+    expect(screen.queryByTestId('listing-capture-health')).toBeNull();
     expect(screen.queryByTestId('market-listings-lens')).toBeNull();
     proposals.unmount();
 
@@ -260,9 +257,8 @@ describe('MarketSurface', () => {
         <MarketSurface />
       </QueryClientProvider>,
     );
-    const discoveryHealth = await screen.findByTestId('listing-capture-health');
-    expect(screen.getByTestId('discovery-lens')).toBeInTheDocument();
-    expect(discoveryHealth).toBeInTheDocument();
+    expect(await screen.findByTestId('discover-link-lens')).toBeInTheDocument();
+    expect(screen.queryByTestId('listing-capture-health')).toBeNull();
     expect(screen.queryByTestId('market-listings-lens')).toBeNull();
   });
 
@@ -285,7 +281,7 @@ describe('MarketSurface', () => {
       '1',
       '1',
     ]);
-    expect(marketLensFromLocation('/listing-capture', new URLSearchParams('tab=coverage'))).toBe('coverage');
+    expect(marketLensFromLocation('/listing-capture', new URLSearchParams('tab=coverage'))).toBe('discover-link');
   });
 });
 

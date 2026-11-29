@@ -78,6 +78,11 @@ class CandidateDecisionBody(BaseModel):
     action: str
 
 
+class OtherSellerRejectBody(BaseModel):
+    customer_id: int
+    domain: str
+
+
 @router.get("/capabilities")
 def get_capabilities(user: dict = Depends(get_current_user)):
     tenant_id = tenant_id_from_user(user)
@@ -268,6 +273,31 @@ def get_site_candidates(
             "items": web_apply.list_site_candidates(session, tenant_id, status),
             "no_longer_qualifies": [],
         }
+
+
+@router.post("/other-sellers/reject")
+def post_other_seller_reject(
+    body: OtherSellerRejectBody,
+    user: dict = Depends(require_roles(Role.STEWARD)),
+):
+    tenant_id = tenant_id_from_user(user)
+    with SessionLocal() as session:
+        try:
+            result = web_apply.reject_other_seller(
+                session,
+                tenant_id=tenant_id,
+                customer_id=body.customer_id,
+                domain=body.domain,
+                user=user,
+            )
+            session.commit()
+        except web_apply.ApplyError as exc:
+            session.rollback()
+            return _error(exc.status_code, exc.code, str(exc))
+        except Exception:
+            session.rollback()
+            raise
+    return result
 
 
 @router.post("/site-candidates/{candidate_id}")

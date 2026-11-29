@@ -567,3 +567,25 @@ def test_unknown_candidates_and_actions_are_refused(outer_tx_session: Session, w
     with pytest.raises(ApplyError) as bad_action:
         web_apply.decide_site_candidate(session, tenant_id=world.tenant, candidate_id=row.id, action="delete", user=USER)
     assert (bad_action.value.code, bad_action.value.status_code) == ("action_invalid", 422)
+
+
+def test_an_other_seller_can_be_rejected_without_a_proposed_row(outer_tx_session: Session, world: World) -> None:
+    session = outer_tx_session
+    result = web_apply.reject_other_seller(
+        session,
+        tenant_id=world.tenant,
+        customer_id=world.alpha_id,
+        domain="seller.example.test",
+        user=USER,
+    )
+    row = _row(session, world, "seller.example.test")
+    assert result["status"] == WEB_SITE_REJECTED and row.id == result["id"]
+    assert row.status == WEB_SITE_REJECTED and row.evidence["outcome"] == "other_seller"
+    again = web_apply.reject_other_seller(
+        session,
+        tenant_id=world.tenant,
+        customer_id=world.alpha_id,
+        domain="seller.example.test",
+        user=USER,
+    )
+    assert again["id"] == result["id"]

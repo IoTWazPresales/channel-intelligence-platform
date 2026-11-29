@@ -86,6 +86,7 @@ export type DiscoveryCustomer = {
     item_id: string;
     domain: string;
     outcome: string;
+    reason?: string | null;
     drop_reason?: string | null;
     proposed_site_key?: string;
     evidence: SiteEvidence;
@@ -161,6 +162,13 @@ export type SiteCandidate = {
   domain: string;
   evidence: SiteEvidence;
   created_at: string | null;
+  outcome?: string | null;
+  reason?: string | null;
+};
+
+export type SiteCandidateQueue = {
+  items: SiteCandidate[];
+  no_longer_qualifies: SiteCandidate[];
 };
 
 export type SearchOptions = {
@@ -442,14 +450,26 @@ export function useApplyDiscoveryPreview(previewId: string) {
   });
 }
 
-export function useSiteCandidates() {
+export function useSiteCandidates(status: 'proposed' | 'rejected' = 'proposed') {
   const keys = useDiscoveryKeys();
   return useQuery({
-    queryKey: [...keys.root, 'site-candidates', 'proposed'],
+    queryKey: [...keys.root, 'site-candidates', status],
     queryFn: ({ signal }) =>
-      apiGet<{ items: SiteCandidate[] }>(`${ROOT}/site-candidates?status=proposed`, { signal }),
+      apiGet<SiteCandidateQueue>(`${ROOT}/site-candidates?status=${status}`, { signal }),
     enabled: keys.ready,
     retry: false,
+  });
+}
+
+export function useRejectOtherSeller() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ customer_id, domain }: { customer_id: number; domain: string }) =>
+      apiPost<{ id: number; status: string }>(`${ROOT}/other-sellers/reject`, { customer_id, domain }),
+    retry: false,
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ['listing-capture'] });
+    },
   });
 }
 

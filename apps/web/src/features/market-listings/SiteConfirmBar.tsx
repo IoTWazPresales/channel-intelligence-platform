@@ -1,54 +1,29 @@
 'use client';
 
-import { Alert, Button, Stack, Typography } from '@mui/material';
+import { Link as MuiLink, Typography } from '@mui/material';
+import NextLink from 'next/link';
 
-import { discoveryError, useDecideSiteCandidate, useSiteCandidates } from './discoveryApi';
+import { useSiteCandidates } from './discoveryApi';
 
-/**
- * Compact confirm/reject for proposed sites. Mounted on Monitored listings only,
- * immediately above the price matrix. Step 3 tracker.
- */
+/** One line on Monitored listings. The review actions live on Discover & link. */
 export function SiteConfirmBar() {
   const queue = useSiteCandidates();
-  const decide = useDecideSiteCandidate();
-  const items = queue.data?.items ?? [];
-  if (!queue.isPending && !queue.isError && items.length === 0) return null;
+  const count = queue.data?.items.length ?? 0;
+  if (!queue.isPending && !queue.isError && count === 0) return null;
+  const label = queue.isPending
+    ? 'Loading sites waiting for review…'
+    : queue.isError
+      ? 'Sites waiting for review could not be loaded'
+      : `${count} sites waiting for review → Review`;
   return (
-    <Stack
-      direction={{ xs: 'column', sm: 'row' }}
-      spacing={1}
-      useFlexGap
-      flexWrap="wrap"
-      alignItems="center"
-      data-testid="site-confirm-bar"
-    >
-      {queue.isPending ? <Typography variant="body2">Loading sites to confirm…</Typography> : null}
-      {queue.isError ? (
-        <Alert severity="error" action={<Button color="inherit" onClick={() => void queue.refetch()}>Retry</Button>}>
-          {discoveryError(queue.error)}
-        </Alert>
-      ) : null}
-      {items.map((item) => (
-        <Stack key={item.id} direction="row" spacing={0.5} alignItems="center">
-          <Typography variant="body2">{item.customer_name} · {item.domain}</Typography>
-          <Button
-            size="small"
-            variant="contained"
-            disabled={decide.isPending}
-            onClick={() => decide.mutate({ id: item.id, action: 'confirm' })}
-          >
-            Confirm
-          </Button>
-          <Button
-            size="small"
-            variant="outlined"
-            disabled={decide.isPending}
-            onClick={() => decide.mutate({ id: item.id, action: 'reject' })}
-          >
-            Reject
-          </Button>
-        </Stack>
-      ))}
-    </Stack>
+    <Typography variant="body2" data-testid="site-confirm-bar">
+      <MuiLink
+        component={NextLink}
+        href="/listing-capture?tab=discovery#discover-section-queue"
+        underline="hover"
+      >
+        {label}
+      </MuiLink>
+    </Typography>
   );
 }

@@ -51,6 +51,7 @@ from app.services.listing_capture.web_discovery.preview import STATUS_DONE, Plan
 from app.services.listing_capture.web_discovery.scoring import (
     OUTCOME_AUTO,
     OUTCOME_MONITORED,
+    OUTCOME_OTHER_SELLER,
     OUTCOME_QUEUE,
     OUTCOME_USER,
     SOURCE_USER,
@@ -450,6 +451,59 @@ def read_proposed_queue(session: Session, tenant_id: str) -> dict[str, list[dict
             shown["group"] = "no_longer_qualifies"
             stale.append(shown)
     return {"items": items, "no_longer_qualifies": stale}
+
+
+def reject_other_seller(
+    session: Session,
+    *,
+    tenant_id: str,
+    customer_id: int,
+    domain: str,
+    user: dict | None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Remember a rejection for a seller that was not saved as a proposed site.
+
+    A second call on the same customer and domain leaves the rejected row as it is.
+    A site that is already monitored is not rejected from this path.
+    """
+    host = normalize_host(domain)
+    if not host:
+        raise ApplyError("domain_invalid", 422, "Enter a host name.")
+    customer = session.get(DimCustomer, int(customer_id))
+    if not isinstance(customer, DimCustomer) or customer.tenant_id != tenant_id:
+        raise ApplyError("not_found", 404, "That customer does not exist.")
+    row = _existing_row(session, tenant_id, int(customer_id), host)
+    if row is not None and row.status == WEB_SITE_CONFIRMED:
+        raise ApplyError("already_monitored", 409, "This site is already monitored.")
+    moment = now or datetime.now(UTC)
+    actor = _actor(user)
+    if row is None:
+        row = CustomerWebSite(
+            tenant_id=tenant_id,
+            customer_id=int(customer_id),
+            domain=host,
+            evidence={},
+            status=WEB_SITE_REJECTED,
+            source=WEB_SOURCE_STEWARD,
+        )
+    row.status = WEB_SITE_REJECTED
+    row.source = WEB_SOURCE_STEWARD
+    row.decided_by = actor
+    row.decided_at = moment
+    evidence = dict(row.evidence or {})
+    evidence["outcome"] = OUTCOME_OTHER_SELLER
+    row.evidence = evidence
+    session.add(row)
+    session.flush()
+    record_steward_audit_sync(
+        user,
+        action="other_seller_reject",
+        importer="listing_discovery",
+        payload={"candidate_id": int(row.id), "domain": row.domain},
+        db=session,
+    )
+    return {"id": int(row.id), "status": WEB_SITE_REJECTED, "site_created": False}
 
 
 def decide_site_candidate(

@@ -98,6 +98,57 @@ function reasonText(row: DiscoveryRow): string {
   return reasons.map((reason) => REASON_LABEL[reason] ?? reason).join('; ');
 }
 
+export function ReaderHealthTable() {
+  const health = useQuery({
+    queryKey: ['listing-capture', 'capture-health'],
+    queryFn: ({ signal }) => apiGet<CaptureHealth>('/api/v1/listing-capture/capture-health', { signal }),
+  });
+  const sites = health.data?.sites ?? [];
+  const unavailable = health.isError || health.data?.data_unavailable === true;
+  const dashPlaceholder = unavailable && !health.isLoading;
+  return (
+    <Stack spacing={1} data-testid="listing-reader-health">
+      <Typography variant="subtitle2">Page readers</Typography>
+      {sites.length === 0 && !health.isLoading && !unavailable ? (
+        <Typography variant="body2" data-testid="listing-capture-health-sites-empty">No sites in capture health.</Typography>
+      ) : null}
+      {sites.length > 0 ? (
+        <Table size="small" data-testid="listing-capture-health-sites">
+          <TableHead>
+            <TableRow>
+              <TableCell>Site</TableCell>
+              <TableCell>Page reader</TableCell>
+              <TableCell align="right">Due</TableCell>
+              <TableCell align="right">Skipped</TableCell>
+              <TableCell>Newest check</TableCell>
+              <TableCell>Check</TableCell>
+              <TableCell align="right">Price</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {sites.map((site) => (
+              <TableRow key={site.site_key} data-testid={`listing-capture-health-site-${site.site_key}`}>
+                <TableCell>{site.site_key}</TableCell>
+                <TableCell>
+                  <StatusChip
+                    label={site.configured ? 'Configured' : 'Not configured'}
+                    tone={site.configured ? 'success' : 'warning'}
+                  />
+                </TableCell>
+                <TableCell align="right">{dashPlaceholder ? '—' : site.listings_due}</TableCell>
+                <TableCell align="right">{dashPlaceholder ? '—' : site.skipped_not_configured}</TableCell>
+                <TableCell>{fmtWhen(site.newest_observation?.fetched_at)}</TableCell>
+                <TableCell>{site.newest_observation?.status ?? '—'}</TableCell>
+                <TableCell align="right">{fmtPrice(site.newest_observation?.price)}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      ) : null}
+    </Stack>
+  );
+}
+
 export function ListingCaptureHealth() {
   const me = useCurrentUser();
   const canEdit = me.data?.role === 'admin' || me.data?.role === 'steward';
@@ -184,44 +235,7 @@ export function ListingCaptureHealth() {
           caption="Mixed links, or no shared pattern yet"
         />
       </HeadlineStrip>
-      {sites.length === 0 && !health.isLoading && !unavailable ? (
-        <Typography variant="body2" data-testid="listing-capture-health-sites-empty">
-          No sites in capture health.
-        </Typography>
-      ) : null}
-      {sites.length > 0 ? (
-        <Table size="small" data-testid="listing-capture-health-sites">
-          <TableHead>
-            <TableRow>
-              <TableCell>Site</TableCell>
-              <TableCell>Page reader</TableCell>
-              <TableCell align="right">Due</TableCell>
-              <TableCell align="right">Skipped</TableCell>
-              <TableCell>Newest check</TableCell>
-              <TableCell>Check</TableCell>
-              <TableCell align="right">Price</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {sites.map((site) => (
-              <TableRow key={site.site_key} data-testid={`listing-capture-health-site-${site.site_key}`}>
-                <TableCell>{site.site_key}</TableCell>
-                <TableCell>
-                  <StatusChip
-                    label={site.configured ? 'Configured' : 'Not configured'}
-                    tone={site.configured ? 'success' : 'warning'}
-                  />
-                </TableCell>
-                <TableCell align="right">{dashPlaceholder ? '—' : site.listings_due}</TableCell>
-                <TableCell align="right">{dashPlaceholder ? '—' : site.skipped_not_configured}</TableCell>
-                <TableCell>{fmtWhen(site.newest_observation?.fetched_at)}</TableCell>
-                <TableCell>{site.newest_observation?.status ?? '—'}</TableCell>
-                <TableCell align="right">{fmtPrice(site.newest_observation?.price)}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      ) : null}
+      <ReaderHealthTable />
       <Typography variant="subtitle2">Link discovery</Typography>
       {discovery.length === 0 && !health.isLoading && !unavailable ? (
         <Typography variant="body2" data-testid="listing-capture-health-discovery-empty">

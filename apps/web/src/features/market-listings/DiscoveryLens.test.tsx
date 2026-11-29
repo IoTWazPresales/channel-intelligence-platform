@@ -77,7 +77,7 @@ describe('DiscoveryLens', () => {
   });
 
   it('routes the new Market lens and points missing settings to Discovery settings', async () => {
-    expect(marketLensFromLocation('/listing-capture', new URLSearchParams('tab=discovery'))).toBe('discovery');
+    expect(marketLensFromLocation('/listing-capture', new URLSearchParams('tab=discovery'))).toBe('discover-link');
     state.missing = ['tenant.country', 'tenant.domain_endings'];
     mount();
     expect(await screen.findByRole('link', { name: 'Settings → Discovery' })).toHaveAttribute('href', '/settings#discovery');
