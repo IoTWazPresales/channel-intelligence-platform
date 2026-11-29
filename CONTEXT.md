@@ -12,7 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
-- 2026-11-29 — C reviewed (`4094ffe2`), D theme (`561b2f97`), E targets (`021aaf81`), preview status type (`ee76ef99`). Deployed BUILD_ID `kIF7P8KGc65lis50EOqeF`. Tunnel flag order `f7868244`. 0067 not applied. No margins write. No push to main.
+- 2026-11-29 — C reviewed (`4094ffe2`), D theme (`561b2f97`), E targets (`021aaf81`), preview status type (`ee76ef99`). Deployed BUILD_ID `kIF7P8KGc65lis50EOqeF`. Tunnel flag order `f7868244`. Docs `9e1faffb4d0d11644796f1a4ebdbf3a2bb552923`. 0067 not applied. No margins write. No push to main.
 - 2026-11-28 — Morning note. Trunk code tip `352a5f7a26ab81ea2f40a7ca1ae4e4ca94bedfc9`. Live checkout still `f4feb367a8c8982d6e5a3c7b951a8b431f5af297`; not pulled. Deploy did not run. 0067 not applied. No settings save. No live database write. Docs commit `976e9d80cc89d5d5d626b6111e990212250914a0`.
 - 2026-11-26 — U0 rescue. Discovery autoconfigure `5f2d6971` pushed on `feat/discovery-autodiscover-20261125`. Planner timeline/test split `5444352f` pushed on `fix/planner-sellthrough-calendar-20261125`. Step 2 brief only, from `origin/docs/impl-process-rules-20261125`, committed `7fa05c68` and fast-forwarded onto `origin/feat/integrate-20261103`. Memory `ec7075a7`. Live checkout not edited. Ledger appends at seq 2929+ left uncommitted (collision). No live database write.
 - 2026-11-25 — Step 0 process rules: RULES, implementation log, recovery audit, reference PNGs, and CURRENT/BACKLOG corrections on `docs/impl-process-rules-20261125`. Docs commit `6ab1ce71`. 19 Nov audit merge `4a076379`. No product code. No live database write. Programme node `N-0120` is in the worktree ledger and was not in `6ab1ce71`.
