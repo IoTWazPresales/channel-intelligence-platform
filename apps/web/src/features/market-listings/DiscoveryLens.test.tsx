@@ -14,6 +14,16 @@ const state = vi.hoisted(() => ({
   live: true,
   role: 'steward',
   queue: [71, 72],
+  current: null as null | {
+    preview_id: string;
+    status: string;
+    progress: { done: number; total: number };
+    created_at: string | null;
+    finished_at: string | null;
+    started_by: { id: string | null; name: string | null } | null;
+    error: string | null;
+    scope: string | null;
+  },
 }));
 
 vi.mock('@/features/shell/useCurrentUser', () => ({
@@ -31,6 +41,7 @@ vi.mock('@/lib/api', () => ({
         evidence: { name_match: { exact: true }, sources: ['email'] }, created_at: null,
       })),
     };
+    if (url.endsWith('/current')) return { run: state.current };
     if (url.includes('/customers')) return {
       items: [{ id: 83, customer_name: 'Fixture customer', customer_code: 'NEVER-DISPLAY', reports_expected: false }],
     };
@@ -61,6 +72,7 @@ describe('DiscoveryLens', () => {
     state.live = true;
     state.role = 'steward';
     state.queue = [71, 72];
+    state.current = null;
     vi.clearAllMocks();
   });
 
@@ -136,5 +148,37 @@ describe('DiscoveryLens', () => {
     await screen.findByTestId('site-candidate-71');
     expect(screen.queryByRole('button', { name: /^Preview/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument();
+  });
+
+  it('shows the running preview and disables Discover until it is cancelled', async () => {
+    state.current = {
+      preview_id: 'job-9',
+      status: 'running',
+      progress: { done: 1, total: 4 },
+      created_at: '2026-11-29T13:40:00.000Z',
+      finished_at: null,
+      started_by: { id: 'steward-1', name: 'Ada' },
+      error: null,
+      scope: 'reporting',
+    };
+    mount();
+    const banner = await screen.findByTestId('discovery-running');
+    expect(banner).toHaveTextContent(/Running since/);
+    expect(banner).toHaveTextContent('Ada');
+    expect(banner).toHaveTextContent('1 of 4');
+    expect(screen.getByRole('button', { name: 'Discover all reporting customers' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+  });
+
+  it('opens the preview the server says is already running', async () => {
+    vi.mocked(apiPost).mockRejectedValueOnce(
+      Object.assign(new Error('A preview is already running.'), { previewId: 'job-9' }),
+    );
+    mount();
+    const button = await screen.findByRole('button', { name: 'Discover all reporting customers' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(await screen.findByTestId('discovery-preview')).toBeInTheDocument();
+    expect(screen.queryByText('A preview is already running.')).not.toBeInTheDocument();
   });
 });

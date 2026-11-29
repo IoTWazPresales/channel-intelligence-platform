@@ -970,6 +970,7 @@ def listing_capture_discovery_preview_task(tenant_id: str, preview_id: str, requ
         if not _listing_live_fetch_enabled():
             web_preview.mark_failed(store, tenant_id, preview_id, "live_fetch_off")
             return {"status": web_preview.STATUS_FAILED, "error": "live_fetch_off"}
+        log.info("discovery preview %s started", preview_id)
         getter = PoliteGetter(
             FetchPolicy(time_limit_seconds=POLL_RUN_TIME_LIMIT_SECONDS),
             HttpCache(),
@@ -994,6 +995,7 @@ def listing_capture_discovery_preview_task(tenant_id: str, preview_id: str, requ
                 )
             finally:
                 session.rollback()
+        log.info("discovery preview %s finished status=%s", preview_id, plan.get("status"))
         return {"status": plan.get("status"), "error": plan.get("error")}
     except Exception as exc:  # noqa: BLE001 - the plan records the class name, never the message
         log.exception("discovery preview %s failed", preview_id)

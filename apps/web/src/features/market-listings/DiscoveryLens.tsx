@@ -8,8 +8,9 @@ import { useCurrentUser } from '@/features/shell/useCurrentUser';
 import { Panel } from '@/features/workbench-ui/Panel';
 
 import {
-  customerLabel, type CustomerPick, discoveryError, fetchDiscoveryCustomerOptions, previewAllowed, previewBlockReason,
-  type PreviewRequest, useDiscoveryCapabilities, useStartDiscoveryPreview,
+  customerLabel, type CustomerPick, discoveryError, discoveryRunActive, fetchDiscoveryCustomerOptions, previewAllowed,
+  previewBlockReason, previewIdFromConflict, type PreviewRequest, useCancelDiscoveryPreview, useDiscoveryCapabilities,
+  useDiscoveryCurrent, useStartDiscoveryPreview,
 } from './discoveryApi';
 import { DiscoveryPreview } from './DiscoveryPreview';
 import { SiteCandidatesQueue } from './SiteCandidatesQueue';
@@ -22,12 +23,19 @@ export function DiscoveryLens() {
 
 function DiscoveryWorkspace({ canEdit }: { canEdit: boolean }) {
   const capabilities = useDiscoveryCapabilities();
+  const current = useDiscoveryCurrent();
   const start = useStartDiscoveryPreview();
+  const cancel = useCancelDiscoveryPreview();
   const [customer, setCustomer] = useState<CustomerPick | null>(null);
   const [siteCustomer, setSiteCustomer] = useState<CustomerPick | null>(null);
   const [domain, setDomain] = useState('');
   const [previewId, setPreviewId] = useState<string | null>(null);
-  const busy = start.isPending || Boolean(previewId);
+  const [dismissedId, setDismissedId] = useState<string | null>(null);
+  const run = current.data?.run ?? null;
+  const running = discoveryRunActive(run?.status);
+  const serverId = run && run.preview_id !== dismissedId ? run.preview_id : null;
+  const activeId = previewId ?? serverId;
+  const busy = start.isPending || running;
   const gateOpts = {
     busy,
     capabilitiesLoading: capabilities.isPending,
@@ -44,8 +52,24 @@ function DiscoveryWorkspace({ canEdit }: { canEdit: boolean }) {
     if (capabilities.data && !capabilities.data.live_fetch) return null;
     return reason;
   };
-  const run = (request: PreviewRequest) =>
-    start.mutate(request, { onSuccess: (response) => setPreviewId(response.preview_id) });
+  const begin = (request: PreviewRequest) =>
+    start.mutate(request, {
+      onSuccess: (response) => {
+        setDismissedId(null);
+        setPreviewId(response.preview_id);
+      },
+      onError: (error) => {
+        const existing = previewIdFromConflict(error);
+        if (!existing) return;
+        setDismissedId(null);
+        setPreviewId(existing);
+        start.reset();
+      },
+    });
+  const started = run?.created_at ? new Date(run.created_at) : null;
+  const startedLabel = started && !Number.isNaN(started.getTime()) ? started.toLocaleTimeString() : null;
+  const who = run?.started_by?.name || run?.started_by?.id || null;
+  const conflictOnly = start.isError && previewIdFromConflict(start.error);
 
   return (
     <Stack spacing={2} sx={{ mt: 2, minWidth: 0 }} data-testid="discovery-lens">
@@ -69,10 +93,21 @@ function DiscoveryWorkspace({ canEdit }: { canEdit: boolean }) {
           so Discover can run previews.
         </Alert>
       ) : null}
-      {start.isError ? <Alert severity="error">{discoveryError(start.error)}</Alert> : null}
+      {start.isError && !conflictOnly ? <Alert severity="error">{discoveryError(start.error)}</Alert> : null}
       {canEdit ? (
         <Panel title="Start a discovery" subtitle="Nothing is saved by any Preview button.">
           <Stack spacing={1.5} divider={<Divider />}>
+            {running && activeId ? (
+              <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
+                <Typography variant="body2" data-testid="discovery-running">
+                  Running since {startedLabel ?? 'the start of this preview'}
+                  {who ? ` · ${who}` : ''}
+                  {run && run.progress.total > 0 ? ` · ${run.progress.done} of ${run.progress.total}` : ''}
+                </Typography>
+                <Button variant="outlined" color="warning" disabled={cancel.isPending}
+                  onClick={() => cancel.mutate(activeId)}>Cancel</Button>
+              </Stack>
+            ) : null}
             <Stack spacing={1}>
               <Typography variant="subtitle2">Discover for one customer</Typography>
               <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} alignItems={{ md: 'flex-start' }}>
@@ -82,7 +117,7 @@ function DiscoveryWorkspace({ canEdit }: { canEdit: boolean }) {
                     getOptionLabel={customerLabel} disabled={busy} />
                 </Box>
                 <Button variant="outlined" aria-label="Discover one customer" disabled={disabled('customer')}
-                  onClick={() => customer && run({ scope: 'customer', customer_id: customer.id })}>Discover</Button>
+                  onClick={() => customer && begin({ scope: 'customer', customer_id: customer.id })}>Discover</Button>
               </Stack>
               {blockReason('customer') ? (
                 <Typography variant="caption" color="text.secondary" data-testid="discover-customer-reason">
@@ -94,7 +129,7 @@ function DiscoveryWorkspace({ canEdit }: { canEdit: boolean }) {
               <Stack direction="row" spacing={2} alignItems="center" justifyContent="space-between">
                 <Typography variant="subtitle2">Discover for all reporting customers</Typography>
                 <Button variant="outlined" aria-label="Discover all reporting customers" disabled={disabled('reporting')}
-                  onClick={() => run({ scope: 'reporting' })}>Discover</Button>
+                  onClick={() => begin({ scope: 'reporting' })}>Discover</Button>
               </Stack>
               {blockReason('reporting') ? (
                 <Typography variant="caption" color="text.secondary" data-testid="discover-reporting-reason">
@@ -115,7 +150,7 @@ function DiscoveryWorkspace({ canEdit }: { canEdit: boolean }) {
                   onChange={(event) => setDomain(event.target.value)}
                   helperText="Host name only, such as shop.example.test" sx={{ flex: 1 }} />
                 <Button variant="outlined" aria-label="Discover a site" disabled={disabled('domain')}
-                  onClick={() => siteCustomer && run({ scope: 'domain', customer_id: siteCustomer.id, domain: domain.trim() })}>Discover</Button>
+                  onClick={() => siteCustomer && begin({ scope: 'domain', customer_id: siteCustomer.id, domain: domain.trim() })}>Discover</Button>
               </Stack>
               {blockReason('domain') ? (
                 <Typography variant="caption" color="text.secondary">{blockReason('domain')}</Typography>
@@ -124,14 +159,18 @@ function DiscoveryWorkspace({ canEdit }: { canEdit: boolean }) {
             <Stack direction="row" spacing={2} alignItems="center" justifyContent="space-between">
               <Typography variant="subtitle2">Link listings with no product</Typography>
               <Button variant="outlined" aria-label="Discover listings with no product" disabled={disabled('unlinked_listings')}
-                onClick={() => run({ scope: 'unlinked_listings', customer_id: null })}>Discover</Button>
+                onClick={() => begin({ scope: 'unlinked_listings', customer_id: null })}>Discover</Button>
             </Stack>
           </Stack>
         </Panel>
       ) : <Alert severity="info">A steward can start previews and save discovery results.</Alert>}
-      {previewId ? (
-        <DiscoveryPreview key={previewId} previewId={previewId} canEdit={canEdit}
-          providers={capabilities.data?.providers} onDiscard={() => { setPreviewId(null); start.reset(); }} />
+      {activeId ? (
+        <DiscoveryPreview key={activeId} previewId={activeId} canEdit={canEdit}
+          providers={capabilities.data?.providers} onDiscard={() => {
+            setDismissedId(activeId);
+            setPreviewId(null);
+            start.reset();
+          }} />
       ) : null}
       <SiteCandidatesQueue />
     </Stack>

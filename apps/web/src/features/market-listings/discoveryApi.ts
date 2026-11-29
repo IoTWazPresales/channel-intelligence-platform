@@ -288,7 +288,7 @@ export function previewBlockReason(
   scope: PreviewRequest['scope'],
   opts: PreviewGateOpts = {},
 ): string | null {
-  if (opts.busy) return 'A discovery preview is already running.';
+  if (opts.busy) return null;
   if (opts.capabilitiesLoading) return 'Checking discovery availability…';
   if (opts.capabilitiesError) return 'Discovery availability could not be loaded.';
   if (!capabilities?.live_fetch) {
@@ -317,7 +317,40 @@ export function previewAllowed(
   scope: PreviewRequest['scope'],
   opts: PreviewGateOpts = {},
 ): boolean {
+  if (opts.busy || opts.capabilitiesLoading || opts.capabilitiesError) return false;
   return previewBlockReason(capabilities, scope, opts) === null;
+}
+
+export type DiscoveryRun = {
+  preview_id: string;
+  status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'expired';
+  progress: { done: number; total: number };
+  created_at: string | null;
+  finished_at: string | null;
+  started_by: { id: string | null; name: string | null } | null;
+  error: string | null;
+  scope: string | null;
+};
+
+export function discoveryRunActive(status: string | null | undefined): boolean {
+  return status === 'queued' || status === 'running';
+}
+
+export function previewIdFromConflict(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const id = (error as { previewId?: unknown }).previewId;
+  return typeof id === 'string' && id ? id : null;
+}
+
+export function useDiscoveryCurrent() {
+  const keys = useDiscoveryKeys();
+  return useQuery({
+    queryKey: [...keys.root, 'current'],
+    queryFn: ({ signal }) => apiGet<{ run: DiscoveryRun | null }>(`${ROOT}/current`, { signal }),
+    enabled: keys.ready,
+    retry: false,
+    refetchInterval: (query) => (discoveryRunActive(query.state.data?.run?.status) ? 2000 : 15000),
+  });
 }
 
 function useDiscoveryKeys() {
@@ -342,12 +375,29 @@ export function useDiscoveryCapabilities() {
 
 export function useStartDiscoveryPreview() {
   const qc = useQueryClient();
+  const keys = useDiscoveryKeys();
   return useMutation({
     mutationFn: (body: PreviewRequest) =>
       apiPost<{ preview_id: string; status: 'queued' }>(`${ROOT}/previews`, body),
     retry: false,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: [...keys.root, 'current'] });
+    },
     onError: () => {
       void qc.invalidateQueries({ queryKey: ['listing-capture', 'discovery'] });
+    },
+  });
+}
+
+export function useCancelDiscoveryPreview() {
+  const qc = useQueryClient();
+  const keys = useDiscoveryKeys();
+  return useMutation({
+    mutationFn: (previewId: string) =>
+      apiPost<{ run: DiscoveryRun | null }>(`${ROOT}/previews/${encodeURIComponent(previewId)}/cancel`),
+    retry: false,
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: [...keys.root, 'current'] });
     },
   });
 }

@@ -8,6 +8,7 @@ nothing to the database: the work runs on the worker in a read-only transaction.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -123,13 +124,21 @@ def post_preview(body: PreviewBody, user: dict = Depends(require_roles(Role.STEW
         )
 
     preview_id = web_preview.new_preview_id()
+    started_by = {
+        "id": str(user.get("id") or "") or None,
+        "name": user.get("display_name") or None,
+    }
     try:
         store = get_plan_store()
         running = store.acquire(tenant_id, preview_id)
         if running is not None:
             return _error(409, "preview_running", "A preview is already running.", preview_id=running)
         try:
-            store.save(tenant_id, preview_id, web_preview.new_plan(tenant_id, preview_id, request))
+            store.save(
+                tenant_id,
+                preview_id,
+                web_preview.new_plan(tenant_id, preview_id, request, started_by=started_by),
+            )
             dispatch_preview(tenant_id, preview_id, request)
         except Exception:
             store.release(tenant_id, preview_id)
@@ -140,6 +149,35 @@ def post_preview(body: PreviewBody, user: dict = Depends(require_roles(Role.STEW
         logger.exception("discovery preview could not be queued")
         return _error(503, "dispatch_failed", "The preview could not be queued. Try again shortly.")
     return JSONResponse(status_code=202, content={"preview_id": preview_id, "status": web_preview.STATUS_QUEUED})
+
+
+def _run_summary(plan: dict[str, Any] | None) -> dict[str, Any] | None:
+    if plan is None:
+        return None
+    request = plan.get("request") if isinstance(plan.get("request"), dict) else {}
+    return {
+        "preview_id": plan.get("preview_id"),
+        "status": plan.get("status"),
+        "progress": plan.get("progress") or {"done": 0, "total": 0},
+        "created_at": plan.get("created_at"),
+        "finished_at": plan.get("finished_at"),
+        "started_by": plan.get("started_by"),
+        "error": plan.get("error"),
+        "scope": request.get("scope"),
+    }
+
+
+@router.get("/current")
+def get_current(user: dict = Depends(get_current_user)):
+    """The tenant's latest discovery run, including one that has finished. Readable after leaving the page."""
+    tenant_id = tenant_id_from_user(user)
+    try:
+        store = get_plan_store()
+        preview_id = store.latest(tenant_id)
+        plan = store.load(tenant_id, preview_id) if preview_id else None
+    except web_preview.StoreUnavailable:
+        return _error(503, "store_unavailable", "The preview store is not reachable. Try again shortly.")
+    return {"run": _run_summary(plan)}
 
 
 @router.get("/previews/{preview_id}")
@@ -164,7 +202,32 @@ def get_preview(preview_id: str, user: dict = Depends(get_current_user)):
         "applied": plan.get("applied"),
         "result": plan.get("result"),
         "error": plan.get("error"),
+        "created_at": plan.get("created_at"),
+        "finished_at": plan.get("finished_at"),
+        "started_by": plan.get("started_by"),
     }
+
+
+@router.post("/previews/{preview_id}/cancel")
+def post_cancel(preview_id: str, user: dict = Depends(require_roles(Role.STEWARD))):
+    """Stop a queued or running preview and release the tenant lock so another preview can start."""
+    tenant_id = tenant_id_from_user(user)
+    try:
+        store = get_plan_store()
+        plan = store.load(tenant_id, preview_id)
+    except web_preview.StoreUnavailable:
+        return _error(503, "store_unavailable", "The preview store is not reachable. Try again shortly.")
+    if plan is None:
+        return _error(404, "preview_expired", "This preview expired. Start a new preview.")
+    if plan.get("status") not in (web_preview.STATUS_QUEUED, web_preview.STATUS_RUNNING):
+        return {"run": _run_summary(plan)}
+    store.request_cancel(tenant_id, preview_id)
+    plan["status"] = web_preview.STATUS_CANCELLED
+    plan["finished_at"] = datetime.now(UTC).isoformat()
+    store.save(tenant_id, preview_id, plan)
+    store.release(tenant_id, preview_id)
+    logger.info("discovery preview %s cancelled", preview_id)
+    return {"run": _run_summary(plan)}
 
 
 @router.post("/previews/{preview_id}/apply")

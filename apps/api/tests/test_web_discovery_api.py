@@ -340,3 +340,48 @@ def test_a_confirmed_site_is_read_by_discovery_after_apply(env: Env) -> None:
         keys = discovery._site_keys(session, tenant_id=env.tenant, customer_id=env.world.alpha_id, seed={})
         session.rollback()
     assert discovery._site_key_from_origin(f"https://{ALPHA_HOST}") in keys
+
+
+def test_a_cancelled_preview_stays_readable_and_releases_the_lock() -> None:
+    from datetime import UTC, datetime
+
+    store = preview.MemoryPlanStore()
+    plan = preview.new_plan(
+        "tenant-a", "preview-a", {"scope": "reporting"}, started_by={"id": "u", "name": "Ada"}
+    )
+    store.save("tenant-a", "preview-a", plan)
+    assert store.acquire("tenant-a", "preview-a") is None
+    assert store.current("tenant-a") == "preview-a"
+    assert store.latest("tenant-a") == "preview-a"
+    store.request_cancel("tenant-a", "preview-a")
+    assert preview.stop_if_cancelled(store, "tenant-a", "preview-a", plan, datetime.now(UTC))
+    saved = store.load("tenant-a", "preview-a")
+    assert saved["status"] == "cancelled"
+    assert saved["started_by"] == {"id": "u", "name": "Ada"}
+    store.release("tenant-a", "preview-a")
+    assert store.current("tenant-a") is None
+    assert store.latest("tenant-a") == "preview-a"
+
+
+def test_current_and_cancel_read_the_plan_store(monkeypatch) -> None:
+    store = preview.MemoryPlanStore()
+    monkeypatch.setattr(endpoint, "get_plan_store", lambda: store)
+    monkeypatch.setattr(endpoint, "tenant_id_from_user", lambda _user: "tenant-a")
+    user = {"id": "u", "display_name": "Ada", "role": "steward"}
+    plan = preview.new_plan(
+        "tenant-a", "preview-a", {"scope": "reporting"}, started_by={"id": "u", "name": "Ada"}
+    )
+    plan["status"] = preview.STATUS_RUNNING
+    store.save("tenant-a", "preview-a", plan)
+    store.acquire("tenant-a", "preview-a")
+    current = endpoint.get_current(user=user)
+    assert current["run"]["preview_id"] == "preview-a"
+    assert current["run"]["status"] == "running"
+    assert current["run"]["started_by"]["name"] == "Ada"
+    assert current["run"]["scope"] == "reporting"
+    cancelled = endpoint.post_cancel("preview-a", user=user)
+    assert cancelled["run"]["status"] == "cancelled"
+    assert store.current("tenant-a") is None
+    again = endpoint.get_current(user=user)
+    assert again["run"]["status"] == "cancelled"
+    assert again["run"]["preview_id"] == "preview-a"

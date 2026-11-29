@@ -29,6 +29,7 @@ import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { GlobalBackgroundTasksIndicator } from '@/features/background-tasks/GlobalBackgroundTasksIndicator';
+import { DiscoveryRunNotice } from '@/features/market-listings/DiscoveryRunNotice';
 import { LogDock } from '@/features/ops-logs/LogDock';
 import { useLogDrawerStore } from '@/features/ops-logs/logDrawerStore';
 import { useNewLogError } from '@/features/ops-logs/useNewLogError';
@@ -240,6 +241,7 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
               </Badge>
             </IconButton>
           </Tooltip>
+          <DiscoveryRunNotice />
           <GlobalBackgroundTasksIndicator />
           {isAdmin ? (
             <Tooltip

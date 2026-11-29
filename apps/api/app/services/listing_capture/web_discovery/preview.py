@@ -60,6 +60,7 @@ STATUS_RUNNING = "running"
 STATUS_DONE = "done"
 STATUS_FAILED = "failed"
 STATUS_EXPIRED = "expired"
+STATUS_CANCELLED = "cancelled"
 
 DROP_REVIEW_LIMIT = "over_review_limit"
 SEARCH_NOT_USED = "not_used"
@@ -91,6 +92,18 @@ class PlanStore(Protocol):
 
     def release(self, tenant_id: str, preview_id: str) -> None: ...
 
+    def current(self, tenant_id: str) -> str | None:
+        """The preview id holding the tenant lock, or None."""
+        ...
+
+    def latest(self, tenant_id: str) -> str | None:
+        """The preview id last saved for this tenant, including one that has finished."""
+        ...
+
+    def request_cancel(self, tenant_id: str, preview_id: str) -> None: ...
+
+    def cancel_requested(self, tenant_id: str, preview_id: str) -> bool: ...
+
 
 class RedisPlanStore:
     """Plans and the per-tenant running lock in Redis. The key carries the database name."""
@@ -105,6 +118,12 @@ class RedisPlanStore:
     def _lock_key(self, tenant_id: str) -> str:
         return f"{self._prefix}wd:running:{tenant_id}"
 
+    def _latest_key(self, tenant_id: str) -> str:
+        return f"{self._prefix}wd:latest:{tenant_id}"
+
+    def _cancel_key(self, tenant_id: str, preview_id: str) -> str:
+        return f"{self._prefix}wd:cancel:{tenant_id}:{preview_id}"
+
     def save(self, tenant_id: str, preview_id: str, plan: dict[str, Any]) -> None:
         try:
             self._client.set(
@@ -112,6 +131,7 @@ class RedisPlanStore:
                 json.dumps(plan, default=str),
                 ex=PLAN_TTL_SECONDS,
             )
+            self._client.set(self._latest_key(tenant_id), preview_id, ex=PLAN_TTL_SECONDS)
         except (redis.exceptions.RedisError, OSError) as exc:
             raise StoreUnavailable(type(exc).__name__) from exc
 
@@ -154,6 +174,35 @@ class RedisPlanStore:
         except (redis.exceptions.RedisError, OSError):
             return None
 
+    def _text(self, raw: Any) -> str | None:
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="replace")
+        return str(raw) if raw else None
+
+    def current(self, tenant_id: str) -> str | None:
+        try:
+            return self._text(self._client.get(self._lock_key(tenant_id)))
+        except (redis.exceptions.RedisError, OSError) as exc:
+            raise StoreUnavailable(type(exc).__name__) from exc
+
+    def latest(self, tenant_id: str) -> str | None:
+        try:
+            return self._text(self._client.get(self._latest_key(tenant_id)))
+        except (redis.exceptions.RedisError, OSError) as exc:
+            raise StoreUnavailable(type(exc).__name__) from exc
+
+    def request_cancel(self, tenant_id: str, preview_id: str) -> None:
+        try:
+            self._client.set(self._cancel_key(tenant_id, preview_id), "1", ex=PLAN_TTL_SECONDS)
+        except (redis.exceptions.RedisError, OSError) as exc:
+            raise StoreUnavailable(type(exc).__name__) from exc
+
+    def cancel_requested(self, tenant_id: str, preview_id: str) -> bool:
+        try:
+            return bool(self._client.get(self._cancel_key(tenant_id, preview_id)))
+        except (redis.exceptions.RedisError, OSError) as exc:
+            raise StoreUnavailable(type(exc).__name__) from exc
+
 
 class MemoryPlanStore:
     """Process-local plan store for tests only (production uses Redis and never falls back)."""
@@ -161,9 +210,12 @@ class MemoryPlanStore:
     def __init__(self) -> None:
         self.plans: dict[tuple[str, str], dict[str, Any]] = {}
         self.locks: dict[str, str] = {}
+        self.latest_ids: dict[str, str] = {}
+        self.cancels: set[tuple[str, str]] = set()
 
     def save(self, tenant_id: str, preview_id: str, plan: dict[str, Any]) -> None:
         self.plans[(tenant_id, preview_id)] = json.loads(json.dumps(plan, default=str))
+        self.latest_ids[tenant_id] = preview_id
 
     def load(self, tenant_id: str, preview_id: str) -> dict[str, Any] | None:
         plan = self.plans.get((tenant_id, preview_id))
@@ -179,6 +231,18 @@ class MemoryPlanStore:
     def release(self, tenant_id: str, preview_id: str) -> None:
         if self.locks.get(tenant_id) == preview_id:
             self.locks.pop(tenant_id, None)
+
+    def current(self, tenant_id: str) -> str | None:
+        return self.locks.get(tenant_id)
+
+    def latest(self, tenant_id: str) -> str | None:
+        return self.latest_ids.get(tenant_id)
+
+    def request_cancel(self, tenant_id: str, preview_id: str) -> None:
+        self.cancels.add((tenant_id, preview_id))
+
+    def cancel_requested(self, tenant_id: str, preview_id: str) -> bool:
+        return (tenant_id, preview_id) in self.cancels
 
 
 def default_plan_store() -> PlanStore:
@@ -225,6 +289,7 @@ def new_plan(
     request: dict[str, Any],
     *,
     now: datetime | None = None,
+    started_by: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "preview_id": preview_id,
@@ -233,6 +298,7 @@ def new_plan(
         "request": request,
         "created_at": (now or datetime.now(UTC)).isoformat(),
         "finished_at": None,
+        "started_by": started_by,
         "progress": {"done": 0, "total": 0},
         "settings_fingerprint": None,
         "result": None,
@@ -252,6 +318,22 @@ def mark_failed(store: PlanStore, tenant_id: str, preview_id: str, error: str) -
     plan["error"] = error
     plan["finished_at"] = datetime.now(UTC).isoformat()
     store.save(tenant_id, preview_id, plan)
+
+
+def stop_if_cancelled(
+    store: PlanStore,
+    tenant_id: str,
+    preview_id: str,
+    plan: dict[str, Any],
+    now: datetime,
+) -> bool:
+    """True when a steward has cancelled this preview. The saved plan then says cancelled."""
+    if not store.cancel_requested(tenant_id, preview_id):
+        return False
+    plan["status"] = STATUS_CANCELLED
+    plan["finished_at"] = now.isoformat()
+    store.save(tenant_id, preview_id, plan)
+    return True
 
 
 # --------------------------------------------------------------------------- search tracking
@@ -622,6 +704,8 @@ def run_preview(
     plan = plan_store.load(tenant_id, preview_id) or new_plan(
         tenant_id, preview_id, request, now=clock()
     )
+    if stop_if_cancelled(plan_store, tenant_id, preview_id, plan, clock()):
+        return plan
     plan["status"] = STATUS_RUNNING
     plan_store.save(tenant_id, preview_id, plan)
 
@@ -651,6 +735,8 @@ def run_preview(
     stopped: str | None = None
     blocks: list[dict[str, Any]] = []
     for index, customer in enumerate(customers):
+        if stop_if_cancelled(plan_store, tenant_id, preview_id, plan, clock()):
+            return plan
         policy = getattr(getter, "policy", None)
         if policy is not None and policy.time_left() <= 0:
             stopped = "time_limit"
@@ -682,6 +768,9 @@ def run_preview(
 
             link_listings = link_unlinked_listings
         listings = link_listings(session, tenant_id, request.get("customer_id"), getter)
+
+    if stop_if_cancelled(plan_store, tenant_id, preview_id, plan, clock()):
+        return plan
 
     plan["result"] = {
         "scope": scope,

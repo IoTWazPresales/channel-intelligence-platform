@@ -220,7 +220,8 @@ export type ApiReferenceCount = { label: string; count: number };
 export class HttpConflictError extends Error {
   constructor(
     message: string,
-    public readonly references: ApiReferenceCount[]
+    public readonly references: ApiReferenceCount[],
+    public readonly previewId: string | null = null,
   ) {
     super(message);
     this.name = 'HttpConflictError';
@@ -287,15 +288,22 @@ function conflictPayloadFrom409Body(text: string): { message: string; references
 }
 
 function parseConflictError(status: number, text: string): Error {
+  let previewId: string | null = null;
+  try {
+    const body = JSON.parse(text) as { preview_id?: unknown };
+    if (typeof body.preview_id === 'string' && body.preview_id) previewId = body.preview_id;
+  } catch {
+    previewId = null;
+  }
   if (status === 409) {
     const parsed = conflictPayloadFrom409Body(text);
-    if (parsed) return new HttpConflictError(parsed.message, parsed.references);
+    if (parsed) return new HttpConflictError(parsed.message, parsed.references, previewId);
     try {
       JSON.parse(text);
-      return new HttpConflictError(errorMessageFromResponse(409, text), []);
+      return new HttpConflictError(errorMessageFromResponse(409, text), [], previewId);
     } catch {
       const plain = text.trim();
-      return new HttpConflictError(plain || 'Conflict', []);
+      return new HttpConflictError(plain || 'Conflict', [], previewId);
     }
   }
   return new Error(errorMessageFromResponse(status, text));

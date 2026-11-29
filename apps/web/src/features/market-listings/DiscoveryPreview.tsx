@@ -129,6 +129,9 @@ export function DiscoveryPreview({
               : 'This preview could not finish. Discard it and start a new preview.'}
           </Alert>
         ) : null}
+        {plan?.status === 'cancelled' ? (
+          <Alert severity="info">This preview was cancelled. Start a new preview when you want to continue.</Alert>
+        ) : null}
         {plan?.status === 'expired' ? <Alert severity="warning">This preview expired. Discard it and start a new preview.</Alert> : null}
         {apply.isError ? <Alert severity="error">{discoveryError(apply.error)} Retry Apply to check the saved result, or start a new preview if requested.</Alert> : null}
         {applied ? (
