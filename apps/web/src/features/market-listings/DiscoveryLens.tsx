@@ -15,13 +15,19 @@ import {
 import { DiscoveryPreview } from './DiscoveryPreview';
 import { SiteCandidatesQueue } from './SiteCandidatesQueue';
 
-export function DiscoveryLens() {
+export function DiscoveryLens({ includeQueue = true }: { includeQueue?: boolean }) {
   const me = useCurrentUser();
   const canEdit = me.data?.role === 'admin' || me.data?.role === 'steward';
-  return <DiscoveryWorkspace key={`${me.data?.tenant_id}:${me.data?.id}`} canEdit={canEdit} />;
+  return (
+    <DiscoveryWorkspace
+      key={`${me.data?.tenant_id}:${me.data?.id}`}
+      canEdit={canEdit}
+      includeQueue={includeQueue}
+    />
+  );
 }
 
-function DiscoveryWorkspace({ canEdit }: { canEdit: boolean }) {
+function DiscoveryWorkspace({ canEdit, includeQueue }: { canEdit: boolean; includeQueue: boolean }) {
   const capabilities = useDiscoveryCapabilities();
   const current = useDiscoveryCurrent();
   const start = useStartDiscoveryPreview();
@@ -171,7 +177,7 @@ function DiscoveryWorkspace({ canEdit }: { canEdit: boolean }) {
             start.reset();
           }} />
       ) : null}
-      <SiteCandidatesQueue />
+      {includeQueue ? <SiteCandidatesQueue /> : null}
     </Stack>
   );
 }

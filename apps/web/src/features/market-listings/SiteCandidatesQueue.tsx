@@ -1,6 +1,9 @@
 'use client';
 
-import { Alert, Button, Chip, Stack, Typography } from '@mui/material';
+import {
+  Alert, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Stack, Typography,
+} from '@mui/material';
+import { useState } from 'react';
 
 import { useCurrentUser } from '@/features/shell/useCurrentUser';
 import { Panel } from '@/features/workbench-ui/Panel';
@@ -72,6 +75,14 @@ export function SiteCandidatesQueue() {
   const canEdit = me.data?.role === 'admin' || me.data?.role === 'steward';
   const queue = useSiteCandidates();
   const decide = useDecideSiteCandidate();
+  const [confirmReject, setConfirmReject] = useState(false);
+  const stale = queue.data?.no_longer_qualifies ?? [];
+  const rejectStale = async () => {
+    for (const item of stale) {
+      await decide.mutateAsync({ id: item.id, action: 'reject' });
+    }
+    setConfirmReject(false);
+  };
   return (
     <Panel title="Site candidates waiting for review" subtitle="Confirm the customer’s site, or reject it so it is not proposed again.">
       <Stack spacing={1.5} data-testid="site-candidates-queue">
@@ -86,12 +97,48 @@ export function SiteCandidatesQueue() {
         {queue.isSuccess && queue.data.items.length === 0 ? (
           <Typography variant="body2">No sites waiting for review.</Typography>
         ) : null}
+        {stale.length > 0 ? (
+          <Stack spacing={1} data-testid="no-longer-qualifies">
+            <Typography variant="subtitle2">No longer qualifies ({stale.length})</Typography>
+            {stale.map((item) => (
+              <Stack key={item.id} spacing={0.5} data-testid={`no-longer-qualifies-${item.id}`}>
+                <Typography variant="body2">
+                  {item.customer_name || 'Unnamed customer'} · {item.domain}
+                  {item.reason ? ` — ${item.reason}` : ''}
+                </Typography>
+                <DiscoveryEvidence evidence={item.evidence} />
+              </Stack>
+            ))}
+            {canEdit ? (
+              <Button size="small" variant="outlined" color="warning" data-testid="reject-stale-sites"
+                onClick={() => setConfirmReject(true)}>
+                Reject these {stale.length}
+              </Button>
+            ) : null}
+          </Stack>
+        ) : null}
+        <Dialog open={confirmReject} onClose={() => setConfirmReject(false)} data-testid="reject-stale-dialog">
+          <DialogTitle>Reject these {stale.length}?</DialogTitle>
+          <DialogContent>
+            <Typography variant="body2">
+              These sites no longer qualify for review. Rejecting them stops them being proposed again.
+            </Typography>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setConfirmReject(false)}>Cancel</Button>
+            <Button variant="contained" color="warning" data-testid="reject-stale-confirm"
+              disabled={decide.isPending} onClick={() => void rejectStale()}>
+              Reject these {stale.length}
+            </Button>
+          </DialogActions>
+        </Dialog>
         {(queue.data?.items ?? []).map((item) => (
           <Stack key={item.id} spacing={1} data-testid={`site-candidate-${item.id}`}
             sx={{ border: 1, borderColor: 'divider', borderRadius: 1, p: 1.5, minWidth: 0 }}>
             <Typography variant="subtitle2" sx={{ overflowWrap: 'anywhere' }}>
               {item.customer_name || 'Unnamed customer'} · {item.domain}
             </Typography>
+            {item.reason ? <Typography variant="body2" data-testid={`site-candidate-reason-${item.id}`}>{item.reason}</Typography> : null}
             <DiscoveryEvidence evidence={item.evidence} />
             {canEdit ? (
               <Stack direction="row" spacing={1}>

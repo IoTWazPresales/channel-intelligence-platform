@@ -32,18 +32,15 @@ import { ModuleDataSection } from '@/components/ModuleDataSection';
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
 import { ActivationTimingAlerts } from '@/features/market-listings/ActivationTimingAlerts';
 import { COMPETITION_CAPABILITIES, LISTING_CAPABILITIES } from '@/features/market-listings/capabilities';
-import { DiscoveryLens } from '@/features/market-listings/DiscoveryLens';
+import { DiscoverLinkLens, discoverSectionFromSearch } from '@/features/market-listings/DiscoverLinkLens';
+import { useSiteCandidates } from '@/features/market-listings/discoveryApi';
 import { MarketChrome, marketLensFromLocation, type MarketLens } from '@/features/market-listings/MarketChrome';
-import { ListingCaptureHealth } from '@/features/market-listings/ListingCaptureHealth';
 import { PriceMatrixLens } from '@/features/market-listings/PriceMatrixLens';
 import { SiteConfirmBar } from '@/features/market-listings/SiteConfirmBar';
 import { customersListUrl } from '@/features/market-listings/listingCustomerScope';
 import { type IntelligenceRow, useListingIntelligence } from '@/features/market-listings/listingIntelligence';
-import { ListingLinksLens } from '@/features/market-listings/ListingLinksLens';
 import { ListingOffersSupply } from '@/features/market-listings/ListingOffersSupply';
 import { ListingQualityLens } from '@/features/market-listings/ListingQualityLens';
-import { ListingCoverageLens } from '@/features/market-listings/ListingCoverageLens';
-import { ListingSitesLens } from '@/features/market-listings/ListingSitesLens';
 import { SubstrateOrPlanned } from '@/features/market-listings/SubstrateOrPlanned';
 import { fmtMoney } from '@/features/promotions-funding/format';
 import { apiGet, apiPost, apiPostFormData } from '@/lib/api';
@@ -277,6 +274,7 @@ export function MarketSurface() {
   const router = useRouter();
   const qc = useQueryClient();
   const lens = marketLensFromLocation(pathname, search);
+  const waitingSites = useSiteCandidates();
   const listingColumns = useFactColumns<GridRow>('listings', { colDefFor: listingColDefFor });
   const listingChrome = useFactGridChrome('listings', { layout: factGridLayout(listingColumns) });
   const customerFilter = search.get('customer');
@@ -885,6 +883,7 @@ export function MarketSurface() {
     proposals: counts.proposals,
     competition: counts.pendingMappings || undefined,
     activation: counts.notActivated || undefined,
+    'discover-link': waitingSites.data?.items.length,
   };
 
   return (
@@ -1378,7 +1377,6 @@ export function MarketSurface() {
 
         {lens === 'proposals' ? (
           <Stack spacing={2} sx={{ mt: 2 }} data-testid="market-proposals-lens">
-            <ListingCaptureHealth />
             <Alert severity="info" variant="outlined">
               Retailer sell-through feeds carry listing ids. CIP proposes them for the registry; a steward confirms.
               Same governance boundary as every other master-data proposal — nothing is auto-created.
@@ -1663,15 +1661,7 @@ export function MarketSurface() {
         ) : null}
 
         {lens === 'quality' ? <ListingQualityLens /> : null}
-        {lens === 'discovery' ? (
-          <Stack spacing={2}>
-            <ListingCaptureHealth />
-            <DiscoveryLens />
-          </Stack>
-        ) : null}
-        {lens === 'sites' ? <ListingSitesLens /> : null}
-        {lens === 'links' ? <ListingLinksLens /> : null}
-        {lens === 'coverage' ? <ListingCoverageLens /> : null}
+        {lens === 'discover-link' ? <DiscoverLinkLens section={discoverSectionFromSearch(search)} /> : null}
       </MarketChrome>
 
       <EntityContextPanel
