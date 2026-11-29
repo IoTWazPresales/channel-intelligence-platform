@@ -138,6 +138,7 @@ def post_preview(body: PreviewBody, user: dict = Depends(require_roles(Role.STEW
                 tenant_id,
                 preview_id,
                 web_preview.new_plan(tenant_id, preview_id, request, started_by=started_by),
+                promote_latest=True,
             )
             dispatch_preview(tenant_id, preview_id, request)
         except Exception:

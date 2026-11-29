@@ -349,7 +349,7 @@ def test_a_cancelled_preview_stays_readable_and_releases_the_lock() -> None:
     plan = preview.new_plan(
         "tenant-a", "preview-a", {"scope": "reporting"}, started_by={"id": "u", "name": "Ada"}
     )
-    store.save("tenant-a", "preview-a", plan)
+    store.save("tenant-a", "preview-a", plan, promote_latest=True)
     assert store.acquire("tenant-a", "preview-a") is None
     assert store.current("tenant-a") == "preview-a"
     assert store.latest("tenant-a") == "preview-a"
@@ -361,6 +361,12 @@ def test_a_cancelled_preview_stays_readable_and_releases_the_lock() -> None:
     store.release("tenant-a", "preview-a")
     assert store.current("tenant-a") is None
     assert store.latest("tenant-a") == "preview-a"
+    preview.mark_failed(store, "tenant-a", "preview-a", "RuntimeError")
+    assert store.load("tenant-a", "preview-a")["status"] == "cancelled"
+    newer = preview.new_plan("tenant-a", "preview-b", {"scope": "customer", "customer_id": 1})
+    store.save("tenant-a", "preview-b", newer, promote_latest=True)
+    store.save("tenant-a", "preview-a", saved)
+    assert store.latest("tenant-a") == "preview-b"
 
 
 def test_current_and_cancel_read_the_plan_store(monkeypatch) -> None:
@@ -372,7 +378,7 @@ def test_current_and_cancel_read_the_plan_store(monkeypatch) -> None:
         "tenant-a", "preview-a", {"scope": "reporting"}, started_by={"id": "u", "name": "Ada"}
     )
     plan["status"] = preview.STATUS_RUNNING
-    store.save("tenant-a", "preview-a", plan)
+    store.save("tenant-a", "preview-a", plan, promote_latest=True)
     store.acquire("tenant-a", "preview-a")
     current = endpoint.get_current(user=user)
     assert current["run"]["preview_id"] == "preview-a"

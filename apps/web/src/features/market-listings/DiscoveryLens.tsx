@@ -10,7 +10,7 @@ import { Panel } from '@/features/workbench-ui/Panel';
 import {
   customerLabel, type CustomerPick, discoveryError, discoveryRunActive, fetchDiscoveryCustomerOptions, previewAllowed,
   previewBlockReason, previewIdFromConflict, type PreviewRequest, useCancelDiscoveryPreview, useDiscoveryCapabilities,
-  useDiscoveryCurrent, useStartDiscoveryPreview,
+  useDiscoveryCurrent, useStartDiscoveryPreview, visiblePreviewId,
 } from './discoveryApi';
 import { DiscoveryPreview } from './DiscoveryPreview';
 import { SiteCandidatesQueue } from './SiteCandidatesQueue';
@@ -33,8 +33,7 @@ function DiscoveryWorkspace({ canEdit }: { canEdit: boolean }) {
   const [dismissedId, setDismissedId] = useState<string | null>(null);
   const run = current.data?.run ?? null;
   const running = discoveryRunActive(run?.status);
-  const serverId = run && run.preview_id !== dismissedId ? run.preview_id : null;
-  const activeId = previewId ?? serverId;
+  const activeId = visiblePreviewId(previewId, run, dismissedId);
   const busy = start.isPending || running;
   const gateOpts = {
     busy,
@@ -104,8 +103,8 @@ function DiscoveryWorkspace({ canEdit }: { canEdit: boolean }) {
                   {who ? ` · ${who}` : ''}
                   {run && run.progress.total > 0 ? ` · ${run.progress.done} of ${run.progress.total}` : ''}
                 </Typography>
-                <Button variant="outlined" color="warning" disabled={cancel.isPending}
-                  onClick={() => cancel.mutate(activeId)}>Cancel</Button>
+                <Button variant="outlined" color="warning" disabled={cancel.isPending || !run?.preview_id}
+                  onClick={() => run?.preview_id && cancel.mutate(run.preview_id)}>Cancel</Button>
               </Stack>
             ) : null}
             <Stack spacing={1}>
