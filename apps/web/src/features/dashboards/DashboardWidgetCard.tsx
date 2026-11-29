@@ -75,7 +75,7 @@ export function DashboardWidgetCard(props: Props) {
     if (props.catalog === undefined) {
       return (
         <Paper variant="outlined" sx={{ height: '100%', p: 1.5 }} data-testid={`dashboard-widget-${widget.id}`}>
-          <Typography variant="subtitle2" fontWeight={700} noWrap>
+          <Typography variant="panelTitle" component="h2" noWrap>
             {widget.title}
           </Typography>
           <Skeleton variant="rounded" height={80} sx={{ mt: 1 }} />
@@ -208,7 +208,7 @@ function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate
         >
           <DragIndicatorIcon fontSize="small" />
         </Box>
-        <Typography variant="subtitle2" fontWeight={700} sx={{ flex: 1 }} noWrap component="h3">
+        <Typography variant="panelTitle" sx={{ flex: 1 }} noWrap component="h2">
           {widget.title}
         </Typography>
         <FigureAboutButton testId={`dashboard-widget-about-${widget.id}`}>

@@ -44,7 +44,7 @@ export function DomainHeader({
             {title}
           </Typography>
           {description ? (
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, maxWidth: 820 }}>
+            <Typography variant="pageSubtitle" color="text.secondary" sx={{ display: 'block', mt: 0.5, maxWidth: 820 }}>
               {description}
             </Typography>
           ) : null}

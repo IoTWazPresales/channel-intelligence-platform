@@ -10,7 +10,7 @@ describe('Panel', () => {
     const title = getByText('Stock cover');
     expect(title.tagName).toBe('H2');
     expect(getComputedStyle(title).fontWeight).toBe('650');
-    expect(getComputedStyle(title).fontSize).toBe('0.875rem');
+    expect(getComputedStyle(title).fontSize).toBe('0.8125rem');
     const paper = title.closest('.MuiPaper-root');
     expect(paper).not.toBeNull();
     expect(getComputedStyle(paper as Element).boxShadow).not.toBe('none');

@@ -87,8 +87,15 @@ describe('createCipTheme color modes', () => {
     for (const mode of ['dark', 'light'] as const) {
       const theme = createCipTheme('comfortable', mode);
       expect(theme.typography.panelTitle?.fontWeight).toBe(650);
-      expect(theme.typography.panelTitle?.fontSize).toBe('0.875rem');
-      expect(theme.typography.panelTitle?.lineHeight).toBe(1.3);
+      expect(theme.typography.panelTitle?.fontSize).toBe('0.8125rem');
+      expect(theme.typography.panelTitle?.letterSpacing).toBe('-0.15px');
+      expect(theme.typography.panelTitle?.lineHeight).toBe(1.45);
+      expect(theme.typography.pageSubtitle?.fontSize).toBe('0.75rem');
+      expect(theme.typography.subtitle2?.fontSize).toBe('0.8125rem');
+      expect(theme.typography.subtitle2?.fontWeight).toBe(650);
+      const button = (theme.components?.MuiButton?.styleOverrides as { root?: { fontSize?: number; fontWeight?: number } }).root;
+      expect(button?.fontSize).toBe(13);
+      expect(button?.fontWeight).toBe(400);
       const body = (theme.components?.MuiCssBaseline?.styleOverrides as {
         body?: { '--shadow'?: string };
       }).body;

@@ -322,7 +322,7 @@ export function V2WidgetCard({
             <DragIndicatorIcon fontSize="small" />
           </Box>
         ) : null}
-        <Typography variant="subtitle2" fontWeight={700} sx={{ flex: 1, minWidth: 0 }} noWrap title={widget.title} component="h3">
+        <Typography variant="panelTitle" sx={{ flex: 1, minWidth: 0 }} noWrap title={widget.title} component="h2">
           {widget.title}
         </Typography>
         <FigureAboutButton testId={`dashboard-widget-about-${widget.id}`}>

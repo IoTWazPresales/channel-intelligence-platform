@@ -92,7 +92,7 @@ export function HeadlineFigure({
   const loading = state === 'loading';
   const empty = state === 'empty';
   const stale = state === 'stale';
-  const valueSize = dense ? 20 : compact ? 24 : lead ? 34 : 28;
+  const valueSize = dense ? 20 : compact ? 24 : lead ? 33 : 28;
   const showValueRow = !loading;
   const showDeltaRow = !loading && !empty && (delta || caption || target);
 
@@ -112,7 +112,6 @@ export function HeadlineFigure({
         containerType: fitBox ? 'size' : undefined,
         cursor: onClick ? 'pointer' : 'default',
         borderLeft: severity !== 'neutral' ? `3px solid ${sevColor}` : undefined,
-        boxShadow: 'none',
         bgcolor: severity !== 'neutral' ? alpha(sevColor, 0.06) : 'background.paper',
         transition: 'border-color 120ms',
         '&:hover': onClick ? { borderColor: 'primary.main' } : undefined,
@@ -136,8 +135,9 @@ export function HeadlineFigure({
             component="span"
             sx={{
               fontSize: fitBox ? 'clamp(22px, 22cqh, 64px)' : valueSize,
-              lineHeight: 1.15,
-              fontWeight: 600,
+              letterSpacing: '-1.2px',
+              lineHeight: 1,
+              fontWeight: 650,
               fontVariantNumeric: 'tabular-nums',
               color: empty ? 'text.secondary' : severity === 'neutral' ? 'text.primary' : sevColor,
             }}
@@ -145,7 +145,7 @@ export function HeadlineFigure({
             {empty ? '—' : value}
           </Typography>
           {unit && !empty ? (
-            <Typography component="span" variant="body2" color="text.secondary">
+            <Typography component="span" variant="caption" color="text.secondary">
               {unit}
             </Typography>
           ) : null}

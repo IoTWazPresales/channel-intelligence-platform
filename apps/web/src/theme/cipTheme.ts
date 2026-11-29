@@ -16,15 +16,18 @@ declare module '@mui/material/styles' {
   }
   interface TypographyVariants {
     panelTitle: CSSProperties;
+    pageSubtitle: CSSProperties;
   }
   interface TypographyVariantsOptions {
     panelTitle?: CSSProperties;
+    pageSubtitle?: CSSProperties;
   }
 }
 
 declare module '@mui/material/Typography' {
   interface TypographyPropsVariantOverrides {
     panelTitle: true;
+    pageSubtitle: true;
   }
 }
 
@@ -58,9 +61,12 @@ export function createCipTheme(
       h4: { fontWeight: 600, fontSize: '1rem' },
       h5: { fontSize: '0.9375rem', fontWeight: 650, lineHeight: 1.2, letterSpacing: '-0.02em' },
       h6: { fontWeight: 600, fontSize: '0.875rem' },
-      // Panel titles only. Weight 650 is the mock-up `.panel-head h2`, not a tenant setting.
-      // Size stays the previous subtitle2 (14px) so only the weight moves.
-      panelTitle: { fontSize: '0.875rem', fontWeight: 650, lineHeight: 1.3 },
+      // Same contract as panelTitle. Pages already use subtitle2 for card and section heads.
+      subtitle2: { fontSize: '0.8125rem', fontWeight: 650, lineHeight: 1.45, letterSpacing: '-0.15px' },
+      // Panel titles only. The mock-up `.panel-head h2` is 13px / 650 / -0.15px. Not a tenant setting.
+      panelTitle: { fontSize: '0.8125rem', fontWeight: 650, lineHeight: 1.45, letterSpacing: '-0.15px' },
+      // Page subtitle under the h1. The mock-up `.subtitle` is 12px. Not a tenant setting.
+      pageSubtitle: { fontSize: '0.75rem', fontWeight: 400, lineHeight: 1.45 },
       body1: { fontSize: 13, lineHeight: 1.45 },
       body2: { fontSize: 13, lineHeight: 1.45, color: t.text.secondary },
       caption: { fontSize: 11, lineHeight: 1.45, color: t.text.muted },
@@ -132,10 +138,16 @@ export function createCipTheme(
         styleOverrides: {
           root: {
             textTransform: 'none',
-            fontWeight: 600,
+            // Mock-up buttons inherit the 13px body. Primary buttons set 700 below.
+            fontWeight: 400,
+            fontSize: 13,
             borderRadius: t.radius.control,
             minHeight: 34,
             padding: '6px 11px',
+          },
+          sizeSmall: {
+            fontSize: 13,
+            minHeight: 34,
           },
           containedPrimary: {
             fontWeight: 700,
@@ -159,7 +171,14 @@ export function createCipTheme(
             height: 22,
             fontSize: 11,
             fontWeight: 500,
+            letterSpacing: 'normal',
             '& .MuiChip-label': { paddingLeft: 9, paddingRight: 9 },
+          },
+          sizeSmall: {
+            height: 22,
+            fontSize: 11,
+            fontWeight: 500,
+            letterSpacing: 'normal',
           },
           filled: {
             '&.MuiChip-colorPrimary, &.MuiChip-colorSuccess, &.MuiChip-colorWarning, &.MuiChip-colorError': {

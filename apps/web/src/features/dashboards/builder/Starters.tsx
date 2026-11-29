@@ -46,7 +46,7 @@ export function StarterGallery({
         {templates.map((t) => (
           <Card variant="outlined" key={t.key} data-testid={`starter-${t.key}`} sx={{ display: 'flex', flexDirection: 'column' }}>
             <CardContent sx={{ flex: 1 }}>
-              <Typography variant="subtitle2" fontWeight={700} component="h3">
+              <Typography variant="panelTitle" component="h2">
                 {t.title}
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
