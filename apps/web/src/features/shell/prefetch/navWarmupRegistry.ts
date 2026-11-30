@@ -1,4 +1,4 @@
-import type { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
 
 import { administrationOverviewQueryOptions } from '@/features/administration/adminQueryOptions';
 import { dashboardListQueryOptions } from '@/features/dashboards/dashboardList';
@@ -101,12 +101,31 @@ export function navWarmupDomainsForRole(
   return out;
 }
 
+/**
+ * Prefetch one warm-up read and hold an observer until it settles.
+ * The page uses the same cache key. TanStack Query aborts an in-flight fetch
+ * when the last observer leaves if the query function read `signal`, and it
+ * discards the result. Opening /supply mounts that observer and then drops it
+ * while the route settles, so the overview was requested again. This observer
+ * is not the page, so the in-flight read finishes and the page reuses it.
+ */
 export async function prefetchNavWarmupQuery(
   qc: QueryClient,
   def: NavWarmupQueryDef,
 ): Promise<void> {
-  await qc.prefetchQuery({
-    ...def,
+  const observer = new QueryObserver(qc, {
+    queryKey: def.queryKey,
+    queryFn: def.queryFn,
+    staleTime: def.staleTime,
     meta: NAV_WARMUP_META,
   });
+  const unsubscribe = observer.subscribe(() => undefined);
+  try {
+    await qc.prefetchQuery({
+      ...def,
+      meta: NAV_WARMUP_META,
+    });
+  } finally {
+    unsubscribe();
+  }
 }
