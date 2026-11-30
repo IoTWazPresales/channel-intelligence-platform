@@ -47,6 +47,7 @@ const COMPARE_OPTIONS: { id: CompareMode; label: string }[] = [
 type ProfilePeriod = {
   overrides_present?: string[];
   business_calendar?: Record<string, unknown>;
+  reporting_today?: string | null;
 };
 
 function emptyDraft(): TargetDraft {
@@ -133,15 +134,12 @@ export function TargetBuilder() {
   const home = pickHome(dashboards, homeQ.data?.value?.dashboard_id ?? null);
   const dashboard = home.active;
   const accountsKey = `${accountsChoice ?? 'default'}:${filterOn ? 'on' : 'off'}`;
-  const asOf = !calendarSaved
-    ? null
-    : previewQ.isSuccess
-      ? previewQ.data?.configured_for_day === false
-        ? null
-        : previewQ.data?.on ?? null
-      : previewQ.isError
-        ? null
-        : undefined;
+  const reportedDay = profileQ.data?.reporting_today;
+  const asOf = profileQ.isSuccess
+    ? reportedDay && /^\d{4}-\d{2}-\d{2}$/.test(reportedDay) ? reportedDay : null
+    : profileQ.isError
+      ? null
+      : undefined;
   const facts = useTargetFacts(prepared.ok ? prepared.definition : null, catalogQ.data, measure, accountsKey, asOf);
   const actualResp = facts.actualQ.isPlaceholderData ? undefined : facts.actualQ.data;
   const compareResp = facts.compareQ.isPlaceholderData ? undefined : facts.compareQ.data;
@@ -208,11 +206,13 @@ export function TargetBuilder() {
           ? 'Loading the actual to date.'
           : actualRefusal
             ? actualRefusal
-            : asOf === null
-              ? 'The reporting day is not available.'
-              : actual == null
-                ? 'No actual for this period.'
-                : undefined;
+            : profileQ.isError
+              ? userFacingError(profileQ.error)
+              : asOf === null
+                ? 'The reporting day is not available.'
+                : actual == null
+                  ? 'No actual for this period.'
+                  : undefined;
   const comparisonFoot = draft.compare === 'none'
     ? ' No previous comparison.'
     : facts.compareQ.isPlaceholderData || (facts.compareQ.isFetching && !compareResp)
@@ -292,6 +292,7 @@ export function TargetBuilder() {
                 onChange={(event) => setDraft({ ...draft, value: event.target.value })}
                 required
                 fullWidth
+                inputProps={{ step: 'any' }}
                 data-testid="target-value"
                 InputProps={unit ? { endAdornment: <InputAdornment position="end">{unit}</InputAdornment> } : undefined}
               />
@@ -398,17 +399,20 @@ export function TargetBuilder() {
           />
           <Box>
             <Typography variant="subtitle2" component="h3">How to read this target</Typography>
-            {prepared.ok ? (
-              <Stack spacing={0.5} sx={{ mt: 1 }}>
-                <Typography variant="caption">Measure: {measure?.label ?? draft.measureId}</Typography>
-                <Typography variant="caption">Period: {draft.from} – {draft.to}</Typography>
-                <Typography variant="caption">On track: {prepared.bands.good}</Typography>
-                <Typography variant="caption">At risk: {prepared.bands.risk}</Typography>
-                <Typography variant="caption">Behind: {prepared.bands.behind}</Typography>
-              </Stack>
-            ) : (
-              <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>{prepared.error}</Typography>
-            )}
+            <Stack spacing={0.5} sx={{ mt: 1 }}>
+              {measure ? <Typography variant="caption">Measure: {measure.label}</Typography> : null}
+              {source ? <Typography variant="caption">From {source}</Typography> : null}
+              {prepared.ok ? (
+                <>
+                  <Typography variant="caption">Period: {draft.from} – {draft.to}</Typography>
+                  <Typography variant="caption">On track: {prepared.bands.good}</Typography>
+                  <Typography variant="caption">At risk: {prepared.bands.risk}</Typography>
+                  <Typography variant="caption">Behind: {prepared.bands.behind}</Typography>
+                </>
+              ) : (
+                <Typography variant="caption" color="text.secondary">{prepared.error}</Typography>
+              )}
+            </Stack>
           </Box>
           <Typography variant="caption" color="text.secondary">
             Targets and layout belong to you.

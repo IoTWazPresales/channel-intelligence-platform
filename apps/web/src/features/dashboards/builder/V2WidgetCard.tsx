@@ -32,7 +32,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { formatGroupedInt } from '@/features/settings/moneyFormat';
-import { apiGet } from '@/lib/api';
+import { apiGet, safeDisplayError } from '@/lib/api';
 
 import { slotForSeries } from '../chartSlots';
 import { FigureAboutButton } from '../FigureAboutButton';
@@ -264,13 +264,29 @@ export function V2WidgetCard({
         </Alert>
       );
     }
+    if (targetTile && dayQ.isError) {
+      return (
+        <Alert severity="warning" variant="outlined" data-testid={`dashboard-widget-target-unavailable-${widget.id}`}>
+          {safeDisplayError(dayQ.error)}
+        </Alert>
+      );
+    }
+    if (targetTile && plan.status === 'ready' && dayQ.isSuccess && !mainRequest) {
+      const day = dayQ.data?.reporting_today;
+      const beforeStart = Boolean(day && plan.window?.from && day < plan.window.from);
+      return (
+        <Alert severity="info" variant="outlined" data-testid={`dashboard-widget-target-unavailable-${widget.id}`}>
+          {beforeStart ? 'No actual for this period.' : 'The reporting day is not available.'}
+        </Alert>
+      );
+    }
     return (
       <V2WidgetBody
         def={def}
         visual={widget.visual}
         catalog={catalog}
         result={data}
-        loading={main.isLoading}
+        loading={main.isLoading || (targetTile && dayQ.isLoading)}
         error={main.isError ? main.error : null}
         onRetry={() => void main.refetch()}
         kpi={isKpi ? { compare: main.isPlaceholderData || compareQ.isPlaceholderData ? undefined : compareQ.data, compareLabel, sparkline: main.isPlaceholderData || sparkQ.isPlaceholderData ? undefined : sparkQ.data } : undefined}
