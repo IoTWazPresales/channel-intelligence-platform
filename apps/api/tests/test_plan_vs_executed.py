@@ -2,11 +2,13 @@
 import asyncio
 from datetime import date
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.services.commercial_planner import plan_vs_executed as mod
+
+_real_attach_ship_quarters = mod.attach_ship_quarters
 
 
 @pytest.fixture(autouse=True)
@@ -584,3 +586,26 @@ def test_drill_filter_does_not_change_scorecard():
     assert out["scorecard"]["planned_units"] == portfolio_sc["planned_units"]
     assert len(out["drill_rows"]) == 1
     assert out["drill_rows"][0]["customer_label"] == "A"
+
+
+def test_prefetched_ship_date_skips_the_evidence_query():
+    db = MagicMock()
+    db.execute = AsyncMock(side_effect=AssertionError("ship dates were already captured"))
+    rows = [
+        {
+            "case_id": 1,
+            "product_id": 10,
+            "year": 2026,
+            "quarter": 1,
+            "planned_units": 1.0,
+            "shipped_units": 1.0,
+            "_ship_date_prefetched": True,
+            "_prefetched_ship_date": date(2026, 3, 15),
+        }
+    ]
+    asyncio.run(_real_attach_ship_quarters(db, rows))
+    assert rows[0]["first_ship_date"] == "2026-03-15"
+    assert rows[0]["ship_quarter_ordinal"] is not None
+    assert "_ship_date_prefetched" not in rows[0]
+    assert "_prefetched_ship_date" not in rows[0]
+    db.execute.assert_not_called()

@@ -29,6 +29,7 @@ from app.services.commercial_planner.lineup_po_reconciliation import (
     reconcile_case,
     reconcile_cases,
 )
+from app.services.commercial_planner.plan_vs_executed import _ship_dates_for_cases
 from sqlalchemy import event
 from tests.rolled_back_async_session import rolled_back_async_session
 from tests.shipment_evidence_fixtures import add_evidence_line
@@ -162,6 +163,7 @@ async def _seed_evidence(db, *, tenant, product, customer, shared_po):
                 purchase_order_id=int(shared_po.id),
                 product_id=int(product.id),
                 resolved_customer_id=int(customer.id),
+                ship_confirm_date=date(2026, 6, 1) if state == "shipped" else None,
                 product_resolution_status="resolved",
                 distributor_resolution_status="unresolved",
             )
@@ -191,7 +193,12 @@ async def test_shared_po_evidence_reaches_each_linked_case_once(session):
         session, tenant=tenant, product=product, customer=customer, shared_po=shared_po
     )
     ids = [int(c.id) for c in cases]
-    batch = await reconcile_cases(session, ids)
+    captured: dict = {}
+    batch = await reconcile_cases(session, ids, ship_dates_out=captured)
+    fresh = await _ship_dates_for_cases(session, ids)
+    assert captured == fresh
+    assert captured[(ids[0], int(product.id))] == date(2026, 6, 1)
+    assert captured[(ids[1], int(product.id))] == date(2026, 6, 1)
 
     def _row(payload):
         rows = [p for p in payload["products"] if p["product_id"] == int(product.id)]

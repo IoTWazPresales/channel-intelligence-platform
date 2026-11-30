@@ -26,7 +26,7 @@ import logging
 from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import Date, Integer, Numeric, cast, func, literal, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.commercial_lineup import (
@@ -37,8 +37,8 @@ from app.models.commercial_lineup import (
 from app.models.commercial_planner import CommercialSkuAssumption
 from app.models.dimensions import DimCustomer, DimProduct
 from app.models.purchase_order import PurchaseOrder
-from app.services.commercial_planner.lineup_period_canonical import active_lineup_line_filters
 from app.services.commercial_planner.lineup_open_channel import effective_lineup_customer_id
+from app.services.commercial_planner.lineup_period_canonical import active_lineup_line_filters
 from app.services.commercial_planner.open_channel_customer import (
     canonical_open_channel_customer_id,
     get_open_channel_canonical_and_aliases,
@@ -48,11 +48,11 @@ from app.services.imports.shipment_evidence_read import (
     apply_active_evidence_filter,
     shipment_evidence_read_model,
 )
-from app.services.shipment_strict_pair import twin_remainder
 from app.services.imports.shipment_evidence_report_detect import (
     LINE_OPEN_ORDER,
     LINE_SHIPPED,
 )
+from app.services.shipment_strict_pair import twin_remainder
 
 EV = shipment_evidence_read_model()
 
@@ -129,7 +129,12 @@ async def reconcile_case(db: AsyncSession, case_id: int) -> dict[str, Any]:
     return payload
 
 
-async def reconcile_cases(db: AsyncSession, case_ids: Iterable[int]) -> dict[int, dict[str, Any]]:
+async def reconcile_cases(
+    db: AsyncSession,
+    case_ids: Iterable[int],
+    *,
+    ship_dates_out: dict[tuple[int, int], Any] | None = None,
+) -> dict[int, dict[str, Any]]:
     """Reconcile many cases in a fixed number of queries (independent of ``len(case_ids)``).
 
     Returns ``{case_id: payload}`` where each payload is exactly what the old per-case path
@@ -137,6 +142,8 @@ async def reconcile_cases(db: AsyncSession, case_ids: Iterable[int]) -> dict[int
     A query failure (optional table missing, etc.) gives every found case the graceful
     ``data_unavailable`` payload rather than a 500; a compute failure does so for that case only.
     """
+    if ship_dates_out is not None:
+        ship_dates_out.clear()
     ids = list(dict.fromkeys(int(c) for c in case_ids))
     if not ids:
         return {}
@@ -153,6 +160,9 @@ async def reconcile_cases(db: AsyncSession, case_ids: Iterable[int]) -> dict[int
     except Exception:  # optional-table / query failure -> graceful empty state, not 500
         logger.exception("po-reconciliation batch failed for %d case(s)", len(ordered))
         return {int(c.id): _unavailable_payload(c) for c in ordered}
+
+    if ship_dates_out is not None:
+        ship_dates_out.update(data.ship_dates)
 
     out: dict[int, dict[str, Any]] = {}
     for case in ordered:
@@ -182,6 +192,7 @@ class _BatchData:
         self.pipeline_rows: dict[int, list[tuple[Any, Any, Any]]] = {}
         self.resolved_rows: dict[int, list[Any]] = {}
         self.po_with_shipments: dict[int, set[int]] = {}
+        self.ship_dates: dict[tuple[int, int], Any] = {}
         self.meta: dict[int, dict[str, Any]] = {}
         self.fx_by_product: dict[int, float] = {}
         self.customer_names: dict[int, str] = {}
@@ -228,105 +239,140 @@ async def _fetch_batch(db: AsyncSession, case_ids: list[int]) -> _BatchData:
         link_on = CommercialLineupCasePo.purchase_order_id == EV.purchase_order_id
         link_case = CommercialLineupCasePo.case_id
         link_in = link_case.in_(case_ids)
-        # SHIPPED execution only (line_state='shipped'). Bitemporal read is ON so
-        # apply_active_evidence_filter is a no-op — the line_state gate MUST be explicit
-        # here or open_order (pipeline) inbound leaks into shipped and inflates fill rate.
-        # See docs/PLAN_VS_EXECUTED_SHIPPED_TAXONOMY.md.
-        shipped_rows = (
-            await db.execute(
-                apply_active_evidence_filter(
-                    select(
-                        CommercialLineupCasePo.case_id,
-                        EV.resolved_customer_id,
-                        EV.product_id,
-                        func.coalesce(func.sum(EV.quantity), 0),
-                        func.coalesce(
-                            func.sum(
-                                func.coalesce(
-                                    EV.amount,
-                                    func.coalesce(EV.quantity, 0) * func.coalesce(EV.unit_price, 0),
-                                )
-                            ),
-                            0,
-                        ),
-                    )
-                    .select_from(EV)
-                    .join(CommercialLineupCasePo, link_on)
-                    .where(
-                        link_in,
-                        EV.product_id.isnot(None),
-                        EV.line_state == LINE_SHIPPED,
-                    )
-                    .group_by(link_case, EV.resolved_customer_id, EV.product_id),
-                    model=EV,
-                )
+        # One materialised read of the linked evidence feeds shipped totals, resolved
+        # customers, purchase orders and the first ship date. Separate scans of the
+        # current view were the slow part of a dashboard pipeline tile. Shipped stays
+        # line_state='shipped' only: open_order must not enter the fill numerator.
+        amount_expr = func.coalesce(
+            EV.amount,
+            func.coalesce(EV.quantity, 0) * func.coalesce(EV.unit_price, 0),
+        )
+        ship_anchor = func.coalesce(EV.ship_confirm_date, EV.schedule_ship_date)
+        evidence = (
+            select(
+                link_case.label("case_id"),
+                EV.purchase_order_id.label("po_id"),
+                EV.resolved_customer_id.label("customer_id"),
+                EV.product_id.label("product_id"),
+                EV.line_state.label("line_state"),
+                EV.quantity.label("quantity"),
+                amount_expr.label("amount_expr"),
+                ship_anchor.label("ship_anchor"),
             )
-        ).all()
-        for row in shipped_rows:
-            d.shipped_rows.setdefault(int(row[0]), []).append(tuple(row[1:]))
+            .select_from(EV)
+            .join(CommercialLineupCasePo, link_on)
+            .where(link_in)
+            .cte("case_evidence")
+            .prefix_with("MATERIALIZED")
+        )
 
+        def blank_int():
+            return cast(None, Integer)
+
+        def blank_num():
+            return cast(None, Numeric)
+
+        def blank_date():
+            return cast(None, Date)
+
+        shipped_q = (
+            select(
+                literal("shipped").label("kind"),
+                evidence.c.case_id,
+                evidence.c.customer_id,
+                evidence.c.product_id,
+                func.coalesce(func.sum(evidence.c.quantity), 0).label("qty"),
+                func.coalesce(func.sum(evidence.c.amount_expr), 0).label("amount"),
+                blank_date().label("ship_date"),
+            )
+            .where(evidence.c.product_id.isnot(None), evidence.c.line_state == LINE_SHIPPED)
+            .group_by(evidence.c.case_id, evidence.c.customer_id, evidence.c.product_id)
+        )
+        resolved_q = (
+            select(
+                literal("resolved").label("kind"),
+                evidence.c.case_id,
+                evidence.c.customer_id,
+                blank_int().label("product_id"),
+                blank_num().label("qty"),
+                blank_num().label("amount"),
+                blank_date().label("ship_date"),
+            )
+            .where(evidence.c.customer_id.isnot(None))
+            .distinct()
+        )
+        po_q = (
+            select(
+                literal("po").label("kind"),
+                evidence.c.case_id,
+                evidence.c.po_id,
+                blank_int().label("product_id"),
+                blank_num().label("qty"),
+                blank_num().label("amount"),
+                blank_date().label("ship_date"),
+            )
+            .where(evidence.c.po_id.isnot(None))
+            .distinct()
+        )
+        ship_q = (
+            select(
+                literal("ship_date").label("kind"),
+                evidence.c.case_id,
+                evidence.c.product_id,
+                blank_int().label("unused_id"),
+                blank_num().label("qty"),
+                blank_num().label("amount"),
+                func.min(evidence.c.ship_anchor).label("ship_date"),
+            )
+            .where(
+                evidence.c.product_id.isnot(None),
+                evidence.c.line_state == LINE_SHIPPED,
+                evidence.c.ship_anchor.isnot(None),
+            )
+            .group_by(evidence.c.case_id, evidence.c.product_id)
+        )
         # PIPELINE (line_state='open_order'): allocated/inbound, NOT shipped. Surfaced as its
         # own forward metric; never summed into shipped or fill. An open line covered by its
         # strict shipped twins is skipped; a partly shipped one counts its remainder (D-0065).
-        # Shipped totals are summed over active evidence rows only (same filter as the reads).
         # The twin CTE is a whole-table pass, so it MUST run once per batch, not once per case.
         twin = twin_remainder(EV, row_filter=active_evidence_line_predicate)
-        pipeline_rows = (
-            await db.execute(
-                apply_active_evidence_filter(
-                    select(
-                        CommercialLineupCasePo.case_id,
-                        EV.resolved_customer_id,
-                        EV.product_id,
-                        func.coalesce(func.sum(twin.counted_quantity), 0),
-                    )
-                    .select_from(EV)
-                    .join(CommercialLineupCasePo, link_on)
-                    .outerjoin(twin.subquery, twin.onclause)
-                    .where(
-                        link_in,
-                        EV.product_id.isnot(None),
-                        EV.line_state == LINE_OPEN_ORDER,
-                        twin.kept,
-                    )
-                    .group_by(link_case, EV.resolved_customer_id, EV.product_id),
-                    model=EV,
-                )
+        pipeline_stmt = apply_active_evidence_filter(
+            select(
+                CommercialLineupCasePo.case_id,
+                EV.resolved_customer_id,
+                EV.product_id,
+                func.coalesce(func.sum(twin.counted_quantity), 0),
             )
-        ).all()
+            .select_from(EV)
+            .join(CommercialLineupCasePo, link_on)
+            .outerjoin(twin.subquery, twin.onclause)
+            .where(
+                link_in,
+                EV.product_id.isnot(None),
+                EV.line_state == LINE_OPEN_ORDER,
+                twin.kept,
+            )
+            .group_by(link_case, EV.resolved_customer_id, EV.product_id),
+            model=EV,
+        )
+        union_rows = (await db.execute(union_all(shipped_q, resolved_q, po_q, ship_q))).all()
+        pipeline_rows = (await db.execute(pipeline_stmt)).all()
+        for row in union_rows:
+            kind = row[0]
+            case_id, id_a, product_id = row[1], row[2], row[3]
+            qty, amount = row[4], row[5]
+            ship_on = row[6]
+            case_key = int(case_id)
+            if kind == "shipped":
+                d.shipped_rows.setdefault(case_key, []).append((id_a, product_id, qty, amount))
+            elif kind == "resolved":
+                d.resolved_rows.setdefault(case_key, []).append(id_a)
+            elif kind == "ship_date" and id_a is not None and ship_on is not None:
+                d.ship_dates[(case_key, int(id_a))] = ship_on
+            elif kind == "po" and id_a is not None:
+                d.po_with_shipments.setdefault(case_key, set()).add(int(id_a))
         for row in pipeline_rows:
             d.pipeline_rows.setdefault(int(row[0]), []).append(tuple(row[1:]))
-
-        resolved_rows = (
-            await db.execute(
-                apply_active_evidence_filter(
-                    select(CommercialLineupCasePo.case_id, EV.resolved_customer_id)
-                    .select_from(EV)
-                    .join(CommercialLineupCasePo, link_on)
-                    .where(link_in, EV.resolved_customer_id.isnot(None))
-                    .distinct(),
-                    model=EV,
-                )
-            )
-        ).all()
-        for case_id, cust in resolved_rows:
-            d.resolved_rows.setdefault(int(case_id), []).append(cust)
-
-        shipment_po_rows = (
-            await db.execute(
-                apply_active_evidence_filter(
-                    select(CommercialLineupCasePo.case_id, EV.purchase_order_id)
-                    .select_from(EV)
-                    .join(CommercialLineupCasePo, link_on)
-                    .where(link_in)
-                    .distinct(),
-                    model=EV,
-                )
-            )
-        ).all()
-        for case_id, po_id in shipment_po_rows:
-            if po_id is not None:
-                d.po_with_shipments.setdefault(int(case_id), set()).add(int(po_id))
 
     # Product / customer lookups for every case at once (one query each).
     product_ids: set[int] = set()
