@@ -57,7 +57,7 @@ export function MapHoverCard({
 
 export function MapHoverSectionLabel({ t, children }: { t: Tok; children: ReactNode }) {
   return (
-    <Box sx={{ fontSize: 11, letterSpacing: '.06em', textTransform: 'uppercase', color: t.text.muted, mt: 1 }}>
+    <Box sx={{ fontSize: 11, letterSpacing: '.06em', textTransform: 'uppercase', color: t.text.secondary, mt: 1 }}>
       {children}
     </Box>
   );

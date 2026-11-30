@@ -1,7 +1,7 @@
 'use client';
 
 import { Box, LinearProgress, Paper, Skeleton, Stack, Typography } from '@mui/material';
-import { alpha, useTheme } from '@mui/material/styles';
+import { useTheme } from '@mui/material/styles';
 import type { ReactNode } from 'react';
 
 import { Sparkline } from './charts';
@@ -112,7 +112,6 @@ export function HeadlineFigure({
         containerType: fitBox ? 'size' : undefined,
         cursor: onClick ? 'pointer' : 'default',
         borderLeft: severity !== 'neutral' ? `3px solid ${sevColor}` : undefined,
-        bgcolor: severity !== 'neutral' ? alpha(sevColor, 0.06) : 'background.paper',
         transition: 'border-color 120ms',
         '&:hover': onClick ? { borderColor: 'primary.main' } : undefined,
         '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: 2 },

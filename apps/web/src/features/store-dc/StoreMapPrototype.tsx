@@ -150,7 +150,7 @@ export function StoreMapPrototype(props: Props) {
               label="Store locations coloured by sell-through"
             />
           )}
-          <Typography variant="caption" sx={{ display: 'block', px: 0.5, color: tokens.text.muted, fontSize: 11 }}>
+          <Typography variant="caption" sx={{ display: 'block', px: 0.5, fontSize: 11 }}>
             {props.formula ?? "last week's units / (last week's units + stock on hand)"}
           </Typography>
         </MapPanel>

@@ -93,8 +93,8 @@ export function CustomerTimelineSurface() {
     },
   });
   return <Stack spacing={3}>
-    <Box><Typography variant="h4">Customer promotion timeline</Typography>
-      <Typography color="text.secondary">Compare our promotion windows with each customer&apos;s campaigns and pillars.</Typography>
+    <Box><Typography variant="h1" component="h1">Customer promotion timeline</Typography>
+      <Typography variant="pageSubtitle" sx={{ display: 'block' }}>Compare our promotion windows with each customer&apos;s campaigns and pillars.</Typography>
       <Link href="/promotions">Back to promotion planner</Link>
     </Box>
     <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>

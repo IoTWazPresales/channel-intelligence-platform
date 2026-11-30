@@ -1,7 +1,7 @@
 'use client';
 
 import { Box, Paper, Skeleton, Typography } from '@mui/material';
-import { alpha, useTheme } from '@mui/material/styles';
+import { useTheme } from '@mui/material/styles';
 import type { ReactNode } from 'react';
 
 /**
@@ -53,11 +53,9 @@ export function PlannerKpiCard({
       sx={{
         p: 1.5,
         height: '100%',
-        boxShadow: 'none',
         minWidth: 0,
         cursor: interactive ? 'pointer' : 'default',
         borderLeft: sev ? `3px solid ${sev}` : undefined,
-        bgcolor: sev ? alpha(sev, 0.06) : 'background.paper',
         '&:hover': interactive ? { borderColor: 'primary.main' } : undefined,
         '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: 2 },
       }}
@@ -79,7 +77,7 @@ export function PlannerKpiCard({
             sx={{
               fontSize: state === 'unavailable' ? 16 : 24,
               lineHeight: 1.3,
-              fontWeight: 600,
+              fontWeight: 650,
               fontVariantNumeric: 'tabular-nums',
               color: state === 'ready' ? (sev ?? 'text.primary') : 'text.secondary',
             }}

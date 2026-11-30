@@ -27,7 +27,7 @@ export function DomainHeader({
         <Breadcrumbs sx={{ mb: 0.5, '& .MuiBreadcrumbs-li': { fontSize: 12 } }}>
           {crumbs.map((c) =>
             c.href ? (
-              <Link key={c.label} component={NextLink} href={c.href} underline="hover" color="inherit" variant="caption">
+              <Link key={c.label} component={NextLink} href={c.href} underline="hover" variant="caption">
                 {c.label}
               </Link>
             ) : (
@@ -44,12 +44,12 @@ export function DomainHeader({
             {title}
           </Typography>
           {description ? (
-            <Typography variant="pageSubtitle" color="text.secondary" sx={{ display: 'block', mt: 0.5, maxWidth: 820 }}>
+            <Typography variant="pageSubtitle" sx={{ display: 'block', mt: 0.5, maxWidth: 820 }}>
               {description}
             </Typography>
           ) : null}
           {meta ? (
-            <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mt: 0.5 }}>
+            <Typography variant="caption" sx={{ display: 'block', mt: 0.5 }}>
               {meta}
             </Typography>
           ) : null}
