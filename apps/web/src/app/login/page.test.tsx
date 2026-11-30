@@ -29,6 +29,7 @@ describe('LoginPage', () => {
     const { container } = renderPage();
     expect(container.textContent ?? '').not.toMatch(/changeme|admin@local|dev seed/i);
     expect(screen.getByTestId('login-email')).toHaveValue('');
+    expect(screen.getByRole('heading', { level: 1 })).toHaveClass('MuiTypography-h1');
   });
 
   it.each([

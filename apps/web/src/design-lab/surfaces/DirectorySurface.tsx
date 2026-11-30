@@ -72,7 +72,7 @@ export function DirectorySurface() {
                             {l.label}
                           </Typography>
                         )}
-                        <CapabilityStatus status={s} size="inline" />
+                        <CapabilityStatus status={s} />
                       </Stack>
                       <Typography variant="caption" color={dim ? 'text.disabled' : 'text.secondary'}>
                         {l.what}

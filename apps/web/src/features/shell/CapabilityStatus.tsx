@@ -22,7 +22,7 @@ const tone: Record<LeafStatus, { color: 'default' | 'warning' | 'info'; hint: st
   planned: { color: 'default', hint: 'On the roadmap, not built. Shown so you know where it will live.' },
 };
 
-export function CapabilityStatus({ status, size = 'small' }: { status?: LeafStatus; size?: 'small' | 'inline' }) {
+export function CapabilityStatus({ status }: { status?: LeafStatus }) {
   const s = status ?? 'live';
   if (s === 'live') return null;
   const t = tone[s];
@@ -34,14 +34,7 @@ export function CapabilityStatus({ status, size = 'small' }: { status?: LeafStat
         color={t.color}
         variant={s === 'planned' ? 'outlined' : 'filled'}
         label={leafStatusLabel[s]}
-        sx={{
-          height: size === 'inline' ? 18 : 20,
-          fontSize: 10.5,
-          fontWeight: 600,
-          letterSpacing: 0.2,
-          '& .MuiChip-label': { px: 0.75 },
-          ...(s === 'planned' ? { color: 'text.disabled', borderStyle: 'dashed' } : {}),
-        }}
+        sx={s === 'planned' ? { color: 'text.disabled', borderStyle: 'dashed' } : undefined}
       />
     </Tooltip>
   );

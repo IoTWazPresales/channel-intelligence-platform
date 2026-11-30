@@ -469,7 +469,7 @@ function PlanWorkspace({ plan, onBack, onStage, toast, setToast }: { plan: Promo
             <Stack spacing={1}>
               <Stack direction="row" spacing={1} alignItems="center">
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>{template.name}</Typography>
-                <CapabilityStatus status={template.status === 'mapped' ? 'live' : 'partial'} size="inline" />
+                <CapabilityStatus status={template.status === 'mapped' ? 'live' : 'partial'} />
               </Stack>
               <Typography variant="caption" color="text.secondary">
                 {template.direction} · {template.mappedFields}/{template.canonicalFields} canonical fields mapped · learned from {template.learnedFrom}
