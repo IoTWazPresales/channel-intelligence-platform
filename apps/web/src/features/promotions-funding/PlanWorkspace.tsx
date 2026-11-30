@@ -21,7 +21,7 @@ import {
   Typography,
   useMediaQuery,
 } from '@mui/material';
-import { useTheme } from '@mui/material/styles';
+import { alpha, useTheme } from '@mui/material/styles';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import NextLink from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -710,7 +710,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
             ))}
           </Stack>
         ) : (
-          <Box sx={{ '& .lab-editable': { bgcolor: theme.palette.mode === 'dark' ? 'rgba(144,202,249,0.08)' : 'rgba(25,118,210,0.05)' } }}>
+          <Box sx={{ '& .lab-editable': { bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.08 : 0.05) } }}>
             <EnterpriseDataGrid<CporCaseLine>
               rowData={lines}
               columnDefs={columnDefs}

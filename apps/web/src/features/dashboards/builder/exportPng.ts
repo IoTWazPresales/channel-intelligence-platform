@@ -24,13 +24,13 @@ export function exportableSvg(root: HTMLElement | null): { svg: SVGSVGElement | 
 
 type LegendItem = { label: string; color: string };
 
-function legendItems(root: HTMLElement): LegendItem[] {
+function legendItems(root: HTMLElement, fallback: string): LegendItem[] {
   const items: LegendItem[] = [];
   root.querySelectorAll<HTMLElement>('[data-testid="chart-legend"] li, [data-testid="share-chart-legend"] li').forEach((li) => {
     const swatch = li.querySelector<HTMLElement>('[aria-hidden="true"], [aria-hidden]');
     const label = (li.textContent ?? '').trim();
     if (!label) return;
-    const color = swatch ? getComputedStyle(swatch).backgroundColor : '#888';
+    const color = swatch ? getComputedStyle(swatch).backgroundColor : fallback;
     items.push({ label, color });
   });
   return items;
@@ -95,7 +95,7 @@ export async function chartToPng(root: HTMLElement, frame: PngFrame): Promise<Bl
     });
     const scale = 2;
     const pad = 16;
-    const legend = legendItems(root);
+    const legend = legendItems(root, frame.muted);
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
