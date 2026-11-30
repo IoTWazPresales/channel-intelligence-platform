@@ -1,10 +1,21 @@
 # CURRENT state
 
-**Last updated:** 2026-11-29 evening SAST.
+**Last updated:** 2026-11-30 evening SAST.
 **Branch:** `feat/integrate-20261103`.
-**Integrate tip before this docs commit:** `f78682443950eed544d4bd84ffc4fefb696a1489`. Do not treat a hash written here as this file's own commit.
-**Live checkout:** `f78682443950eed544d4bd84ffc4fefb696a1489`. Web BUILD_ID `kIF7P8KGc65lis50EOqeF` (built from `ee76ef99`; the later commit is the cloudflared flag order only).
-**Database:** live `cip` was not migrated. 0067 was not applied. No margins write. Backup before deploy: `.tmp/backups/cip_20261129_pre-deploy.dump`, header `PGDMP`, 3379621993 bytes.
+**Integrate tip before this docs commit:** `a985f3aaa668da06766e19df1279152b6cf688df`. Do not treat a hash written here as this file's own commit.
+**Live checkout:** `a985f3aaa668da06766e19df1279152b6cf688df`. Web BUILD_ID `ZbLRwknU5c3swqYwwNNdK` (was `kIF7P8KGc65lis50EOqeF`).
+**Database:** live `cip` was not migrated. 0067 was not applied. No margins write. 30 Nov backup is a custom-format dump, 3381013490 bytes, 2026 table-of-contents entries. The path is not recorded here.
+
+## 30 Nov 2026
+
+Trunk `feat/integrate-20261103` at `a985f3aa`, pushed. Deployed. BUILD_ID `ZbLRwknU5c3swqYwwNNdK`. API ready 200, worker heartbeat fresh, web `/login` 200 twice 60 seconds apart. 0067 not applied. No margins write. No push to `main`.
+
+- Warm-up merged `e16932b8`. A settled background poll no longer pauses nav warm-up.
+- Targets merged `b49dcd45`. `/dashboards/targets` uses My accounts, a per-tile comparison, the saved calendar, and actual-to-date through the reporting day.
+- Page colours merged `a985f3aa`. Three leftover washes use the palette. Chart series, the map and the email sheet were left.
+- Full note: `docs/handoffs/2026-11-30/RUN-REPORT.md`.
+
+**Next:** leave 0067 and margins until Warren asks. Warren's open calls are in the run report (editable dates without a calendar, live tile instead of the mock ring, catalog unit text).
 
 ## 29 Nov 2026 evening
 
