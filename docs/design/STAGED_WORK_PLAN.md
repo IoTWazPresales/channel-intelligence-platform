@@ -1,3 +1,5 @@
+> **2026-11-30:** The 24 Sep body of this file is historical. The living state is [`docs/memory/CURRENT.md`](../memory/CURRENT.md).
+
 # Staged work plan — remaining CIP work
 
 **Date:** 2026-09-21 · **Refreshed:** 2026-09-24 (run `PROGRAMME_20260924`) · **EIF node:** N-0030 · **Branch:** `feat/ns-2-brief-nav-collapse`

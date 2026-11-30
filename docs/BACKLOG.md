@@ -4143,8 +4143,8 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 
 | Field | Detail |
 |-------|--------|
-| **Status / parked** | Done 2026-11-24 except light-theme screenshot acceptance (skipped on instruction). Slices 1 and 2 shipped. |
-| **Evidence** | `docs/handoffs/2026-11-23/TARGETS_STATUS.md`; original `docs/specs/DASHBOARD_V2.md` and `docs/design/dashboard-v2/{index,targets-builder}.html` now preserved in Git. Submit previews a dialog; no production target persistence. |
+| **Status / parked** | **Done** 2026-11-30. Slice 1 landed `d900a0ed` (feat `3dbb2cf9`, 2026-11-24). Slice 2 landed `e3df8594` (feat `1ea5702c`, 2026-11-24). Later targets work: personal target tile `021aaf81` (2026-11-29); tenant period and saved tile `b49dcd45` (feat `193d6772` / `b4638695`, 2026-11-30). Light-theme screenshot acceptance was skipped on instruction. Attention owner still has no source (no uploader on ImportJob). |
+| **Evidence** | `docs/handoffs/2026-11-23/TARGETS_STATUS.md`; original `docs/specs/DASHBOARD_V2.md` and `docs/design/dashboard-v2/{index,targets-builder}.html` now preserved in Git. Target persistence is on the existing KPI widget (`definition_v2.display.target`), not a new store. |
 | **Accepted direction** | Both light/dark themes; stock health below sales charts. Expanded replenishment and aged-stock detail/mock-up/build remain pending. Old saved lightPNG duplicated dark and must not be used as rendered proof. |
 | **Work / constraints** | Extend existing Overview/dashboard/widget/query engine and canonical theme tokens; implement scoped target persistence/validation/API/UI and verify actual behavior. Do not invent another metrics or storage system, alter job/role authorization, or claim illustrative values are real. Preserve original design provenance and review outstanding detail. |
 | **TRIGGER** | Dashboard/Targets delivery resumes after current higher-priority work, or Warren explicitly reprioritizes it. |
@@ -4212,7 +4212,7 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 
 | Field | Detail |
 |-------|--------|
-| **Status / parked** | Open · 2026-11-25 · not started |
+| **Status / parked** | **Done** 2026-11-30. Landed by `6392d809` (2026-11-26, Merge Step 1: Monitored listings price matrix centrepiece). Follow-ups on trunk: `d9649193` (move capture health and filter the price matrix), `e755fa14` / `31e74c46` / `f8b38110` (SRP sort, health scope, search URL), `352a5f7a` (unset below-SRP tolerance is not 1.0). |
 | **Effort** | Medium |
 | **Source** | `docs/audits/RECOVERY_AUDIT_20261124.md`; `docs/handoffs/2026-11-24/RULES.md`. Warren t454u: the matrix stays on monitored listings; other content works around it or above it. |
 | **Idea** | Keep the existing monitored-listings content and the health panel, and put the price matrix in the centre on `EnterpriseDataGrid`, with sales model names and a real SRP. |
@@ -4227,7 +4227,7 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 
 | Field | Detail |
 |-------|--------|
-| **Status / parked** | Open · 2026-11-25 · not started |
+| **Status / parked** | **Done** 2026-11-30. On trunk: `6bb09a95` (open customer sell-through scope, History toggle, mock-up timeline), `5444352f` (light-mode ended bar), `63591044` (mock-up timeline, navigator, list and detail dock), `b3dbd888` (at risk, sell-through reconcile, Adjust/Create claim), `08ab9f78` (require a reason when ending before sales cover the window), `bc8e8103` (currency crash / missing-setting notice). |
 | **Effort** | Medium |
 | **Source** | `docs/audits/RECOVERY_AUDIT_20261124.md`; `docs/handoffs/2026-11-24/RULES.md`. Warren t454u: keep the original page; calendar as per the mock-up; sell-through; sell-out is disti to reseller and is not on this page. |
 | **Idea** | The planner shows open customer sell-through promotions and a promotion calendar that follows the mock-up. |
@@ -4242,7 +4242,7 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 
 | Field | Detail |
 |-------|--------|
-| **Status / parked** | Open · 2026-11-25 · not started |
+| **Status / parked** | **Done** 2026-11-30. Autodiscover and confirm bar: `5f2d6971`, `aa69befc`, `8deb92d3`. U3 timings/parsers and Warren's decisions: `40950fca`, `66966bca`. Later merges into integrate: `d365cd58` (relevance), `abdf9a1b` (Discover and link lens), `6902dd3c` (drop hits with no shop evidence), `691d1801` (old discovery tabs stay scrolled). Live schedule enablement remains BACKLOG-279. |
 | **Effort** | Medium-large |
 | **Source** | `docs/audits/RECOVERY_AUDIT_20261124.md`; `docs/handoffs/2026-11-24/RULES.md`. Warren t454u: four libraries must work and auto-discover when services are up; websites confirmed by a user; no hardcoding. |
 | **Idea** | Prove the discovery libraries, auto-discover when the services are up, and put a confirm-websites bar on Monitored listings. |
@@ -4272,7 +4272,7 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 
 | Field | Detail |
 |-------|--------|
-| **Status / parked** | Open · 2026-11-25 · not started |
+| **Status / parked** | **Done** 2026-11-30. Landed by `f4feb367` (2026-11-26, Merge Step 4a: theme titles, gradient, overflow and nav rail to mock-up). Follow-up `b28a36c9` (page h1, panel shadow, rail three-digit count) and `39746e61` (rail count padding as pixels). |
 | **Effort** | Small |
 | **Source** | `docs/audits/RECOVERY_AUDIT_20261124.md`; `docs/handoffs/2026-11-24/RULES.md`. |
 | **Idea** | Page titles back to the mock-up size, the page background gradient visible, global Paper clipping removed. |
@@ -4287,7 +4287,7 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 
 | Field | Detail |
 |-------|--------|
-| **Status / parked** | Open · 2026-11-25 · not started |
+| **Status / parked** | **Done** 2026-11-30. Shared-component theme slices on trunk: `00411065` (shared type to the dashboard mock-up), `548bc42a` / `7fccfb95` (login, chips and primary buttons), `3d282f3f` / `8d2e562c` (supporting text and tile surface), `a985f3aa` / `71868998` (remaining page washes use the theme palette). |
 | **Effort** | Large (several chats, one slice each) |
 | **Source** | `docs/audits/RECOVERY_AUDIT_20261124.md`; `docs/handoffs/2026-11-24/RULES.md`. Warren t454u: current components shared where necessary so later changes stay small. |
 | **Idea** | Icons, tabs, dialogs, menus, nav, KPI tiles, panel heads, grids and charts take their look from the theme through the shared components in RULES.md section 4. |

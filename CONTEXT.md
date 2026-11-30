@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-11-30 — Docs reconcile: BACKLOG-269 and BACKLOG-276–278, 280–281 marked Done with trunk commits; BACKLOG-279 left deferred (no live-activation commit). CURRENT Next now names ledger reconcile, N-0099, and promote still waiting. STAGED_WORK_PLAN.md marked historical.
 - 2026-11-30 — Warm-up `e16932b8`, targets `b49dcd45`, page colours `a985f3aa`. Deployed BUILD_ID `ZbLRwknU5c3swqYwwNNdK` from `a985f3aa`. 0067 not applied. No margins write. No push to main. Run report `docs/handoffs/2026-11-30/RUN-REPORT.md`. Docs `ccf7f590`.
 - 2026-11-29 — C reviewed (`4094ffe2`), D theme (`561b2f97`), E targets (`021aaf81`), preview status type (`ee76ef99`). Deployed BUILD_ID `kIF7P8KGc65lis50EOqeF`. Tunnel flag order `f7868244`. Docs `9e1faffb4d0d11644796f1a4ebdbf3a2bb552923`. 0067 not applied. No margins write. No push to main.
 - 2026-11-28 — Morning note. Trunk code tip `352a5f7a26ab81ea2f40a7ca1ae4e4ca94bedfc9`. Live checkout still `f4feb367a8c8982d6e5a3c7b951a8b431f5af297`; not pulled. Deploy did not run. 0067 not applied. No settings save. No live database write. Docs commit `976e9d80cc89d5d5d626b6111e990212250914a0`.

@@ -97,18 +97,13 @@ Checked in this session against `ca8f5f7f` unless a commit is named. This sessio
 
 ## Next
 
-One step at a time, from `docs/handoffs/2026-11-24/IMPLEMENTATION_LOG.md`.
+The 24-26 Nov recovery steps 0-4b have landed on `feat/integrate-20261103` (BACKLOG-269, 276-278, 280-281). Remaining work:
 
-1. Step 0 process rules (this branch). Session 1 does not merge.
-2. Step 1: monitored listings keeps its content and health panel and gains the price matrix as the centrepiece.
-3. Step 2: planner shows open customer sell-through promotions, calendar per the mock-up. Mock-up image is not on disk yet.
-4. Step 3: discovery libraries, auto-discover when services are up, confirm bar. No live writes.
-5. Step 3b: live activation and readers. Deferred until Warren approves live writes.
-6. Step 4a: page title size, page gradient, Paper clipping.
-7. Step 4b: theme through shared components, one slice per chat.
-8. Step 5: rescue dirty worktree work, then prune only what Warren approves.
+1. Ledger reconcile: uncommitted programme / ledger appends (seq 2929+ collided with N-0120) were never merged; they still need a clean reconcile. Do not hand-edit ledgers.
+2. N-0099 (BACKLOG-256): independent second look and B3 release evidence. Open, waits on Warren by design.
+3. Promote still waiting: do not push or merge to `main` until Warren explicitly says to promote.
 
-Store-location confirmation stays unauthorised (BACKLOG-267). Do not promote to `main`.
+Still deferred until Warren asks: BACKLOG-279 (discovery live activation and reader gaps), BACKLOG-282 (worktree rescue/prune), BACKLOG-283 (appearance settings), BACKLOG-271 (AI-assisted import). Store-location confirmation stays unauthorised (BACKLOG-267).
 
 ## Boundaries / blockers
 
