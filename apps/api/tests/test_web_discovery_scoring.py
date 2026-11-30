@@ -279,6 +279,40 @@ def test_product_search_only_is_another_seller() -> None:
     assert reason == scoring.REASON_OTHER_SELLER
 
 
+def test_product_search_only_without_shop_evidence_is_dropped() -> None:
+    """A checked page with neither a Product/Offer nor a parsed price uses the shop drop."""
+    bare = _evidence(
+        "other.example.test",
+        hits=[dict(HIT)],
+        sources={scoring.SOURCE_PRODUCT_SEARCH},
+    )
+    bare["shop"] = {"checked": True, "has_product_or_offer": False, "has_price": False}
+    outcome, reason = scoring.explain(bare)
+    assert outcome == scoring.OUTCOME_DROPPED
+    assert reason == scoring.REASON_NO_SHOP
+    priced = _evidence(
+        "other.example.test",
+        hits=[dict(HIT)],
+        sources={scoring.SOURCE_PRODUCT_SEARCH},
+    )
+    priced["shop"] = {"checked": True, "has_product_or_offer": False, "has_price": True}
+    assert scoring.decide(priced) == scoring.OUTCOME_OTHER_SELLER
+    offered = _evidence(
+        "other.example.test",
+        hits=[dict(HIT)],
+        sources={scoring.SOURCE_PRODUCT_SEARCH},
+    )
+    offered["shop"] = {"checked": True, "has_product_or_offer": True, "has_price": False}
+    assert scoring.decide(offered) == scoring.OUTCOME_OTHER_SELLER
+    unchecked = _evidence(
+        "other.example.test",
+        hits=[dict(HIT)],
+        sources={scoring.SOURCE_PRODUCT_SEARCH},
+    )
+    unchecked["shop"] = {"checked": False, "has_product_or_offer": False, "has_price": False}
+    assert scoring.decide(unchecked) == scoring.OUTCOME_OTHER_SELLER
+
+
 def test_no_shop_evidence_is_dropped_and_a_price_still_queues() -> None:
     missing = _evidence("alphagadgets.example.test")
     missing["shop"] = {"checked": True, "has_product_or_offer": False, "has_price": False}

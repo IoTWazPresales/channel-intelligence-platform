@@ -8,8 +8,9 @@ A site is saved automatically only on exact evidence from three independent sign
 - ``found_by_product_search``: a web search for one of the customer's products returned the site.
 
 A review queue holds only a site with an exact identity signal for that customer. A product-search
-hit with no identity is another seller. A loaded page with no shop evidence is dropped. The ranking
-of the queue is a display order, not a score.
+hit with no identity is another seller, unless the checked page has no shop evidence, in which
+case it is dropped. A loaded page with no shop evidence is dropped. The ranking of the queue is a
+display order, not a score.
 """
 
 from __future__ import annotations
@@ -291,6 +292,10 @@ def explain(
     if evidence.get("provider_host") is True:
         return OUTCOME_DROPPED, REASON_PROVIDER_HOST
     if not has_exact_identity(evidence) and SOURCE_PRODUCT_SEARCH in _sources(evidence):
+        # Same shop check as the later drop: a checked page with neither a Product/Offer
+        # nor a parsed price is not another seller.
+        if _shop_missing(evidence):
+            return OUTCOME_DROPPED, REASON_NO_SHOP
         return OUTCOME_OTHER_SELLER, REASON_OTHER_SELLER
     names = evidence.get("name_match") or {}
     keys = [str(key) for key in names.get("customer_keys") or []]
