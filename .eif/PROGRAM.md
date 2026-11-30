@@ -4,7 +4,7 @@
 
 **Status:** active  
 **Charter:** accepted  
-**Snapshot revision:** 2928
+**Snapshot revision:** 2963
 
 ## Outcome (verbatim)
 
@@ -95,7 +95,7 @@ _none_
 | N-0071 | Stage 4.6: open->shipped fact double-count policy (BACKLOG-062), undecided | feature | complete | complete | yes |  | full loop |
 | N-0072 | Stage 4.7: ACZA workbook non-operational sheets allowlist (BACKLOG-046), undecided | feature | ready | ready | yes |  | full loop |
 | N-0073 | Always-on stack on this PC: one supervisor starts and restarts Redis, worker+beat, API, web and the Cloudflare tunnel at logon | feature | complete | complete | yes |  | full loop |
-| N-0074 | Stable public address: named Cloudflare tunnel on a domain Warren owns (replaces the changing trycloudflare address) | feature | deferred | deferred | yes |  | full loop |
+| N-0074 | Stable public address: named Cloudflare tunnel on a domain Warren owns (replaces the changing trycloudflare address) | feature | complete | complete | yes | yes | full loop |
 | N-0075 | Account invite email: link to the system plus a first-login password | feature | complete | complete | yes |  | full loop |
 | N-0076 | Listing intelligence v1: price-change alert on every observed change, and promotion late-activation / early-deactivation detection (spec section 9.6) | feature | proposed | proposed | yes |  | full loop |
 | N-0077 | Competitor listing monitoring and price position: competitor product pages captured and tracked by CIP itself, suggested matches, impact on our price and sell-out (spec section 9.9) | feature | proposed | proposed | yes |  | full loop |
@@ -129,7 +129,7 @@ _none_
 | N-0105 | N-0085 U3: Game and Makro readers and discovery (Makro site search per D-0063) | feature | rejected | rejected | yes |  | full loop |
 | N-0106 | N-0085 U5: Incredible Connection and HiFi Corp shared reader and discovery | feature | rejected | rejected | yes |  | full loop |
 | N-0107 | Supervisor recognises a network that blocks the tunnel port and stops churning the quick tunnel | feature | complete | complete | yes |  | full loop |
-| N-0108 | Brief and Cover speed: stop sorting the whole weeks-of-cover table to keep the latest rows | feature | proposed | proposed | yes |  | full loop |
+| N-0108 | Brief and Cover speed: stop sorting the whole weeks-of-cover table to keep the latest rows | feature | complete | complete | yes | yes | full loop |
 | N-0109 | Reports, dashboards and KPI tiles on the design lab system: one chart system, one KPI tile, one table style (build to mockup-report-system) | feature | complete | complete | yes |  | full loop |
 | N-0110 | Customer sell-through stock gap: the customer report is on-hand, CIP flags the difference | feature | in_progress | in_progress | yes |  | full loop |
 | N-0111 | Sell-through and distributor history upload readiness (2 years: Amazon, Takealot, Pinnacle) | feature | in_progress | in_progress | yes |  | full loop |
@@ -140,4 +140,9 @@ _none_
 | N-0116 | Dashboard builder on the new data model: dashboard and widget filters, full visual set, click to filter, view rows, widget tools, migration of saved dashboards and reports, three starter dashboards | feature | in_progress | in_progress | yes |  | full loop |
 | N-0117 | Store and DC replenishment | inception | ready | ready | yes |  | full loop |
 | N-0118 | Load staged-but-unloaded store-level sell-through | feature | proposed | proposed | yes |  | full loop |
-| N-0119 | On the water: voyage fields, port conditions and the Shipments map (retroactive record) | feature | proposed | proposed | yes | yes | full loop |
+| N-0119 | On the water: voyage fields, port conditions and the Shipments map (retroactive record) | feature | complete | complete | yes | yes | full loop |
+| N-0120 | Step 0: process rules and handoff documents | feature | in_progress | in_progress | yes |  | full loop |
+| N-0121 | Step 1: Monitored listings keeps its page; price matrix is the centrepiece (EnterpriseDataGrid, sales model names, health panel kept) | feature | in_progress | in_progress | yes |  | full loop |
+| N-0122 | Step 2: Planner keeps its page; promotion calendar per the mock-up; customer sell-through only; open cases by default | feature | in_progress | in_progress | yes |  | full loop |
+| N-0123 | Step 3: discovery libraries working, auto-discover when services are up, confirm-websites bar | feature | in_progress | in_progress | yes |  | full loop |
+| N-0124 | Step 4a: theme quick fixes (page titles, page background, Paper clipping) | feature | in_progress | in_progress | yes |  | full loop |

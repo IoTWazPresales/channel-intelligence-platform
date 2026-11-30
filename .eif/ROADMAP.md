@@ -75,7 +75,7 @@
 - N-0071 **Stage 4.6: open->shipped fact double-count policy (BACKLOG-062), undecided** `complete`/`complete` (feature)
 - N-0072 **Stage 4.7: ACZA workbook non-operational sheets allowlist (BACKLOG-046), undecided** `ready`/`ready` (feature)
 - N-0073 **Always-on stack on this PC: one supervisor starts and restarts Redis, worker+beat, API, web and the Cloudflare tunnel at logon** `complete`/`complete` (feature)
-- N-0074 **Stable public address: named Cloudflare tunnel on a domain Warren owns (replaces the changing trycloudflare address)** `deferred`/`deferred` (feature)
+- N-0074 **Stable public address: named Cloudflare tunnel on a domain Warren owns (replaces the changing trycloudflare address)** `complete`/`complete` (feature) RETROACTIVE
 - N-0075 **Account invite email: link to the system plus a first-login password** `complete`/`complete` (feature)
 - N-0076 **Listing intelligence v1: price-change alert on every observed change, and promotion late-activation / early-deactivation detection (spec section 9.6)** `proposed`/`proposed` (feature)
 - N-0077 **Competitor listing monitoring and price position: competitor product pages captured and tracked by CIP itself, suggested matches, impact on our price and sell-out (spec section 9.9)** `proposed`/`proposed` (feature)
@@ -109,7 +109,7 @@
 - N-0099 **Independent second-look verification of self-verified closed nodes before the branch goes to main** `proposed`/`proposed` (feature)
 - N-0100 **CPOR duty separation: KAM, PM, Ken and Wayne responsibilities on cases (BACKLOG-136)** `ready`/`ready` (feature)
 - N-0107 **Supervisor recognises a network that blocks the tunnel port and stops churning the quick tunnel** `complete`/`complete` (feature)
-- N-0108 **Brief and Cover speed: stop sorting the whole weeks-of-cover table to keep the latest rows** `proposed`/`proposed` (feature)
+- N-0108 **Brief and Cover speed: stop sorting the whole weeks-of-cover table to keep the latest rows** `complete`/`complete` (feature) RETROACTIVE
 - N-0109 **Reports, dashboards and KPI tiles on the design lab system: one chart system, one KPI tile, one table style (build to mockup-report-system)** `complete`/`complete` (feature)
 - N-0110 **Customer sell-through stock gap: the customer report is on-hand, CIP flags the difference** `in_progress`/`in_progress` (feature)
 - N-0111 **Sell-through and distributor history upload readiness (2 years: Amazon, Takealot, Pinnacle)** `in_progress`/`in_progress` (feature)
@@ -120,4 +120,9 @@
 - N-0116 **Dashboard builder on the new data model: dashboard and widget filters, full visual set, click to filter, view rows, widget tools, migration of saved dashboards and reports, three starter dashboards** `in_progress`/`in_progress` (feature)
 - N-0117 **Store and DC replenishment** `ready`/`ready` (inception)
 - N-0118 **Load staged-but-unloaded store-level sell-through** `proposed`/`proposed` (feature)
-- N-0119 **On the water: voyage fields, port conditions and the Shipments map (retroactive record)** `proposed`/`proposed` (feature) RETROACTIVE
+- N-0119 **On the water: voyage fields, port conditions and the Shipments map (retroactive record)** `complete`/`complete` (feature) RETROACTIVE
+- N-0120 **Step 0: process rules and handoff documents** `in_progress`/`in_progress` (feature)
+- N-0121 **Step 1: Monitored listings keeps its page; price matrix is the centrepiece (EnterpriseDataGrid, sales model names, health panel kept)** `in_progress`/`in_progress` (feature)
+- N-0122 **Step 2: Planner keeps its page; promotion calendar per the mock-up; customer sell-through only; open cases by default** `in_progress`/`in_progress` (feature)
+- N-0123 **Step 3: discovery libraries working, auto-discover when services are up, confirm-websites bar** `in_progress`/`in_progress` (feature)
+- N-0124 **Step 4a: theme quick fixes (page titles, page background, Paper clipping)** `in_progress`/`in_progress` (feature)

@@ -16,7 +16,6 @@
 - **N-0098** Shipment evidence Plan D: stop the dual write, then drop redundant columns (BACKLOG-057 D4, 058 D5) (feature, R3, stage=None)
 - **N-0100** CPOR duty separation: KAM, PM, Ken and Wayne responsibilities on cases (BACKLOG-136) (feature, R3, stage=discovery)
 - **N-0118** Load staged-but-unloaded store-level sell-through (feature, R3, stage=None)
-- **N-0119** On the water: voyage fields, port conditions and the Shipments map (retroactive record) (feature, R3, stage=None) RETROACTIVE
 - **N-0069** Stage 8: steward and import engine follow-ons (trigger-gated umbrella) (feature, R2, stage=None)
 - **N-0072** Stage 4.7: ACZA workbook non-operational sheets allowlist (BACKLOG-046), undecided (feature, R2, stage=None)
 - **N-0084** Price elasticity: what price a product would move at (spec section 9.8), data-gated on settled claims (feature, R2, stage=None)
@@ -24,12 +23,13 @@
 - **N-0094** Product roadmap planning view: lifecycle phase and replacement candidates (feature, R2, stage=None)
 - **N-0097** Lineup follow-ons: PF quantity columns, workbench identifier split, supersession hardening, margin amounts (feature, R2, stage=None)
 - **N-0099** Independent second-look verification of self-verified closed nodes before the branch goes to main (feature, R2, stage=None)
-- **N-0108** Brief and Cover speed: stop sorting the whole weeks-of-cover table to keep the latest rows (feature, R2, stage=None)
 - **N-0102** Listings and competition, generic: one discovery and reader pipeline for every flagged reporting customer (folds in N-0104, N-0105, N-0106 per Warren brief 2026-11-13) (feature, R2, stage=None)
 
 ## In progress / leased
 
-_none_
+- **N-0121** Step 1: Monitored listings keeps its page; price matrix is the centrepiece (EnterpriseDataGrid, sales model names, health panel kept) stage=discovery run=IMPL_step1_20261125 expires=2026-11-30T17:59:54Z note=
+- **N-0122** Step 2: Planner keeps its page; promotion calendar per the mock-up; customer sell-through only; open cases by default stage=discovery run=IMPL_step2_20261125 expires=2026-11-30T21:32:29Z note=
+- **N-0123** Step 3: discovery libraries working, auto-discover when services are up, confirm-websites bar stage=discovery run=IMPL_step3_20261125 expires=2026-11-30T18:04:33Z note=
 
 ## Decision queue
 

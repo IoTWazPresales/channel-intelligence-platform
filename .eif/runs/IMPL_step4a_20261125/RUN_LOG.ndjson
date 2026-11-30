@@ -1,0 +1,6 @@
+{"ts":"2026-11-30T17:35:56Z","kind":"programme.event","event":"node.lease.acquire","seq":2950}
+{"ts":"2026-11-30T17:36:34Z","kind":"programme.event","event":"baseline.add","seq":2951}
+{"ts":"2026-11-30T17:37:14Z","kind":"programme.event","event":"node.baseline","seq":2952}
+{"ts":"2026-11-30T17:37:58Z","kind":"programme.event","event":"node.stage","seq":2953}
+{"ts":"2026-11-30T17:38:36Z","kind":"programme.event","event":"node.lease.acquire","seq":2954}
+{"ts":"2026-11-30T17:39:17Z","kind":"programme.event","event":"node.lease.release","seq":2955}
