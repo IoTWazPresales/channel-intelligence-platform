@@ -165,7 +165,7 @@ export function AdminOverview() {
                   primary={
                     <Stack direction="row" spacing={0.75} alignItems="center" component="span">
                       <span>{l.label}</span>
-                      <CapabilityStatus status={l.status} size="inline" />
+                      <CapabilityStatus status={l.status} />
                     </Stack>
                   }
                   secondary={l.what}

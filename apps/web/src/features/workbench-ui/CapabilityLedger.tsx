@@ -44,7 +44,7 @@ export function CapabilityLedger({
               {c.label}
             </Typography>
             <Box sx={{ justifySelf: 'end' }}>
-              <CapabilityStatus status={c.state} size="inline" />
+              <CapabilityStatus status={c.state} />
             </Box>
             <Typography variant="caption" color="text.secondary" sx={{ gridColumn: '1 / -1' }}>
               {c.note}

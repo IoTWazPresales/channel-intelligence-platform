@@ -144,7 +144,7 @@ export function PlanTemplatesSurface() {
               <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
                 <span>{template.name}</span>
                 <Chip size="small" variant="outlined" label={template.code} sx={{ height: 20, fontSize: 11, fontFamily: 'monospace' }} />
-                <CapabilityStatus status={template.status === 'mapped' ? 'live' : 'partial'} size="inline" />
+                <CapabilityStatus status={template.status === 'mapped' ? 'live' : 'partial'} />
               </Stack>
             }
             subtitle={`${template.owner} · sheets: ${template.sheets.join(', ')} · header row ${template.headerRow} · learned from ${template.learnedFrom} · last used ${template.lastUsed}`}

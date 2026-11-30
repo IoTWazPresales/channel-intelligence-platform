@@ -4,11 +4,11 @@ import { FormEvent, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
+import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import Alert from '@mui/material/Alert';
-import { useTheme } from '@mui/material/styles';
 
 import { apiGet, apiPost, apiUrl, safeDisplayError } from '@/lib/api';
 import { setAuthToken } from '@/lib/authSession';
@@ -28,9 +28,6 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const theme = useTheme();
-  const darkPage = theme.palette.mode === 'dark';
-
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
@@ -71,25 +68,19 @@ export default function LoginPage() {
         display: 'grid',
         placeItems: 'center',
         px: 2,
-        background: darkPage
-          ? 'linear-gradient(160deg, #0f172a 0%, #1e293b 45%, #334155 100%)'
-          : 'linear-gradient(160deg, #f3f5f7 0%, #e8edf1 45%, #d5dee6 100%)',
       }}
     >
-      <Box
+      <Paper
         component="form"
         onSubmit={onSubmit}
         sx={{
           width: '100%',
           maxWidth: 420,
           p: 4,
-          borderRadius: 2,
-          bgcolor: 'background.paper',
-          boxShadow: 6,
         }}
       >
         <Stack spacing={2.5}>
-          <Typography variant="h4" component="h1" fontWeight={700}>
+          <Typography variant="h1">
             Channel Intelligence
           </Typography>
           <Typography variant="body2" color="text.secondary">
@@ -133,7 +124,7 @@ export default function LoginPage() {
             </Typography>
           ) : null}
         </Stack>
-      </Box>
+      </Paper>
     </Box>
   );
 }

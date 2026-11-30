@@ -101,7 +101,7 @@ export function CommandPalette({ open, onClose, role }: { open: boolean; onClose
                   <span>
                     {h.domain} › {h.label}
                   </span>
-                  <CapabilityStatus status={h.status} size="inline" />
+                  <CapabilityStatus status={h.status} />
                 </Stack>
               }
               secondary={h.meta}

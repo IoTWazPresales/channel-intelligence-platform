@@ -285,7 +285,7 @@ export function PlanTemplatesSurface() {
                     label={selected.profile_code}
                     sx={{ height: 20, fontSize: 11, fontFamily: 'monospace' }}
                   />
-                  <CapabilityStatus status={missingRequired.length ? 'partial' : 'live'} size="inline" />
+                  <CapabilityStatus status={missingRequired.length ? 'partial' : 'live'} />
                 </Stack>
               }
               subtitle={`sheets: ${Object.keys(selected.sheet_roles_json ?? {}).join(', ') || '—'} · header row ${selected.header_row_index ?? 1}${selected.notes ? ` · ${selected.notes}` : ''}`}

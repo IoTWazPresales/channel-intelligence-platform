@@ -136,15 +136,6 @@ export function LineupPlanActionBar() {
             setApplyMsg(null);
             void applyNetReq.mutate();
           }}
-          sx={{
-            textTransform: 'none',
-            fontWeight: 600,
-            color: 'primary.main',
-            bgcolor: alpha(theme.palette.primary.main, 0.16),
-            border: `1px solid ${alpha(theme.palette.primary.main, 0.55)}`,
-            boxShadow: 'none',
-            '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.22), boxShadow: 'none' },
-          }}
         >
           {applyNetReq.isPending ? 'Applying…' : 'Apply'}
         </Button>
