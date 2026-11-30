@@ -100,8 +100,8 @@ Live checks, signed in, read-only, Playwright, viewports 1280x800 and 390x844, d
 
 ## Step 5
 
-This file. Docs commit follows. Closure handshake was not run: this turn received no new closure refusal. An older retry debt was left as it was. No guard logs were opened.
+This file is docs commit `ccf7f590`. The changelog pin is `43d16287`. Both are docs only, so the running build stays `a985f3aa` / `ZbLRwknU5c3swqYwwNNdK`. Closure handshake was not run: this turn received no new closure refusal. An older retry debt was left as it was. No guard logs were opened.
 
 ## Git status
 
-After the product merges, tracked files were clean. Untracked leftovers were left alone: `.agents/`, `.eif/upgrade-history/`, `.eif/upgrade-work/`, `REVIEW.md`, `REVIEW2.md`, `apps/api/.env.bak-20261117`, `apps/api/20`, and the spare `.next-*` directories under `apps/web`. This docs commit is the only further change.
+Tracked product tree is the deploy `a985f3aa`. Docs commits are `ccf7f590` and `43d16287`, plus this correction. Untracked leftovers were left alone: `.agents/`, `.eif/upgrade-history/`, `.eif/upgrade-work/`, `REVIEW.md`, `REVIEW2.md`, `apps/api/.env.bak-20261117`, `apps/api/20`, and the spare `.next-*` directories under `apps/web`.
