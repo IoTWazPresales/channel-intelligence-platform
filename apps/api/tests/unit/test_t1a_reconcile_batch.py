@@ -167,10 +167,12 @@ def _batch_results(
 ):
     """Execute() results in the fixed batched query order.
 
-    Row shapes: po_links (case_id, po_id, raw, norm); shipped (case_id, cust, pid, units, value);
-    pipeline (case_id, cust, pid, units); resolved (case_id, cust); po_shipped (case_id, po_id).
-    The evidence queries (shipped/pipeline/resolved/po_shipped) only run when a PO link exists;
-    the product/fx/customer lookups only run when some product is in play.
+    Row shapes: po_links (case_id, po_id, raw, norm);
+    shipped (case_id, cust, pid, units, value); pipeline (case_id, cust, pid, units);
+    resolved (case_id, cust); po_shipped (case_id, po_id).
+    Shipped, resolved customers and purchase orders are one evidence read. That read and the
+    pipeline read only run when a PO link exists. Product, fx and customer lookups only run
+    when some product is in play.
     """
     out = [
         _R(scalar_rows=cases),  # cases
@@ -180,7 +182,10 @@ def _batch_results(
         _R(scalar_rows=lines),  # lineup lines
     ]
     if po_links:
-        out += [_R(shipped), _R(pipeline), _R(resolved), _R(po_shipped)]
+        union_rows = [("shipped", *row, None) for row in shipped]
+        union_rows += [("resolved", case_id, cust, None, None, None, None) for case_id, cust in resolved]
+        union_rows += [("po", case_id, po_id, None, None, None, None) for case_id, po_id in po_shipped]
+        out += [_R(union_rows), _R(pipeline)]
     if lines or shipped:
         out += [_R(meta), _R(fx), _R(names)]
     return out
@@ -333,7 +338,7 @@ def test_query_count_is_fixed_regardless_of_case_count(n):
     db = _db(_n_case_results(n))
     out = asyncio.run(mod.reconcile_cases(db, list(range(1, n + 1))))
     assert set(out) == set(range(1, n + 1))
-    assert db.execute.await_count == 12  # same for 1, 5 and 40 cases
+    assert db.execute.await_count == 10  # same for 1, 5 and 40 cases
     db.get.assert_not_called()
 
 

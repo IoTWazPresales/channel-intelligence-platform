@@ -704,12 +704,10 @@ def compute_slip_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-async def attach_ship_quarters(db: AsyncSession, rows: list[dict[str, Any]]) -> None:
-    """Mutate rows with first ship date / quarter (ship date, not POD) for slip."""
-    case_ids = sorted({int(r["case_id"]) for r in rows if r.get("case_id") is not None})
-    if not case_ids:
-        return
-
+async def _ship_dates_for_cases(
+    db: AsyncSession, case_ids: list[int]
+) -> dict[tuple[int, int], date]:
+    """Earliest ship date per case and product. Used when reconcile did not capture one."""
     links = (
         await db.execute(
             select(CommercialLineupCasePo.case_id, CommercialLineupCasePo.purchase_order_id).where(
@@ -717,44 +715,59 @@ async def attach_ship_quarters(db: AsyncSession, rows: list[dict[str, Any]]) -> 
             )
         )
     ).all()
-    pos_by_case: dict[int, list[int]] = defaultdict(list)
-    all_po_ids: set[int] = set()
-    for case_id, po_id in links:
-        pos_by_case[int(case_id)].append(int(po_id))
-        all_po_ids.add(int(po_id))
-
-    # (case_id, product_id) -> earliest ship date
-    ship_date_by_case_product: dict[tuple[int, int], date] = {}
-    if all_po_ids:
-        ship_anchor = func.coalesce(EV.ship_confirm_date, EV.schedule_ship_date)
-        ship_rows = (
-            await db.execute(
-                apply_active_evidence_filter(
-                    select(
-                        CommercialLineupCasePo.case_id,
-                        EV.product_id,
-                        func.min(ship_anchor),
-                    )
-                    .join(
-                        CommercialLineupCasePo,
-                        CommercialLineupCasePo.purchase_order_id == EV.purchase_order_id,
-                    )
-                    .where(
-                        CommercialLineupCasePo.case_id.in_(case_ids),
-                        EV.purchase_order_id.in_(list(all_po_ids)),
-                        EV.product_id.isnot(None),
-                        EV.line_state == LINE_SHIPPED,
-                        ship_anchor.isnot(None),
-                    )
-                    .group_by(CommercialLineupCasePo.case_id, EV.product_id),
-                    model=EV,
+    all_po_ids = {int(po_id) for _case_id, po_id in links}
+    found: dict[tuple[int, int], date] = {}
+    if not all_po_ids:
+        return found
+    ship_anchor = func.coalesce(EV.ship_confirm_date, EV.schedule_ship_date)
+    ship_rows = (
+        await db.execute(
+            apply_active_evidence_filter(
+                select(
+                    CommercialLineupCasePo.case_id,
+                    EV.product_id,
+                    func.min(ship_anchor),
                 )
+                .join(
+                    CommercialLineupCasePo,
+                    CommercialLineupCasePo.purchase_order_id == EV.purchase_order_id,
+                )
+                .where(
+                    CommercialLineupCasePo.case_id.in_(case_ids),
+                    EV.purchase_order_id.in_(list(all_po_ids)),
+                    EV.product_id.isnot(None),
+                    EV.line_state == LINE_SHIPPED,
+                    ship_anchor.isnot(None),
+                )
+                .group_by(CommercialLineupCasePo.case_id, EV.product_id),
+                model=EV,
             )
-        ).all()
-        for case_id, product_id, first_ship in ship_rows:
-            if case_id is None or product_id is None or first_ship is None:
-                continue
-            ship_date_by_case_product[(int(case_id), int(product_id))] = first_ship
+        )
+    ).all()
+    for case_id, product_id, first_ship in ship_rows:
+        if case_id is None or product_id is None or first_ship is None:
+            continue
+        found[(int(case_id), int(product_id))] = first_ship
+    return found
+
+
+async def attach_ship_quarters(db: AsyncSession, rows: list[dict[str, Any]]) -> None:
+    """Mutate rows with first ship date / quarter (ship date, not POD) for slip."""
+    prefetched = bool(rows) and all("_ship_date_prefetched" in r for r in rows)
+    ship_date_by_case_product: dict[tuple[int, int], date] = {}
+    if prefetched:
+        for r in rows:
+            raw = r.pop("_prefetched_ship_date", None)
+            r.pop("_ship_date_prefetched", None)
+            case_id = r.get("case_id")
+            product_id = r.get("product_id")
+            if raw is not None and case_id is not None and product_id is not None:
+                ship_date_by_case_product[(int(case_id), int(product_id))] = raw
+    else:
+        case_ids = sorted({int(r["case_id"]) for r in rows if r.get("case_id") is not None})
+        if not case_ids:
+            return
+        ship_date_by_case_product = await _ship_dates_for_cases(db, case_ids)
 
     for r in rows:
         case_id = r.get("case_id")
@@ -840,6 +853,7 @@ async def collect_execution_rows(
     period_to: str | None = None,
     product_line: str | None = None,
     reporting_only: bool = False,
+    include_ship_dates: bool = False,
 ) -> list[dict[str, Any]]:
     """Union reconcile_case product rows for linked cases in the period range.
 
@@ -864,10 +878,16 @@ async def collect_execution_rows(
     if not in_range:
         return out
     try:
-        recon_by_case = await reconcile_cases(db, [int(case.id) for case, _y, _q in in_range])
+        known_ship_dates: dict[tuple[int, int], Any] | None = {} if include_ship_dates else None
+        recon_by_case = await reconcile_cases(
+            db,
+            [int(case.id) for case, _y, _q in in_range],
+            ship_dates_out=known_ship_dates,
+        )
     except Exception:
         logger.exception("plan_vs_executed reconcile_cases failed")
         recon_by_case = {}
+        known_ship_dates = None
 
     for case, year, quarter in in_range:
         quarter_label = quarter_key_from_period_start(case.inferred_period_start)
@@ -883,16 +903,23 @@ async def collect_execution_rows(
         for row in products:
             if float(row.get("planned_units") or 0) == 0 and float(row.get("shipped_units") or 0) == 0:
                 continue
-            out.append(
-                _enrich_execution_row(
-                    row,
-                    case_id=int(case.id),
-                    year=year,
-                    quarter=quarter,
-                    quarter_label=quarter_label,
-                    customer_labels=label_by_customer,
-                )
+            enriched = _enrich_execution_row(
+                row,
+                case_id=int(case.id),
+                year=year,
+                quarter=quarter,
+                quarter_label=quarter_label,
+                customer_labels=label_by_customer,
             )
+            if known_ship_dates is not None:
+                product_id = row.get("product_id")
+                enriched["_ship_date_prefetched"] = True
+                enriched["_prefetched_ship_date"] = (
+                    known_ship_dates.get((int(case.id), int(product_id)))
+                    if product_id is not None
+                    else None
+                )
+            out.append(enriched)
     if reporting_only:
         reporting_ids = {int(c) for c in (await db.execute(reporting_customer_ids_select())).scalars().all()}
         out = apply_reporting_only(out, reporting_ids)
@@ -1274,6 +1301,7 @@ async def _plan_vs_executed_read_model(
             period_to=effective_to,
             product_line=bu_filter,
             reporting_only=reporting_only,
+            include_ship_dates=True,
         )
     except Exception:
         logger.exception("plan_vs_executed collect failed")
