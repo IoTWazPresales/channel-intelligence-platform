@@ -9,7 +9,7 @@ export default function TargetsPage() {
   return (
     <WorkbenchCanvas>
       <DomainHeader
-        crumbs={[{ label: 'Chart builder', href: '/dashboards' }, { label: 'Targets' }]}
+        crumbs={[{ label: 'Dashboard', href: '/brief' }, { label: 'Targets' }]}
         title="What does good look like?"
         description="Choose a measure, set a target, and keep progress in view."
       />

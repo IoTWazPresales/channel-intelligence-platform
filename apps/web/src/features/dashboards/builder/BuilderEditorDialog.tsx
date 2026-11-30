@@ -49,13 +49,13 @@ import { useV2Query } from './BuilderData';
 import { breakdownLabel, isAdditive, isPickableGoverned, lowerFirst, measureOf, modelOf } from './catalog';
 import { BUILDER_VISUALS, effectiveVisualV2, fitsAll, visualsForV2 } from './fit';
 import { FilterValuePicker } from './FilterBar';
-import { requestFor, validFixedWindow, withWindow } from './requestFor';
+import { requestFor, sparklineGrain, validFixedWindow, withWindow } from './requestFor';
 import { TopNSelect } from './TopNSelect';
 import { compareWindow } from './dates';
 import { NO_FILTERS, type DashboardRunContext } from './runContext';
 import { MAX_RULES } from './table';
 import { BAR_FILTER_KEYS, type CatalogV2, type ColourRule, type DefinitionV2, type V2FilterValue, type V2Measure, type WidgetDisplay } from './types';
-import { NotFilteredLine, sparklineGrain } from './V2WidgetCard';
+import { NotFilteredLine } from './V2WidgetCard';
 import { V2WidgetBody } from './V2WidgetBody';
 import { dualSeries } from './advancedShape';
 

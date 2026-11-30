@@ -126,7 +126,7 @@ export type WidgetDisplay = {
   compare?: boolean;
   top_n?: number;
   series?: Record<string, { kind?: 'bar' | 'line' | 'area'; axis?: 'left' | 'right' }>;
-  kpi?: { compare?: boolean; sparkline?: boolean };
+  kpi?: { compare?: boolean; sparkline?: boolean; mode?: 'none' | 'previous_period' | 'previous_year' };
   /** Personal KPI target over this widget's own window (Dashboard V2 s.6). */
   target?: { value: number; direction: 'at_least' | 'at_most'; risk_margin?: number; period?: { from: string; to: string } };
   /** Trend chart target for each period bucket; additive measures only (Dashboard V2 s.4). */
