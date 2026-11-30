@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { autoGrain, bucketWindow, compareWindow, kpiDelta, minusOneYear, parseDay, resolvePreset } from './dates';
+import { actualToDateWindow, autoGrain, bucketWindow, compareWindow, kpiDelta, minusOneYear, ownedComparison, parseDay, resolvePreset } from './dates';
 
 // Local noon, so the viewer's calendar day is 2026-10-23 in any time zone test runners use.
 const NOW = new Date(2026, 9, 23, 12, 0, 0);
@@ -48,6 +48,16 @@ describe('compare windows', () => {
     expect(compareWindow({ from: '2026-01-01', to: '2026-01-31' }, 'none')).toBeNull();
     expect(compareWindow(null, 'previous_period')).toBeNull();
   });
+
+  it('a tile mode uses the tile window, not another window', () => {
+    const tile = { from: '2026-04-01', to: '2026-06-30' };
+    expect(ownedComparison(tile, 'previous_period')).toEqual({
+      owned: true,
+      window: { from: '2025-12-31', to: '2026-03-31' },
+    });
+    expect(ownedComparison(tile, undefined)).toEqual({ owned: false, window: null });
+    expect(ownedComparison(tile, 'none')).toEqual({ owned: true, window: null });
+  });
 });
 
 describe('KPI delta', () => {
@@ -67,6 +77,17 @@ describe('KPI delta', () => {
   it('ratios change in points, and 0 is a valid comparison for points', () => {
     expect(kpiDelta(0.82, 0.78, { ratio: true })).toEqual({ text: '+4.0 pts', direction: 'up' });
     expect(kpiDelta(0.5, 0, { ratio: true })).toEqual({ text: '+50.0 pts', direction: 'up' });
+  });
+});
+
+describe('actual to date', () => {
+  const period = { from: '2026-07-01', to: '2026-09-30' };
+
+  it('stops the actual at the reporting day and leaves a finished period whole', () => {
+    expect(actualToDateWindow(period, '2026-08-15')).toEqual({ from: '2026-07-01', to: '2026-08-15' });
+    expect(actualToDateWindow(period, '2026-10-01')).toEqual(period);
+    expect(actualToDateWindow(period, '2026-06-01')).toBeNull();
+    expect(actualToDateWindow(period, null)).toBeNull();
   });
 });
 

@@ -12,7 +12,7 @@
  */
 
 import { breakdownLabel, definitionKind, lowerFirst, measureOf, modelOf } from './catalog';
-import { isoDay, parseDay, windowLabel } from './dates';
+import { autoGrain, isoDay, parseDay, windowLabel } from './dates';
 import type { CatalogV2, DateWindow, DefinitionV2, V2FilterValue, V2Measure, V2Request } from './types';
 
 /** Breakdown id -> chosen values; an explicit empty list means an empty intersection. */
@@ -277,6 +277,20 @@ export function withWindow(req: V2Request, window: DateWindow): V2Request {
   }
   if (!next.period!.grain && !next.period!.from) delete next.period;
   return next;
+}
+
+/** A sparkline needs a period breakdown, is never drawn for stock (never summed), and needs dates for governed metrics. */
+export function sparklineGrain(m: V2Measure | undefined, plan: RequestPlan): string | null | false {
+  if (!m || plan.status !== 'ready') return false;
+  if (m.additivity === 'semi_additive') return false;
+  if (m.kind === 'governed') {
+    if (!m.grain_sets?.some((g) => g.length === 1 && g[0] === 'period')) return false;
+    if (!m.honours?.dates || m.honours.all_time_only) return false;
+    return m.period_grains.length ? autoGrain(plan.window) : null;
+  }
+  if (!m.breakdowns.includes('period')) return false;
+  const g = autoGrain(plan.window);
+  return m.period_grains.includes(g) ? g : m.period_grains[0] ?? false;
 }
 
 /** The KPI's trend: its first measure by period (no grain for a governed metric with no calendar grain). */

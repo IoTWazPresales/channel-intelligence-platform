@@ -612,7 +612,7 @@ async def preview_business_calendar(
     user: dict = Depends(get_current_user),
 ):
     """The year containing ``on`` (default today) under a calendar setting, before it is saved."""
-    from app.services.business_calendar import BusinessCalendar, normalize_calendar_config
+    from app.services.business_calendar import describe_preview, normalize_calendar_config
 
     try:
         cfg = normalize_calendar_config(body.business_calendar, strict=True)
@@ -622,7 +622,7 @@ async def preview_business_calendar(
     on = body.on or commercial_tenant_profile.reporting_today(tenant_id)
     if on is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="reporting_timezone_not_configured")
-    return {"business_calendar": cfg, **BusinessCalendar(cfg).describe_year(on)}
+    return describe_preview(cfg, on)
 
 
 @router.get("/tenant-commercial-profile")

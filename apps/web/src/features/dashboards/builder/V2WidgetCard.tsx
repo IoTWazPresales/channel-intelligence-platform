@@ -28,9 +28,11 @@ import {
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { formatGroupedInt } from '@/features/settings/moneyFormat';
+import { apiGet, safeDisplayError } from '@/lib/api';
 
 import { slotForSeries } from '../chartSlots';
 import { FigureAboutButton } from '../FigureAboutButton';
@@ -38,11 +40,11 @@ import type { DashboardWidget } from '../types';
 import { useBoxHeight } from '../useBoxHeight';
 import { useV2Query } from './BuilderData';
 import { breakdownLabel, definitionMeasures, modelOf } from './catalog';
-import { autoGrain, compareWindow } from './dates';
+import { actualToDateWindow, compareModeLabel, compareWindow, ownedComparison } from './dates';
 import { mergeComparison } from './comparison';
 import { chartToPng, exportableSvg } from './exportPng';
 import { effectiveVisualV2 } from './fit';
-import { notFilteredHeadline, requestFor, sparklineRequest, withWindow, type NotFiltered, type RequestPlan } from './requestFor';
+import { notFilteredHeadline, requestFor, sparklineGrain, sparklineRequest, withWindow, type NotFiltered, type RequestPlan } from './requestFor';
 import type { DashboardRunContext } from './runContext';
 import { rowCount, vintageTo } from './shape';
 import { downloadBlob, exportFileName, exportToast, tableCols, toCsv } from './table';
@@ -58,20 +60,6 @@ export type CardActions = {
   onPromote?: () => void;
   onDelete?: () => void;
 };
-
-/** A sparkline needs a period breakdown, is never drawn for stock (never summed), and needs dates for governed metrics. */
-export function sparklineGrain(m: V2Measure | undefined, plan: RequestPlan): string | null | false {
-  if (!m || plan.status !== 'ready') return false;
-  if (m.additivity === 'semi_additive') return false;
-  if (m.kind === 'governed') {
-    if (!m.grain_sets?.some((g) => g.length === 1 && g[0] === 'period')) return false;
-    if (!m.honours?.dates || m.honours.all_time_only) return false;
-    return m.period_grains.length ? autoGrain(plan.window) : null;
-  }
-  if (!m.breakdowns.includes('period')) return false;
-  const g = autoGrain(plan.window);
-  return m.period_grains.includes(g) ? g : m.period_grains[0] ?? false;
-}
 
 export function NotFilteredLine({ items, testId }: { items: NotFiltered[]; testId: string }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -158,16 +146,38 @@ export function V2WidgetCard({
   );
   const measures = definitionMeasures(catalog, def);
   const visual = effectiveVisualV2(widget.visual, measures, def.query.breakdowns ?? []);
-  const main = useV2Query(plan.status === 'ready' ? plan.request : null);
+  const targetTile = visual === 'kpi' && Boolean(def.display?.target?.period);
+  const dayQ = useQuery({
+    queryKey: ['auth', 'tenant-commercial-profile'],
+    enabled: targetTile,
+    queryFn: ({ signal }) => apiGet<{ reporting_today?: string | null }>('/api/v1/auth/tenant-commercial-profile', { signal }),
+  });
+  const mainRequest: V2Request | null = plan.status !== 'ready'
+    ? null
+    : !targetTile
+      ? plan.request
+      : !dayQ.isSuccess
+        ? null
+        : (() => {
+            const bounded = actualToDateWindow(plan.window, dayQ.data?.reporting_today ?? null);
+            return bounded ? withWindow(plan.request, bounded) : null;
+          })();
+  const main = useV2Query(mainRequest);
 
   const first = measures[0];
   const isKpi = visual === 'kpi';
   const seriesCompare = Boolean(def.display?.compare) && ['bar', 'line', 'area', 'table'].includes(visual);
-  const comparisonWindow = def.dashboard?.fixed_window && plan.status === 'ready' ? compareWindow(plan.window, ctx.compareMode) : ctx.compare;
+  const owned = isKpi ? ownedComparison(plan.status === 'ready' ? plan.window : null, def.display?.kpi?.mode) : { owned: false as const, window: null };
+  const comparisonWindow = owned.owned
+    ? owned.window
+    : def.dashboard?.fixed_window && plan.status === 'ready'
+      ? compareWindow(plan.window, ctx.compareMode)
+      : ctx.compare;
+  const compareLabel = owned.owned ? compareModeLabel(def.display?.kpi?.mode) ?? ctx.compareLabel : ctx.compareLabel;
   const compareReq: V2Request | null =
     ((isKpi && def.display?.kpi?.compare) || seriesCompare) && plan.status === 'ready' && plan.window && comparisonWindow ? withWindow(plan.request, comparisonWindow) : null;
   const grain = isKpi && def.display?.kpi?.sparkline ? sparklineGrain(first, plan) : false;
-  const sparkReq: V2Request | null = grain !== false && plan.status === 'ready' ? sparklineRequest(plan.request, grain) : null;
+  const sparkReq: V2Request | null = grain !== false && mainRequest ? sparklineRequest(mainRequest, grain) : null;
   const compareQ = useV2Query(compareReq, { tag: 'compare' });
   const sparkQ = useV2Query(sparkReq, { tag: 'sparkline' });
 
@@ -254,18 +264,34 @@ export function V2WidgetCard({
         </Alert>
       );
     }
+    if (targetTile && dayQ.isError) {
+      return (
+        <Alert severity="warning" variant="outlined" data-testid={`dashboard-widget-target-unavailable-${widget.id}`}>
+          {safeDisplayError(dayQ.error)}
+        </Alert>
+      );
+    }
+    if (targetTile && plan.status === 'ready' && dayQ.isSuccess && !mainRequest) {
+      const day = dayQ.data?.reporting_today;
+      const beforeStart = Boolean(day && plan.window?.from && day < plan.window.from);
+      return (
+        <Alert severity="info" variant="outlined" data-testid={`dashboard-widget-target-unavailable-${widget.id}`}>
+          {beforeStart ? 'No actual for this period.' : 'The reporting day is not available.'}
+        </Alert>
+      );
+    }
     return (
       <V2WidgetBody
         def={def}
         visual={widget.visual}
         catalog={catalog}
         result={data}
-        loading={main.isLoading}
+        loading={main.isLoading || (targetTile && dayQ.isLoading)}
         error={main.isError ? main.error : null}
         onRetry={() => void main.refetch()}
-        kpi={isKpi ? { compare: main.isPlaceholderData || compareQ.isPlaceholderData ? undefined : compareQ.data, compareLabel: ctx.compareLabel, sparkline: main.isPlaceholderData || sparkQ.isPlaceholderData ? undefined : sparkQ.data } : undefined}
+        kpi={isKpi ? { compare: main.isPlaceholderData || compareQ.isPlaceholderData ? undefined : compareQ.data, compareLabel, sparkline: main.isPlaceholderData || sparkQ.isPlaceholderData ? undefined : sparkQ.data } : undefined}
         comparison={seriesCompare && compareReq && plan.status === 'ready' ? { result: main.isPlaceholderData || compareQ.isPlaceholderData ? undefined : compareQ.data, window: plan.window, previousWindow: comparisonWindow,
-          label: ctx.compareLabel ?? 'previous period', loading: compareQ.isFetching, stale: main.isPlaceholderData || compareQ.isPlaceholderData, error: compareQ.isError ? compareQ.error : undefined } : undefined}
+          label: compareLabel ?? 'previous period', loading: compareQ.isFetching, stale: main.isPlaceholderData || compareQ.isPlaceholderData, error: compareQ.isError ? compareQ.error : undefined } : undefined}
         caption={plan.caption || filterCaption}
         onSelect={ctx.onSelect}
         selectedKeys={ctx.selectedKeys}

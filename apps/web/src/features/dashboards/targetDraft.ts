@@ -1,4 +1,4 @@
-import type { DefinitionV2 } from './builder/types';
+import type { CompareMode, DefinitionV2 } from './builder/types';
 
 /**
  * At-risk bands from the target builder mock-up. They are choices on the form, not a tenant
@@ -14,7 +14,8 @@ export type TargetDraft = {
   from: string;
   to: string;
   marginPercent: (typeof AT_RISK_PERCENTS)[number];
-  compare: boolean;
+  /** This tile's comparison. The dashboard bar does not choose it. */
+  compare: CompareMode;
 };
 
 export type TargetBands = {
@@ -58,7 +59,7 @@ export function prepareTarget(draft: TargetDraft, unit: string | null, fmt: (n: 
         period: { from: draft.from, to: draft.to },
         ...(riskMargin > 0 ? { risk_margin: riskMargin } : {}),
       },
-      ...(draft.compare ? { kpi: { compare: true } } : {}),
+      kpi: { compare: draft.compare !== 'none', sparkline: true, mode: draft.compare },
     },
   };
   return { ok: true, definition, bands: { good, risk, behind, riskMargin } };

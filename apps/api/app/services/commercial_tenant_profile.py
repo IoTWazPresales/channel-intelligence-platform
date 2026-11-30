@@ -1309,6 +1309,7 @@ def profile_snapshot(tenant_id: str = "default") -> dict[str, object]:
     """
     overrides = load_tenant_profile_overrides(tenant_id)
     sheets = lineup_export_sheet_names(tenant_id)
+    today = reporting_today(tenant_id)
     return {
         "tenant_id": tenant_id,
         "constraint_axis": overrides.get("constraint_axis", CONSTRAINT_AXIS),
@@ -1340,6 +1341,7 @@ def profile_snapshot(tenant_id: str = "default") -> dict[str, object]:
         "sales_value_vat_basis": sales_value_vat_basis(tenant_id),
         "currency_code": tenant_currency_code(tenant_id),
         "currency_not_configured": tenant_currency_code(tenant_id) is None,
+        "reporting_today": today.isoformat() if today else None,
         "reporting_timezone": reporting_timezone(tenant_id),
         "reporting_timezone_not_configured": reporting_timezone(tenant_id) is None,
         "formatting_locale": formatting_locale(tenant_id),

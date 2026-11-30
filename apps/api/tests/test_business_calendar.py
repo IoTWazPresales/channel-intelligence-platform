@@ -7,7 +7,7 @@ from datetime import date
 
 import pytest
 
-from app.services.business_calendar import BusinessCalendar, normalize_calendar_config
+from app.services.business_calendar import BusinessCalendar, describe_preview, normalize_calendar_config
 
 
 def test_default_is_calendar_year_with_monday_weeks():
@@ -89,6 +89,30 @@ def test_same_day_last_year():
     prior = retail.same_day_last_year(d)
     assert prior.weekday() == d.weekday()
     assert retail.bucket(prior, "week").label == retail.bucket(d, "week").label
+
+
+def test_preview_names_the_day_it_described():
+    cfg = normalize_calendar_config({"type": "gregorian", "fiscal_year_start_month": 7}, strict=True)
+    out = describe_preview(cfg, date(2026, 8, 15))
+    assert out["on"] == "2026-08-15"
+    assert out["configured_for_day"] is True
+    quarter = next(q for q in out["quarters"] if q["start"] <= out["on"] <= q["end"])
+    assert (quarter["start"], quarter["end"]) == ("2026-07-01", "2026-09-30")
+
+
+def test_preview_marks_a_custom_day_outside_its_periods():
+    cfg = normalize_calendar_config(
+        {
+            "type": "custom",
+            "custom_periods": [
+                {"start": "2026-01-05", "fiscal_year": 2026, "quarter": 1},
+                {"start": "2026-02-02", "fiscal_year": 2026, "quarter": 1},
+            ],
+        },
+        strict=True,
+    )
+    assert describe_preview(cfg, date(2026, 1, 20))["configured_for_day"] is True
+    assert describe_preview(cfg, date(2026, 1, 1))["configured_for_day"] is False
 
 
 def test_invalid_setting_is_refused():

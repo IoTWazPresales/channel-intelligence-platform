@@ -15,11 +15,13 @@ describe('targetProgress', () => {
     expect(targetProgress(46, { value: 50, direction: 'at_least', risk_margin: 5 })!.status).toBe('at_risk');
     expect(targetProgress(1892, { value: 1800, direction: 'at_least' })!.status).toBe('on_track');
   });
-  it('at-most targets invert and have no attainment', () => {
+  it('at-most targets invert and measure target over actual', () => {
     const p = targetProgress(9, { value: 10, direction: 'at_most', risk_margin: 2 })!;
     expect(p.status).toBe('on_track');
-    expect(p.attainment).toBeNull();
-    expect(targetLine(p, { value: 10, direction: 'at_most' }, fmt)).toBe('Target ≤ 10 · 1 headroom');
+    expect(p.attainment).toBeCloseTo(10 / 9);
+    expect(targetLine(p, { value: 10, direction: 'at_most' }, fmt)).toBe('Target ≤ 10 · 111% · 1 headroom');
+    expect(targetProgress(40, { value: 50, direction: 'at_most' })!.attainment).toBeCloseTo(1.25);
+    expect(targetProgress(0, { value: 10, direction: 'at_most' })!.attainment).toBeNull();
     expect(targetProgress(11, { value: 10, direction: 'at_most', risk_margin: 2 })!.status).toBe('at_risk');
     expect(targetProgress(13, { value: 10, direction: 'at_most', risk_margin: 2 })!.status).toBe('behind');
   });

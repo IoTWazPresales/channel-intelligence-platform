@@ -94,6 +94,36 @@ export function minusOneYear(d: Date): Date {
   return utcDay(y, m, Math.min(day, last));
 }
 
+/**
+ * A KPI tile that stored its own comparison mode. `owned: false` means the tile has no mode and
+ * the dashboard bar still decides. `window` is null when the tile asked for no comparison.
+ */
+export function ownedComparison(
+  planWindow: DateWindow,
+  mode: string | undefined,
+): { owned: false; window: null } | { owned: true; window: DateWindow } {
+  if (mode !== 'none' && mode !== 'previous_period' && mode !== 'previous_year') return { owned: false, window: null };
+  return { owned: true, window: compareWindow(planWindow, mode) };
+}
+
+export function compareModeLabel(mode: string | undefined): string | undefined {
+  if (mode === 'previous_year') return 'previous year';
+  if (mode === 'previous_period') return 'previous period';
+  return undefined;
+}
+
+/**
+ * The part of a target period that has already happened.
+ * No reporting day is not a window: the preview must not treat the whole period as to-date.
+ */
+export function actualToDateWindow(window: DateWindow, asOf: string | null | undefined): DateWindow {
+  if (!window?.from || !window?.to) return null;
+  if (!asOf || !/^\d{4}-\d{2}-\d{2}$/.test(asOf)) return null;
+  if (asOf < window.from) return null;
+  if (asOf >= window.to) return window;
+  return { from: window.from, to: asOf };
+}
+
 /** The comparison window, or null when there is none (no compare, or all time). */
 export function compareWindow(window: DateWindow, mode: CompareMode | undefined): DateWindow {
   if (!window || !mode || mode === 'none') return null;

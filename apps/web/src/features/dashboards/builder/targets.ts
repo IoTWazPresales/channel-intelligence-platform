@@ -12,7 +12,7 @@ export type TargetStatus = 'on_track' | 'at_risk' | 'behind';
 
 export type TargetProgress = {
   status: TargetStatus;
-  /** actual / target for "at least" targets with a positive target; otherwise null (not meaningful). */
+  /** Directional attainment: actual / target for "at least", target / actual for "at most". */
   attainment: number | null;
   /** actual - target: positive is above target, negative is below. */
   gap: number;
@@ -34,7 +34,11 @@ export function targetProgress(actual: number | null | undefined, target: Widget
   } else {
     status = actual >= target.value ? 'on_track' : actual >= target.value - margin ? 'at_risk' : 'behind';
   }
-  const attainment = target.direction === 'at_least' && target.value > 0 ? actual / target.value : null;
+  const attainment = target.value > 0 && actual >= 0
+    ? target.direction === 'at_most'
+      ? actual === 0 ? null : target.value / actual
+      : actual / target.value
+    : null;
   return { status, attainment, gap };
 }
 

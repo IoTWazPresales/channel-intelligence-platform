@@ -17,6 +17,8 @@ const SENTENCE: Record<string, string> = {
   reporting_timezone_not_configured: 'Reporting timezone is not set.',
   formatting_locale_not_configured: 'Number locale is not set.',
   vat_rate_not_configured: 'VAT rate is not set.',
+  business_calendar_not_configured: 'Business calendar is not set.',
+  business_calendar_day_not_covered: 'The business calendar does not cover the reporting day.',
   profit_reservation_margins_not_configured: 'Profit reservation margins are not set.',
 };
 

@@ -333,6 +333,17 @@ class BusinessCalendar:
         }
 
 
+def describe_preview(cfg: dict[str, Any], on: date) -> dict[str, Any]:
+    """The year containing ``on``, plus whether that day sits in the saved calendar.
+
+    A custom calendar with no period for ``on`` still describes a gregorian year. ``configured_for_day``
+    is false in that case so a caller does not treat the fallback as the tenant's period.
+    """
+    cal = BusinessCalendar(cfg)
+    covered = cal.type != "custom" or cal._custom_period(on) is not None
+    return {"business_calendar": cfg, "on": on.isoformat(), "configured_for_day": covered, **cal.describe_year(on)}
+
+
 def tenant_calendar(tenant_id: str = "default") -> BusinessCalendar:
     from app.services.commercial_tenant_profile import business_calendar_config
 
