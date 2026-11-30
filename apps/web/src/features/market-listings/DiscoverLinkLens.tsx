@@ -95,11 +95,52 @@ function OtherSellers() {
   );
 }
 
+/** Put an old tab, or a hash in that lens, at the top of the page scroller. */
+export function alignDiscoverSection(section: DiscoverSection): boolean {
+  const hash = window.location.hash.replace(/^#/, '');
+  const node = document.getElementById(hash || `discover-section-${section}`);
+  const scroller = node?.closest('main');
+  if (!node || !(scroller instanceof HTMLElement)) return false;
+  const delta = node.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  if (Math.abs(delta) >= 1) scroller.scrollTop += delta;
+  return true;
+}
+
 export function DiscoverLinkLens({ section }: { section: DiscoverSection }) {
   useEffect(() => {
-    const hash = window.location.hash.replace('#', '');
-    const node = document.getElementById(hash || `discover-section-${section}`);
-    if (node && typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'start' });
+    const root = document.querySelector('[data-testid="discover-link-lens"]');
+    const align = () => alignDiscoverSection(section);
+    align();
+    const scroller = root?.closest('main');
+    let observer: ResizeObserver | null = null;
+    const stop = () => observer?.disconnect();
+    if (root instanceof Element && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => align());
+      observer.observe(root);
+    }
+    const timer = window.setTimeout(stop, 12000);
+    const onKey = (event: KeyboardEvent) => {
+      if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) stop();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!(scroller instanceof HTMLElement)) return;
+      const rect = scroller.getBoundingClientRect();
+      const onScrollbar = event.clientX >= rect.left + scroller.clientWidth
+        || event.clientY >= rect.top + scroller.clientHeight;
+      if (onScrollbar) stop();
+    };
+    scroller?.addEventListener('wheel', stop, { passive: true });
+    scroller?.addEventListener('touchmove', stop, { passive: true });
+    scroller?.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.clearTimeout(timer);
+      scroller?.removeEventListener('wheel', stop);
+      scroller?.removeEventListener('touchmove', stop);
+      scroller?.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+      stop();
+    };
   }, [section]);
 
   return (
@@ -127,6 +168,8 @@ export function DiscoverLinkLens({ section }: { section: DiscoverSection }) {
         <Typography variant="h6">Coverage</Typography>
         <ListingCoverageLens />
       </Box>
+      {/* Lets the last section reach the top of the page scroller. */}
+      <Box aria-hidden sx={{ height: '80vh', flexShrink: 0 }} />
     </Stack>
   );
 }
