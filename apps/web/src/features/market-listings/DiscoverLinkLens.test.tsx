@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { DiscoverLinkLens, discoverSectionFromSearch } from './DiscoverLinkLens';
+import { DiscoverLinkLens, alignDiscoverSection, discoverSectionFromSearch } from './DiscoverLinkLens';
 import { MarketChrome } from './MarketChrome';
 import { SiteCandidatesQueue } from './SiteCandidatesQueue';
 
@@ -75,6 +75,68 @@ describe('Discover & link', () => {
     const positions = ids.map((id) => root.innerHTML.indexOf(id));
     expect(positions.every((position) => position >= 0)).toBe(true);
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+  });
+
+  it('scrolls the page scroller to the old tab, then again after the page grows', () => {
+    const scroller = document.createElement('main');
+    const node = document.createElement('div');
+    node.id = 'discover-section-sites';
+    scroller.appendChild(node);
+    document.body.appendChild(scroller);
+    let scrollTop = 40;
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    const rect = (top: number) => ({
+      top,
+      bottom: top,
+      left: 0,
+      right: 0,
+      width: 0,
+      height: 0,
+      x: 0,
+      y: top,
+      toJSON: () => ({}),
+    });
+    scroller.getBoundingClientRect = () => rect(100) as DOMRect;
+    node.getBoundingClientRect = () => rect(640) as DOMRect;
+    window.location.hash = '';
+    expect(alignDiscoverSection('sites')).toBe(true);
+    expect(scrollTop).toBe(580);
+    node.getBoundingClientRect = () => rect(420) as DOMRect;
+    expect(alignDiscoverSection('sites')).toBe(true);
+    expect(scrollTop).toBe(900);
+    document.body.removeChild(scroller);
+  });
+
+  it('a hash names the section instead of the old tab', () => {
+    const scroller = document.createElement('main');
+    const queue = document.createElement('div');
+    queue.id = 'discover-section-queue';
+    scroller.appendChild(queue);
+    document.body.appendChild(scroller);
+    let scrollTop = 0;
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    const rect = (top: number) => ({
+      top, bottom: top, left: 0, right: 0, width: 0, height: 0, x: 0, y: top, toJSON: () => ({}),
+    });
+    scroller.getBoundingClientRect = () => rect(0) as DOMRect;
+    queue.getBoundingClientRect = () => rect(240) as DOMRect;
+    window.location.hash = '#discover-section-queue';
+    expect(alignDiscoverSection('sites')).toBe(true);
+    expect(scrollTop).toBe(240);
+    window.location.hash = '';
+    document.body.removeChild(scroller);
   });
 
   it('maps the old tabs onto sections', () => {
