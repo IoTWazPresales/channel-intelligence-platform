@@ -17,7 +17,7 @@ export function PageHeader({
         <Breadcrumbs sx={{ mb: 1 }}>
           {crumbs.map((c) =>
             c.href ? (
-              <Link key={c.label} component={NextLink} href={c.href} underline="hover" color="inherit" variant="body2">
+              <Link key={c.label} component={NextLink} href={c.href} underline="hover" variant="body2">
                 {c.label}
               </Link>
             ) : (

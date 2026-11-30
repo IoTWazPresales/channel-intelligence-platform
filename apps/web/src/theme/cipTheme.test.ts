@@ -29,6 +29,8 @@ describe('createCipTheme color modes', () => {
   it('matches the dashboard-v2 mockup tokens (docs/design/dashboard-v2) in both modes', () => {
     const dark = createCipTheme();
     expect(dark.palette.text.secondary).toBe('rgba(186, 198, 210, 0.82)');
+    expect(dark.typography.caption?.color).toBe(dark.palette.text.secondary);
+    expect(dark.typography.pageSubtitle?.color).toBe(dark.palette.text.secondary);
     expect(dark.palette.divider).toBe('rgba(120, 160, 190, 0.22)');
     expect(dark.palette.background.elevated).toBe('#1a1d23');
     expect(dark.palette.background.paper).toBe('#22262e');
@@ -41,6 +43,7 @@ describe('createCipTheme color modes', () => {
     expect(dark.shape.borderRadius).toBe(10);
     const light = createCipTheme('comfortable', 'light');
     expect(light.palette.text.secondary).toBe('rgba(40, 54, 68, 0.82)');
+    expect(light.typography.caption?.color).toBe(light.palette.text.secondary);
     expect(light.palette.divider).toBe('rgba(32, 52, 72, 0.14)');
     expect(light.palette.background.elevated).toBe('#ffffff');
     expect(light.palette.success.main).toBe('#1f7a4d');

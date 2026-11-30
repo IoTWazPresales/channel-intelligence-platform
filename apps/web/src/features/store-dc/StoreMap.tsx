@@ -684,7 +684,7 @@ export function StoreMap() {
                 </MapHoverCard>
               ) : null}
             </MapCanvas>
-            <Typography variant="caption" sx={{ display: 'block', px: 0.5, color: tokens.text.muted, fontSize: 11 }}>
+            <Typography variant="caption" sx={{ display: 'block', px: 0.5, fontSize: 11 }}>
               {formula}
             </Typography>
           </MapPanel>
@@ -771,9 +771,9 @@ export function StoreMap() {
               />
               <Box data-testid="store-map-unpinned-scroll" sx={{ overflowY: 'auto', flex: 1, minHeight: 0, mt: 0.5 }}>
                 {unpinned.length === 0 ? (
-                  <Typography variant="body2" sx={{ color: tokens.text.muted }}>Every store in this view has a pin.</Typography>
+                  <Typography variant="body2">Every store in this view has a pin.</Typography>
                 ) : listed.length === 0 ? (
-                  <Typography variant="body2" sx={{ color: tokens.text.muted }}>No store matches that search.</Typography>
+                  <Typography variant="body2">No store matches that search.</Typography>
                 ) : listed.map((store) => {
                   const key = storeKey(store);
                   const place = storePlace(store);

@@ -103,7 +103,7 @@ export function ProposedPinsPanel({ stores, saving, errors, onConfirm, onSkip, i
           </Button>
         </Box>
       </Box>
-      <Typography variant="caption" sx={{ display: 'block', color: tokens.text.muted, mb: 1 }}>
+      <Typography variant="caption" sx={{ display: 'block', mb: 1 }}>
         These places come from the store names and the bundled place list. Nothing is saved until you confirm.
       </Typography>
       {stores.length === 0 ? (

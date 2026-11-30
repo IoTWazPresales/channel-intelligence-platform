@@ -27,7 +27,7 @@ const base: ThemeOptions = {
     h6: { fontWeight: 600 },
     body1: { fontSize: 13, lineHeight: 1.45 },
     body2: { color: tokens.text.secondary, fontSize: 13, lineHeight: 1.45 },
-    caption: { color: tokens.text.muted, fontSize: 11, lineHeight: 1.45 },
+    caption: { color: tokens.text.secondary, fontSize: 11, lineHeight: 1.45 },
   },
   palette: {
     mode: 'dark',

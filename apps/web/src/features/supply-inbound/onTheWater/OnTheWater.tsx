@@ -198,7 +198,7 @@ export function OnTheWater({ filterParams, selectedKey, onSelectVessel, onOpenNe
       </Box>
     ) : null;
   const MapCaption = () => (
-    <Typography variant="caption" data-testid="otw-caption" sx={{ display: 'block', color: t.text.muted, fontSize: 11 }}>
+    <Typography variant="caption" data-testid="otw-caption" sx={{ display: 'block', fontSize: 11 }}>
       As of {fmtDayYear(data.as_of)} · position = share of on-board → ETA elapsed, along the usual lane
     </Typography>
   );
@@ -556,7 +556,7 @@ function SelectedPanel({ vessel: v, picked, t, amber }: { vessel: Vessel; picked
         <span style={{ opacity: 0.8 }}>ETA history </span>
         <Box component="span" sx={{ color: t.text.primary }}>{historyText(v)}</Box>
       </Box>
-      <Box sx={{ fontSize: 11, color: t.text.muted, borderTop: `1px solid ${t.border.subtle}`, pt: 1.25 }}>
+      <Box sx={{ fontSize: 11, color: t.text.secondary, borderTop: `1px solid ${t.border.subtle}`, pt: 1.25 }}>
         {v.inferred
           ? 'Grouped by matching on-board date and ETA. Vessel name and container numbers are not on the report yet.'
           : 'Grouped by vessel name and voyage from the report.'}
@@ -595,7 +595,7 @@ function PortConditions({ rows, t, amber, card }: { rows: PortRow[]; t: Tok; amb
           <Box component="span" sx={{ color: r.condition ? t.text.primary : amber, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{conditionText(r)}</Box>
         </Box>
       ))}
-      <Box sx={{ fontSize: 11, color: t.text.muted }}>
+      <Box sx={{ fontSize: 11, color: t.text.secondary }}>
         Waiting = arrived at port, no proof of delivery yet. Port delay is entered by hand until a congestion feed is chosen.{' '}
         <MuiLink component={NextLink} href="/admin/port-conditions" underline="hover" data-testid="otw-enter-condition">
           Enter a figure

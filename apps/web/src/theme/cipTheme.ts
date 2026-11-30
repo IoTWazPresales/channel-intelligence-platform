@@ -66,10 +66,10 @@ export function createCipTheme(
       // Panel titles only. The mock-up `.panel-head h2` is 13px / 650 / -0.15px. Not a tenant setting.
       panelTitle: { fontSize: '0.8125rem', fontWeight: 650, lineHeight: 1.45, letterSpacing: '-0.15px' },
       // Page subtitle under the h1. The mock-up `.subtitle` is 12px. Not a tenant setting.
-      pageSubtitle: { fontSize: '0.75rem', fontWeight: 400, lineHeight: 1.45 },
+      pageSubtitle: { fontSize: '0.75rem', fontWeight: 400, lineHeight: 1.45, color: t.text.secondary },
       body1: { fontSize: 13, lineHeight: 1.45 },
       body2: { fontSize: 13, lineHeight: 1.45, color: t.text.secondary },
-      caption: { fontSize: 11, lineHeight: 1.45, color: t.text.muted },
+      caption: { fontSize: 11, lineHeight: 1.45, color: t.text.secondary },
     },
     palette: {
       mode,
