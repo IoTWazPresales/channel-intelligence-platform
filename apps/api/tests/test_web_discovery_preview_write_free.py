@@ -5,9 +5,10 @@ it three ways: no recorded statement is a write, the row counts and ``updated_at
 discovery run could touch are unchanged, and a write attempted inside a Preview is rejected by
 Postgres itself (``ReadOnlySqlTransaction``), so the guard is real and not just untested code.
 
-A pooled connection that already carried a product-line scope emits ``set_config`` on begin. That
-is transaction-local context, not a write. The read-only statement must still come before any other
-statement, including when this test runs after the rest of the suite.
+``set_config('cip.product_lines', ...)`` is transaction-local context, not a table write. A fresh
+pooled connection emits ``SET TRANSACTION READ ONLY`` first. A connection that already carried a
+request scope emits ``set_config`` first. Both orders are valid. The read-only statement is still
+required, and write SQL is still rejected.
 
 No network: the getter, DNS and search are fakes. Fictional names, ``.test`` hosts.
 """
@@ -22,7 +23,7 @@ import pytest
 from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 
-from app.db.session_sync import SessionLocal
+from app.db.session_sync import SessionLocal, sync_engine
 from app.models.customer_web_site import CustomerWebSite
 from app.services.listing_capture.web_discovery import candidates as cand
 from app.services.listing_capture.web_discovery import preview
@@ -127,6 +128,40 @@ def _run(world: World, request: dict[str, Any], getter, resolve, search) -> dict
             session.rollback()
 
 
+def _assert_read_only_and_no_writes(statements: list[str]) -> None:
+    """Accept set_config then read-only, or read-only first. Reject write SQL."""
+    assert statements, "every preview runs at least the read-only statement"
+    readonly_at = next(
+        (
+            index
+            for index, statement in enumerate(statements)
+            if statement.strip().upper().startswith("SET TRANSACTION READ ONLY")
+        ),
+        None,
+    )
+    assert readonly_at is not None, statements[0]
+    assert all(_SCOPE_CONTEXT.match(statement) for statement in statements[:readonly_at]), statements[:readonly_at]
+    assert [statement for statement in statements if WRITE.match(statement)] == []
+
+
+def _recorded_previews(world: World, requests: list[dict[str, Any]], getter, resolve, search) -> list[list[str]]:
+    runs: list[list[str]] = []
+
+    def record(_conn, _cursor, statement, _params, _context, _executemany) -> None:
+        runs[-1].append(statement)
+
+    event.listen(sync_engine, "before_cursor_execute", record)
+    plans = []
+    try:
+        for request in requests:
+            runs.append([])
+            plans.append(_run(world, request, getter, resolve, search))
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", record)
+    assert [plan["status"] for plan in plans] == ["done"] * len(requests)
+    return runs
+
+
 def test_preview_writes_nothing_for_every_scope(committed_world: World) -> None:
     world = committed_world
     _web, getter, search, resolve = _fake_world()
@@ -139,42 +174,24 @@ def test_preview_writes_nothing_for_every_scope(committed_world: World) -> None:
     ]
     before = _snapshot(world.tenant)
     assert before["customer_listing"][0] == 1 and before["tenant_setting"][0] == 3
+
+    # Fresh connections: the pool has never carried a request scope.
+    sync_engine.dispose()
+    fresh = _recorded_previews(world, requests, getter, resolve, search)
+    assert fresh[0][0].strip().upper().startswith("SET TRANSACTION READ ONLY"), fresh[0][0]
+    for statements in fresh:
+        _assert_read_only_and_no_writes(statements)
+        assert statements[0].strip().upper().startswith("SET TRANSACTION READ ONLY"), statements[0]
+
+    # Previously scoped connection: set_config is first, then the read-only guard.
+    sync_engine.dispose()
     _leave_a_previously_scoped_connection()
+    scoped = _recorded_previews(world, requests, getter, resolve, search)
+    assert _SCOPE_CONTEXT.match(scoped[0][0]), scoped[0][0]
+    for statements in scoped:
+        _assert_read_only_and_no_writes(statements)
+        assert _SCOPE_CONTEXT.match(statements[0]), statements[0]
 
-    with SessionLocal() as probe:
-        engine = probe.get_bind()
-    runs: list[list[str]] = []
-
-    def record(_conn, _cursor, statement, _params, _context, _executemany) -> None:
-        runs[-1].append(statement)
-
-    event.listen(engine, "before_cursor_execute", record)
-    plans = []
-    try:
-        for request in requests:
-            runs.append([])
-            plans.append(_run(world, request, getter, resolve, search))
-    finally:
-        event.remove(engine, "before_cursor_execute", record)
-
-    assert [p["status"] for p in plans] == ["done"] * len(requests)
-    assert _SCOPE_CONTEXT.match(runs[0][0]), runs[0][0]
-    for statements in runs:
-        assert statements, "every preview runs at least the read-only statement"
-        readonly_at = next(
-            (
-                index
-                for index, statement in enumerate(statements)
-                if statement.strip().upper().startswith("SET TRANSACTION READ ONLY")
-            ),
-            None,
-        )
-        assert readonly_at is not None, statements[0]
-        assert statements[readonly_at].strip().upper().startswith("SET TRANSACTION READ ONLY")
-        assert all(_SCOPE_CONTEXT.match(statement) for statement in statements[:readonly_at]), statements[
-            :readonly_at
-        ]
-        assert [s for s in statements if WRITE.match(s)] == []
     assert _snapshot(world.tenant) == before
 
 

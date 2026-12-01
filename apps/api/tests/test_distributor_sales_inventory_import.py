@@ -10,7 +10,7 @@ from datetime import date
 from typing import NamedTuple
 
 import pytest
-from sqlalchemy import delete, func, inspect, select
+from sqlalchemy import delete, func, inspect, or_, select
 
 from app.db.session_sync import SessionLocal
 from app.ingestion.pipeline import process_import_job_sync
@@ -266,6 +266,62 @@ def _csv_bytes(content: str) -> bytes:
     return content.encode("utf-8")
 
 
+def _token_norms(*tokens: str) -> list[str]:
+    return sorted({" ".join(token.split()).lower() for token in tokens if token and token.strip()})
+
+
+def _release_auto_applied_dsi_tokens(*tokens: str) -> None:
+    """Retire masters that historical auto-apply already bound to these tokens.
+
+    A historical validate enqueues provisional create. The thread commits an approved
+    alias and a master whose name is the token. The next run of the same test then
+    resolves the token: customer candidates stay empty, and ``NO-SUCH-DISTI`` no longer
+    reports ``unresolved_distributor_token``. The assertions still require that
+    unresolved outcome. Only exact token matches are retired.
+    """
+    norms = _token_norms(*tokens)
+    if not norms:
+        return
+    with SessionLocal() as db:
+        customers = list(
+            db.scalars(select(DimCustomer).where(func.lower(func.trim(DimCustomer.name)).in_(norms))).all()
+        )
+        distributors = list(
+            db.scalars(
+                select(DimDistributor).where(
+                    or_(
+                        func.lower(func.trim(DimDistributor.name)).in_(norms),
+                        func.lower(func.trim(DimDistributor.code)).in_(norms),
+                    )
+                )
+            ).all()
+        )
+        customer_alias_match = [func.lower(CustomerSourceTokenAlias.normalized_token).in_(norms)]
+        if customers:
+            customer_alias_match.append(CustomerSourceTokenAlias.customer_id.in_([row.id for row in customers]))
+        distributor_alias_match = [func.lower(DistributorSourceTokenAlias.normalized_token).in_(norms)]
+        if distributors:
+            distributor_alias_match.append(
+                DistributorSourceTokenAlias.distributor_id.in_([row.id for row in distributors])
+            )
+        db.execute(delete(CustomerSourceTokenAlias).where(or_(*customer_alias_match)))
+        db.execute(delete(DistributorSourceTokenAlias).where(or_(*distributor_alias_match)))
+        for customer in customers:
+            customer.name = f"released customer {uuid.uuid4().hex}"
+        for distributor in distributors:
+            distributor.name = f"released distributor {uuid.uuid4().hex}"
+            distributor.code = uuid.uuid4().hex[:32]
+        db.commit()
+
+
+def _stop_historical_auto_apply(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests assert the validate outcome. Auto-apply must not bind the tokens."""
+    monkeypatch.setattr(
+        "app.ingestion.dsi_validate_post_sync.schedule_or_enqueue_dsi_post_validate_auto_apply",
+        lambda *args, **kwargs: None,
+    )
+
+
 def _run_dsi_job(
     source_id: int,
     csv_bytes: bytes,
@@ -311,7 +367,11 @@ def test_distributor_si_template_pipeline_handler(dsi_source_id: int) -> None:
         assert row.display_name == "Distributor sales & inventory"
 
 
-def test_distributor_si_validate_staging_candidates_no_queue_spam(dsi_source_id: int) -> None:
+def test_distributor_si_validate_staging_candidates_no_queue_spam(
+    dsi_source_id: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stop_historical_auto_apply(monkeypatch)
+    _release_auto_applied_dsi_tokens("Mystery Dealer Zed")
     csv = (
         "distributor_code,sku,date,qty,customer_name,soh\n"
         "DIST-01,SKU-ALPHA-01,2024-01-15,2,Mystery Dealer Zed,10\n"
@@ -568,8 +628,12 @@ def test_dsi_placeholder_customer_column_uses_dealer_name_group_apply(dsi_source
         assert line.resolved_customer_id == cust.id
 
 
-def test_dsi_unresolved_customer_single_candidate_merged_dealer_group_patterns(dsi_source_id: int) -> None:
+def test_dsi_unresolved_customer_single_candidate_merged_dealer_group_patterns(
+    dsi_source_id: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Same dealer group + unresolved sellout: customer vs placeholder customer must not double-insert candidates."""
+    _stop_historical_auto_apply(monkeypatch)
+    _release_auto_applied_dsi_tokens("Wootware Zed Unres", "Wootware Zed Unres Group")
     csv = (
         "distributor_code,sku,date,qty,customer_name,Dealer Name Group,soh\n"
         "DIST-01,SKU-ALPHA-01,2024-05-10,1,Wootware Zed Unres,Wootware Zed Unres Group,1\n"
@@ -718,7 +782,11 @@ def test_dsi_mapping_gate_messages_include_required_wording() -> None:
     assert any(e["code"] == "missing_column_mapping_quantity" for e in errs2)
 
 
-def test_dsi_missing_mapping_message_vs_unresolved_distributor(dsi_source_id: int) -> None:
+def test_dsi_missing_mapping_message_vs_unresolved_distributor(
+    dsi_source_id: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stop_historical_auto_apply(monkeypatch)
+    _release_auto_applied_dsi_tokens("NO-SUCH-DISTI")
     with SessionLocal() as db:
         job = _run_dsi_job(
             dsi_source_id,
