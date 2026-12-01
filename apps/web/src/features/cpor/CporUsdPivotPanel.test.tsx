@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactElement } from 'react';
 
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
 import { formatUsdMoney } from '@/features/cpor/fxDisplay';
+import { setMoneyFormat } from '@/features/settings/moneyFormat';
 
 import { CporUsdPivotPanel, PIVOT_MISSING_ROE_COPY, type CporPivot } from './CporUsdPivotPanel';
 
@@ -32,6 +33,8 @@ function renderPanel(ui: ReactElement) {
 }
 
 describe('CporUsdPivotPanel', () => {
+  beforeEach(() => setMoneyFormat({ locale: 'en-ZA', primaryCurrency: 'ZAR' }));
+
   it('renders the pivot as a table with row, column and grand totals', async () => {
     renderPanel(<CporUsdPivotPanel caseId={46} roeSnapshot={16.5} />);
     expect(await screen.findByTestId('cpor-usd-pivot')).toBeInTheDocument();

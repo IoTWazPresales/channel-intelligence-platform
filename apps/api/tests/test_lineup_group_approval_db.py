@@ -51,6 +51,14 @@ def group_rows(world: World):
     print("current_database() =", identity)
     assert identity == "cip_test"
     first, other = world.customer("GROUP-A"), world.customer("GROUP-B")
+    from app.models.customer_report_config import CustomerReportConfig
+
+    for customer in (first, other):
+        cfg = db.scalar(
+            select(CustomerReportConfig).where(CustomerReportConfig.customer_id == customer.id)
+        )
+        cfg.reports_expected = True
+    db.flush()
     products = [world.product("GROUP-SKU-A"), world.product("GROUP-SKU-B")]
     rows = [
         FactLineupPlanItem(

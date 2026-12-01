@@ -389,7 +389,7 @@ def _seed(db) -> dict[str, Any]:
     customer = DimCustomer(tenant_id="default", code=f"GS-{tag}", name="Gap scan fixture customer")
     db.add(customer)
     db.flush()
-    claim_case = CporCase(
+    claim_case = CporCase(channel="reseller", 
         currency_code="ZAR",
         tenant_id="default",
         case_code=f"GS-{tag}",

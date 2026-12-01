@@ -16,8 +16,8 @@ describe('fundingLensFromPath', () => {
   });
 });
 
-describe('lab dimensional tokens', () => {
-  it('rail width matches LabShell RAIL_WIDTH', () => {
-    expect(RAIL_WIDTH).toBe(172);
+describe('production rail', () => {
+  it('uses the measured 244px rail, not the 172px lab shell', () => {
+    expect(RAIL_WIDTH).toBe(244);
   });
 });

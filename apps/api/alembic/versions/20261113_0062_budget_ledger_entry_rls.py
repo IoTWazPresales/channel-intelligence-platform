@@ -70,6 +70,11 @@ def _add_policy_if_missing(name: str, statement: str) -> None:
 def upgrade() -> None:
     op.execute(f"ALTER TABLE {TABLE} ENABLE ROW LEVEL SECURITY")
     op.execute(f"ALTER TABLE {TABLE} FORCE ROW LEVEL SECURITY")
+    # A fresh baseline create_all runs 0025 first, and 0025 installs UPDATE and DELETE
+    # policies on every product-keyed table, including this one. The ledger is append-only:
+    # those two policies must not remain.
+    for name in ("cip_pl_update", "cip_pl_delete"):
+        op.execute(f"DROP POLICY IF EXISTS {name} ON {TABLE}")
     _add_policy_if_missing(
         "cip_pl_select",
         f"CREATE POLICY cip_pl_select ON {TABLE} FOR SELECT "

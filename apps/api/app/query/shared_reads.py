@@ -55,12 +55,20 @@ async def shared_read(
     args: dict[str, Any],
     tenant_id: str,
     compute: Callable[[], Awaitable[Any]],
+    *,
+    reuse: bool = True,
 ) -> Any:
     """Return ``compute()``, sharing one load between callers with the same tenant, scope and args.
 
     The result is handed to every caller as is: callers must treat it as read-only.
+    ``reuse=False`` (a query that asked to skip its cache) loads again and replaces the shared
+    value, so a later reader is not served the figure the recompute just replaced.
     """
     key = _key(namespace, args, tenant_id)
+    if not reuse:
+        value = await compute()
+        _SHARED.put(key, value)
+        return value
     try:
         return await _SHARED.get(key, compute)
     except asyncio.CancelledError:

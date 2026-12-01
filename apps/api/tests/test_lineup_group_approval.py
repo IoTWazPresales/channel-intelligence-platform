@@ -178,8 +178,9 @@ def test_items_are_selected_with_a_row_lock_and_fresh_state():
             json={"customer_id": 5, "period_start": "2026-01-01", "approval_status": "approved"},
         )
     assert r.status_code == 200, r.text
-    stmt = holder[0].execute.await_args_list[0].args[0]
-    assert stmt._for_update_arg is not None, "group approval must lock the items it changes"
+    # The reporting check is the first execute. The lock is the item select after it.
+    stmts = [call.args[0] for call in holder[0].execute.await_args_list]
+    stmt = next(item for item in stmts if getattr(item, "_for_update_arg", None) is not None)
     assert stmt.get_execution_options().get("populate_existing") is True
 
 

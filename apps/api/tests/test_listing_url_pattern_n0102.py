@@ -48,7 +48,11 @@ def _url_for(database: str) -> str:
 
 def _load_confirmed() -> tuple[dict[str, tuple[str, list[str]]], list[str]]:
     print("module=" + url_pattern_module.__file__)
-    with psycopg.connect(_url_for("cip"), options="-c default_transaction_read_only=on") as conn:
+    try:
+        conn_cm = psycopg.connect(_url_for("cip"), options="-c default_transaction_read_only=on")
+    except psycopg.OperationalError as exc:
+        pytest.skip(f"read-only cip is not on this machine ({exc.__class__.__name__})")
+    with conn_cm as conn:
         database = conn.execute("select current_database()").fetchone()[0]
         print("current_database()=" + str(database))
         assert database == "cip"

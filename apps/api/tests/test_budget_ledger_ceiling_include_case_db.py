@@ -107,7 +107,7 @@ def _seed(conn, session: Session, tag: str):
     session.flush()
 
     def make_case(label: str) -> CporCase:
-        case = CporCase(
+        case = CporCase(channel="reseller", 
             currency_code="ZAR",
             case_code=f"B1-{tag}-{label}",
             tenant_id="default",

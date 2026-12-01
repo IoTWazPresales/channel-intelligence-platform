@@ -205,7 +205,7 @@ def _error_codes() -> list[int]:
 
 
 async def _fetch(urls: list[str], getter: Any, gate_key_for: GateKeyFor,
-                 spacing: float | None) -> dict[str, PageResult]:
+                 spacing: float | None, respect_robots: bool = True) -> dict[str, PageResult]:
     from crawlee import ConcurrencySettings, Request
     from crawlee.crawlers import HttpCrawler
     from crawlee.storages import RequestQueue
@@ -221,7 +221,7 @@ async def _fetch(urls: list[str], getter: Any, gate_key_for: GateKeyFor,
         max_requests_per_crawl=len(urls),
         concurrency_settings=ConcurrencySettings(min_concurrency=1, max_concurrency=1,
                                                  desired_concurrency=1),
-        respect_robots_txt_file=True,
+        respect_robots_txt_file=respect_robots,
         ignore_http_error_status_codes=_error_codes(),
         configure_logging=False,
         use_session_pool=False,
@@ -250,7 +250,7 @@ async def _fetch(urls: list[str], getter: Any, gate_key_for: GateKeyFor,
 
 
 def fetch_pages(urls: Iterable[str], getter: Any, *, gate_key_for: GateKeyFor,
-                spacing: float | None = None) -> dict[str, PageResult]:
+                spacing: float | None = None, respect_robots: bool = True) -> dict[str, PageResult]:
     """Fetch ``urls`` with Crawlee's HTTP crawler through the polite getter.
 
     A URL that robots.txt disallows, or that a paused site refuses, is simply absent from
@@ -262,7 +262,7 @@ def fetch_pages(urls: Iterable[str], getter: Any, *, gate_key_for: GateKeyFor,
     if not crawlee_available():
         return _fetch_plain(wanted, getter, gate_key_for, spacing)
     try:
-        return _run(_fetch(wanted, getter, gate_key_for, spacing))
+        return _run(_fetch(wanted, getter, gate_key_for, spacing, respect_robots))
     except Exception:  # noqa: BLE001 - never fail a preview because the crawler failed
         logger.exception("crawlee fetch failed; reading pages directly through the gate")
         return _fetch_plain(wanted, getter, gate_key_for, spacing)

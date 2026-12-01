@@ -82,6 +82,7 @@ async def handle_a1(
         {"period_from": pf, "period_to": pt, "bu": bu},
         req.tenant_id,
         _read,
+        reuse=not req.skip_cache,
     )
     if payload.get("data_unavailable"):
         return HandlerResult(

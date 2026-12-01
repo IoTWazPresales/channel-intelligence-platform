@@ -26,11 +26,19 @@ def clear_overrides():
     app.dependency_overrides.clear()
 
 
+def _reporting_result() -> MagicMock:
+    result = MagicMock()
+    result.scalars.return_value.first.return_value = 1
+    return result
+
+
 def test_patch_approval_change_invokes_audit_writer():
     row = MagicMock()
     row.id = 7
+    row.customer_id = 1
     row.approval_status = "draft"
     row.notes = None
+    row.planned_volume_units = 1.0
 
     holder: list = []
 
@@ -39,6 +47,7 @@ def test_patch_approval_change_invokes_audit_writer():
         sess.get = AsyncMock(return_value=row)
         sess.commit = AsyncMock()
         sess.refresh = AsyncMock()
+        sess.execute = AsyncMock(return_value=_reporting_result())
         # N-0079: an approval change flushes, then draws the budget ledger through run_sync.
         sess.flush = AsyncMock()
         sess.run_sync = AsyncMock()
@@ -68,14 +77,17 @@ def test_patch_approval_change_invokes_audit_writer():
 def test_patch_same_approval_skips_audit():
     row = MagicMock()
     row.id = 3
+    row.customer_id = 1
     row.approval_status = "draft"
     row.notes = "x"
+    row.planned_volume_units = 1.0
 
     async def fake_db():
         sess = MagicMock()
         sess.get = AsyncMock(return_value=row)
         sess.commit = AsyncMock()
         sess.refresh = AsyncMock()
+        sess.execute = AsyncMock(return_value=_reporting_result())
         yield sess
 
     app.dependency_overrides[get_db] = fake_db

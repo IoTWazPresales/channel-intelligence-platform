@@ -39,6 +39,21 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def _policies(table: str, commands: tuple[str, ...]) -> None:
+    # 0025 already installed product-line policies when the table existed before this
+    # revision (the baseline create_all). A second permissive policy is OR-ed with those
+    # and would show every row. Keep the product-line policies and do not add another.
+    from sqlalchemy import text
+
+    product_line = op.get_bind().execute(
+        text(
+            "SELECT 1 FROM pg_policy "
+            f"WHERE polrelid = '{table}'::regclass AND polname = 'cip_pl_select'"
+        )
+    ).first()
+    if product_line is not None:
+        for command in commands:
+            op.execute(f"DROP POLICY IF EXISTS cip_{table}_{command.lower()} ON {table}")
+        return
     op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
     op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
     for command in commands:

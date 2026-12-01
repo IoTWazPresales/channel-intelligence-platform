@@ -96,7 +96,8 @@ async def handle_a2(
 
     # support_spend, delivery_rate and support_cost_per_unit_sold read the same roll-up: share one load.
     payload = await shared_read(
-        "a2_portfolio_intelligence", {"customer_id": cust_id, "bu": bu}, req.tenant_id, _roll_up
+        "a2_portfolio_intelligence", {"customer_id": cust_id, "bu": bu}, req.tenant_id, _roll_up,
+        reuse=not req.skip_cache,
     )
 
     totals = payload.get("totals") or {}

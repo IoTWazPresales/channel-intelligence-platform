@@ -222,7 +222,8 @@ def test_sell_through_in_view_and_filter_options_exclude_merged_from_reporting()
 
     in_view = _sql(sto.in_view_config_rows_select())
     assert NOT_MERGED in in_view
-    assert "is_key_account is true" in in_view  # the key-account condition is unchanged
+    # In view is the shared reporting definition (reports expected), not the key-account flag.
+    assert "reports_expected" in in_view
 
     db = _CapturingSession()
     sto.filter_options(db, "t-unit")  # type: ignore[arg-type]

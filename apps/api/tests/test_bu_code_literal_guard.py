@@ -31,6 +31,8 @@ def _excluded(path: Path) -> bool:
         or ".test." in name
         or ".spec." in name
         or name.startswith("test_")
+        # ISO region codes (EU, EZ, UN, QO, XA, XB), not product-line codes.
+        or name == "localeCatalog.ts"
     )
 
 

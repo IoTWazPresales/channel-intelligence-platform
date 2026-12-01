@@ -38,7 +38,7 @@ async def session():
 
 
 def _case(tag: str, n: int, customer_id: int, **kw) -> CporCase:
-    return CporCase(
+    return CporCase(channel="reseller", 
         case_code=f"T1B-{tag}-{n}",
         tenant_id=f"t-{tag}",
         customer_id=customer_id,

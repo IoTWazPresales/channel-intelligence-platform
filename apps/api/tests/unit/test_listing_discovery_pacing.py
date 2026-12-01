@@ -238,13 +238,15 @@ def test_time_budget_stops_new_requests_and_keeps_cursor(monkeypatch):
     # Product 1 finished; product 2 was cut short, rolled back, and is not past the cursor.
     assert after == 1
     assert entry["reason"] == discovery.REASON_NOT_FOUND
-    # The next run starts with product 2 again.
+    # The next run starts with product 2. The first request is robots.txt; the search carries the model.
     _clock2, policy2 = _policy(limit=7.0)
     http2 = MagicMock(return_value=(200, "no matches"))
     discovery.discover_reporting_customers(
         session, tenant_id=TENANT, http_get=http2, run_store=run_store, fetch_policy=policy2
     )
-    assert "MODEL2X" in http2.call_args_list[0].args[0]
+    urls2 = [call.args[0] for call in http2.call_args_list]
+    assert any("MODEL2X" in url and "/search?" in url for url in urls2)
+    assert not any("MODEL1X" in url for url in urls2)
 
 
 def test_spacing_is_shared_by_every_gate_on_one_site():
@@ -345,14 +347,14 @@ def test_budget_rotation_lets_a_later_customer_progress(monkeypatch):
     not starve the customers after it. The next run starts at the customer the budget
     stopped, then wraps round to the others.
 
-    Each product search here is two requests (1 s each, then the 5 s site spacing).
-    Customer 11 finishes its two products at t=19 s; customer 12 (another site) then gets
-    one request before the 22 s budget runs out, so its first search is cut short and
-    rolled back.
+    Each product search fetches robots.txt once per site, the search page, and the sitemap
+    (1 s each, then the 5 s site spacing). Two products are five requests and finish at
+    t=25 s. Customer 12 (another site) then gets one request before the 30 s budget runs
+    out, so its first search is cut short and rolled back.
     """
     session = _rotation_setup(monkeypatch)
     run_store = MemorySitePauseStore()
-    report, hosts = _rotation_run(session, run_store, limit=22.0, seconds_per_request=1.0)
+    report, hosts = _rotation_run(session, run_store, limit=30.0, seconds_per_request=1.0)
     assert hosts[0] == "a.example.test"
     by_customer = {c["customer_id"]: c for c in report["customers"]}
     assert by_customer[11]["sites"][0]["fetch"] is None
@@ -360,7 +362,7 @@ def test_budget_rotation_lets_a_later_customer_progress(monkeypatch):
     assert [c["customer_id"] for c in report["customers"]] == [11, 12]
     assert run_store.get(f"discovery:{TENANT}:rotation") == {"customer_id": 12, "site_key": "rotate-b"}
     # Next run: customer 12 goes first and finishes; customer 11 gets what is left.
-    report2, hosts2 = _rotation_run(session, run_store, limit=22.0, seconds_per_request=1.0)
+    report2, hosts2 = _rotation_run(session, run_store, limit=30.0, seconds_per_request=1.0)
     assert hosts2[0] == "b.example.test"
     by_customer2 = {c["customer_id"]: c for c in report2["customers"]}
     assert by_customer2[12]["sites"][0]["fetch"] is None
@@ -398,9 +400,9 @@ def test_dry_run_does_not_move_the_rotation(monkeypatch):
 def test_budget_rotation_is_per_site_so_a_multi_site_customer_cannot_starve_others(monkeypatch):
     """Codex re-review of PR #100 (round 2, B1): rotation is over (customer, site) pairs.
 
-    Customer 11 has two sites (a, c), customer 12 one (b). Each site needs 19 s for its
-    two products and the budget is 22 s, so every run finishes one site and cuts the
-    next two short. The cycle is a, c, b: run 1 finishes a, run 2 starts at c and
+    Customer 11 has two sites (a, c), customer 12 one (b). Each site needs 25 s for its
+    two products and the budget is 30 s, so every run finishes one site and cuts the
+    next short. The cycle is a, c, b: run 1 finishes a, run 2 starts at c and
     finishes it, run 3 starts at b and finishes it. Customer rotation alone would start
     customer 11 again on run 3 and customer 12 would never finish.
     """
@@ -414,7 +416,7 @@ def test_budget_rotation_is_per_site_so_a_multi_site_customer_cannot_starve_othe
     finished: list[str] = []
     firsts: list[str] = []
     for _ in range(3):
-        report, hosts = _rotation_run(session, run_store, limit=22.0, seconds_per_request=1.0)
+        report, hosts = _rotation_run(session, run_store, limit=30.0, seconds_per_request=1.0)
         firsts.append(hosts[0])
         for customer in report["customers"]:
             finished.extend(site["site_key"] for site in customer["sites"] if site["fetch"] is None)

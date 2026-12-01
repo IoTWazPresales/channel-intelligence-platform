@@ -212,12 +212,24 @@ def test_execute_sibling_merge_repoints_evidence_case_link_and_deletes_null_lose
 
 
 def test_execute_skips_ambiguous_two_distributor_rows_same_norm():
+    from app.models.dimensions import DimDistributor
+
     token = secrets.token_hex(6)
     norm = f"sibling-amb-{token}"
     ids: list[int] = []
+    distributor_ids: list[int] = []
     try:
         with SessionLocal() as db:
-            for dist in (1, 2):
+            for label in ("a", "b"):
+                row = DimDistributor(
+                    code=f"sib-{label}-{token}",
+                    name=f"Sibling {label} {token}",
+                    tenant_id="default",
+                )
+                db.add(row)
+                db.flush()
+                distributor_ids.append(int(row.id))
+            for dist in distributor_ids:
                 po = PurchaseOrder(
                     po_number_raw=f"PO-{dist}-{token}",
                     po_number_norm=norm,
@@ -243,9 +255,14 @@ def test_execute_skips_ambiguous_two_distributor_rows_same_norm():
             assert hit[0].reason == "ambiguous_multiple_distributors"
             assert not [g for g in plans if g.po_number_norm == norm]
     finally:
-        if ids:
+        if ids or distributor_ids:
             with SessionLocal() as db:
                 db.execute(text("DELETE FROM purchase_order WHERE po_number_norm = :n"), {"n": norm})
+                if distributor_ids:
+                    db.execute(
+                        text("DELETE FROM dim_distributor WHERE id = ANY(:ids)"),
+                        {"ids": distributor_ids},
+                    )
                 db.commit()
 
 

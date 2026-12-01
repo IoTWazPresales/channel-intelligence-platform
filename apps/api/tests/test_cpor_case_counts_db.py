@@ -79,7 +79,7 @@ def _case(
     exclude=False,
     product=None,
 ):
-    case = CporCase(
+    case = CporCase(channel="reseller", 
         currency_code="ZAR",
         tenant_id=w["tenant"],
         case_code=f"CN-{w['tag']}-{n}",
@@ -187,7 +187,7 @@ def test_tenant_and_fixture_scoping_match_the_cases_list(world):
     w["session"].add(foreign_customer)
     w["session"].flush()
     w["session"].add(
-        CporCase(
+        CporCase(channel="reseller", 
             currency_code="ZAR",
             tenant_id=other_tenant,
             case_code=f"CN-{w['tag']}-F",

@@ -39,7 +39,7 @@ def _setup(session: Session, promotion_type: str) -> CustomerListing:
         status="active",
         source="manual",
     )
-    case = CporCase(
+    case = CporCase(channel="reseller", 
         currency_code="ZAR",
         tenant_id=tenant,
         customer_id=customer.id,

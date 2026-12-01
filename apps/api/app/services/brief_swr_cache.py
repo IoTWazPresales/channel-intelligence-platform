@@ -34,6 +34,17 @@ class StaleWhileRevalidate:
     def clear(self) -> None:
         self._store.clear()
 
+    def invalidate(self, key: Hashable) -> None:
+        """Drop a stored value so the next get loads again. An in-flight load is left to finish."""
+        self._store.pop(key, None)
+
+    def put(self, key: Hashable, value: Any) -> None:
+        """Replace the stored value. A None is not kept, matching a finished load."""
+        if value is None:
+            self._store.pop(key, None)
+            return
+        self._store[key] = (self._clock(), value)
+
     def _start(self, key: Hashable, loader: Loader) -> asyncio.Task[Any]:
         task = self._inflight.get(key)
         if task is not None and not task.done():

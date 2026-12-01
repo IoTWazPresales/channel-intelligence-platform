@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
+import { setMoneyFormat } from '@/features/settings/moneyFormat';
 
 import { SettlementDeskLive } from '@/features/settlement/SettlementDeskLive';
 
@@ -117,6 +118,7 @@ function renderPage() {
 
 describe('Settlement desk FX anchor / readiness (case 312 shape, ported from CporCaseWorkspace)', () => {
   beforeEach(() => {
+    setMoneyFormat({ locale: 'en-ZA', primaryCurrency: 'ZAR' });
     vi.clearAllMocks();
     detail = case312Payload;
   });
@@ -126,7 +128,7 @@ describe('Settlement desk FX anchor / readiness (case 312 shape, ported from Cpo
     await waitFor(() => expect(screen.getByText(/C26C00003 · Takealot/)).toBeInTheDocument());
 
     expect(screen.getByTestId('desk-approved')).toHaveTextContent(/R 1[\s,.]?878[.,]00/);
-    expect(screen.getByTestId('desk-approved-usd')).toHaveTextContent(/\$ 100[.,]00 · Σ line USD at the booked rate/);
+    expect(screen.getByTestId('desk-approved-usd')).toHaveTextContent(/\$\s?100[.,]00 · Σ line USD at the booked rate/);
     expect(screen.getByText(/Booked 18\.78 · by ken · 2026-08-01/)).toBeInTheDocument();
 
     expect(screen.getByTestId('settlement-desk-readiness-fx')).toHaveTextContent(/FX rate 18\.78 · mode not declared/);

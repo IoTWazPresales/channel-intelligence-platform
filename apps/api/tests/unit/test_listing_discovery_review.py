@@ -43,7 +43,7 @@ def _page(model="GLIDE14"):
     return (
         '<script type="application/ld+json">'
         f'{{"model":"{model}","offers":{{"priceCurrency":"ZAR","price":199,'
-        '"availability":"https://schema.org/InStock","seller":{"name":"Counter"}}}}'
+        '"availability":"https://schema.org/InStock","seller":{"name":"Counter"}}}'
         '</script>'
     )
 
@@ -82,8 +82,16 @@ def test_autoconfigure_entry_points_run_discovery(monkeypatch, trigger, live):
     monkeypatch.setattr(autoconfig, "_tenant_ids", lambda *args: [TENANT])
     monkeypatch.setattr(autoconfig, "_configure_tenant", lambda *args, **kwargs: [])
     monkeypatch.setattr(autoconfig, "_site_run_summary", lambda *args: [])
-    http = MagicMock(side_effect=lambda url: (200, '<a href="/p/glide">view</a>')
-                     if "/search?" in url else (200, _page()))
+    def _answer(url):
+        if url.endswith("/robots.txt"):
+            return 200, "User-agent: *\nAllow: /\n"
+        if "sitemap" in url:
+            return 200, ""
+        if "/search?" in url:
+            return 200, '<a href="/p/glide">view</a>'
+        return 200, _page()
+
+    http = MagicMock(side_effect=_answer)
     monkeypatch.setattr(observation, "default_http_get", http)
     factory = MagicMock()
     factory.return_value.__enter__.return_value = session
@@ -91,10 +99,12 @@ def test_autoconfigure_entry_points_run_discovery(monkeypatch, trigger, live):
         from app.db import session_sync
 
         from app.services import tenant_settings
+        from app.services.listing_capture import autoconfig_schedule
 
         monkeypatch.setattr(session_sync, "SessionLocal", factory)
-        # The scheduled run needs the tenant's own switch on (off by default).
+        # The scheduled run needs the tenant's own switch on (off by default) and a due timing.
         monkeypatch.setattr(tenant_settings, "tenants_with_true", lambda *a, **k: [TENANT])
+        monkeypatch.setattr(autoconfig_schedule, "due_scheduled_tenants", lambda *_a, **_k: ([TENANT], []))
         report = tasks.listing_capture_autoconfigure_sites_task.run(tenant_id=TENANT)
         assert report["skipped"] is False
     else:
@@ -121,7 +131,11 @@ def test_autoconfigure_entry_points_run_discovery(monkeypatch, trigger, live):
     else:
         http.assert_not_called()
         assert customer["reason"] == discovery.REASON_NO_FETCH
-    session.commit.assert_called_once()
+    # A live scheduled run commits before its preview (that preview rolls back) and again with the proposals.
+    if trigger == "scheduled" and live:
+        assert session.commit.call_count == 2
+    else:
+        session.commit.assert_called_once()
 
 
 @pytest.mark.parametrize("resolver", [discovery._site_keys, autoconfig._site_keys])
@@ -157,7 +171,14 @@ def test_feed_proposal_without_url_is_enriched_in_place(monkeypatch, raw):
     proposal = CstListingSeed(id=20, customer_id=11, marketplace="review-catalogue", product_id=1,
                              external_id="feed-id", import_job_id=55, status="proposed", raw_json=raw)
     session = _mock_catalogue(monkeypatch, {1: _product()}, proposal=proposal)
-    http = lambda url: (200, '<a href="/p/glide">view</a>') if "/search?" in url else (200, _page())
+    def http(url, headers=None):
+        if str(url).endswith("/robots.txt"):
+            return 200, "User-agent: *\nAllow: /\n"
+        if "sitemap" in str(url):
+            return 200, ""
+        if "/search?" in str(url):
+            return 200, '<a href="/p/glide">view</a>'
+        return 200, _page()
     report = discovery.discover_reporting_customers(session, tenant_id=TENANT, http_get=http,
                                                      run_store=MemorySitePauseStore())
     assert report["customers"][0]["proposed_listings"] == 1
@@ -216,11 +237,15 @@ def test_models_with_same_digits_have_distinct_idempotent_external_ids(monkeypat
     # Include long shared URL prefixes so truncating the URL cannot solve this either.
     prefix = f"{HOST}/p/" + "shared-" * 25
 
-    def http(url):
-        if "/search?" in url:
-            model = url.split("q=")[-1]
+    def http(url, headers=None):
+        if str(url).endswith("/robots.txt"):
+            return 200, "User-agent: *\nAllow: /\n"
+        if "sitemap" in str(url):
+            return 200, ""
+        if "/search?" in str(url):
+            model = str(url).split("q=")[-1]
             return 200, f'<a href="{prefix}{model}">view</a>'
-        return 200, _page("SWIFT14" if url.endswith("SWIFT14") else "GLIDE14")
+        return 200, _page("SWIFT14" if str(url).endswith("SWIFT14") else "GLIDE14")
 
     for _ in range(2):
         report = discovery.discover_reporting_customers(session, tenant_id=TENANT, http_get=http,
@@ -240,20 +265,25 @@ def test_product_links_survive_navigation_before_them(monkeypatch, pattern, path
     session = _mock_catalogue(monkeypatch, {1: _product()}, row=_site(page_id_pattern=pattern))
     seen = []
 
-    def http(url):
+    def http(url, headers=None):
         seen.append(url)
-        if "/search?" in url:
+        if str(url).endswith("/robots.txt"):
+            return 200, "User-agent: *\nAllow: /\n"
+        if "sitemap" in str(url):
+            return 200, ""
+        if "/search?" in str(url):
             return 200, (
                 '<header><nav><a href="/">Home</a><a href="/login">Login</a><a href="/cart">Cart</a>'
                 '<a href="/category/GLIDE14">Category</a></nav></header>'
                 f'<a href="{path}">Product</a>'
             )
-        return (200, _page()) if url.endswith(path) else (200, "navigation")
+        return (200, _page()) if str(url).endswith(path) else (200, "navigation")
 
     report = discovery.discover_reporting_customers(session, tenant_id=TENANT, http_get=http,
                                                      run_store=MemorySitePauseStore())
     assert report["customers"][0]["proposed_created"] == 1
-    assert seen[1] == HOST + path
+    search_at = next(i for i, url in enumerate(seen) if "/search?" in url)
+    assert seen.index(HOST + path) > search_at
 
 
 def test_discovery_cursor_reaches_product_26_after_empty_results(monkeypatch):
@@ -303,7 +333,8 @@ def test_discovery_cursor_is_scoped_to_tenant_customer_and_site(monkeypatch, oth
     http = MagicMock(return_value=(200, "no matches"))
     discovery.discover_reporting_customers(session, tenant_id=TENANT, http_get=http,
                                            run_store=store, product_limit=1)
-    assert "GLIDE14" in http.call_args_list[0].args[0]
+    urls = [call.args[0] for call in http.call_args_list]
+    assert any("GLIDE14" in url and "/search?" in url for url in urls)
     assert store.get(other_key) == {"after_product_id": 1}
 
 
@@ -313,7 +344,8 @@ def test_cursor_recovers_when_catalogue_products_have_changed(monkeypatch):
     store.set(f"discovery:{TENANT}:11:7", {"after_product_id": 999}, ttl_seconds=600)
     http = MagicMock(return_value=(200, "no matches"))
     discovery.discover_reporting_customers(session, tenant_id=TENANT, http_get=http, run_store=store)
-    assert "GLIDE14" in http.call_args_list[0].args[0]
+    urls = [call.args[0] for call in http.call_args_list]
+    assert any("GLIDE14" in url and "/search?" in url for url in urls)
 
 
 def test_unit_guard_refuses_database_connections():
@@ -468,7 +500,7 @@ def test_discovery_queue_only_blocks_open_items(monkeypatch, status):
         session.add.assert_not_called()
     else:
         remembered.assert_called_once_with(session, 7, 1)
-        http.assert_called_once_with(f"{HOST}/p/steward-chosen")
+        http.assert_any_call(f"{HOST}/p/steward-chosen")
         assert report["proposed_created"] == 1
         proposal = session.add.call_args.args[0]
         assert isinstance(proposal, CstListingSeed)
@@ -488,8 +520,16 @@ def test_domain_discovery_preserves_stored_seller(monkeypatch, names, ids, named
     body = _page().replace('"Counter"', '"Saved Counter"')
     if not named_offer:
         body = body.replace(',"seller":{"name":"Saved Counter"}', '')
-    http = MagicMock(side_effect=lambda url: (200, '<a href="/p/glide">view</a>')
-                     if "/search?" in url else (200, body))
+    def _answer(url):
+        if str(url).endswith("/robots.txt"):
+            return 200, "User-agent: *\nAllow: /\n"
+        if "sitemap" in str(url):
+            return 200, ""
+        if "/search?" in str(url):
+            return 200, '<a href="/p/glide">view</a>'
+        return 200, body
+
+    http = MagicMock(side_effect=_answer)
     queued = MagicMock()
     monkeypatch.setattr(discovery, "queue_case", queued)
 

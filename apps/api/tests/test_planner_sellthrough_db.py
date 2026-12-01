@@ -72,7 +72,7 @@ async def world(monkeypatch):
         await db.flush()
         rival = DimCompetitorProduct(brand_id=brand.id, sku=tag, name=tag)
         lineup = CommercialLineupCase(period_label=PERIOD, commercial_status="accepted")
-        earlier = CporCase(
+        earlier = CporCase(channel="reseller", 
             currency_code="ZAR",
             case_code=tag,
             tenant_id=tag,

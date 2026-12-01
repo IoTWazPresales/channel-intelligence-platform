@@ -45,6 +45,21 @@ def upgrade() -> None:
         )
         """
     )
+    # create_all in the baseline already made this table, so CREATE TABLE IF NOT EXISTS
+    # above does not add the check. Add it when the table is already there.
+    op.execute(
+        """
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint WHERE conname = 'tenant_column_grain_not_blank'
+          ) THEN
+            ALTER TABLE tenant_column_grain
+              ADD CONSTRAINT tenant_column_grain_not_blank CHECK (btrim(grain) <> '');
+          END IF;
+        END $$;
+        """
+    )
     op.execute(
         """
         INSERT INTO tenant_column_grain (tenant_id, grain)

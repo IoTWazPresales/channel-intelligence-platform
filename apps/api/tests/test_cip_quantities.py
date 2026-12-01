@@ -88,9 +88,22 @@ def test_apply_skips_voided_and_split_lines_before_preview_and_write(monkeypatch
         print("SELECT current_database()", name)
         assert name == "cip_test"
         customer_id = session.scalar(select(DimCustomer.id).limit(1))
+        if customer_id is None:
+            customer = DimCustomer(tenant_id="cip-qty", code=f"Q{uuid.uuid4().hex[:8]}", name="qty")
+            session.add(customer)
+            session.flush()
+            customer_id = customer.id
         product_ids = list(session.scalars(select(DimProduct.id).limit(3)))
-        assert customer_id is not None
-        assert len(product_ids) >= 3
+        while len(product_ids) < 3:
+            product = DimProduct(
+                tenant_id="cip-qty",
+                sku=f"Q{uuid.uuid4().hex[:8]}",
+                name="qty",
+                is_active=True,
+            )
+            session.add(product)
+            session.flush()
+            product_ids.append(product.id)
         case = CporCase(
             currency_code="ZAR",
             case_code=f"W1C-VOID-{uuid.uuid4().hex[:8]}",
@@ -172,8 +185,22 @@ def test_apply_leaves_a_line_estimate_alone_when_sellthrough_gives_no_units(monk
         name = session.execute(text("SELECT current_database()")).scalar()
         assert name == "cip_test"
         customer_id = session.scalar(select(DimCustomer.id).limit(1))
+        if customer_id is None:
+            customer = DimCustomer(tenant_id="cip-qty", code=f"Q{uuid.uuid4().hex[:8]}", name="qty")
+            session.add(customer)
+            session.flush()
+            customer_id = customer.id
         product_id = session.scalar(select(DimProduct.id).limit(1))
-        assert customer_id is not None and product_id is not None
+        if product_id is None:
+            product = DimProduct(
+                tenant_id="cip-qty",
+                sku=f"Q{uuid.uuid4().hex[:8]}",
+                name="qty",
+                is_active=True,
+            )
+            session.add(product)
+            session.flush()
+            product_id = product.id
         case = CporCase(
             currency_code="ZAR",
             case_code=f"W1C-NOUNITS-{uuid.uuid4().hex[:8]}",

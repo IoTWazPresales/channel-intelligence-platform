@@ -386,7 +386,7 @@ def _case(
 ):
     from app.models.cpor import CporCase
 
-    row = CporCase(
+    row = CporCase(channel="reseller", 
         case_code=f"CAL-{tag}-{label}",
         tenant_id=tenant,
         customer_id=customer_id,

@@ -608,10 +608,12 @@ def test_parity_0024_to_0027_every_protected_table() -> None:
     print(json.dumps({k: v for k, v in report.items() if not k.startswith("per_table")}, indent=1,
                      default=str)[:20000])
     # 45 when written; N-0087 dropped four scaffold tables (20261011_0032), and the append-only
-    # superseded table is measured separately (APPEND_ONLY). Still 42 with 20261113_0062
-    # applied: the budget ledger is append-only with no UPDATE/DELETE policy and is measured
-    # separately (APPEND_ONLY_NO_DELETE). A new protected table must be added here.
-    assert r25["n_tables"] == 42 and r26["n_tables"] == 42 and r27["n_tables"] == 42
+    # superseded tables are measured separately (APPEND_ONLY). The budget ledger is append-only
+    # with no UPDATE/DELETE policy and is measured separately (APPEND_ONLY_NO_DELETE).
+    # A fresh upgrade create_alls listing_link and listing_link_queue before 0025, so both carry
+    # the same inline product-line policies and are part of this count. A new protected table
+    # must be added here.
+    assert r25["n_tables"] == 44 and r26["n_tables"] == 44 and r27["n_tables"] == 44
     assert not s24["mismatches"], s24["mismatches"][:5]
     assert not s25["mismatches"], s25["mismatches"][:5]
     assert not s26["mismatches"], s26["mismatches"][:5]

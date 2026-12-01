@@ -57,12 +57,16 @@ def test_scheduled_reporting_preview_then_apply(monkeypatch) -> None:
         return applied
 
     monkeypatch.setattr("app.services.listing_capture.web_discovery.scheduled.web_apply.apply_plan", fake_apply)
+    monkeypatch.setattr(
+        "app.services.tenant_settings.get_setting",
+        lambda *_a, **_k: [],
+    )
 
     session = MagicMock()
     out = scheduled.run_scheduled_reporting_discovery(
         session, tenant_id="t-a", plan_store=store, getter=MagicMock()
     )
-    assert calls == [{"scope": "reporting"}]
+    assert calls == [{"scope": "reporting", "also_customer_ids": []}]
     assert out["skipped"] is False and out["applied"] == applied
     assert apply_kwargs and apply_kwargs[0].get("sites_only") is True
     session.rollback.assert_called_once()
@@ -77,6 +81,10 @@ def test_autoconfigure_calls_scheduled_web_discovery_on_beat_path(monkeypatch) -
     monkeypatch.setattr(autoconfig, "_configure_tenant", lambda *_a, **_k: [])
     monkeypatch.setattr(autoconfig, "save_run_state", lambda *_a, **_k: None)
     monkeypatch.setattr(autoconfig, "load_run_state", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        "app.services.listing_capture.autoconfig_schedule.note_scheduled_run",
+        lambda *_a, **_k: None,
+    )
     monkeypatch.setattr(
         "app.services.listing_capture.observation.listing_live_fetch_enabled", lambda: True
     )

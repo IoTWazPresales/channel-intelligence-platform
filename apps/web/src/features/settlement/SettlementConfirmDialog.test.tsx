@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen } from '@testing-library/react';
 
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
+import { setMoneyFormat } from '@/features/settings/moneyFormat';
 
 import { SettlementConfirmDialog } from './SettlementConfirmDialog';
 
@@ -17,6 +18,8 @@ const base = {
 };
 
 describe('SettlementConfirmDialog', () => {
+  beforeEach(() => setMoneyFormat({ locale: 'en-ZA', primaryCurrency: 'ZAR' }));
+
   it('shows the outstanding amount as ZAR with booked USD alongside', () => {
     renderWithProviders(
       <SettlementConfirmDialog
@@ -35,7 +38,7 @@ describe('SettlementConfirmDialog', () => {
     // Intl output is machine-locale dependent (`1,878.00` vs `1 878,00`) — match shape, not separators.
     expect(screen.getByTestId('settlement-confirm-amount')).toHaveTextContent(/R\s1[\s,.]?878[.,]00/);
     expect(screen.getByTestId('settlement-confirm-amount-dual-usd')).toHaveTextContent(
-      /\$\s100[.,]00 at booked 18\.78/,
+      /\$\s?100[.,]00 at booked 18\.78/,
     );
     expect(screen.getByTestId('settlement-confirm-submit')).toBeEnabled();
   });

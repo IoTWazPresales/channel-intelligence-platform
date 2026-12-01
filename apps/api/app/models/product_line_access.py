@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import BigInteger, Boolean, ForeignKey, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, ForeignKey, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -27,6 +27,9 @@ class TenantColumnGrain(Base):
     """Axis for column-set overlays. This business uses product_line."""
 
     __tablename__ = "tenant_column_grain"
+    __table_args__ = (
+        CheckConstraint("btrim(grain) <> ''", name="tenant_column_grain_not_blank"),
+    )
 
     tenant_id: Mapped[str] = mapped_column(
         Text, ForeignKey("tenant.id", ondelete="CASCADE"), primary_key=True

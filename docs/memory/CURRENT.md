@@ -1,9 +1,21 @@
 # CURRENT state
 
-**Last updated:** 2026-11-30 night SAST.
+**Last updated:** 2026-12-01 SAST.
 **Branch:** `feat/integrate-20261103`.
-**Live checkout:** `a985f3aaa668da06766e19df1279152b6cf688df`. Web BUILD_ID `ZbLRwknU5c3swqYwwNNdK` (was `kIF7P8KGc65lis50EOqeF`). This supply warm-up change is not deployed.
+**Live checkout:** `a985f3aaa668da06766e19df1279152b6cf688df`. Web BUILD_ID `ZbLRwknU5c3swqYwwNNdK` (was `kIF7P8KGc65lis50EOqeF`). This supply warm-up change is not deployed. The 1 Dec suite repair is not deployed.
 **Database:** live `cip` was not migrated. 0067 was not applied. No margins write. 30 Nov backup is a custom-format dump, 3381013490 bytes, 2026 table-of-contents entries. The path is not recorded here.
+
+## 1 Dec 2026
+
+Suite repair on `feat/integrate-20261103`, tested only on `cip_test`. 0067 was not applied. No margins or controlled-cost change. No deploy. No push to `main`.
+
+The red run was not one bug. A fresh alembic database is missing pieces a long-lived database already had (import templates, the grain check, budget-ledger write policies, and a second permissive policy on listing links). Discovery fetched robots twice and treated a cut-short search as "not found". An import-triggered report still reused the shared portfolio cache. CPOR tests omitted `channel` and `currency_code`, which have no server default.
+
+Previously failing API nodes, re-run on `cip_test`: 142 passed, 3 skipped, 0 failed. Previously failing web tests plus the supply warm-up tests: 52 passed. The full suite was not re-run.
+
+Skips: `test_listing_url_pattern_n0102` needs the read-only `cip` database, which is not on this machine. `test_multi_bu_fan_out_slice_disjointness_and_existing_collisions` skips because `cip_bulk_smoke` is at `20261123_0066` and the script head is `20261127_0067`.
+
+**Next:** leave 0067 and margins until Warren asks. Do not promote this branch to `main` from this repair.
 
 ## 30 Nov 2026
 

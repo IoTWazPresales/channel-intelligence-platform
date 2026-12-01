@@ -888,10 +888,17 @@ def test_dsi_mapping_candidates_http_matches_db_and_job_scope(dsi_source_id: int
     asyncio.run(_dispose())
 
 
-def test_dsi_candidate_steward_map_customer_and_alias_persisted(dsi_source_id: int) -> None:
+def test_dsi_candidate_steward_map_customer_and_alias_persisted(dsi_source_id: int, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
     from app.main import app
+
+    # 2024 dates make the job historical. Auto-apply would create a provisional customer
+    # and an approved alias before this steward map, so the map would conflict with itself.
+    monkeypatch.setattr(
+        "app.ingestion.dsi_validate_post_sync.schedule_or_enqueue_dsi_post_validate_auto_apply",
+        lambda *args, **kwargs: None,
+    )
 
     with SessionLocal() as db:
         if "distributor_source_token_alias" not in set(inspect(db.connection()).get_table_names()):
@@ -1062,10 +1069,17 @@ def test_dsi_candidate_steward_dealer_primary_alias_raw_is_source_customer_not_d
     asyncio.run(_dispose())
 
 
-def test_dsi_candidate_open_channel_named_requires_confirm(dsi_source_id: int) -> None:
+def test_dsi_candidate_open_channel_named_requires_confirm(dsi_source_id: int, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
     from app.main import app
+
+    # Historical auto-apply would approve an alias for this token before the steward marks
+    # it Open Channel, and the second approved alias then violates the scope unique index.
+    monkeypatch.setattr(
+        "app.ingestion.dsi_validate_post_sync.schedule_or_enqueue_dsi_post_validate_auto_apply",
+        lambda *args, **kwargs: None,
+    )
 
     with SessionLocal() as db:
         if "distributor_source_token_alias" not in set(inspect(db.connection()).get_table_names()):

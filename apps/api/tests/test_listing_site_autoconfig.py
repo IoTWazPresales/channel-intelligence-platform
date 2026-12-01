@@ -164,7 +164,7 @@ def test_autoconfigure_task_does_not_pass_http_when_live_fetch_is_off(monkeypatc
     monkeypatch.delenv("CIP_LISTING_LIVE_FETCH", raising=False)
     seen: dict[str, object] = {}
 
-    def fake_auto(session, *, tenant_id=None, http_get=None):
+    def fake_auto(session, *, tenant_id=None, http_get=None, **_kwargs):
         seen["http_get"] = http_get
         return {"configured": [], "excluded": [], "needs_pattern": [], "live_fetch_disabled": True}
 
@@ -933,7 +933,8 @@ def test_second_tenant_with_the_same_site_key_does_not_collide_or_leak(db_sessio
 # Fixture rows use marketplace="test" as a placeholder word. It is not a site key;
 # scanning it would match the word "test" across the API. Every other marketplace
 # value is taken from listing_seed / customer_listing fixtures and from data files.
-_PLACEHOLDER_MARKETPLACES = frozenset({"test"})
+# Fixture words, not site keys. Longer keys such as shop-a stay in the scan.
+_PLACEHOLDER_MARKETPLACES = frozenset({"test", "shop"})
 _CONFIG_SKIP_DIRS = frozenset({".git", "node_modules", ".worktrees", ".venv", "venv", "__pycache__", ".next", "dist"})
 
 

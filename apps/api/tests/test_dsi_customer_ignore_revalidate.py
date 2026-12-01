@@ -8,6 +8,7 @@ candidate only and the rebuilt rows blocked again.
 from __future__ import annotations
 
 import json
+import secrets
 
 import pytest
 from sqlalchemy import func, select
@@ -171,9 +172,16 @@ def test_refresh_keeps_ignored_customer_excluded(dsi_source_id: int) -> None:
         assert statuses[jane] == "blocked"
 
 
-def test_refresh_loads_shipment_evidence_and_ignored_customers_once(dsi_source_id: int) -> None:
+def test_refresh_loads_shipment_evidence_and_ignored_customers_once(dsi_source_id: int, monkeypatch) -> None:
     """Apply re-checks every staged row; per-row shipment-evidence counts made a 36k-line apply run for hours."""
     from sqlalchemy import event
+
+    # The listener is on the engine. A historical auto-apply thread's candidate queries
+    # would be counted as if the refresh had issued them.
+    monkeypatch.setattr(
+        "app.ingestion.dsi_validate_post_sync.schedule_or_enqueue_dsi_post_validate_auto_apply",
+        lambda *args, **kwargs: None,
+    )
 
     from app.services.imports.distributor_sales_inventory import refresh_dsi_staging_lines_for_job
 
@@ -372,9 +380,13 @@ def test_refresh_resolves_aliases_stored_under_the_canonical_key(dsi_source_id: 
     assert after == before  # the re-check agrees with validate
 
 
-def test_refresh_agrees_with_validate_on_alias_spellings(dsi_source_id: int) -> None:
+def test_refresh_agrees_with_validate_on_alias_spellings(dsi_source_id: int, monkeypatch) -> None:
     """Spellings seen on job 1670 ('( PTY)', '(PTY)LTD', double spaces) resolve the same in validate and in the
     apply's re-check, on both the shared-cache path (whole job) and the single-line database path."""
+    monkeypatch.setattr(
+        "app.ingestion.dsi_validate_post_sync.schedule_or_enqueue_dsi_post_validate_auto_apply",
+        lambda *args, **kwargs: None,
+    )
     from app.models.dimensions import DimCustomer
     from app.models.import_distributor_si import CustomerSourceTokenAlias
     from app.services.imports.distributor_sales_inventory import (
@@ -405,7 +417,7 @@ def test_refresh_agrees_with_validate_on_alias_spellings(dsi_source_id: int) -> 
         "distributor_code,sku,date,qty,customer_name\n"
         "DIST-01,SKU-ALPHA-01,2024-09-01,1,FRONTOSA TECH ( PTY) LTD\n"
         "DIST-01,SKU-ALPHA-01,2024-09-02,1,NOVICUS  DIST (PTY)LTD\n"
-        "DIST-01,SKU-ALPHA-01,2024-09-03,1,Nobody Known Ltd\n"
+        f"DIST-01,SKU-ALPHA-01,2024-09-03,1,Nobody Known {secrets.token_hex(4)} Ltd\n"
     )
     job = _run_dsi_job(dsi_source_id, _csv_bytes(csv), import_mode="validate", filename="dsi_alias_spellings.csv")
     job_id = job.id

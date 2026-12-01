@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
+import { setMoneyFormat } from '@/features/settings/moneyFormat';
 
 import { PromotionPlannerSurface } from '../PromotionPlannerSurface';
 
@@ -89,6 +90,7 @@ const renderPlanner = () => {
 };
 
 beforeEach(() => {
+  setMoneyFormat({ locale: 'en-ZA', primaryCurrency: 'ZAR' });
   // A fixed local day, so the timeline axis (which always includes today) and its week ticks do not drift.
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(2026, 10, 19, 10, 0, 0));

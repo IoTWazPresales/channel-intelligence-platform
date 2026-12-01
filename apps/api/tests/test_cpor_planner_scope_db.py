@@ -62,7 +62,8 @@ def world(monkeypatch):
 
 
 def _case(w, n, promotion_type, status, start, end, *, customer=None, superseded_by=None):
-    case = CporCase(
+    case = CporCase(channel="reseller", 
+        currency_code="ZAR",
         tenant_id=w["tenant"],
         case_code=f"SC-{w['tag']}-{n}",
         customer_id=(customer or w["reporting"]).id,

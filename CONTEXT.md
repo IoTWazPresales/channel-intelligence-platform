@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-01 — cip_test suite repair on `feat/integrate-20261103`. Previously failing API nodes 142 passed, 3 skipped. Previously failing web tests plus supply warm-up 52 passed. Full suite not re-run. 0067 not applied. No margins write. No deploy. No push to `main`.
 - 2026-11-30 — Supply overview stays in the warm-up cache across navigation (`85e7db86`). The prefetch holds an observer so a route change does not abort the in-flight `GET /api/v1/supply/overview`.
 - 2026-11-30 — Docs reconcile: BACKLOG-269 and BACKLOG-276–278, 280–281 marked Done with trunk commits; BACKLOG-279 left deferred (no live-activation commit). CURRENT Next now names ledger reconcile, N-0099, and promote still waiting. STAGED_WORK_PLAN.md marked historical.
 - 2026-11-30 — Warm-up `e16932b8`, targets `b49dcd45`, page colours `a985f3aa`. Deployed BUILD_ID `ZbLRwknU5c3swqYwwNNdK` from `a985f3aa`. 0067 not applied. No margins write. No push to main. Run report `docs/handoffs/2026-11-30/RUN-REPORT.md`. Docs `ccf7f590`.

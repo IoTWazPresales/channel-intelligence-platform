@@ -63,6 +63,7 @@ async def execute_query(
         filters=filters_dict,
         tenant_id=tid,
         period_grain=effective_pg,
+        skip_cache=skip_cache,
     )
     composed = resolve_composed(metric_key, cat)
 

@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
+import { setMoneyFormat } from '@/features/settings/moneyFormat';
 
 import { CaseBookSurface } from './CaseBookSurface';
 
@@ -170,6 +171,7 @@ vi.mock('@/lib/api', () => ({
 
 describe('CaseBookSurface', () => {
   beforeEach(() => {
+    setMoneyFormat({ locale: 'en-ZA', primaryCurrency: 'ZAR' });
     apiGetMock.mockClear();
   });
 
@@ -234,8 +236,8 @@ describe('CaseBookSurface', () => {
     expect(document.getElementById(toggle.getAttribute('aria-controls') ?? '')).not.toBeNull();
     const support = await screen.findByTestId('portfolio-support');
     expect(support).toHaveTextContent(/^R /);
-    expect(screen.getByTestId('portfolio-support-usd')).toHaveTextContent(/\$ 1[\s,.]?617[\s,.]?054[.,]00 · Σ per-line booked USD/);
-    expect(screen.getByTestId('portfolio-per-unit-usd')).toHaveTextContent(/\$ 53[.,]96/);
+    expect(screen.getByTestId('portfolio-support-usd')).toHaveTextContent(/\$\s?1[\s,.]?617[\s,.]?054[.,]00 · Σ per-line booked USD/);
+    expect(screen.getByTestId('portfolio-per-unit-usd')).toHaveTextContent(/\$\s?53[.,]96/);
     expect(screen.getByTestId('case-book-portfolio-top')).toHaveTextContent('Top BU · NB');
     expect(await screen.findByTestId('portfolio-norm-12')).toBeInTheDocument();
     expect(screen.getByText('Takealot')).toBeInTheDocument();

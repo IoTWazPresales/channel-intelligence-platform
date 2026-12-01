@@ -85,7 +85,7 @@ def _case(db: Session, window_start: date, **kw) -> CporCase:
     customer = db.scalar(select(DimCustomer.id).order_by(DimCustomer.id).limit(1))
     if customer is None:
         pytest.skip("cip_test needs a customer")
-    case = CporCase(
+    case = CporCase(channel="reseller", 
         case_code=f"N0083-{window_start.isoformat()}-{kw.pop('suffix', 'a')}",
         customer_id=int(customer),
         promotion_type="Price Drop",

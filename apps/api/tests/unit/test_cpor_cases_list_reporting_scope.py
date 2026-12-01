@@ -41,7 +41,7 @@ def test_apply_case_filters_official_promotion_types(monkeypatch):
     # The filter uses the tenant's saved names. These two are this test's config, not a code list.
     monkeypatch.setattr(
         cpor_cases,
-        "promotion_types",
+        "tenant_promotion_types",
         lambda tenant_id="default": ("Sell out PP", "Sell-Through PP"),
     )
     stmt = select(CporCase, DimCustomer).join(DimCustomer, DimCustomer.id == CporCase.customer_id)

@@ -670,7 +670,7 @@ async def test_cpor_measures_follow_the_portfolio_service():
         s = await _seed(db)
 
         def case(code, **kw):
-            c = CporCase(
+            c = CporCase(channel="reseller", 
                 case_code=_key(code)[-60:], tenant_id=TA, customer_id=s.cA1.id, promotion_type="Price drop", currency_code="ZAR",
                 window_start=date(2026, 3, 2), window_end=date(2026, 3, 29), **kw,
             )

@@ -17,8 +17,12 @@ import sys
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-WORKTREE_API = Path(__file__).resolve().parents[2]
-MAIN_API = Path(__file__).resolve().parents[6] / "apps" / "api"
+_script_path = Path(__file__).resolve()
+WORKTREE_API = _script_path.parents[2]
+# A nested Windows worktree has the main checkout at parents[6]. A normal clone is shallower.
+MAIN_API = (
+    _script_path.parents[6] / "apps" / "api" if len(_script_path.parents) > 6 else WORKTREE_API
+)
 sys.path.insert(0, str(MAIN_API))
 sys.path.insert(0, str(WORKTREE_API))
 

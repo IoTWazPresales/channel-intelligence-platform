@@ -77,6 +77,7 @@ from app.services.listing_capture.identity import (
 )
 from app.services.listing_capture.links import confirmed_link, queue_case, remember_link
 from app.services.listing_capture.site_fetch import (
+    STOP_TIME_LIMIT,
     FetchPolicy,
     SiteFetchGate,
     default_fetch_policy,
@@ -121,6 +122,14 @@ _COPY_FIELDS = (
 # Tenant locale for Babel prices, and robots rules for the run. Unset locale keeps price-parser.
 _PRICE_LOCALE: ContextVar[str | None] = ContextVar("cip_discovery_price_locale", default=None)
 _ROBOTS: ContextVar[dict[str, Any] | None] = ContextVar("cip_discovery_robots", default=None)
+# Set when a fetch is refused before it is sent (time budget). A 403/429 is sent, so it does not set this.
+# A mutable box, not a bool: the page fetch runs in a worker thread whose context is a copy,
+# so assigning the ContextVar there never reaches this thread. Mutating the box does.
+_FETCH_CUT_SHORT: ContextVar[dict[str, bool] | None] = ContextVar(
+    "cip_discovery_fetch_cut", default=None
+)
+# Identity queries (barcode, then model) all ran. A later sitemap fetch may still be cut short.
+_IDENTITY_SEARCH_DONE: ContextVar[bool] = ContextVar("cip_discovery_identity_done", default=False)
 # Robots Sitemap: lines considered, plus /sitemap.xml when it is not already one of them.
 _SITEMAP_SEEDS = 2
 _SITEMAP_INDEX_CHILDREN = 2
@@ -388,7 +397,22 @@ def _discover_site(
             fetch=gate.summary(),
         )
     raw_get = http_get
-    http_get = gate.bind(raw_get)
+    bound_get = gate.bind(raw_get)
+
+    def http_get(url: str, headers: dict[str, str] | None = None):  # type: ignore[no-redef]
+        before_requests = gate.requests
+        before_stopped = gate.stopped
+        result = bound_get(url, headers) if headers else bound_get(url)
+        # Refused before send: the request was not made. A 403/429 increments requests first.
+        if (
+            gate.stopped is not None
+            and gate.stopped != before_stopped
+            and gate.requests == before_requests
+        ):
+            box = _FETCH_CUT_SHORT.get()
+            if box is not None:
+                box["cut"] = True
+        return result
 
     proposed = 0
     created = 0
@@ -433,6 +457,8 @@ def _discover_site(
         # A refusal or the time budget can cut a search short; its partial result must not
         # be written (it would look like "not found"), so each search has its own savepoint.
         savepoint = session.begin_nested() if apply else None
+        _IDENTITY_SEARCH_DONE.set(False)
+        _FETCH_CUT_SHORT.set({"cut": False})
         try:
             outcome = _find_and_propose(
                 session,
@@ -447,7 +473,11 @@ def _discover_site(
             if savepoint is not None and savepoint.is_active:
                 savepoint.rollback()
             raise
-        if gate.stopped is not None:
+        identity_done = _IDENTITY_SEARCH_DONE.get()
+        # A pause, or a time limit that cut the identity search itself, must not be stored as
+        # "not found". A time limit that lands on a later sitemap fetch leaves the finished
+        # identity search in place and stops the run before the next product.
+        if gate.stopped is not None and (gate.stopped != STOP_TIME_LIMIT or not identity_done):
             if savepoint is not None and savepoint.is_active:
                 savepoint.rollback()
             last_product_id = previous_product_id
@@ -464,6 +494,8 @@ def _discover_site(
             proposed += 1
         elif outcome["reason"]:
             reasons.append(str(outcome["reason"]))
+        if gate.stopped is not None:
+            break
     next_after = last_product_id if last_product_id < remaining[-1] else 0
     if apply:
         save_run_state(cursor_key, {"after_product_id": next_after}, store=run_store)
@@ -662,6 +694,11 @@ def _store_proposal(
     return created
 
 
+def _fetch_cut_short() -> bool:
+    box = _FETCH_CUT_SHORT.get()
+    return bool(box and box.get("cut"))
+
+
 def _search_candidates(
     config: Any,
     product: DimProduct,
@@ -672,9 +709,16 @@ def _search_candidates(
     queries = _identity_queries(product)
     found: list[dict[str, Any]] = []
     seen: set[str] = set()
+    identity_cut = False
     if search_pattern and "{query}" in search_pattern:
         for _kind, query in queries:
+            if _fetch_cut_short():
+                identity_cut = True
+                break
             status, body = _http(http_get, search_pattern.replace("{query}", quote(query, safe="")))
+            if _fetch_cut_short():
+                identity_cut = True
+                break
             if status != 200 or not body:
                 continue
             for url in _urls_from_document(config, body, search_pattern, query):
@@ -685,7 +729,12 @@ def _search_candidates(
                 if captured is not None:
                     found.append(captured)
             if any(item.get("corroboration") for item in found):
+                _IDENTITY_SEARCH_DONE.set(True)
                 return found
+    if not identity_cut and not _fetch_cut_short():
+        _IDENTITY_SEARCH_DONE.set(True)
+    if identity_cut:
+        return found
     if not any(item.get("corroboration") for item in found):
         origin = _origin_text(
             _seed_origin(seed) or search_pattern or config.product_url_pattern or ""
@@ -1364,6 +1413,9 @@ def _http(http_get: _HttpGet, url: str) -> tuple[int, str]:
         [url],
         _BoundGetter(http_get),
         gate_key_for=lambda item: (urlsplit(item).netloc or "").lower(),
+        # Robots was already applied above. A second fetch would spend the budget and
+        # treat a non-robots body as a disallow.
+        respect_robots=False,
     )
     page = pages.get(url)
     if page is None:

@@ -20,6 +20,22 @@ from tests.test_cpor_aged_stock_propose import _OpenResult, _writers
 
 
 @pytest.fixture(autouse=True)
+def _tenant_cpor_vocab(monkeypatch, tmp_path):
+    """Promotion types and channels are tenant config. These tests use the saved names."""
+    from app.services import commercial_tenant_profile as profile
+
+    monkeypatch.setattr(profile, "_tenant_profiles_dir", lambda: tmp_path)
+    saved = {
+        "cpor_promotion_types": ["Stock PP (In-Direct)", "Sell out PP"],
+        "cpor_channels": ["reseller"],
+        "cpor_stock_promote_type": "Stock PP (In-Direct)",
+        "currency_code": "ZAR",
+    }
+    profile.save_tenant_profile_overrides("tenant-a", saved)
+    profile.save_tenant_profile_overrides("default", saved)
+
+
+@pytest.fixture(autouse=True)
 def _no_budget_ledger(monkeypatch):
     monkeypatch.setattr("app.services.budget_ledger.used_usd", lambda *_a, **_k: None)
 
