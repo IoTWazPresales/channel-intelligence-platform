@@ -2,8 +2,20 @@
 
 **Last updated:** 2026-12-01 SAST.
 **Branch:** `feat/integrate-20261103`.
+**Ledger on this branch:** `7b03c38c` (events 2964–2980) and `a9ed28c8` (close-off views and run log). Programme snapshot revision 2980.
 **Live checkout:** `a985f3aaa668da06766e19df1279152b6cf688df`. Web BUILD_ID `ZbLRwknU5c3swqYwwNNdK` (was `kIF7P8KGc65lis50EOqeF`). This supply warm-up change is not deployed. The 1 Dec suite repair is not deployed.
-**Database:** live `cip` was not migrated. 0067 was not applied. No margins write. 30 Nov backup is a custom-format dump, 3381013490 bytes, 2026 table-of-contents entries. The path is not recorded here.
+**Database:** live `cip` was not migrated. `20261127_0067` was not applied to live `cip` or `cip_test`. No margins write. `main` was not promoted. 30 Nov backup is a custom-format dump, 3381013490 bytes, 2026 table-of-contents entries. The path is not recorded here.
+
+## Ledger through seq 2980 (1 Dec 2026)
+
+`7b03c38c` records events 2964–2980. `a9ed28c8` records the close-off views and run log. This close-off did not record a suite result.
+
+- **N-0099** stays `proposed`.
+- **N-0074** is not closed. `https://cip-public.cursorclaudemcp.workers.dev` returns Cloudflare 1101. This PC's network blocks outbound TCP 7844. D-0054 is superseded and BL-0014 is cleared. Reliability, finops and observability stay pending (stage note on seq 2968). The status field still reads `complete` from the 30 Nov retroactive close at seq 2960, which did not re-measure public `/login`.
+- **N-0108** row sets matched on live `cip` in the earlier measure (unset 2,481, `*` 2,481, line NB 1,099; identical rows, stock and velocity). Speed bar missed: Brief 1 of 12 over 1.5s, Cover 5 of 12, max 2.05s. Observability is `blocked`. A remeasure was requested and is not in. No new time is recorded here.
+- **N-0119** check matches live `cip` (EV-N0119-OTW-20261201) and acceptance is recorded. `program.py verify` still flags it: the retroactive close has no implementation run record.
+- **N-0114** passed light, dark, desktop, and phone (EV-N0114-CHARTS-20261201). Acceptance is recorded. Recorded status remains `in_progress` at stage `verify`.
+- **N-0082** note corrected (seq 2979) and the node is `complete` (seq 2980). The corrected note is VERIFIED_WITH_LIMITATIONS: public GET and POST return 429 with Retry-After; the invalid-link check showed the not-valid message and no login. The second look is N-0099.
 
 ## 1 Dec 2026
 
@@ -59,7 +71,7 @@ Deploy did not run. `pg_dump` as role `cip` failed on row security for `budget_l
 ## 26 Nov 2026 recovery status (read `docs/handoffs/2026-11-26/CURSOR-HANDOVER.md` first)
 
 - Steps 1 (Monitored listings price matrix, SRP chain sell-out > accepted line-up > website off-promo) and 4a (theme titles, gradient, overflow, 244px nav rail to the mock-up) are merged at `f4feb367` and deployed live (backup `.tmp/backups/cip_20261126_205640_pre-step1-4a.dump`). Live text measurements pass in dark and light; mockup-vs-live comparison not done, so VERIFIED_WITH_LIMITATIONS (independent consult was cross-model Claude, Codex out of usage until 27 Nov 14:15 SAST).
-- U0 (26 Nov, no product behaviour change): discovery autoconfigure commit `5f2d6971` on `feat/discovery-autodiscover-20261125`; planner timeline commit `5444352f` on `fix/planner-sellthrough-calendar-20261125` (was `cba724cc`); step 2 brief `7fa05c68` fast-forwarded onto `origin/feat/integrate-20261103`. Step 2 still needs the mock-up finish, visual gate and hand-back. Step 3 libraries and confirm bar are not built. Programme logs in impl-step1/2/3/4a are uncommitted appends that all reuse seq 2929+ and collide with the docs branch's N-0120 at 2929-2937; no ledger was merged.
+- U0 (26 Nov, no product behaviour change): discovery autoconfigure commit `5f2d6971` on `feat/discovery-autodiscover-20261125`; planner timeline commit `5444352f` on `fix/planner-sellthrough-calendar-20261125` (was `cba724cc`); step 2 brief `7fa05c68` fast-forwarded onto `origin/feat/integrate-20261103`. Step 2 still needs the mock-up finish, visual gate and hand-back. Step 3 libraries and confirm bar are not built. Programme logs that had reused seq 2929+ are recorded on this branch through seq 2980 (`7b03c38c`, views and run log `a9ed28c8`).
 - Not started or unfinished: Step 4b (theme through shared components), Step 2 web finish, Step 3 discovery libraries and confirm bar, Step 3b live activation, targets "Add tile" builder (awaiting Warren's confirmation), Step 5 clean-up (Warren approves deletions from a list).
 - Backup method when `backup_cip.ps1` would print the DB URL: `pg_dump -Fc --enable-row-security` with `PGOPTIONS="-c cip.product_lines=*"`, URL never printed.
 
@@ -117,9 +129,11 @@ Checked in this session against `ca8f5f7f` unless a commit is named. This sessio
 
 The 24-26 Nov recovery steps 0-4b have landed on `feat/integrate-20261103` (BACKLOG-269, 276-278, 280-281). Remaining work:
 
-1. Ledger reconcile: uncommitted programme / ledger appends (seq 2929+ collided with N-0120) were never merged; they still need a clean reconcile. Do not hand-edit ledgers.
-2. N-0099 (BACKLOG-256): independent second look and B3 release evidence. Open, waits on Warren by design.
-3. Promote still waiting: do not push or merge to `main` until Warren explicitly says to promote.
+1. N-0099 (BACKLOG-256): still `proposed`. Independent second look and B3 release evidence. Open, waits on Warren by design.
+2. N-0074 public bar: re-measure `https://cip-public.cursorclaudemcp.workers.dev` when outbound TCP 7844 connects. Cloudflare 1101 stands until then.
+3. N-0108 remeasure was requested and is not in. Keep the earlier speed figures (Brief 1 of 12 over 1.5s, Cover 5 of 12, max 2.05s). Do not invent a new time.
+4. N-0119: `program.py verify` still flags the retroactive close (no implementation run record). Acceptance and the live `cip` check stay as recorded.
+5. Promote still waiting: do not push or merge to `main` until Warren explicitly says to promote. Leave `20261127_0067` and margins until Warren asks.
 
 Still deferred until Warren asks: BACKLOG-279 (discovery live activation and reader gaps), BACKLOG-282 (worktree rescue/prune), BACKLOG-283 (appearance settings), BACKLOG-271 (AI-assisted import). Store-location confirmation stays unauthorised (BACKLOG-267).
 
