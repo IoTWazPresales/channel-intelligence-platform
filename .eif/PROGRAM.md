@@ -4,7 +4,7 @@
 
 **Status:** active  
 **Charter:** accepted  
-**Snapshot revision:** 2985
+**Snapshot revision:** 2991
 
 ## Outcome (verbatim)
 
@@ -120,7 +120,7 @@ _none_
 | N-0096 | Test, CI and record honesty: self-seeding tests, live API in CI, backlog and context drift corrected | feature | in_progress | in_progress | yes |  | full loop |
 | N-0097 | Lineup follow-ons: PF quantity columns, workbench identifier split, supersession hardening, margin amounts | feature | proposed | proposed | yes |  | full loop |
 | N-0098 | Shipment evidence Plan D: stop the dual write, then drop redundant columns (BACKLOG-057 D4, 058 D5) | feature | proposed | proposed | yes |  | full loop |
-| N-0099 | Independent second-look verification of self-verified closed nodes before the branch goes to main | feature | proposed | proposed | yes |  | full loop |
+| N-0099 | Independent second-look verification of self-verified closed nodes before the branch goes to main | feature | complete | complete | yes |  | full loop |
 | N-0100 | CPOR duty separation: KAM, PM, Ken and Wayne responsibilities on cases (BACKLOG-136) | feature | ready | ready | yes |  | full loop |
 | N-0101 | N-0085 U1: listing polling on under the supervisor, restock seen again, dead-link back-off, per-site 403/429 pause, run time limit | feature | complete | complete | yes |  | full loop |
 | N-0102 | Listings and competition, generic: one discovery and reader pipeline for every flagged reporting customer (folds in N-0104, N-0105, N-0106 per Warren brief 2026-11-13) | feature | proposed | proposed | yes |  | full loop |

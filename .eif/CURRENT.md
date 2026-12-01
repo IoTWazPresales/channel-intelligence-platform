@@ -22,7 +22,6 @@
 - **N-0088** Promotion planner: suggested line quantities, and plans exported in the customer's own workbook layout (feature, R2, stage=None)
 - **N-0094** Product roadmap planning view: lifecycle phase and replacement candidates (feature, R2, stage=None)
 - **N-0097** Lineup follow-ons: PF quantity columns, workbench identifier split, supersession hardening, margin amounts (feature, R2, stage=None)
-- **N-0099** Independent second-look verification of self-verified closed nodes before the branch goes to main (feature, R2, stage=None)
 - **N-0102** Listings and competition, generic: one discovery and reader pipeline for every flagged reporting customer (folds in N-0104, N-0105, N-0106 per Warren brief 2026-11-13) (feature, R2, stage=None)
 
 ## In progress / leased

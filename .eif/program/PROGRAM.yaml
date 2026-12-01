@@ -33,8 +33,8 @@ programme:
     form: pre_history
     project_id: null
     root_commit: null
-  snapshot_revision: 2985
-  log_sha256: 9c0acc8eae231a79576e819e3566387d16013e6b99fc2563aad7b82ea0063ee9
+  snapshot_revision: 2991
+  log_sha256: 92d9333aef9837c9ded4e417b54ffff16c6f455ab0f827185b58953686829940
   acceptance_policy:
     milestone: operator
     root: operator
@@ -12033,9 +12033,9 @@ nodes:
     title: Independent second-look verification of self-verified closed nodes before the branch goes to main
     class: feature
     origin: operator
-    status: proposed
+    status: complete
     stage: null
-    revision: 0
+    revision: 4
     lease: null
     depends_on: []
     facets:
@@ -12043,7 +12043,7 @@ nodes:
     risk: R2
     touches_existing: true
     acceptance: operator
-    acceptance_state: pending
+    acceptance_state: accepted
     acceptance_criteria:
     - N-0034, N-0043, N-0049, N-0053 and later self-verified closes get an independent pass from a fresh session or another
       model, recorded as later evidence (BACKLOG-209, 211)
@@ -12055,14 +12055,27 @@ nodes:
     quality:
       testing:
         required: true
-        state: pending
-        evidence: null
-        rationale: null
+        state: pass
+        evidence:
+          summary: 'API suite at eb8e3e575d3752f693a45453a101bc0a21b038ca on cip_test: 5231 passed, 0 failed, 80 skipped.
+            Web vitest: 2053 passed, 0 failed. N-0108 remeasure 1 Dec 2026 afternoon SAST: row sets match, Brief 2/12 max
+            3.615s, Cover 1/12 max 1.613s. Warren accepted those times (seq 2981).'
+        rationale: Warren accepted these already recorded results on 1 Dec 2026. Code is latest on origin feat/integrate-20261103
+          at 4772fcd777faf88af49c1040266b8d5758897804. No promote to main. 20261127_0067 was not applied to live cip. This
+          record treats N-0108, N-0074, N-0114 and N-0082 as already complete. It does not close N-0006 or N-0013 through
+          N-0016.
+        pass_run: N0099_ACCEPT_20261201
+        pass_actor: warren
       observability:
         required: true
-        state: pending
-        evidence: null
-        rationale: null
+        state: pass
+        evidence:
+          summary: Named tunnel up 1 Dec 2026 14:51 SAST, pid 52048, readyConnections 4. GET /login 200, GET /api/v1/auth/me
+            401, GET /docs 404. No Cloudflare 1101. Recorded at seq 2982-2984.
+        rationale: Warren accepted the named-tunnel check already recorded on N-0074. Code is latest on origin feat/integrate-20261103
+          at 4772fcd777faf88af49c1040266b8d5758897804. No promote to main. 20261127_0067 was not applied to live cip.
+        pass_run: N0099_ACCEPT_20261201
+        pass_actor: warren
     verification: {}
     evidence: []
     blockers: []
@@ -14136,7 +14149,7 @@ nodes:
     origin: retroactive
     status: complete
     stage: null
-    revision: 5
+    revision: 6
     lease: null
     depends_on: []
     facets: []
@@ -14150,7 +14163,7 @@ nodes:
       Attention row, the map and /admin/port-conditions'
     - Open-book orphan retire on job 1697 (audit event 26) and the review fixes in batches 1 to 3 and the deploy of 2 November
     - 'Charter only: no acceptance is recorded here; acceptance is Warren''s'
-    baseline_ref: null
+    baseline_ref: BLN-N0119
     parity_source: []
     parity_matrix: {}
     parity_retire_decisions: {}
@@ -19244,6 +19257,20 @@ baselines:
     path: apps/web/src/theme/cipTheme.ts
     observed_behavior: At bc396c88 page titles use h5 (15px); body backgroundImage ends in a colour so browsers drop it; MuiPaper
       and MuiTableContainer set overflow hidden; AppShell root paints background.default.
+  BLN-N0119:
+    id: BLN-N0119
+    provenance: implementation-observation
+    tree_hash: 4772fcd777faf88af49c1040266b8d5758897804
+    latent_capabilities: []
+    preservation: {}
+    path: apps/api/app/api/v1/endpoints/shipping_water.py
+    observed_behavior: 'Existing retroactive close only. node.retroactive_complete at seq 2963 (run RECONCILE_20261130, as_of
+      2026-11-02) already records voyage fields, port conditions and the on-the-water read. No new code in this recording.
+      Three review defects are already on feat/integrate-20261103 at 4772fcd777faf88af49c1040266b8d5758897804. History query
+      joins the observation import job to the fact tenant: 9213902f455f620793337f4f74dc02f0d8a12636 in apps/api/app/api/v1/endpoints/shipping_water.py
+      (_HISTORY_SQL). Pulled-in ETA text: 9213902f455f620793337f4f74dc02f0d8a12636 in apps/web/src/features/supply-inbound/onTheWater/format.ts
+      (ETA pulled in). Map caption outside the map: 558c2d73f443fec4fcc549ca150062a49bf03e95 in apps/web/src/features/supply-inbound/onTheWater/OnTheWater.tsx
+      (otw-caption after MapCanvas).'
 caveats:
   consult_model_logged:
     key: consult_model_logged

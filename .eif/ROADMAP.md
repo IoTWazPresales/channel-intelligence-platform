@@ -106,7 +106,7 @@
 - N-0096 **Test, CI and record honesty: self-seeding tests, live API in CI, backlog and context drift corrected** `in_progress`/`in_progress` (feature)
 - N-0097 **Lineup follow-ons: PF quantity columns, workbench identifier split, supersession hardening, margin amounts** `proposed`/`proposed` (feature)
 - N-0098 **Shipment evidence Plan D: stop the dual write, then drop redundant columns (BACKLOG-057 D4, 058 D5)** `proposed`/`proposed` (feature)
-- N-0099 **Independent second-look verification of self-verified closed nodes before the branch goes to main** `proposed`/`proposed` (feature)
+- N-0099 **Independent second-look verification of self-verified closed nodes before the branch goes to main** `complete`/`complete` (feature)
 - N-0100 **CPOR duty separation: KAM, PM, Ken and Wayne responsibilities on cases (BACKLOG-136)** `ready`/`ready` (feature)
 - N-0107 **Supervisor recognises a network that blocks the tunnel port and stops churning the quick tunnel** `complete`/`complete` (feature)
 - N-0108 **Brief and Cover speed: stop sorting the whole weeks-of-cover table to keep the latest rows** `complete`/`complete` (feature) RETROACTIVE
