@@ -33,8 +33,8 @@ programme:
     form: pre_history
     project_id: null
     root_commit: null
-  snapshot_revision: 2963
-  log_sha256: ef0b91f69810c7dd8f080a990a360ad3dcd8f17705f4b7186c09cca7c55e993a
+  snapshot_revision: 2980
+  log_sha256: e1b78c7401b8d44db5811ad4857065d303fa1e2190ec2046024771d7bfce96d2
   acceptance_policy:
     milestone: operator
     root: operator
@@ -9268,7 +9268,7 @@ nodes:
     origin: operator
     status: complete
     stage: null
-    revision: 4
+    revision: 6
     lease: null
     depends_on:
     - N-0073
@@ -9306,15 +9306,13 @@ nodes:
         rationale: null
     verification: {}
     evidence: []
-    blockers:
-    - id: BL-0014
-      type: decision
-      ref: D-0048
-      opened: '2026-10-07T11:13:55Z'
-      note: Warren picks the domain (own, buy, or stay on the quick tunnel) and runs the Cloudflare sign-in himself.
+    blockers: []
     conservation_tags: []
     fingerprint: null
-    stage_note: null
+    stage_note: '1 Dec 2026: D-0054 superseded by the named-tunnel decision; BL-0014 closed; quick-tunnel fallback kept in
+      scripts/cip-supervisor.ps1. Public check EV-N0074-PUBLIC-20261201: /docs 404 (not reachable) but /login and /api/v1/auth/me
+      500 (Cloudflare 1101) because this PC''s network blocks outbound TCP 7844. Reliability, finops and observability not
+      recorded; re-measure when the tunnel connects.'
     debug_iterations: 0
     split_into: null
     deferred:
@@ -10207,9 +10205,9 @@ nodes:
     title: 'Customer approval link for settlement sign-off (spec section 9.2; trigger met: 211 cases settled manually)'
     class: feature
     origin: operator
-    status: in_progress
-    stage: verify
-    revision: 28
+    status: complete
+    stage: null
+    revision: 30
     lease: null
     depends_on:
     - N-0074
@@ -10376,11 +10374,10 @@ nodes:
     blockers: []
     conservation_tags: []
     fingerprint: null
-    stage_note: 'VERIFIED_WITH_LIMITATIONS. Self-verified under RUN-20261014-N0082-VER, different from implementation run
-      RUN-20261014-N0082-IMPL; same session, same model, not independent. N-0099 does the second look. Limits: open and decided
-      customer states were rendered only in the component test, not in the browser (issuing a link mails a real recipient);
-      running web build predates e2be2bfe; no rate limit on the public route; ruff not installed in the API venv; 0035 reached
-      cip before any recorded clone proof. Operator acceptance pending.'
+    stage_note: 'VERIFIED_WITH_LIMITATIONS. Public GET and POST /api/v1/case-approval call _limit_public (case_approval_throttle),
+      which answers 429 with Retry-After. Operator acceptance is recorded. 1 Dec 2026 invalid link check EV-N0082-INVALID-20261201:
+      not-valid message, no login. Remaining limits: open and decided customer states rendered only in the component test
+      (issuing a link mails a real recipient); self-verified, the second look is N-0099.'
     debug_iterations: 0
     split_into: null
     deferred: null
@@ -12793,7 +12790,7 @@ nodes:
     origin: operator
     status: complete
     stage: null
-    revision: 1
+    revision: 3
     lease: null
     depends_on:
     - N-0065
@@ -12819,13 +12816,21 @@ nodes:
     quality:
       testing:
         required: true
-        state: pending
-        evidence: null
+        state: pass
+        evidence:
+          path: docs/handoffs/2026-12-01/CLOSE-HELD-NODES.md
+          summary: 'Row-for-row on live cip, read-only: latest-row lateral read equals the old DISTINCT ON read under unset,
+            ''*'' and NB scope (2,481/2,481/1,099 rows, identical rows, identical stock and velocity). EV-N0108-CIP-20261201.'
         rationale: null
+        pass_run: CLOSE_HELD_20261201
+        pass_actor: gov-001
       observability:
         required: true
-        state: pending
-        evidence: null
+        state: blocked
+        evidence:
+          path: docs/handoffs/2026-12-01/CLOSE-HELD-NODES.md
+          summary: 'End-to-end timing on live cip misses the 1.5 s bar: Cover median 1.38 s, 5 of 12 over 1.5 s, max 2.05
+            s; Brief median 1.07 s, 1 of 12 over, max 2.05 s. The cover query itself is 0.24-0.36 s warm. EV-N0108-CIP-20261201.'
         rationale: null
     verification: {}
     evidence: []
@@ -13663,7 +13668,7 @@ nodes:
     origin: operator
     status: in_progress
     stage: verify
-    revision: 18
+    revision: 20
     lease: null
     depends_on: []
     facets:
@@ -13671,7 +13676,7 @@ nodes:
     risk: R2
     touches_existing: true
     acceptance: operator
-    acceptance_state: pending
+    acceptance_state: accepted
     acceptance_criteria:
     - Every chart axis has a title with its unit
     - a chart with more than one series shows a legend, optional on a single series
@@ -13733,9 +13738,11 @@ nodes:
         pass_actor: gov-001
     verification:
       behavioral:
-        state: blocked
-        evidence: .eif/audit/REVIEW_20261102/FINDINGS.md
-        path: apps/web/src/features/dashboards/builder/V2WidgetBody.tsx
+        state: pass
+        evidence: EV-N0114-CHARTS-20261201
+        path: apps/web/src/features/dashboards/WidgetChart.tsx
+        pass_run: CLOSE_HELD_20261201
+        pass_actor: gov-001
       referent:
         state: pass
         pass_run: RUN-20261023-N0114-VER
@@ -14115,7 +14122,7 @@ nodes:
     origin: retroactive
     status: complete
     stage: null
-    revision: 3
+    revision: 5
     lease: null
     depends_on: []
     facets: []
@@ -14134,7 +14141,13 @@ nodes:
     parity_matrix: {}
     parity_retire_decisions: {}
     quality: {}
-    verification: {}
+    verification:
+      referent:
+        state: pass
+        pass_run: CLOSE_HELD_20261201
+        pass_actor: gov-001
+        evidence: EV-N0119-OTW-20261201
+        path: apps/api/app/api/v1/endpoints/shipping_water.py
     evidence: []
     blockers: []
     conservation_tags: []
@@ -15189,7 +15202,7 @@ decisions:
       (phones on mobile data and unmanaged browsers can). N-0073 must surface the current address after each restart and avoid
       needless tunnel restarts. N-0074 is deferred.'
     origin: operator
-    status: accepted
+    status: superseded
     supersedes: D-0048
   D-0055:
     id: D-0055
@@ -16234,6 +16247,16 @@ decisions:
     supersedes:
     - D-0143
     - D-0148
+  D-0153:
+    id: D-0153
+    scope: N-0074
+    statement: 'Warren 1 Dec 2026: the named Cloudflare tunnel is the address people use (https://cip-public.cursorclaudemcp.workers.dev).
+      scripts/cip-supervisor.ps1 starts the named tunnel when %LOCALAPPDATA%\cloudflared\cip-public.token exists and starts
+      a quick tunnel only when that file is missing; the fallback stays in the supervisor. Supersedes D-0054 (7 Oct 2026,
+      stay on the quick tunnel).'
+    origin: operator
+    status: accepted
+    supersedes: D-0054
 evidence:
   EV-GOV008-REVIEW:
     id: EV-GOV008-REVIEW
@@ -18365,6 +18388,56 @@ evidence:
     tree_hash: null
     note: Trunk already has migration 20261101_0049 (voyage columns and port_condition) and GET /shipping/on-the-water plus
       /shipping/port-conditions in apps/api/app/api/v1/endpoints/shipping_water.py. This reconcile did not migrate cip.
+  EV-N0074-PUBLIC-20261201:
+    id: EV-N0074-PUBLIC-20261201
+    provenance: implementation-observation
+    path: docs/handoffs/2026-12-01/CLOSE-HELD-NODES.md
+    tree_hash: null
+    note: '1 Dec 2026 12:27-13:06 SAST, public host from outside this PC (browser user agent): /login 500 (Cloudflare 1101),
+      unsigned /api/v1/auth/me 500 (1101), /docs, /redoc, /openapi.json 404. Cause: this PC''s network blocks outbound TCP
+      7844 since 10:53 SAST; the supervisor holds the named tunnel as blocked (cloudflared /ready 503, dial tcp :7844 i/o
+      timeout). The named tunnel runs from the token file. Local 127.0.0.1 /login 200 and /api/v1/auth/me 401. The /login
+      200 and /auth/me 401 bar is not met today, so reliability, finops and observability stay pending.'
+  EV-N0108-CIP-20261201:
+    id: EV-N0108-CIP-20261201
+    provenance: implementation-observation
+    path: docs/handoffs/2026-12-01/CLOSE-HELD-NODES.md
+    tree_hash: null
+    note: '1 Dec 2026 read-only on live cip (current_database cip, SET TRANSACTION READ ONLY). Latest-row cover query (woc_observation_read.py,
+      lateral) vs the pre-729ac02c DISTINCT ON full-table read, tenant default, tape 217,260 rows: unset scope 2,481 = 2,481
+      rows, ''*'' 2,481 = 2,481, line NB 1,099 = 1,099; full row sets identical (0 only-new, 0 only-old) and stock/velocity
+      identical. Query time new 0.24-0.92 s vs old 0.50-2.59 s. End to end signed in as admin, 12 samples each: brief/signals
+      median 1.07 s, p90 1.32 s, max 2.05 s (1 of 12 over 1.5 s); channel-ops/cover-distribution median 1.38 s, p90 1.69 s,
+      max 2.05 s (5 of 12 over 1.5 s; 1.1 MB response). Row-set bar met; the 1.5 s bar is not met end to end for Cover, nor
+      on every Brief sample.'
+  EV-N0119-OTW-20261201:
+    id: EV-N0119-OTW-20261201
+    provenance: implementation-observation
+    path: docs/handoffs/2026-12-01/CLOSE-HELD-NODES.md
+    tree_hash: null
+    note: '1 Dec 2026 read-only check on live cip (current_database cip, read-only transaction): signed-in GET /api/v1/shipping/on-the-water
+      as of 2026-12-01 against independent SQL on fact_inbound_shipment. At sea 14,987 units / 131 lines / 8 vessels / 7 overdue;
+      air 142 units; arrived 5,512 units / 66 lines; booked 0. Every figure matches. The three 2 Nov defects were not reopened.'
+  EV-N0114-CHARTS-20261201:
+    id: EV-N0114-CHARTS-20261201
+    provenance: implementation-observation
+    path: docs/handoffs/2026-12-01/CLOSE-HELD-NODES.md
+    tree_hash: null
+    note: '1 Dec 2026 signed-in headless Chromium on the live web (127.0.0.1:3000), light and dark, 1280x800 and 390x844.
+      Dashboard ''Unit 14 canvas'' (6 widgets; live widgets are v1, none has definition_v2), /brief and /dashboards/targets
+      (no charts drawn). Every drawn axis has a title; value titles carry the unit (Sell-out units, CST sell-through units);
+      the 5-series line has a legend; top N and sort set by the viewer hold after a focus refetch on two charts in all four
+      runs; CSV export of 5 widgets has raw numbers only (0 formatted value cells). No page overflow at 390. No page errors.
+      Only reads (query/execute) were sent. Limit: no live widget has definition_v2, so the dual-axis category axis, the saved
+      top N and the v2 widget CSV fixes were not exercised on live data; they are covered by tests in this tree.'
+  EV-N0082-INVALID-20261201:
+    id: EV-N0082-INVALID-20261201
+    provenance: implementation-observation
+    path: apps/api/app/api/v1/endpoints/case_approval.py
+    tree_hash: null
+    note: '1 Dec 2026: one invalid link opened in a fresh headless browser with no sign-in (127.0.0.1:3000/case-approval?token=<random>):
+      stayed on /case-approval, no login redirect, no password field, alert ''This link is not valid. Ask the planner to send
+      a new one.'', GET /api/v1/case-approval 404. Public GET and POST call _limit_public, which returns 429 with Retry-After.'
 baselines:
   BLN-0001:
     id: BLN-0001
@@ -20506,7 +20579,7 @@ deferred_findings:
   status: deferred
 ids:
   node: 5
-  decision: 152
+  decision: 153
   blocker: 22
   evidence: 213
   baseline: 18
