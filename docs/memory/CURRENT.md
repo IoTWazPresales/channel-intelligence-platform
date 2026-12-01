@@ -12,7 +12,7 @@
 
 - **N-0099** stays `proposed`.
 - **N-0074** is not closed. `https://cip-public.cursorclaudemcp.workers.dev` returns Cloudflare 1101. This PC's network blocks outbound TCP 7844. D-0054 is superseded and BL-0014 is cleared. Reliability, finops and observability stay pending (stage note on seq 2968). The status field still reads `complete` from the 30 Nov retroactive close at seq 2960, which did not re-measure public `/login`.
-- **N-0108** row sets matched on live `cip` in the earlier measure (unset 2,481, `*` 2,481, line NB 1,099; identical rows, stock and velocity). Speed bar missed: Brief 1 of 12 over 1.5s, Cover 5 of 12, max 2.05s. Observability is `blocked`. A remeasure was requested and is not in. No new time is recorded here.
+- **N-0108** row sets match on live `cip`. Remeasure finished 1 Dec 2026 afternoon SAST. Brief `/api/v1/brief/signals`: 12 samples, 2 over 1.5s, max 3.615s. Cover `/api/v1/channel-ops/cover-distribution`: 12 samples, 1 over 1.5s, max 1.613s. The node is not marked.
 - **N-0119** check matches live `cip` (EV-N0119-OTW-20261201) and acceptance is recorded. `program.py verify` still flags it: the retroactive close has no implementation run record.
 - **N-0114** passed light, dark, desktop, and phone (EV-N0114-CHARTS-20261201). Acceptance is recorded. Recorded status remains `in_progress` at stage `verify`.
 - **N-0082** note corrected (seq 2979) and the node is `complete` (seq 2980). The corrected note is VERIFIED_WITH_LIMITATIONS: public GET and POST return 429 with Retry-After; the invalid-link check showed the not-valid message and no login. The second look is N-0099.
@@ -131,7 +131,7 @@ The 24-26 Nov recovery steps 0-4b have landed on `feat/integrate-20261103` (BACK
 
 1. N-0099 (BACKLOG-256): still `proposed`. Independent second look and B3 release evidence. Open, waits on Warren by design.
 2. N-0074 public bar: re-measure `https://cip-public.cursorclaudemcp.workers.dev` when outbound TCP 7844 connects. Cloudflare 1101 stands until then.
-3. N-0108 remeasure was requested and is not in. Keep the earlier speed figures (Brief 1 of 12 over 1.5s, Cover 5 of 12, max 2.05s). Do not invent a new time.
+3. N-0108 remeasure finished 1 Dec 2026 afternoon SAST on live `cip`. Row sets match. Brief `/api/v1/brief/signals`: 12 samples, 2 over 1.5s, max 3.615s. Cover `/api/v1/channel-ops/cover-distribution`: 12 samples, 1 over 1.5s, max 1.613s. The node is not marked.
 4. N-0119: `program.py verify` still flags the retroactive close (no implementation run record). Acceptance and the live `cip` check stay as recorded.
 5. Promote still waiting: do not push or merge to `main` until Warren explicitly says to promote. Leave `20261127_0067` and margins until Warren asks.
 
