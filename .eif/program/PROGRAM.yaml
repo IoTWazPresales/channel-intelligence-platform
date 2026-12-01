@@ -33,8 +33,8 @@ programme:
     form: pre_history
     project_id: null
     root_commit: null
-  snapshot_revision: 2984
-  log_sha256: 383fa3367e53c75edc3bbab1b64b0603c185f3f49544c9a7f387be93ec187962
+  snapshot_revision: 2985
+  log_sha256: 9c0acc8eae231a79576e819e3566387d16013e6b99fc2563aad7b82ea0063ee9
   acceptance_policy:
     milestone: operator
     root: operator
@@ -13680,9 +13680,9 @@ nodes:
       formatting on every dashboard and report chart'
     class: feature
     origin: operator
-    status: in_progress
-    stage: verify
-    revision: 20
+    status: complete
+    stage: null
+    revision: 21
     lease: null
     depends_on: []
     facets:
