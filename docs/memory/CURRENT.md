@@ -15,7 +15,11 @@ Previously failing API nodes, re-run on `cip_test`: 142 passed, 3 skipped, 0 fai
 
 Full API suite after that repair: 5241 passed, 2 failed, 0 errors, 68 skipped, 7 xfailed. Web suite: 2053 passed, 0 failed. `cip_bulk_smoke` was migrated to `20261127_0067` for the lineup test only. `cip` and `cip_test` stayed unmigrated (`cip_test` is still `20261123_0066`). No margins or controlled-cost write.
 
-The two API failures are fixed on this branch. The preview write check allows a preceding product-line `set_config`: that is transaction context from a pooled connection, and `SET TRANSACTION READ ONLY` still rejects a write. The bulk lineup fixture marks Amazon and PlanCustomer reporting, so the fan-out parse keeps the NB and NR lines. Those two tests passed on re-run. `test_write_pattern_on_cip_test_rolls_back` still skips: it reads confirmed URLs from `cip`, which is not on this machine. The full suite was not re-run after this follow-up.
+The two API failures from the 5241-pass run are fixed on this branch. The preview write check allows a preceding product-line `set_config`: that is transaction context from a pooled connection, and `SET TRANSACTION READ ONLY` still rejects a write. The bulk lineup fixture marks Amazon and PlanCustomer reporting, so the fan-out parse keeps the NB and NR lines. Those two tests passed on re-run. `test_write_pattern_on_cip_test_rolls_back` still skips: it reads confirmed URLs from `cip`, which is not on this machine.
+
+The full run at `c27e5d0d` then failed four tests. `806439c1` fixes them. Historical DSI validate auto-apply had committed approved aliases and provisional masters for Mystery Dealer Zed, the Wootware group, and NO-SUCH-DISTI, so the next run resolved those tokens. The three tests retire only those exact matches and do not enqueue auto-apply. The assertions are unchanged. The preview check now accepts either statement order: read-only first on a fresh connection, `set_config` first when the pooled connection already carried a product-line scope. Write SQL is still rejected.
+
+Full API suite after `806439c1`, on a `cip_test` at `20261123_0066`: 5231 passed, 0 failed, 0 errors, 80 skipped, 7 xfailed, 306.47s. No database named `cip`. This machine had no `cip_bulk_smoke`, so 80 tests skipped against 37 on the machine that already had `cip_bulk_smoke` at `20261127_0067`. 0067 was not applied to `cip` or `cip_test`. No margins write. Web suite not re-run. No push to `main`.
 
 **Next:** leave 0067 and margins until Warren asks. Do not promote this branch to `main` from this repair.
 
