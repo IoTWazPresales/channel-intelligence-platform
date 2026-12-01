@@ -2,19 +2,19 @@
 
 **Last updated:** 2026-12-01 SAST.
 **Branch:** `feat/integrate-20261103`.
-**Ledger on this branch:** `7b03c38c` (events 2964–2980) and `a9ed28c8` (close-off views and run log). Programme snapshot revision 2980.
-**Live checkout:** `a985f3aaa668da06766e19df1279152b6cf688df`. Web BUILD_ID `ZbLRwknU5c3swqYwwNNdK` (was `kIF7P8KGc65lis50EOqeF`). This supply warm-up change is not deployed. The 1 Dec suite repair is not deployed.
+**Ledger on this branch:** committed ledger remains `7b03c38c` (events 2964–2980) and `a9ed28c8` (close-off views and run log). Working tree, not committed: programme snapshot revision 2991 (events 2986–2991). `git add` of `.eif` paths was refused `CONTROL_PLANE_PROTECTED`.
+**Live checkout:** `a985f3aaa668da06766e19df1279152b6cf688df`. Web BUILD_ID `ZbLRwknU5c3swqYwwNNdK` (was `kIF7P8KGc65lis50EOqeF`). This supply warm-up change is not deployed. The 1 Dec suite repair is not deployed. Code tip on origin is `4772fcd777faf88af49c1040266b8d5758897804`. No promote to `main`.
 **Database:** live `cip` was not migrated. `20261127_0067` was not applied to live `cip` or `cip_test`. No margins write. `main` was not promoted. 30 Nov backup is a custom-format dump, 3381013490 bytes, 2026 table-of-contents entries. The path is not recorded here.
 
 ## Ledger through seq 2980 (1 Dec 2026)
 
 `7b03c38c` records events 2964–2980. `a9ed28c8` records the close-off views and run log. This close-off did not record a suite result.
 
-- **N-0099** stays `proposed`.
-- **N-0074** is not closed. `https://cip-public.cursorclaudemcp.workers.dev` returns Cloudflare 1101. This PC's network blocks outbound TCP 7844. D-0054 is superseded and BL-0014 is cleared. Reliability, finops and observability stay pending (stage note on seq 2968). The status field still reads `complete` from the 30 Nov retroactive close at seq 2960, which did not re-measure public `/login`.
-- **N-0108** row sets match on live `cip`. Remeasure finished 1 Dec 2026 afternoon SAST. Brief `/api/v1/brief/signals`: 12 samples, 2 over 1.5s, max 3.615s. Cover `/api/v1/channel-ops/cover-distribution`: 12 samples, 1 over 1.5s, max 1.613s. The node is not marked.
-- **N-0119** check matches live `cip` (EV-N0119-OTW-20261201) and acceptance is recorded. `program.py verify` still flags it: the retroactive close has no implementation run record.
-- **N-0114** passed light, dark, desktop, and phone (EV-N0114-CHARTS-20261201). Acceptance is recorded. Recorded status remains `in_progress` at stage `verify`.
+- **N-0099** is `complete` in the working-tree ledger (seq 2991). Testing and observability are filled (seq 2988–2989). Warren's acceptance is seq 2990. API suite at `eb8e3e57` on `cip_test`: 5231 passed, 0 failed, 80 skipped. Web vitest: 2053 passed, 0 failed. Named tunnel up 1 Dec 2026 14:51 SAST, pid 52048, readyConnections 4. GET `/login` 200, GET `/api/v1/auth/me` 401, GET `/docs` 404. No Cloudflare 1101 (seq 2982–2984).
+- **N-0074** is `complete`. The 14:51 SAST named-tunnel check is seq 2982–2984. D-0054 is superseded and BL-0014 is cleared.
+- **N-0108** is `complete`. Row sets match on live `cip`. Remeasure finished 1 Dec 2026 afternoon SAST. Brief `/api/v1/brief/signals`: 12 samples, 2 over 1.5s, max 3.615s. Cover `/api/v1/channel-ops/cover-distribution`: 12 samples, 1 over 1.5s, max 1.613s. Warren accepted those times (seq 2981).
+- **N-0119** check matches live `cip` (EV-N0119-OTW-20261201) and acceptance is recorded. Baseline `BLN-N0119` is seq 2986–2987 and cites the existing retroactive close (seq 2963) plus `9213902f` (history query joins the job tenant; pulled-in ETA text) and `558c2d73` (map caption outside the map). `node.stage` to `implement` was refused: `RETROACTIVE_COMPLETE: cannot stamp implementation_run on a retroactively completed node`. `program.py verify` still lists N-0119.
+- **N-0114** passed light, dark, desktop, and phone (EV-N0114-CHARTS-20261201). Acceptance is recorded. The node is `complete` (seq 2985).
 - **N-0082** note corrected (seq 2979) and the node is `complete` (seq 2980). The corrected note is VERIFIED_WITH_LIMITATIONS: public GET and POST return 429 with Retry-After; the invalid-link check showed the not-valid message and no login. The second look is N-0099.
 
 ## 1 Dec 2026
@@ -129,10 +129,10 @@ Checked in this session against `ca8f5f7f` unless a commit is named. This sessio
 
 The 24-26 Nov recovery steps 0-4b have landed on `feat/integrate-20261103` (BACKLOG-269, 276-278, 280-281). Remaining work:
 
-1. N-0099 (BACKLOG-256): still `proposed`. Independent second look and B3 release evidence. Open, waits on Warren by design.
-2. N-0074 public bar: re-measure `https://cip-public.cursorclaudemcp.workers.dev` when outbound TCP 7844 connects. Cloudflare 1101 stands until then.
-3. N-0108 remeasure finished 1 Dec 2026 afternoon SAST on live `cip`. Row sets match. Brief `/api/v1/brief/signals`: 12 samples, 2 over 1.5s, max 3.615s. Cover `/api/v1/channel-ops/cover-distribution`: 12 samples, 1 over 1.5s, max 1.613s. The node is not marked.
-4. N-0119: `program.py verify` still flags the retroactive close (no implementation run record). Acceptance and the live `cip` check stay as recorded.
+1. N-0099 is `complete` in the working-tree ledger (seq 2991). The `.eif` commit is not on origin: `git add` was refused `CONTROL_PLANE_PROTECTED`.
+2. N-0074 named-tunnel check is recorded (seq 2982–2984). The node is `complete`.
+3. N-0108 remeasure is recorded and Warren accepted the times (seq 2981). The node is `complete`.
+4. N-0119: `program.py verify` still lists it. `node.stage` to `implement` refused `RETROACTIVE_COMPLETE`. Baseline `BLN-N0119` is seq 2986–2987. No further event on that node.
 5. Promote still waiting: do not push or merge to `main` until Warren explicitly says to promote. Leave `20261127_0067` and margins until Warren asks.
 
 Still deferred until Warren asks: BACKLOG-279 (discovery live activation and reader gaps), BACKLOG-282 (worktree rescue/prune), BACKLOG-283 (appearance settings), BACKLOG-271 (AI-assisted import). Store-location confirmation stays unauthorised (BACKLOG-267).
