@@ -5,6 +5,10 @@ it three ways: no recorded statement is a write, the row counts and ``updated_at
 discovery run could touch are unchanged, and a write attempted inside a Preview is rejected by
 Postgres itself (``ReadOnlySqlTransaction``), so the guard is real and not just untested code.
 
+A pooled connection that already carried a product-line scope emits ``set_config`` on begin. That
+is transaction-local context, not a write. The read-only statement must still come before any other
+statement, including when this test runs after the rest of the suite.
+
 No network: the getter, DNS and search are fakes. Fictional names, ``.test`` hosts.
 """
 
@@ -26,6 +30,21 @@ from tests.web_discovery_db import ALPHA_HOST, World, committed_world  # noqa: F
 from tests.web_discovery_support import FakeSearch, FakeWeb, home_page, make_getter
 
 WRITE = re.compile(r"^\s*(INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE)\b", re.IGNORECASE)
+# Transaction-local product-line scope. set_config(..., true) does not write a table.
+# A pooled connection that already served a scoped request emits this on begin, before
+# the preview's own statement, because the worker leaves the request scope unset.
+_SCOPE_CONTEXT = re.compile(
+    r"""
+    ^\s*SELECT\s+set_config\(\s*'cip\.(?:product_lines|editable_product_lines|request_role)'
+    \s*,\s*(?:'(?:[^']*)'|:[A-Za-z0-9_]+|%\([A-Za-z0-9_]+\)s)\s*,\s*true\s*\)
+    (?:
+        \s*,\s*set_config\(\s*'cip\.(?:product_lines|editable_product_lines|request_role)'
+        \s*,\s*(?:'(?:[^']*)'|:[A-Za-z0-9_]+|%\([A-Za-z0-9_]+\)s)\s*,\s*true\s*\)
+    )*
+    \s*$
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
 
 _OWN_CUSTOMERS = "customer_id IN (SELECT id FROM dim_customer WHERE tenant_id = :t)"
 SNAPSHOT_WHERE = {
@@ -70,6 +89,25 @@ def _fake_world() -> tuple[FakeWeb, Any, FakeSearch, Any]:
     return web, make_getter(web, resolve=resolve), search, resolve
 
 
+def _leave_a_previously_scoped_connection() -> None:
+    """Return one pooled connection that has already carried a request scope.
+
+    The full suite does this by accident: an earlier test sets the product-line
+    scope, and QueuePool hands that connection to the preview. A fresh process
+    has no such connection, so the preview's first statement is the read-only
+    guard and this test used to pass alone while failing in the suite.
+    """
+    from app.core.product_line_scope import ALL_PRODUCT_LINES, request_product_lines
+
+    token = request_product_lines.set(ALL_PRODUCT_LINES)
+    try:
+        with SessionLocal() as session:
+            session.execute(text("SELECT 1"))
+            session.commit()
+    finally:
+        request_product_lines.reset(token)
+
+
 def _run(world: World, request: dict[str, Any], getter, resolve, search) -> dict[str, Any]:
     """What the worker task does: its own session, then roll back."""
     with SessionLocal() as session:
@@ -101,6 +139,7 @@ def test_preview_writes_nothing_for_every_scope(committed_world: World) -> None:
     ]
     before = _snapshot(world.tenant)
     assert before["customer_listing"][0] == 1 and before["tenant_setting"][0] == 3
+    _leave_a_previously_scoped_connection()
 
     with SessionLocal() as probe:
         engine = probe.get_bind()
@@ -119,9 +158,22 @@ def test_preview_writes_nothing_for_every_scope(committed_world: World) -> None:
         event.remove(engine, "before_cursor_execute", record)
 
     assert [p["status"] for p in plans] == ["done"] * len(requests)
+    assert _SCOPE_CONTEXT.match(runs[0][0]), runs[0][0]
     for statements in runs:
         assert statements, "every preview runs at least the read-only statement"
-        assert statements[0].strip().upper().startswith("SET TRANSACTION READ ONLY")
+        readonly_at = next(
+            (
+                index
+                for index, statement in enumerate(statements)
+                if statement.strip().upper().startswith("SET TRANSACTION READ ONLY")
+            ),
+            None,
+        )
+        assert readonly_at is not None, statements[0]
+        assert statements[readonly_at].strip().upper().startswith("SET TRANSACTION READ ONLY")
+        assert all(_SCOPE_CONTEXT.match(statement) for statement in statements[:readonly_at]), statements[
+            :readonly_at
+        ]
         assert [s for s in statements if WRITE.match(s)] == []
     assert _snapshot(world.tenant) == before
 

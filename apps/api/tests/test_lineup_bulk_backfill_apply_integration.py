@@ -195,6 +195,7 @@ def _clear_bulk_backfill_cases() -> None:
 
 def _seed_catalog():
     from app.db.session_sync import SessionLocal
+    from app.models.customer_report_config import CustomerReportConfig
     from app.models.dimensions import DimCustomer, DimProduct
     from app.services.imports.product_resolution_index_cache import (
         invalidate_product_resolution_index_cache,
@@ -208,7 +209,9 @@ def _seed_catalog():
             db.flush()
         plan_cust = db.scalar(select(DimCustomer).where(DimCustomer.name == "PlanCustomer"))
         if plan_cust is None:
-            db.add(DimCustomer(code="PLAN-BULK", name="PlanCustomer", customer_status="active"))
+            plan_cust = DimCustomer(code="PLAN-BULK", name="PlanCustomer", customer_status="active")
+            db.add(plan_cust)
+            db.flush()
         skus = {
             "bulk-nb-01": ("NB", "bulk-nb-01"),
             "bulk-nr-01": ("NR", "bulk-nr-01"),
@@ -241,6 +244,16 @@ def _seed_catalog():
                 existing.part_number = code
                 existing.sales_model_name = code
                 existing.is_active = True
+        # The parse refuses a customer that is not reporting. These fixture customers are the
+        # file's customer, so the fan-out test can only see lines when reports expected is on.
+        for customer in (cust, plan_cust):
+            cfg = db.scalar(
+                select(CustomerReportConfig).where(CustomerReportConfig.customer_id == customer.id)
+            )
+            if cfg is None:
+                db.add(CustomerReportConfig(customer_id=int(customer.id), reports_expected=True))
+            else:
+                cfg.reports_expected = True
         db.commit()
     invalidate_product_resolution_index_cache()
     with SessionLocal() as db:
