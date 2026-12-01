@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-01 — preview write check and lineup bulk fixture `36a0f26c` on `feat/integrate-20261103`. Preview `set_config` is transaction context; the read-only guard stays. Bulk fixture customers are reporting, so the NB/NR fan-out lines are kept. Those two tests passed. URL-pattern write test still skips without read-only `cip`. `cip` and `cip_test` not migrated. No margins write. No deploy. No push to `main`. Full suite not re-run after this follow-up.
 - 2026-12-01 — cip_test suite repair `998011f5` on `feat/integrate-20261103`. Previously failing API nodes 142 passed, 3 skipped. Previously failing web tests plus supply warm-up 52 passed. Full suite not re-run. 0067 not applied. No margins write. No deploy. No push to `main`.
 - 2026-11-30 — Supply overview stays in the warm-up cache across navigation (`85e7db86`). The prefetch holds an observer so a route change does not abort the in-flight `GET /api/v1/supply/overview`.
 - 2026-11-30 — Docs reconcile: BACKLOG-269 and BACKLOG-276–278, 280–281 marked Done with trunk commits; BACKLOG-279 left deferred (no live-activation commit). CURRENT Next now names ledger reconcile, N-0099, and promote still waiting. STAGED_WORK_PLAN.md marked historical.

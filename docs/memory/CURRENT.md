@@ -11,9 +11,11 @@ Suite repair on `feat/integrate-20261103`, tested only on `cip_test`. 0067 was n
 
 The red run was not one bug. A fresh alembic database is missing pieces a long-lived database already had (import templates, the grain check, budget-ledger write policies, and a second permissive policy on listing links). Discovery fetched robots twice and treated a cut-short search as "not found". An import-triggered report still reused the shared portfolio cache. CPOR tests omitted `channel` and `currency_code`, which have no server default.
 
-Previously failing API nodes, re-run on `cip_test`: 142 passed, 3 skipped, 0 failed. Previously failing web tests plus the supply warm-up tests: 52 passed. The full suite was not re-run.
+Previously failing API nodes, re-run on `cip_test`: 142 passed, 3 skipped, 0 failed. Previously failing web tests plus the supply warm-up tests: 52 passed. At that moment the full suite had not been re-run, and the bulk lineup test skipped because `cip_bulk_smoke` was still at `20261123_0066`.
 
-Skips: `test_listing_url_pattern_n0102` needs the read-only `cip` database, which is not on this machine. `test_multi_bu_fan_out_slice_disjointness_and_existing_collisions` skips because `cip_bulk_smoke` is at `20261123_0066` and the script head is `20261127_0067`.
+Full API suite after that repair: 5241 passed, 2 failed, 0 errors, 68 skipped, 7 xfailed. Web suite: 2053 passed, 0 failed. `cip_bulk_smoke` was migrated to `20261127_0067` for the lineup test only. `cip` and `cip_test` stayed unmigrated (`cip_test` is still `20261123_0066`). No margins or controlled-cost write.
+
+The two API failures are fixed on this branch. The preview write check allows a preceding product-line `set_config`: that is transaction context from a pooled connection, and `SET TRANSACTION READ ONLY` still rejects a write. The bulk lineup fixture marks Amazon and PlanCustomer reporting, so the fan-out parse keeps the NB and NR lines. Those two tests passed on re-run. `test_write_pattern_on_cip_test_rolls_back` still skips: it reads confirmed URLs from `cip`, which is not on this machine. The full suite was not re-run after this follow-up.
 
 **Next:** leave 0067 and margins until Warren asks. Do not promote this branch to `main` from this repair.
 
