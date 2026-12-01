@@ -33,8 +33,8 @@ programme:
     form: pre_history
     project_id: null
     root_commit: null
-  snapshot_revision: 2980
-  log_sha256: e1b78c7401b8d44db5811ad4857065d303fa1e2190ec2046024771d7bfce96d2
+  snapshot_revision: 2984
+  log_sha256: 383fa3367e53c75edc3bbab1b64b0603c185f3f49544c9a7f387be93ec187962
   acceptance_policy:
     milestone: operator
     root: operator
@@ -9268,7 +9268,7 @@ nodes:
     origin: operator
     status: complete
     stage: null
-    revision: 6
+    revision: 9
     lease: null
     depends_on:
     - N-0073
@@ -9291,19 +9291,31 @@ nodes:
     quality:
       reliability:
         required: true
-        state: pending
-        evidence: null
-        rationale: null
+        state: pass
+        evidence:
+          summary: 1 Dec 2026 14:51 SAST. Named tunnel up, pid 52048, readyConnections 4, no quick tunnel. Public host https://cip-public.cursorclaudemcp.workers.dev,
+            no credentials. No Cloudflare 1101. GET /login 200, title Channel Intelligence.
+        rationale: Named tunnel check from this PC passed at 14:51 SAST on 1 Dec 2026.
+        pass_run: ACCEPT_20261201_SAST
+        pass_actor: warren
       finops:
         required: true
-        state: pending
-        evidence: null
-        rationale: null
+        state: pass
+        evidence:
+          summary: 1 Dec 2026 14:51 SAST. Named tunnel up, pid 52048, readyConnections 4, no quick tunnel. Public host https://cip-public.cursorclaudemcp.workers.dev,
+            no credentials. No Cloudflare 1101. GET /api/v1/auth/me 401, detail Authentication required.
+        rationale: Named tunnel check from this PC passed at 14:51 SAST on 1 Dec 2026.
+        pass_run: ACCEPT_20261201_SAST
+        pass_actor: warren
       observability:
         required: true
-        state: pending
-        evidence: null
-        rationale: null
+        state: pass
+        evidence:
+          summary: 1 Dec 2026 14:51 SAST. Named tunnel up, pid 52048, readyConnections 4, no quick tunnel. Public host https://cip-public.cursorclaudemcp.workers.dev,
+            no credentials. No Cloudflare 1101. GET /docs 404, Not found.
+        rationale: Named tunnel check from this PC passed at 14:51 SAST on 1 Dec 2026.
+        pass_run: ACCEPT_20261201_SAST
+        pass_actor: warren
     verification: {}
     evidence: []
     blockers: []
@@ -12790,7 +12802,7 @@ nodes:
     origin: operator
     status: complete
     stage: null
-    revision: 3
+    revision: 4
     lease: null
     depends_on:
     - N-0065
@@ -12826,12 +12838,14 @@ nodes:
         pass_actor: gov-001
       observability:
         required: true
-        state: blocked
+        state: pass
         evidence:
-          path: docs/handoffs/2026-12-01/CLOSE-HELD-NODES.md
-          summary: 'End-to-end timing on live cip misses the 1.5 s bar: Cover median 1.38 s, 5 of 12 over 1.5 s, max 2.05
-            s; Brief median 1.07 s, 1 of 12 over, max 2.05 s. The cover query itself is 0.24-0.36 s warm. EV-N0108-CIP-20261201.'
-        rationale: null
+          summary: '1 Dec 2026 afternoon SAST, live cip, row sets match. The measure did not mark the node. Brief /api/v1/brief/signals:
+            12 samples, 2 over 1.5s, max 3.615s. Cover /api/v1/channel-ops/cover-distribution: 12 samples, 1 over 1.5s, max
+            1.613s. Warren said that time is fine.'
+        rationale: 'Warren, 1 Dec 2026 afternoon SAST: that time is fine.'
+        pass_run: ACCEPT_20261201_SAST
+        pass_actor: warren
     verification: {}
     evidence: []
     blockers: []
