@@ -105,10 +105,7 @@ export function StewardEntityTabsBar<TId extends string>({
         bgcolor: 'background.paper',
         borderBottom: 2,
         borderColor: 'divider',
-        boxShadow: (theme) =>
-          theme.palette.mode === 'dark'
-            ? 'inset 0 -1px 0 rgba(255,255,255,0.06)'
-            : 'inset 0 -1px 0 rgba(0,0,0,0.06)',
+        boxShadow: (theme) => `inset 0 -1px 0 ${theme.palette.divider}`,
       }}
     >
       <Tabs

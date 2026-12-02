@@ -6,17 +6,18 @@ import {
   Link,
   Paper,
   Stack,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableRow,
   Typography,
 } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
+import type { ColDef } from 'ag-grid-community';
 import NextLink from 'next/link';
+import { useMemo } from 'react';
 
-import { PageHeader } from '@/components/PageHeader';
+import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
+import { ModuleDataSection } from '@/components/ModuleDataSection';
+
+import { AdminChrome } from '@/features/administration/AdminChrome';
+import { OpsHealthPanel, type OpsHealth } from '@/features/administration/OpsHealthPanel';
 import { apiGet, safeDisplayError } from '@/lib/api';
 import { useCurrentUser } from '@/features/shell/useCurrentUser';
 
@@ -46,6 +47,7 @@ type OpsOverview = {
     completed_last_14d: number;
   };
   failed_jobs: FailedJob[];
+  health?: OpsHealth;
   links: Record<string, string>;
 };
 
@@ -62,25 +64,47 @@ export default function AdminOpsPage() {
     refetchInterval: 30_000,
   });
 
+  const failedJobCols = useMemo<ColDef<FailedJob>[]>(
+    () => [
+      {
+        field: 'id',
+        headerName: 'Job',
+        minWidth: 90,
+        cellRenderer: (p: { data?: FailedJob }) =>
+          p.data ? (
+            <Link component={NextLink} href={`/admin/imports?jobId=${p.data.id}`}>
+              #{p.data.id}
+            </Link>
+          ) : null,
+      },
+      { field: 'template_slug', headerName: 'Template', minWidth: 160, valueFormatter: (p) => p.value ?? '—' },
+      { field: 'stage', headerName: 'Stage', minWidth: 110 },
+      { field: 'file_name', headerName: 'File', flex: 1, minWidth: 160 },
+      { field: 'error_summary', headerName: 'Error', flex: 1.4, minWidth: 200, valueFormatter: (p) => p.value ?? '—' },
+    ],
+    [],
+  );
+
   if (meError || (me && !allowed)) {
     return (
-      <>
-        <PageHeader crumbs={[{ label: 'Admin' }, { label: 'Ops' }]} title="Ops / monitoring" />
+      <AdminChrome>
         <Alert severity="warning">Admin or steward role required.</Alert>
-      </>
+      </AdminChrome>
     );
   }
 
   const counts = overview.data?.counts;
   const readyOk = overview.data?.readiness?.status === 'ready';
+  const failedJobs = overview.data?.failed_jobs ?? [];
 
   return (
-    <>
-      <PageHeader crumbs={[{ label: 'Admin' }, { label: 'Ops' }]} title="Ops / monitoring" />
+    <AdminChrome>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2, maxWidth: 720 }}>
         Local multi-user readiness: API readiness, failed import jobs, and links to steward audit. Backup / restore
         runbooks live in <code>docs/BACKUP_AND_DR.md</code>.
       </Typography>
+
+      {overview.data ? <OpsHealthPanel health={overview.data.health} /> : null}
 
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ mb: 2 }}>
         <Paper sx={{ p: 2, flex: 1 }} data-testid="ops-health-card">
@@ -135,40 +159,21 @@ export default function AdminOpsPage() {
         <Typography variant="subtitle1" fontWeight={600} gutterBottom>
           Failed import jobs
         </Typography>
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell>Job</TableCell>
-              <TableCell>Template</TableCell>
-              <TableCell>Stage</TableCell>
-              <TableCell>File</TableCell>
-              <TableCell>Error</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {(overview.data?.failed_jobs ?? []).map((j) => (
-              <TableRow key={j.id}>
-                <TableCell>
-                  <Link component={NextLink} href={`/admin/imports?jobId=${j.id}`}>
-                    #{j.id}
-                  </Link>
-                </TableCell>
-                <TableCell>{j.template_slug ?? '—'}</TableCell>
-                <TableCell>{j.stage}</TableCell>
-                <TableCell>{j.file_name}</TableCell>
-                <TableCell sx={{ maxWidth: 360 }}>{j.error_summary ?? '—'}</TableCell>
-              </TableRow>
-            ))}
-            {!overview.isLoading && (overview.data?.failed_jobs?.length ?? 0) === 0 ? (
-              <TableRow>
-                <TableCell colSpan={5}>
-                  <Typography color="text.secondary">No open failed jobs for this tenant.</Typography>
-                </TableCell>
-              </TableRow>
-            ) : null}
-          </TableBody>
-        </Table>
+        <ModuleDataSection
+          isLoading={overview.isPending}
+          isError={overview.isError}
+          error={overview.isError ? new Error(safeDisplayError(overview.error)) : null}
+          onRetry={() => void overview.refetch()}
+          isEmpty={failedJobs.length === 0}
+          empty={{
+            title: 'No open failed jobs for this tenant',
+            description: 'Failed import jobs that still need attention appear here.',
+            primary: { label: 'Import Center', href: '/admin/imports' },
+          }}
+        >
+          <EnterpriseDataGrid rowData={failedJobs} columnDefs={failedJobCols} height={360} />
+        </ModuleDataSection>
       </Paper>
-    </>
+    </AdminChrome>
   );
 }

@@ -1,139 +1,104 @@
 'use client';
 
-import AdminPanelSettingsOutlinedIcon from '@mui/icons-material/AdminPanelSettingsOutlined';
-import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
-import ChevronRightIcon from '@mui/icons-material/ChevronRight';
-import CloudUploadOutlinedIcon from '@mui/icons-material/CloudUploadOutlined';
-import DashboardOutlinedIcon from '@mui/icons-material/DashboardOutlined';
-import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
-import HelpOutlineOutlinedIcon from '@mui/icons-material/HelpOutlineOutlined';
-import HubOutlinedIcon from '@mui/icons-material/HubOutlined';
 import LogoutOutlinedIcon from '@mui/icons-material/LogoutOutlined';
 import MenuIcon from '@mui/icons-material/Menu';
+import DarkModeOutlinedIcon from '@mui/icons-material/DarkModeOutlined';
+import LightModeOutlinedIcon from '@mui/icons-material/LightModeOutlined';
+import MoreHorizIcon from '@mui/icons-material/MoreHoriz';
+import NotificationsNoneOutlinedIcon from '@mui/icons-material/NotificationsNoneOutlined';
+import SearchIcon from '@mui/icons-material/Search';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
-import StorageOutlinedIcon from '@mui/icons-material/StorageOutlined';
-import TimelineOutlinedIcon from '@mui/icons-material/TimelineOutlined';
+import TerminalIcon from '@mui/icons-material/Terminal';
 import ViewCompactOutlinedIcon from '@mui/icons-material/ViewCompactOutlined';
-import WorkOutlineOutlinedIcon from '@mui/icons-material/WorkOutlineOutlined';
 import {
-  AppBar,
-  Avatar,
+  Badge,
+  BottomNavigation,
+  BottomNavigationAction,
   Box,
-  Collapse,
-  Divider,
+  Chip,
   Drawer,
   IconButton,
-  List,
-  ListItemButton,
-  ListItemIcon,
-  ListItemText,
-  Menu,
-  MenuItem,
-  Toolbar,
+  Paper,
+  Stack,
   Tooltip,
   Typography,
-  useMediaQuery,
 } from '@mui/material';
-import { alpha, useTheme } from '@mui/material/styles';
-import type { SvgIconComponent } from '@mui/icons-material';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 
 import { GlobalBackgroundTasksIndicator } from '@/features/background-tasks/GlobalBackgroundTasksIndicator';
-import {
-  activeGroupId,
-  defaultGroupExpandedState,
-  NAV_STORAGE_COLLAPSED,
-  NAV_STORAGE_GROUP_EXPANDED,
-  shellNavGroups,
-  navHrefMatches,
-  type NavGroup,
-} from '@/features/shell/navConfig';
+import { DiscoveryRunNotice } from '@/features/market-listings/DiscoveryRunNotice';
+import { LogDock } from '@/features/ops-logs/LogDock';
+import { useLogDrawerStore } from '@/features/ops-logs/logDrawerStore';
+import { useNewLogError } from '@/features/ops-logs/useNewLogError';
+import { CapabilityRail, DOMAIN_ICONS, RAIL_WIDTH, domainBadgesFromSpine } from '@/features/shell/CapabilityRail';
+import { CommandPalette } from '@/features/shell/CommandPalette';
+import { railNavGroups, roleMayAccess } from '@/features/shell/navConfig';
+import { activeNavGroup } from '@/features/shell/navPageChrome';
+import { useNavQueryWarmup } from '@/features/shell/prefetch/useNavQueryWarmup';
+import { useBriefSignals } from '@/features/shell/useBriefSignals';
+import { ObservedTenantConfigNotice } from '@/features/workbench-ui/TenantConfigNotice';
+import { MoneyFormatBridge, MoneyFormatScope, releaseTenantMoney } from '@/features/settings/MoneyFormatBridge';
 import { useCurrentUser, useInvalidateCurrentUser, AUTH_ME_QUERY_KEY } from '@/features/shell/useCurrentUser';
 import { apiPost } from '@/lib/api';
 import { clearAuthToken } from '@/lib/authSession';
 import { useUiStore } from '@/stores/uiStore';
-import { useQueryClient } from '@tanstack/react-query';
-
-const DRAWER_WIDTH_EXPANDED = 280;
-const DRAWER_WIDTH_COLLAPSED = 76;
-
-const GROUP_ICONS: Record<string, SvgIconComponent> = {
-  overview: DashboardOutlinedIcon,
-  'channel-intelligence': HubOutlinedIcon,
-  'commercial-planning': WorkOutlineOutlinedIcon,
-  'data-imports': CloudUploadOutlinedIcon,
-  'master-data': StorageOutlinedIcon,
-  admin: AdminPanelSettingsOutlinedIcon,
-};
-
-function readCollapsed(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return localStorage.getItem(NAV_STORAGE_COLLAPSED) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function readGroupExpanded(): Record<string, boolean> {
-  if (typeof window === 'undefined') return defaultGroupExpandedState();
-  try {
-    const raw = localStorage.getItem(NAV_STORAGE_GROUP_EXPANDED);
-    if (!raw) return defaultGroupExpandedState();
-    const parsed = JSON.parse(raw) as Record<string, boolean>;
-    return { ...defaultGroupExpandedState(), ...parsed };
-  } catch {
-    return defaultGroupExpandedState();
-  }
-}
 
 function roleLabel(role: string | undefined | null): string {
   if (!role) return 'guest';
   return role.replace(/_/g, ' ');
 }
 
-function initialsFrom(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return '?';
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0] ?? ''}${parts[1][0] ?? ''}`.toUpperCase();
-}
+/** Domains offered on the mobile bottom bar; the rest live behind "More" (the drawer). */
+const MOBILE_PRIMARY = ['overview', 'stock', 'funding', 'data'];
 
 export function AppShell({ title, children }: { title: string; children: ReactNode }) {
-  const theme = useTheme();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const search = searchParams.toString() ? `?${searchParams.toString()}` : '';
-  const isMdDown = useMediaQuery(theme.breakpoints.down('md'));
+  const searchStr = searchParams.toString();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [navCollapsed, setNavCollapsed] = useState(false);
-  const [groupExpanded, setGroupExpanded] = useState<Record<string, boolean>>(defaultGroupExpandedState);
-  const [collapsedMenuAnchor, setCollapsedMenuAnchor] = useState<HTMLElement | null>(null);
-  const [collapsedMenuGroup, setCollapsedMenuGroup] = useState<NavGroup | null>(null);
-  const { density, setDensity, drawerOpen, drawerTitle, drawerContent, closeDrawer } = useUiStore((s) => s);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const { density, setDensity, colorMode, setColorMode } = useUiStore((s) => s);
   const { data: me, isError: meError } = useCurrentUser();
   const invalidateMe = useInvalidateCurrentUser();
   const qc = useQueryClient();
   const [logoutBusy, setLogoutBusy] = useState(false);
+  const role = me?.role ? String(me.role) : null;
+  const isAdmin = roleMayAccess(role, ['admin']);
+  const openLogs = useLogDrawerStore((s) => s.openLogs);
+  const closeLogs = useLogDrawerStore((s) => s.closeLogs);
+  const logsShown = useLogDrawerStore((s) => s.open && !s.collapsed);
+  const { hasNewError, newErrorCount } = useNewLogError(isAdmin);
 
   const displayName =
     (me?.display_name && me.display_name.trim()) ||
     (me?.email && me.email.trim()) ||
-    (meError ? 'Signed out' : '…');
-  const subtitle = me
-    ? `${roleLabel(String(me.role))} · ${me.email ?? me.id}`
-    : meError
-      ? 'Sign in required'
-      : 'Loading…';
-  const avatarLetters = initialsFrom(displayName === '…' || displayName === 'Signed out' ? 'CIP' : displayName);
+    (meError ? 'Signed out' : '.');
+
+  const { data: briefMeta } = useBriefSignals();
+  useNavQueryWarmup();
+  const badges = useMemo(() => domainBadgesFromSpine(briefMeta?.spine_badges), [briefMeta?.spine_badges]);
+  const attention = briefMeta?.signal_count ?? briefMeta?.spine_badges?.brief ?? 0;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((p) => !p);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const handleLogout = useCallback(async () => {
     if (logoutBusy) return;
     setLogoutBusy(true);
     try {
+      releaseTenantMoney(qc);
       try {
         await apiPost('/api/v1/auth/logout');
       } catch {
@@ -148,358 +113,159 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
     }
   }, [invalidateMe, logoutBusy, qc, router]);
 
-  const navGroupsForRole = useMemo(() => shellNavGroups(me?.role ? String(me.role) : null), [me?.role]);
+  const active = activeNavGroup(pathname, searchStr ? `?${searchStr}` : '');
+  const contextLabel = active?.label ?? (pathname === '/directory' ? 'What CIP does' : title);
+  const mobileDomains = railNavGroups(role).filter((g) => MOBILE_PRIMARY.includes(g.id));
 
-  useEffect(() => {
-    setNavCollapsed(readCollapsed());
-    setGroupExpanded(readGroupExpanded());
-  }, []);
-
-  useEffect(() => {
-    const active = activeGroupId(pathname, search);
-    if (!active || navCollapsed) return;
-    setGroupExpanded((prev) => ({ ...prev, [active]: true }));
-  }, [pathname, search, navCollapsed]);
-
-  useEffect(() => {
-    setMobileOpen(false);
-  }, [pathname, search]);
-
-  const drawerWidth = navCollapsed ? DRAWER_WIDTH_COLLAPSED : DRAWER_WIDTH_EXPANDED;
-
-  const toggleNavCollapsed = useCallback(() => {
-    setNavCollapsed((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(NAV_STORAGE_COLLAPSED, next ? '1' : '0');
-      } catch {
-        // no-op
-      }
-      return next;
-    });
-  }, []);
-
-  const toggleGroup = useCallback((groupId: string) => {
-    setGroupExpanded((prev) => {
-      const next = { ...prev, [groupId]: !prev[groupId] };
-      try {
-        localStorage.setItem(NAV_STORAGE_GROUP_EXPANDED, JSON.stringify(next));
-      } catch {
-        // no-op
-      }
-      return next;
-    });
-  }, []);
-
-  const sidebarBg = theme.palette.mode === 'dark' ? '#0c0e14' : '#111318';
-  const sidebarBorder = alpha(theme.palette.common.white, 0.08);
-  const activeBg = alpha(theme.palette.primary.main, 0.16);
-  const hoverBg = alpha(theme.palette.common.white, 0.06);
-
-  const renderNavItem = (href: string, label: string, inset = false) => {
-    const selected = navHrefMatches(pathname, search, href);
-    return (
-      <ListItemButton
-        key={`${href}-${label}`}
-        component={Link}
-        href={href}
-        selected={selected}
-        onClick={() => isMdDown && setMobileOpen(false)}
-        sx={{
-          borderRadius: 1.5,
-          mx: navCollapsed ? 0.75 : 1,
-          mb: 0.25,
-          pl: navCollapsed ? 1.25 : inset ? 3.5 : 2,
-          minHeight: 40,
-          '&.Mui-selected': {
-            bgcolor: activeBg,
-            borderLeft: `3px solid ${theme.palette.primary.main}`,
-            '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.22) },
-          },
-          '&:hover': { bgcolor: hoverBg },
-        }}
-      >
-        {!navCollapsed ? (
-          <ListItemText
-            primary={label}
-            primaryTypographyProps={{
-              variant: 'body2',
-              fontWeight: selected ? 600 : 500,
-              fontSize: '0.8125rem',
-            }}
-          />
-        ) : null}
-      </ListItemButton>
-    );
-  };
-
-  const drawerContentNav = (
-    <Box
-      sx={{
-        height: '100%',
-        display: 'flex',
-        flexDirection: 'column',
-        bgcolor: sidebarBg,
-        color: alpha(theme.palette.common.white, 0.92),
-        borderRight: `1px solid ${sidebarBorder}`,
-      }}
-    >
-      <Box
-        sx={{
-          px: navCollapsed ? 1 : 2,
-          py: 2,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 1.25,
-          minHeight: 64,
-        }}
-      >
-        <Box
-          sx={{
-            width: 36,
-            height: 36,
-            borderRadius: 2,
-            bgcolor: alpha(theme.palette.primary.main, 0.2),
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-          }}
-        >
-          <TimelineOutlinedIcon sx={{ fontSize: 22, color: theme.palette.primary.light }} />
-        </Box>
-        {!navCollapsed ? (
-          <Box sx={{ minWidth: 0 }}>
-            <Typography variant="subtitle2" sx={{ fontWeight: 700, letterSpacing: -0.2, lineHeight: 1.2 }}>
-              Channel Intelligence
-            </Typography>
-            <Typography variant="caption" sx={{ color: alpha(theme.palette.common.white, 0.5) }}>
-              Commercial platform
-            </Typography>
-          </Box>
-        ) : null}
-      </Box>
-
-      <Divider sx={{ borderColor: sidebarBorder }} />
-
-      <Box sx={{ flex: 1, overflow: 'auto', py: 1 }}>
-        {navGroupsForRole.map((group) => {
-          const GroupIcon = GROUP_ICONS[group.id] ?? DashboardOutlinedIcon;
-          const expanded = groupExpanded[group.id] !== false;
-
-          if (navCollapsed) {
-            return (
-              <Tooltip key={group.id} title={group.label} placement="right" arrow>
-                <ListItemButton
-                  onClick={(e) => {
-                    setCollapsedMenuAnchor(e.currentTarget);
-                    setCollapsedMenuGroup(group);
-                  }}
-                  sx={{
-                    borderRadius: 2,
-                    mx: 0.75,
-                    my: 0.5,
-                    justifyContent: 'center',
-                    minHeight: 44,
-                    bgcolor: activeGroupId(pathname, search) === group.id ? activeBg : 'transparent',
-                    '&:hover': { bgcolor: hoverBg },
-                  }}
-                >
-                  <ListItemIcon sx={{ minWidth: 0, color: 'inherit', justifyContent: 'center' }}>
-                    <GroupIcon fontSize="small" />
-                  </ListItemIcon>
-                </ListItemButton>
-              </Tooltip>
-            );
-          }
-
-          return (
-            <Box key={group.id} sx={{ mb: 0.5 }}>
-              <ListItemButton
-                onClick={() => toggleGroup(group.id)}
-                sx={{
-                  borderRadius: 1,
-                  mx: 1,
-                  py: 0.75,
-                  '&:hover': { bgcolor: hoverBg },
-                }}
-              >
-                <ListItemIcon sx={{ minWidth: 32, color: alpha(theme.palette.common.white, 0.7) }}>
-                  <GroupIcon sx={{ fontSize: 18 }} />
-                </ListItemIcon>
-                <ListItemText
-                  primary={group.label}
-                  primaryTypographyProps={{
-                    variant: 'caption',
-                    sx: {
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.1em',
-                      fontWeight: 600,
-                      color: alpha(theme.palette.common.white, 0.45),
-                      fontSize: '0.68rem',
-                    },
-                  }}
-                />
-                <ExpandMoreIcon
-                  sx={{
-                    fontSize: 18,
-                    color: alpha(theme.palette.common.white, 0.4),
-                    transform: expanded ? 'rotate(0deg)' : 'rotate(-90deg)',
-                    transition: theme.transitions.create('transform', { duration: 200 }),
-                  }}
-                />
-              </ListItemButton>
-              <Collapse in={expanded} timeout={200}>
-                <List dense disablePadding>
-                  {group.items.map((item) => renderNavItem(item.href, item.label, true))}
-                </List>
-              </Collapse>
-            </Box>
-          );
-        })}
-      </Box>
-
-      <Divider sx={{ borderColor: sidebarBorder }} />
-
-      <Box sx={{ p: navCollapsed ? 1 : 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
-        {!navCollapsed ? (
-          <>
-            <Avatar
-              sx={{ width: 36, height: 36, bgcolor: alpha(theme.palette.primary.main, 0.35), fontSize: 14 }}
-              data-testid="shell-user-avatar"
-            >
-              {avatarLetters}
-            </Avatar>
-            <Box sx={{ minWidth: 0, flex: 1 }}>
-              <Typography variant="body2" fontWeight={600} noWrap data-testid="shell-user-name">
-                {displayName}
-              </Typography>
-              <Typography
-                variant="caption"
-                sx={{ color: alpha(theme.palette.common.white, 0.5) }}
-                noWrap
-                data-testid="shell-user-meta"
-              >
-                {subtitle}
-              </Typography>
-            </Box>
-            {meError ? (
-              <Tooltip title="Sign in">
-                <IconButton
-                  size="small"
-                  component={Link}
-                  href="/login"
-                  sx={{ color: alpha(theme.palette.common.white, 0.7) }}
-                  aria-label="Sign in"
-                  data-testid="shell-sign-in"
-                >
-                  <LogoutOutlinedIcon fontSize="small" sx={{ transform: 'rotate(180deg)' }} />
-                </IconButton>
-              </Tooltip>
-            ) : (
-              <Tooltip title="Sign out">
-                <IconButton
-                  size="small"
-                  onClick={() => void handleLogout()}
-                  disabled={logoutBusy}
-                  sx={{ color: alpha(theme.palette.common.white, 0.7) }}
-                  aria-label="Sign out"
-                  data-testid="shell-sign-out"
-                >
-                  <LogoutOutlinedIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
-            )}
-          </>
-        ) : (
-          <Tooltip title={displayName} placement="right">
-            <Avatar sx={{ width: 36, height: 36, mx: 'auto', bgcolor: alpha(theme.palette.primary.main, 0.35) }}>
-              {avatarLetters}
-            </Avatar>
-          </Tooltip>
-        )}
-        <Tooltip title={navCollapsed ? 'Expand navigation' : 'Collapse navigation'}>
-          <IconButton
-            size="small"
-            onClick={toggleNavCollapsed}
-            sx={{ color: alpha(theme.palette.common.white, 0.7) }}
-            aria-label={navCollapsed ? 'Expand navigation' : 'Collapse navigation'}
-          >
-            {navCollapsed ? <ChevronRightIcon fontSize="small" /> : <ChevronLeftIcon fontSize="small" />}
-          </IconButton>
-        </Tooltip>
-      </Box>
-
-      <Menu
-        anchorEl={collapsedMenuAnchor}
-        open={Boolean(collapsedMenuAnchor && collapsedMenuGroup)}
-        onClose={() => {
-          setCollapsedMenuAnchor(null);
-          setCollapsedMenuGroup(null);
-        }}
-        anchorOrigin={{ horizontal: 'right', vertical: 'top' }}
-        transformOrigin={{ horizontal: 'left', vertical: 'top' }}
-      >
-        {collapsedMenuGroup?.items.map((item) => (
-          <MenuItem
-            key={`${item.href}-${item.label}`}
-            component={Link}
-            href={item.href}
-            selected={navHrefMatches(pathname, search, item.href)}
-            onClick={() => {
-              setCollapsedMenuAnchor(null);
-              setCollapsedMenuGroup(null);
-              setMobileOpen(false);
-            }}
-          >
-            {item.label}
-          </MenuItem>
-        ))}
-      </Menu>
-    </Box>
+  const rail = (
+    <CapabilityRail
+      role={role}
+      tenantName={briefMeta?.tenant_name}
+      tenantStamp={briefMeta?.tenant_period ?? briefMeta?.tenant_stamp}
+      displayName={displayName}
+      sessionMeta={me ? `${roleLabel(String(me.role))} · session` : undefined}
+      badges={badges}
+      onNavigate={() => setMobileOpen(false)}
+    />
   );
 
-  const mainMargin = useMemo(() => ({ md: `${drawerWidth}px` }), [drawerWidth]);
-
   return (
-    <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: 'background.default' }}>
-      <AppBar
-        position="fixed"
-        elevation={0}
+    // Transparent: the page colour and gradient come from the theme's body (MuiCssBaseline).
+    <Box sx={{ display: 'flex', height: '100vh', overflow: 'hidden' }} data-testid="app-shell">
+      <Box
+        component="nav"
+        aria-label="Primary"
         sx={{
-          zIndex: (t) => t.zIndex.drawer + 1,
-          ml: mainMargin,
-          width: { md: `calc(100% - ${drawerWidth}px)` },
-          bgcolor: alpha(theme.palette.background.paper, 0.85),
-          backdropFilter: 'blur(12px)',
-          borderBottom: `1px solid ${theme.palette.divider}`,
-          color: 'text.primary',
+          display: { xs: 'none', md: 'block' },
+          width: RAIL_WIDTH,
+          flexShrink: 0,
+          borderRight: '1px solid',
+          borderColor: 'divider',
+          bgcolor: 'background.elevated',
+          height: '100vh',
+          overflow: 'hidden',
         }}
       >
-        <Toolbar sx={{ gap: 1 }}>
+        {rail}
+      </Box>
+
+      <Drawer
+        variant="temporary"
+        open={mobileOpen}
+        onClose={() => setMobileOpen(false)}
+        ModalProps={{ keepMounted: true }}
+        sx={{ display: { xs: 'block', md: 'none' } }}
+        PaperProps={{ sx: { width: RAIL_WIDTH + 28, boxSizing: 'border-box' } }}
+      >
+        {rail}
+      </Drawer>
+
+      <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', height: '100vh', overflow: 'hidden' }}>
+        <Box
+          component="header"
+          data-testid="app-topbar"
+          sx={{
+            height: 52,
+            flexShrink: 0,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1,
+            px: { xs: 1, md: 2.5 },
+            borderBottom: '1px solid',
+            borderColor: 'divider',
+            bgcolor: 'background.elevated',
+            zIndex: (t) => t.zIndex.appBar,
+          }}
+        >
           <IconButton
             color="inherit"
             edge="start"
             aria-label="Open navigation menu"
             onClick={() => setMobileOpen(true)}
-            sx={{ mr: 0.5, display: { md: 'none' } }}
+            sx={{ display: { md: 'none' } }}
           >
             <MenuIcon />
           </IconButton>
-          <Typography variant="h6" sx={{ flexGrow: 1, fontWeight: 600, fontSize: '1.05rem' }}>
-            {title}
-          </Typography>
+          <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0, flex: 1 }}>
+            <Typography variant="body2" color="text.secondary" noWrap data-testid="topbar-context">
+              {contextLabel}
+            </Typography>
+            {briefMeta?.tenant_period || briefMeta?.tenant_stamp ? (
+              <Chip
+                size="small"
+                variant="outlined"
+                label={briefMeta.tenant_period ?? briefMeta.tenant_stamp}
+                sx={{ height: 22, display: { xs: 'none', sm: 'inline-flex' } }}
+              />
+            ) : null}
+          </Stack>
+          <Tooltip title="Search workflows (Ctrl/? K)">
+            <Paper
+              component="button"
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              elevation={0}
+              data-testid="topbar-search"
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 1,
+                height: 34,
+                px: 1.25,
+                minWidth: { xs: 34, md: 260 },
+                cursor: 'pointer',
+                color: 'text.secondary',
+                bgcolor: 'background.paper',
+                boxShadow: 'none',
+                font: 'inherit',
+                '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' },
+              }}
+              aria-label="Search CIP workflows"
+            >
+              <SearchIcon fontSize="small" />
+              <Typography variant="body2" sx={{ display: { xs: 'none', md: 'block' }, flex: 1, textAlign: 'left' }}>
+                Find a workflow.
+              </Typography>
+              <Typography
+                variant="caption"
+                sx={{ display: { xs: 'none', md: 'block' }, border: '1px solid', borderColor: 'divider', borderRadius: 0.75, px: 0.5 }}
+              >
+                ?K
+              </Typography>
+            </Paper>
+          </Tooltip>
+          <Tooltip title={attention ? `${attention} signal${attention === 1 ? '' : 's'} need attention` : 'Dashboard'}>
+            <IconButton component={Link} href="/brief" aria-label="Dashboard" data-testid="topbar-attention">
+              <Badge badgeContent={attention || 0} color="warning" max={99}>
+                <NotificationsNoneOutlinedIcon />
+              </Badge>
+            </IconButton>
+          </Tooltip>
+          <DiscoveryRunNotice />
           <GlobalBackgroundTasksIndicator />
-          <Tooltip title="Getting started">
-            <IconButton color="inherit" component={Link} href="/getting-started" aria-label="Getting started">
-              <HelpOutlineOutlinedIcon />
-            </IconButton>
-          </Tooltip>
-          <Tooltip title="Settings">
-            <IconButton color="inherit" component={Link} href="/settings" aria-label="Settings">
-              <SettingsOutlinedIcon />
-            </IconButton>
-          </Tooltip>
+          {isAdmin ? (
+            <Tooltip
+              title={
+                hasNewError
+                  ? `${newErrorCount} new error${newErrorCount === 1 ? '' : 's'} in the logs`
+                  : logsShown
+                    ? 'Close live logs'
+                    : 'Live logs'
+              }
+            >
+              <IconButton
+                color="inherit"
+                onClick={() => (logsShown ? closeLogs() : openLogs())}
+                aria-label={hasNewError ? 'Live logs, new error' : 'Live logs'}
+                aria-pressed={logsShown}
+                data-testid="topbar-logs"
+              >
+                <Badge variant="dot" color="error" invisible={!hasNewError} data-testid="topbar-logs-dot">
+                  <TerminalIcon />
+                </Badge>
+              </IconButton>
+            </Tooltip>
+          ) : null}
           <Tooltip title={density === 'compact' ? 'Comfortable row height' : 'Compact row height'}>
             <IconButton
               color="inherit"
@@ -509,59 +275,92 @@ export function AppShell({ title, children }: { title: string; children: ReactNo
               <ViewCompactOutlinedIcon />
             </IconButton>
           </Tooltip>
-        </Toolbar>
-      </AppBar>
-
-      <Box component="nav" sx={{ width: { md: drawerWidth }, flexShrink: { md: 0 } }}>
-        <Drawer
-          variant="temporary"
-          open={mobileOpen}
-          onClose={() => setMobileOpen(false)}
-          ModalProps={{ keepMounted: true }}
-          sx={{
-            display: { xs: 'block', md: 'none' },
-            '& .MuiDrawer-paper': { width: DRAWER_WIDTH_EXPANDED, boxSizing: 'border-box' },
-          }}
-        >
-          {drawerContentNav}
-        </Drawer>
-        <Drawer
-          variant="permanent"
-          sx={{
-            display: { xs: 'none', md: 'block' },
-            '& .MuiDrawer-paper': {
-              width: drawerWidth,
-              boxSizing: 'border-box',
-              transition: theme.transitions.create('width', { duration: 220, easing: 'ease-in-out' }),
-              overflowX: 'hidden',
-            },
-          }}
-          open
-        >
-          {drawerContentNav}
-        </Drawer>
-      </Box>
-
-      <Box component="main" sx={{ flexGrow: 1, p: { xs: 2, md: 3 }, width: { md: `calc(100% - ${drawerWidth}px)` }, mt: 8 }}>
-        {children}
-      </Box>
-
-      <Drawer anchor="right" open={drawerOpen} onClose={closeDrawer}>
-        <Box sx={{ width: 420, p: 2 }}>
-          <Toolbar sx={{ justifyContent: 'space-between', px: 0 }}>
-            <Typography variant="subtitle1" fontWeight={600}>
-              {drawerTitle}
-            </Typography>
-            <IconButton onClick={closeDrawer} aria-label="Close panel">
-              <ChevronLeftIcon />
+          <Tooltip title={colorMode === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}>
+            <IconButton
+              color="inherit"
+              onClick={() => setColorMode(colorMode === 'dark' ? 'light' : 'dark')}
+              aria-label={colorMode === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              data-testid="topbar-color-mode"
+            >
+              {colorMode === 'dark' ? <LightModeOutlinedIcon /> : <DarkModeOutlinedIcon />}
             </IconButton>
-          </Toolbar>
-          <Divider />
-          <Typography variant="body2" sx={{ mt: 2, whiteSpace: 'pre-wrap', color: 'text.secondary' }}>
-            {drawerContent}
-          </Typography>
+          </Tooltip>
+          {isAdmin ? (
+            <Tooltip title="Settings">
+              <IconButton color="inherit" component={Link} href="/settings" aria-label="Settings">
+                <SettingsOutlinedIcon />
+              </IconButton>
+            </Tooltip>
+          ) : null}
+          {!meError ? (
+            <Tooltip title="Sign out">
+              <IconButton
+                color="inherit"
+                onClick={() => void handleLogout()}
+                disabled={logoutBusy}
+                aria-label="Sign out"
+                data-testid="shell-sign-out"
+              >
+                <LogoutOutlinedIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+          ) : null}
         </Box>
-      </Drawer>
+
+        <Box
+          component="main"
+          data-testid="app-shell-main"
+          sx={{ flex: 1, minHeight: 0, overflow: 'auto', pb: { xs: 9, md: 0 } }}
+        >
+          <MoneyFormatBridge />
+          <ObservedTenantConfigNotice />
+          <MoneyFormatScope>{children}</MoneyFormatScope>
+        </Box>
+        {isAdmin ? <LogDock /> : null}
+      </Box>
+
+      <Paper
+        elevation={0}
+        sx={{
+          display: { xs: 'block', md: 'none' },
+          position: 'fixed',
+          bottom: 0,
+          left: 0,
+          right: 0,
+          borderRadius: 0,
+          borderTop: '1px solid',
+          borderColor: 'divider',
+          zIndex: (t) => t.zIndex.appBar,
+          boxShadow: 'none',
+        }}
+        data-testid="mobile-bottom-nav"
+      >
+        <BottomNavigation showLabels value={active?.id ?? 'more'} sx={{ height: 60, bgcolor: 'background.default' }}>
+          {mobileDomains.map((d) => {
+            const Icon = DOMAIN_ICONS[d.id] ?? MoreHorizIcon;
+            return (
+            <BottomNavigationAction
+              key={d.id}
+              value={d.id}
+              label={d.short ?? d.label}
+              icon={<Icon />}
+              component={Link}
+              href={d.href ?? d.items[0].href}
+              sx={{ minWidth: 0, '& .MuiBottomNavigationAction-label': { fontSize: 11 } }}
+            />
+            );
+          })}
+          <BottomNavigationAction
+            value="more"
+            label="More"
+            icon={<MoreHorizIcon />}
+            onClick={() => setMobileOpen(true)}
+            sx={{ minWidth: 0, '& .MuiBottomNavigationAction-label': { fontSize: 11 } }}
+          />
+        </BottomNavigation>
+      </Paper>
+
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} role={role} />
     </Box>
   );
 }

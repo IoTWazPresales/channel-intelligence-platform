@@ -18,8 +18,8 @@ class Settings(BaseSettings):
 
     app_name: str = "Channel Intelligence API"
     api_v1_prefix: str = "/api/v1"
-    database_url: str = "postgresql+asyncpg://cip:cip@localhost:5432/cip"
-    database_url_sync: str = "postgresql://cip:cip@localhost:5432/cip"
+    database_url: str = Field(..., description="Async app DB URL (env DATABASE_URL). Required; no default.")
+    database_url_sync: str = Field(..., description="Sync DB URL (env DATABASE_URL_SYNC). Required; no default.")
     # Optional: direct writable primary for Celery/batch sync engine (BACKLOG-028). When unset,
     # Supabase pooler :5432 session URLs auto-rewrite to db.<project_ref>.supabase.co unless
     # CIP_SUPABASE_SYNC_DIRECT_PRIMARY=false.
@@ -60,11 +60,38 @@ class Settings(BaseSettings):
     # When true, exposes POST /api/v1/dev/database-wipe (Settings UI). Never enable in shared/prod.
     allow_db_wipe: bool = False
 
+    # W1-B activation timing alerts (Warren, 2026-11-18): a promotion that is still not at its
+    # price this many days after its window starts is a late activation; one that leaves its
+    # price this many days or more before its window ends is an early deactivation.
+    cip_listing_activation_alert_days: int = Field(
+        default=3,
+        ge=0,
+        description="Days late or early that raise an activation timing alert "
+        "(env CIP_LISTING_ACTIVATION_ALERT_DAYS).",
+    )
+    # D-0061 (2026-11-24): the API process may fetch live pages when this is true, so Discover
+    # works from the screen without relying on the supervisor worker env alone.
+    cip_listing_live_fetch: bool = Field(
+        default=False,
+        description=(
+            "Enable live HTTP for listing capture and Discovery on this process "
+            "(env CIP_LISTING_LIVE_FETCH). Supervisor worker env still wins when set."
+        ),
+    )
+
     # Gates all AI-assisted import resolution / column mapping API calls platform-wide.
     ai_assist_enabled: bool = Field(
         default=False,
         description="Enable AI-assisted import mapping and resolution (env AI_ASSIST_ENABLED).",
     )
+
+    # Warren 2026-10-19: the sell-through AI summary. Off unless AI assist is on and a key is set;
+    # the screen then shows the rule-based summary. One short call per filter set, cached.
+    ai_narrative_model: str = Field(
+        default="claude-opus-5-5",
+        description="Model for the sell-through AI summary (env AI_NARRATIVE_MODEL), e.g. claude-haiku-5-5 to cut cost.",
+    )
+    ai_narrative_cache_minutes: int = Field(default=360, ge=0, le=10080)
 
     # Legacy EAV (product_attribute_value) write path during Product Master commit.
     # The canonical, read spec store is dim_product.specs_json; nothing reads
@@ -107,6 +134,32 @@ class Settings(BaseSettings):
         default="stub",
         description="Auth mode (env CIP_AUTH_MODE). Use session after IAM migration + seed admin.",
     )
+    # N-0037 login throttle (in-memory, per API process; see app/core/login_throttle.py).
+    cip_login_throttle_enabled: bool = Field(
+        default=True,
+        description="Throttle failed POST /auth/login attempts (env CIP_LOGIN_THROTTLE_ENABLED).",
+    )
+    cip_login_max_failures_per_account: int = Field(
+        default=5,
+        ge=1,
+        description=(
+            "Failed logins per normalised email within the window before that account is locked "
+            "(env CIP_LOGIN_MAX_FAILURES_PER_ACCOUNT)."
+        ),
+    )
+    cip_login_max_failures_per_address: int = Field(
+        default=20,
+        ge=1,
+        description=(
+            "Failed logins per client address within the window before that address is throttled "
+            "(env CIP_LOGIN_MAX_FAILURES_PER_ADDRESS)."
+        ),
+    )
+    cip_login_throttle_window_seconds: int = Field(
+        default=900,
+        ge=1,
+        description="Sliding window for login failure counts, seconds (env CIP_LOGIN_THROTTLE_WINDOW_SECONDS).",
+    )
 
     money_ceiling_usd: float | None = Field(
         default=None,
@@ -127,6 +180,9 @@ class Settings(BaseSettings):
 
     # Mailbox ingest (apps/api/.env). Loaded via Settings — os.environ alone misses .env.
     cip_mailbox_ingest_enabled: bool = False
+    # SCM article workbook read by the steward "derive eras from shipping" action.
+    # Tenant/workstation data: no default path.
+    cip_scm_articles_workbook_path: str | None = None
     cip_mailbox_imap_host: str = "outlook.office365.com"
     cip_mailbox_imap_port: int = 993
     cip_mailbox_imap_user: str = ""
@@ -153,11 +209,25 @@ class Settings(BaseSettings):
     )
     cip_shipping_mailer_smtp_host: str = "smtp.gmail.com"
     cip_shipping_mailer_smtp_port: int = 587
+    cip_public_web_origin: str = Field(
+        default="http://127.0.0.1:3000",
+        description="Origin used in account-invite links (env CIP_PUBLIC_WEB_ORIGIN).",
+    )
     # auto = Graph when CIP_MAILBOX_GRAPH_CLIENT_ID is set, else IMAP.
     cip_mailbox_transport: str = "auto"
     cip_mailbox_graph_client_id: str = ""
     cip_mailbox_graph_client_secret: str = ""
     cip_mailbox_graph_tenant: str = ""
+    # D-0141 starting screen (Warren, accepted). "assigned" keeps today's rule (D-0145 interim):
+    # My accounts starts on for anyone with assigned accounts, and everyone lands on Brief.
+    # "d0141": only an account manager with assigned accounts lands on the My accounts starter
+    # with the filter on; everyone else lands on Brief with the filter off. Switch once jobs are
+    # set (rollout is Warren's).
+    cip_starting_screen_policy: Literal["assigned", "d0141"] = "assigned"
+
+    # Wave 3 Phase C: where /ops/overview reads the supervisor status.json (always-on\) and
+    # the nightly backup status files (backups\). Empty means %LOCALAPPDATA%\CIP on the API host.
+    cip_ops_state_dir: str = ""
 
     @property
     def cors_origin_list(self) -> list[str]:

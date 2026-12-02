@@ -12,11 +12,14 @@ import {
 } from '@mui/material';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { CellValueChangedEvent, ColDef, ICellRendererParams } from 'ag-grid-community';
 import { useCallback, useMemo, useState } from 'react';
 
 import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
+import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
+import { invalidateAfterCaseWrite } from '@/features/promotions-funding/calendarClashKeys';
+import { useLineIdentifierPreference } from '@/features/tenant/useLineIdentifierPreference';
 import { apiGet, apiPost } from '@/lib/api';
 
 import {
@@ -28,29 +31,32 @@ import {
   toRecomputeSpecs,
   type DirtyField,
   type PlannerRow,
+  type PromotionEvidence,
   type SuggestionLine,
 } from './promoPlanDraftMerge';
 
+function sellthroughCaption(evidence?: PromotionEvidence | null): string {
+  if (evidence?.read_failed) return 'Sell-through evidence unavailable';
+  const cover = evidence?.observed_cover;
+  if (cover?.weeks == null) return 'Customer cover: Not available yet';
+  return `Customer cover ${cover.weeks}w${cover.flag === 'high_cover' ? ' (high)' : ''}`;
+}
+
 type DraftPayload = {
   lines?: SuggestionLine[];
-  suggested_estimate_qty?: number;
+  suggested_estimate_qty?: number | null;
   budget_check?: {
     over_budget_warn?: boolean;
     create_blocked?: boolean;
     planned_from_lineup_derived?: boolean;
     reservation_source?: string;
-    tracks?: { money?: { status?: string; planned_reservation_usd?: number; drawn_cpor_usd?: number } };
+    drawn_source?: string;
+    reservation_not_available_reason?: string | null;
+    tracks?: {
+      money?: { status?: string; planned_reservation_usd?: number | null; drawn_cpor_usd?: number };
+    };
   };
-  comparables?: { count?: number };
 };
-
-function formatLeg(leg: Record<string, unknown> | null | undefined): string {
-  if (!leg) return '—';
-  const qty = leg.qty ?? '—';
-  const cost = leg.unit_cost ?? leg.unit_amount ?? leg.unit_cost_proxy ?? '—';
-  const asOf = leg.as_of ?? '—';
-  return `qty ${String(qty)} · cost ${String(cost)} · as-of ${String(asOf)}`;
-}
 
 function MacExplainCell(params: ICellRendererParams<PlannerRow>) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -62,7 +68,7 @@ function MacExplainCell(params: ICellRendererParams<PlannerRow>) {
       <IconButton
         size="small"
         data-testid={`b4-mac-popover-${row.product_id}`}
-        aria-label="MAC buckets"
+        aria-label="Cost evidence"
         onClick={(e) => {
           e.stopPropagation();
           e.preventDefault();
@@ -75,15 +81,16 @@ function MacExplainCell(params: ICellRendererParams<PlannerRow>) {
       <Popover open={Boolean(anchor)} anchorEl={anchor} onClose={() => setAnchor(null)}>
         <Box sx={{ p: 2, maxWidth: 420 }} data-testid={`b4-mac-popover-body-${row.product_id}`}>
           <Typography variant="subtitle2" gutterBottom>
-            Intake-weighted MAC (display legs not in blend)
+            Cost from this customer’s sell-through
           </Typography>
-          <Typography variant="body2">Bucket A (on-hand): {formatLeg(intake.bucket_a_on_hand)}</Typography>
-          <Typography variant="body2">Bucket B (intake): {formatLeg(intake.bucket_b_intake)}</Typography>
-          <Typography variant="body2">Planned supply (display): {formatLeg(intake.planned_supply)}</Typography>
-          <Typography variant="body2">Sell-out value (display): {formatLeg(intake.sellout_value)}</Typography>
-          <Typography variant="body2">Disti cost proxy (display): {formatLeg(intake.disti_cost)}</Typography>
+          <Typography variant="body2">
+            Cost: {String(intake.cost_basis ?? row.suggested_cost_basis ?? 'Not available yet')}
+          </Typography>
+          <Typography variant="body2">
+            Field: {String(intake.evidence?.field_used ?? '—')} · reported week: {String(intake.evidence?.as_of ?? '—')}
+          </Typography>
           <Typography variant="body2" sx={{ mt: 1 }}>
-            Blend: {String(intake.blend?.formula ?? '—')} = {String(intake.blend?.cost_basis ?? row.suggested_cost_basis ?? '—')}
+            Rule: {String(intake.blend?.formula ?? '—')}
           </Typography>
           <Typography variant="caption" color="text.secondary">
             Flags: {(intake.flags || row.flags || []).join(', ') || 'none'}
@@ -94,14 +101,19 @@ function MacExplainCell(params: ICellRendererParams<PlannerRow>) {
   );
 }
 
+type CustomerPick = { id: number; customer_code: string; customer_name: string };
+
 export function PromoPlanBuilderPanel() {
+  const qc = useQueryClient();
+  const lineId = useLineIdentifierPreference();
+  const [customer, setCustomer] = useState<CustomerPick | null>(null);
   const [seedCaseId, setSeedCaseId] = useState('');
   const [periodLabel, setPeriodLabel] = useState('2026Q2');
   const [addProductId, setAddProductId] = useState('');
   const [addDistributorId, setAddDistributorId] = useState('');
   const [rows, setRows] = useState<PlannerRow[]>([]);
   const [budgetCheck, setBudgetCheck] = useState<DraftPayload['budget_check']>();
-  const [comparableCount, setComparableCount] = useState(0);
+  const [productSetSource, setProductSetSource] = useState<string | null>(null);
   const [createMsg, setCreateMsg] = useState<string | null>(null);
   const [createIsError, setCreateIsError] = useState(false);
   const [draftLoading, setDraftLoading] = useState(false);
@@ -109,45 +121,61 @@ export function PromoPlanBuilderPanel() {
   const applyDraft = useCallback((payload: DraftPayload, mode: 'replace' | 'merge') => {
     const incoming = payload.lines ?? [];
     setBudgetCheck(payload.budget_check);
-    setComparableCount(payload.comparables?.count ?? 0);
-    setRows((prev) => (mode === 'merge' ? mergePromoPlanSuggestions(prev, incoming) : hydratePlannerRows(incoming)));
+    setProductSetSource((payload as { product_set_source?: string | null }).product_set_source ?? null);
+    setRows((prev) => {
+      const next = mode === 'merge' ? mergePromoPlanSuggestions(prev, incoming) : hydratePlannerRows(incoming);
+      const evidence = new Map(incoming.map((line) => [line.row_key, line.promotion_evidence]));
+      return next.map((row) => ({ ...row, evidence_caption: sellthroughCaption(evidence.get(row.row_key)) }));
+    });
   }, []);
+
+  const canCompose = Boolean(customer?.id) || /^\d+$/.test(seedCaseId);
 
   const loadDraft = useCallback(
     async (mode: 'replace' | 'merge', extra?: PlannerRow[]) => {
-      if (!/^\d+$/.test(seedCaseId)) return;
+      if (!canCompose) return;
       setDraftLoading(true);
       try {
         const working = extra ?? rows;
+        const period = periodLabel.trim() || null;
         let payload: DraftPayload;
+        const body: Record<string, unknown> = {
+          period_label: period,
+        };
+        if (/^\d+$/.test(seedCaseId)) body.seed_case_id = Number(seedCaseId);
+        if (customer?.id) body.customer_id = customer.id;
         if (mode === 'merge' || (extra && extra.length)) {
           payload = await apiPost<DraftPayload>('/api/v1/cpor/intelligence/promo-plan-draft/recompute', {
-            seed_case_id: Number(seedCaseId),
-            period_label: periodLabel.trim() || null,
+            ...body,
             lines: toRecomputeSpecs(working),
           });
         } else {
-          payload = await apiGet<DraftPayload>(
-            `/api/v1/cpor/intelligence/promo-plan-draft?seed_case_id=${encodeURIComponent(seedCaseId)}&period_label=${encodeURIComponent(periodLabel)}`,
-          );
+          const sp = new URLSearchParams();
+          if (typeof body.seed_case_id === 'number') sp.set('seed_case_id', String(body.seed_case_id));
+          if (typeof body.customer_id === 'number') sp.set('customer_id', String(body.customer_id));
+          if (period) sp.set('period_label', period);
+          payload = await apiGet<DraftPayload>(`/api/v1/cpor/intelligence/promo-plan-draft?${sp.toString()}`);
         }
         applyDraft(payload, mode);
       } finally {
         setDraftLoading(false);
       }
     },
-    [applyDraft, periodLabel, rows, seedCaseId],
+    [applyDraft, canCompose, customer, periodLabel, rows, seedCaseId],
   );
 
   const createFromDraft = useMutation({
     mutationFn: () =>
       apiPost<Record<string, unknown>>('/api/v1/cpor/intelligence/promo-plan-draft/create-case', {
-        seed_case_id: Number(seedCaseId),
+        ...( /^\d+$/.test(seedCaseId) ? { seed_case_id: Number(seedCaseId) } : {}),
+        ...(customer?.id ? { customer_id: customer.id } : {}),
         period_label: periodLabel.trim() || null,
         confirm_over_budget: true,
         lines: toCreateLines(rows),
       }),
     onSuccess: (res) => {
+      // A new draft case: refresh the case lists, the exact counts and the clash summary.
+      void invalidateAfterCaseWrite(qc);
       setCreateIsError(false);
       setCreateMsg(
         `Created draft case #${String(res.case_id)} (${String(res.case_code)}) · ${String((res.line_ids as number[] | undefined)?.length ?? 1)} line(s) · budget ${String(res.budget_status)}${res.over_budget_warn ? ' (over-budget warn)' : ''}`,
@@ -172,7 +200,10 @@ export function PromoPlanBuilderPanel() {
 
   const colDefs: ColDef<PlannerRow>[] = useMemo(
     () => [
-      { field: 'product_sku', headerName: 'SKU', minWidth: 120, editable: false },
+      ...lineId.columns<PlannerRow>(
+        { sku: 'product_sku', salesModel: 'product_sales_model_name' },
+        { minWidth: 120, editable: false },
+      ),
       { field: 'product_name', headerName: 'Product', minWidth: 160, editable: false, flex: 1 },
       {
         field: 'distributor_id',
@@ -193,6 +224,11 @@ export function PromoPlanBuilderPanel() {
         headerName: 'Units',
         minWidth: 110,
         editable: true,
+        valueFormatter: (p) => (
+          p.data?.flags.includes('cip_qty_unavailable') && !p.data.dirty_fields.includes('estimate_qty')
+            ? 'Not available yet'
+            : String(p.value ?? 'Not available yet')
+        ),
         cellClassRules: { 'cip-cell-dirty': (p) => Boolean(p.data?.dirty_fields.includes('estimate_qty')) },
       },
       {
@@ -201,11 +237,11 @@ export function PromoPlanBuilderPanel() {
         minWidth: 110,
         editable: true,
         cellClassRules: { 'cip-cell-dirty': (p) => Boolean(p.data?.dirty_fields.includes('cost_basis')) },
-        valueFormatter: (p) => (p.value == null || p.value === '' ? '—' : String(p.value)),
+        valueFormatter: (p) => (p.value == null || p.value === '' ? 'Not available yet' : String(p.value)),
       },
       {
         colId: 'mac_explain',
-        headerName: 'Buckets',
+        headerName: 'Cost evidence',
         minWidth: 88,
         maxWidth: 100,
         editable: false,
@@ -218,6 +254,7 @@ export function PromoPlanBuilderPanel() {
         headerName: 'SRP',
         minWidth: 110,
         editable: true,
+        valueFormatter: (p) => (p.value == null ? 'Not available yet' : String(p.value)),
         cellClassRules: { 'cip-cell-dirty': (p) => Boolean(p.data?.dirty_fields.includes('srp')) },
       },
       {
@@ -228,6 +265,15 @@ export function PromoPlanBuilderPanel() {
         cellClassRules: { 'cip-cell-dirty': (p) => Boolean(p.data?.dirty_fields.includes('cover_weeks')) },
       },
       { field: 'cover_source', headerName: 'Cover src', minWidth: 120, editable: false },
+      {
+        field: 'evidence_caption',
+        headerName: 'Evidence',
+        minWidth: 320,
+        width: 460,
+        editable: false,
+        pinned: 'right',
+        tooltipValueGetter: (p) => (p.value == null || p.value === '' ? '' : String(p.value)),
+      },
       {
         headerName: 'Reset',
         colId: 'reset',
@@ -259,7 +305,7 @@ export function PromoPlanBuilderPanel() {
         },
       },
     ],
-    [],
+    [lineId],
   );
 
   return (
@@ -270,32 +316,54 @@ export function PromoPlanBuilderPanel() {
       }}
     >
       <Typography variant="subtitle1" sx={{ mb: 1 }}>
-        Promo plan builder (B4)
+        Create promotion plan
+      </Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+        Pick a customer and period. Lines are the products that customer’s own sell-through reports. Price,
+        cost, stock and expected units all come from that sell-through and nothing else; a figure it does not
+        carry shows as not available yet. The Evidence column shows customer cover, and the suggested quantity
+        comes from the sell-through run rate and the cover target. Flags do not block.
       </Typography>
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }} flexWrap="wrap" useFlexGap>
+        <Box sx={{ minWidth: 280, flex: 1 }}>
+          <EntitySearchAutocomplete<CustomerPick>
+            label="Customer"
+            value={customer}
+            onChange={setCustomer}
+            getOptionLabel={(o) => `${o.customer_code} — ${o.customer_name}`}
+            fetchOptions={async (query, signal) => {
+              const needle = query.trim();
+              const res = await apiGet<{ items: CustomerPick[] }>(
+                `/api/v1/customers?page=1&page_size=25${needle ? `&q=${encodeURIComponent(needle)}` : ''}`,
+                { signal },
+              );
+              return res.items ?? [];
+            }}
+          />
+        </Box>
         <TextField
           size="small"
-          label="Seed CPOR case id"
-          value={seedCaseId}
-          onChange={(e) => setSeedCaseId(e.target.value)}
-          inputProps={{ 'data-testid': 'b4-seed-case-id' }}
-          sx={{ width: 180 }}
-        />
-        <TextField
-          size="small"
-          label="Period label"
+          label="Period"
           value={periodLabel}
           onChange={(e) => setPeriodLabel(e.target.value)}
           inputProps={{ 'data-testid': 'b4-period-label' }}
           sx={{ width: 140 }}
         />
+        <TextField
+          size="small"
+          label="Seed case id (optional)"
+          value={seedCaseId}
+          onChange={(e) => setSeedCaseId(e.target.value)}
+          inputProps={{ 'data-testid': 'b4-seed-case-id' }}
+          sx={{ width: 180 }}
+        />
         <Button
           size="small"
           data-testid="b4-build-draft"
           onClick={() => void loadDraft('replace')}
-          disabled={!/^\d+$/.test(seedCaseId) || draftLoading}
+          disabled={!canCompose || draftLoading || !periodLabel.trim()}
         >
-          {draftLoading ? 'Building…' : 'Build draft'}
+          {draftLoading ? 'Building…' : 'Propose from evidence'}
         </Button>
         <Button
           size="small"
@@ -309,7 +377,7 @@ export function PromoPlanBuilderPanel() {
           size="small"
           variant="contained"
           data-testid="b4-create-case"
-          disabled={rows.length === 0 || createFromDraft.isPending || !/^\d+$/.test(seedCaseId)}
+          disabled={rows.length === 0 || createFromDraft.isPending || !canCompose}
           onClick={() => {
             const over = Boolean(budgetCheck?.over_budget_warn);
             if (
@@ -327,7 +395,7 @@ export function PromoPlanBuilderPanel() {
           {createFromDraft.isPending ? 'Creating…' : 'Create draft CPOR case'}
         </Button>
         <Button size="small" href="/commercial-planner/cpor-cases">
-          Open CPOR Cases
+          Open Case book
         </Button>
       </Stack>
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }} flexWrap="wrap" useFlexGap>
@@ -359,6 +427,7 @@ export function PromoPlanBuilderPanel() {
               seed_line_id: null,
               product_id: pid,
               product_sku: null,
+              product_sales_model_name: null,
               product_name: null,
               distributor_id: did,
               customer_id: null,
@@ -378,6 +447,7 @@ export function PromoPlanBuilderPanel() {
               dirty_fields: [],
               intake_weighted: {},
               flags: [],
+              evidence_caption: sellthroughCaption(undefined),
             };
             const next = [...rows, extra];
             setRows(next);
@@ -400,18 +470,20 @@ export function PromoPlanBuilderPanel() {
       ) : null}
       {budgetCheck?.over_budget_warn ? (
         <Alert severity="warning" sx={{ mb: 1 }} data-testid="b4-over-budget-warn">
-          Over-budget vs B2 planned reservation (warn only unless hard enforce blocks create).
+          Over-budget vs entered planned support (warn only unless hard enforce blocks create).
         </Alert>
       ) : null}
       {rows.length > 0 ? (
         <>
           <Typography variant="body2" component="div" data-testid="b4-draft-summary" sx={{ mb: 1 }}>
-            Lines: {rows.length} · comparables: {comparableCount} · budget status{' '}
-            {String(budgetCheck?.tracks?.money?.status ?? '—')} · reserved{' '}
-            {String(budgetCheck?.tracks?.money?.planned_reservation_usd ?? 0)} · drawn{' '}
-            {String(budgetCheck?.tracks?.money?.drawn_cpor_usd ?? 0)} · reservation ={' '}
-            {String(budgetCheck?.reservation_source ?? 'derived_from_profit')}
-            {budgetCheck?.planned_from_lineup_derived ? ' (lineup-derived)' : ''} · dirty cells survive Refresh
+            Lines: {rows.length} · source: {productSetSource ?? '—'} · budget status{' '}
+            {String(budgetCheck?.tracks?.money?.status ?? '—')} · planned reservation USD{' '}
+            {budgetCheck?.tracks?.money?.planned_reservation_usd == null
+              ? 'Not available yet (it needs line-up units and SKU assumptions, not sell-through)'
+              : String(budgetCheck.tracks.money.planned_reservation_usd)}{' '}
+            ·{' '}
+            {budgetCheck?.drawn_source === 'budget_ledger' ? 'ledger drawn' : 'drawn'} USD{' '}
+            {String(budgetCheck?.tracks?.money?.drawn_cpor_usd ?? 0)} · dirty cells survive Refresh
           </Typography>
           <EnterpriseDataGrid
             rowData={rows}
@@ -426,13 +498,14 @@ export function PromoPlanBuilderPanel() {
           />
           <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>
             Cover weeks here is a session override only — it does not write customer cover policy. Reset restores
-            suggested values. MAC buckets are explain-only.
+            suggested values. The cost evidence is explain-only.
           </Typography>
         </>
       ) : (
         <Typography variant="caption" color="text.secondary">
-          Enter a seed case id to compose per-line history units, intake-weighted MAC, and cover. Edits stick across
-          Refresh; Reset restores the suggestion.
+          Pick a customer and period, then propose from evidence. The customer’s own sell-through is the
+          product set. Optional seed case id still works. Edits stick
+          across Refresh; Reset restores the suggestion.
         </Typography>
       )}
     </Box>

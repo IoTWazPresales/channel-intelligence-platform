@@ -20,13 +20,17 @@ from app.models.report_delivery import ReportDelivery, ReportSchedule
 from app.models.saved_reports import SavedReport
 from app.query.engine import execute_query
 from app.services.report_delivery import (
+    _v2_payload,
     deliver_saved_report,
     delivery_to_dict,
     next_run_for_cadence,
+    resolve_report_recipient,
+    saved_report_payload,
     schedule_to_dict,
 )
+from app.services.dashboard_definitions import runs_v1
 from app.services.report_export import build_pdf_bytes, build_xlsx_bytes, detect_missing_data
-from app.services.saved_report_access import can_view_owned_item, parse_user_id
+from app.services.saved_report_access import can_view_owned_item, parse_user_id, user_role_str
 
 router = APIRouter()
 
@@ -40,6 +44,7 @@ class ExportBody(BaseModel):
     filters: dict[str, Any] = Field(default_factory=dict)
     format: Format = "xlsx"
     title: str | None = None
+    period_grain: Literal["week", "month", "quarter"] | None = None
 
 
 class DeliverBody(BaseModel):
@@ -110,6 +115,7 @@ async def export_ad_hoc(
         grains=body.grains,
         filters=body.filters,
         tenant_id=tid,
+        period_grain=body.period_grain,
     )
     if result.status == "refused":
         raise HTTPException(status_code=400, detail=result.as_dict())
@@ -142,18 +148,18 @@ async def export_saved_report(
         user=user,
     ):
         raise HTTPException(status_code=403, detail="Not allowed")
-    result = await execute_query(
-        db,
-        metric=row.metric_key,
-        grains=list(row.grains or []),
-        filters=dict(row.filters or {}),
-        tenant_id=tid,
-    )
+    definition = getattr(row, "definition_v2", None)
+    grains = list(row.grains or [])
+    payload = await saved_report_payload(db, row)
+    if not payload.get("ok"):
+        raise HTTPException(status_code=400, detail=payload)
+    if definition is not None and not runs_v1(definition):
+        grains = list((definition.get("query") or {}).get("breakdowns") or [])
     return await _export_from_result(
         title=row.name,
         metric_key=row.metric_key,
-        grains=list(row.grains or []),
-        result_payload=result.as_dict(),
+        grains=grains,
+        result_payload=payload,
         fmt=format,
     )
 
@@ -287,6 +293,13 @@ async def create_schedule(
     report = await db.get(SavedReport, body.saved_report_id)
     if report is None or report.tenant_id != tid:
         raise HTTPException(status_code=404, detail="Saved report not found")
+    recipients = list(body.subscriber_user_ids or []) or [parse_user_id(user)]
+    try:
+        await resolve_report_recipient(db, report, parse_user_id(user))
+        for rid in recipients:
+            await resolve_report_recipient(db, report, rid)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     row = ReportSchedule(
         tenant_id=tid,
         owner_user_id=parse_user_id(user),
@@ -318,13 +331,19 @@ async def run_schedule_now(
     if not sched.saved_report_id:
         raise HTTPException(status_code=400, detail="Schedule has no saved_report_id")
     report = await db.get(SavedReport, sched.saved_report_id)
-    if report is None:
+    if report is None or report.tenant_id != tid:
         raise HTTPException(status_code=404, detail="Saved report missing")
 
     deliveries = []
     recipients = list(sched.subscriber_user_ids or [])
     if not recipients:
         recipients = [parse_user_id(user)]
+    try:
+        await resolve_report_recipient(db, report, parse_user_id(user))
+        for rid in recipients:
+            await resolve_report_recipient(db, report, int(rid) if rid is not None else None)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     for rid in recipients:
         d = await deliver_saved_report(
             db,
@@ -334,7 +353,10 @@ async def run_schedule_now(
             trigger="schedule",
             recipient_user_id=int(rid) if rid is not None else None,
         )
-        deliveries.append(delivery_to_dict(d))
+        # Match inbox visibility: scheduling a broader recipient does not grant
+        # the caller access to that recipient's computed report contents.
+        if user_role_str(user) == "admin" or d.recipient_user_id == parse_user_id(user):
+            deliveries.append(delivery_to_dict(d))
 
     sched.last_run_at = datetime.now(timezone.utc)
     sched.next_run_at = next_run_for_cadence(sched.cadence)

@@ -19,7 +19,9 @@ export type ShippingFilterParams = {
   lifecycleBucket: '' | 'shipped' | 'pipeline' | 'landed';
   slipDirection: '' | 'slipped_in' | 'slipped_out';
   /** Smart-preset / card-click cohort — same predicates as commercial KPI contract. */
-  cohort: '' | 'current_incoming' | 'overdue' | 'arriving_week' | 'landed_week';
+  cohort: '' | 'current_incoming' | 'overdue' | 'arriving_week' | 'landed_week' | 'needs_look';
+  /** One vessel's lines (the key from the On the water payload). The map itself ignores it. */
+  vessel?: string;
 };
 
 export type ShippingLinesQueryParams = ShippingFilterParams & {
@@ -51,6 +53,33 @@ export function appendShippingFilterParams(params: URLSearchParams, p: ShippingF
   if (p.lifecycleBucket) params.set('lifecycle_bucket', p.lifecycleBucket);
   if (p.slipDirection) params.set('slip_direction', p.slipDirection);
   if (p.cohort) params.set('cohort', p.cohort);
+  if (p.vessel) params.set('vessel', p.vessel);
+}
+
+/**
+ * On the water map and tiles: only who the page is about (distributor, customer, purchase order, product, currency, plan).
+ * Everything that picks lines out of that for the grid (line state, status, dates, search, POD, lifecycle, slip, a smart preset or
+ * card cohort, a clicked vessel) is left out, so clicking a vessel, a list row or "Open the lines" changes the grid and the map
+ * keeps its query and does not refetch.
+ */
+export function buildOnTheWaterUrl(p: ShippingFilterParams): string {
+  const params = new URLSearchParams();
+  appendShippingFilterParams(params, {
+    ...p,
+    lineState: '',
+    cargoStatus: '',
+    search: '',
+    dateField: '',
+    dateFrom: '',
+    dateTo: '',
+    podDateFilter: '',
+    lifecycleBucket: '',
+    slipDirection: '',
+    cohort: '',
+    vessel: '',
+  });
+  const qs = params.toString();
+  return qs ? `/api/v1/shipping/on-the-water?${qs}` : '/api/v1/shipping/on-the-water';
 }
 
 export function buildShippingLineupQuarterSummaryUrl(
@@ -65,9 +94,35 @@ export function buildShippingLineupQuarterSummaryUrl(
   return `/api/v1/shipping/lineup-quarter-summary?${params.toString()}`;
 }
 
+/** A clicked vessel and the needs-a-look cohort pick lines for the grid only: the tiles keep their own query and do not refetch. */
+function withoutGridSelection(p: ShippingFilterParams): ShippingFilterParams {
+  return { ...p, vessel: '', cohort: p.cohort === 'needs_look' ? '' : p.cohort };
+}
+
+/** What a vessel click resets on the page so the grid shows that vessel's lines (InboundShipmentsWorkspace.selectVessel). */
+const PICKED_BY_A_VESSEL_CLICK = ['lineState', 'cargoStatus', 'dateField', 'dateFrom', 'dateTo', 'podDateFilter', 'cohort'] as const;
+
+/**
+ * The query the tiles use. A vessel click clears the card cohort, line state, status, dates and POD filter so the grid shows that
+ * vessel's lines; if the tiles followed those, a click with another filter active would change the tile query and refetch them
+ * (GOV-008 minor). While a vessel is selected the tiles keep the parameters they had, unless something else changed (a
+ * distributor, a customer, a product, a plan...): then they follow. With no vessel selected they follow everything, as before.
+ */
+export function tileFilterParams(
+  previous: ShippingFilterParams | null,
+  next: ShippingFilterParams,
+  vesselSelected: boolean,
+): ShippingFilterParams {
+  const own = withoutGridSelection(next);
+  if (!vesselSelected || !previous) return own;
+  const picked = new Set<string>(PICKED_BY_A_VESSEL_CLICK);
+  const unchanged = (Object.keys(own) as (keyof ShippingFilterParams)[]).every((k) => picked.has(k) || own[k] === previous[k]);
+  return unchanged ? previous : own;
+}
+
 export function buildShippingCommercialSummaryUrl(p: ShippingFilterParams): string {
   const params = new URLSearchParams();
-  appendShippingFilterParams(params, p);
+  appendShippingFilterParams(params, withoutGridSelection(p));
   const qs = params.toString();
   return qs ? `/api/v1/shipping/commercial-summary?${qs}` : '/api/v1/shipping/commercial-summary';
 }
@@ -75,7 +130,7 @@ export function buildShippingCommercialSummaryUrl(p: ShippingFilterParams): stri
 export function buildShippingEtaShiftsUrl(p: ShippingFilterParams, sampleLimit: number): string {
   const params = new URLSearchParams();
   params.set('sample_limit', String(sampleLimit));
-  appendShippingFilterParams(params, p);
+  appendShippingFilterParams(params, withoutGridSelection(p));
   return `/api/v1/shipping/eta-shifts?${params.toString()}`;
 }
 

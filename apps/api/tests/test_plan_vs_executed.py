@@ -1,11 +1,14 @@
 """Unit tests for Plan vs Executed read model (derived-on-read)."""
 import asyncio
+from datetime import date
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.services.commercial_planner import plan_vs_executed as mod
+
+_real_attach_ship_quarters = mod.attach_ship_quarters
 
 
 @pytest.fixture(autouse=True)
@@ -105,6 +108,77 @@ def test_volume_bias_by_bu_signed_mean():
     assert len(out["by_pm"]) == 1
     assert out["by_pm"][0]["pm"] == "NB"
     assert abs(out["by_bu"][0]["mean_signed_bias"] - 0.0) < 1e-9  # (+0.2 -0.2 +0)/3
+    assert out["by_bu"][0]["applies_to_buy_plan"] is False
+
+
+def test_quarter_closes_one_quarter_after_it_ends():
+    assert mod.quarter_is_closed(2026, 2, today=date(2026, 10, 2)) is True
+    assert mod.quarter_is_closed(2026, 2, today=date(2026, 9, 30)) is False
+    assert mod.quarter_is_closed(2026, 3, today=date(2026, 10, 2)) is False
+
+
+def test_late_shipment_does_not_fill_the_plan_quarter():
+    late = {
+        **_row(planned=100, shipped=100),
+        "plan_quarter_ordinal": 2026 * 4 + 0,
+        "ship_quarter_ordinal": 2026 * 4 + 1,
+    }
+    on_time = [
+        _row(planned=100, shipped=100, customer_id=2, product_id=11),
+        _row(planned=100, shipped=100, customer_id=3, product_id=12),
+    ]
+    out = mod.compute_volume_bias([late, *on_time], min_lines=3)
+    assert abs(out["by_bu"][0]["mean_signed_bias"] - (-1.0 / 3.0)) < 1e-9
+    assert out["by_bu"][0]["late_lines_not_filling_plan_quarter"] == 1
+
+
+def _closed_quarter_rows(n: int) -> list[dict]:
+    rows = []
+    year, quarter = 2026, 2
+    for i in range(n):
+        rows.append(
+            {
+                **_row(planned=100, shipped=80, customer_id=i + 1, product_id=10 + i),
+                "year": year,
+                "quarter": quarter,
+            }
+        )
+        quarter -= 1
+        if quarter == 0:
+            quarter = 4
+            year -= 1
+    return rows
+
+
+def test_bias_counts_a_stored_pre_2025_quarter():
+    today = date(2026, 10, 2)
+    rows = _closed_quarter_rows(8)
+    assert 2024 in {row["year"] for row in rows}
+    out = mod.compute_volume_bias(rows, today=today)
+    assert out["by_bu"][0]["closed_quarters"] == 8
+
+
+def test_bias_hidden_until_six_closed_quarters_and_buy_plan_after_eight():
+    today = date(2026, 10, 2)
+    hidden = mod.compute_volume_bias(_closed_quarter_rows(5), today=today)
+    assert hidden["by_bu"] == []
+    shown = mod.compute_volume_bias(_closed_quarter_rows(6), today=today)
+    assert len(shown["by_bu"]) == 1
+    assert shown["by_bu"][0]["closed_quarters"] == 6
+    assert shown["by_bu"][0]["applies_to_buy_plan"] is False
+    applied = mod.compute_volume_bias(_closed_quarter_rows(8), today=today)
+    assert applied["by_bu"][0]["closed_quarters"] == 8
+    assert applied["by_bu"][0]["applies_to_buy_plan"] is True
+
+
+def test_buy_plan_bias_factors_omit_display_only_lines():
+    today = date(2026, 10, 2)
+    shown = mod.compute_volume_bias(_closed_quarter_rows(6), today=today)
+    assert mod.buy_plan_bias_factors(shown) == {}
+    applied = mod.compute_volume_bias(_closed_quarter_rows(8), today=today)
+    factors = mod.buy_plan_bias_factors(applied)
+    assert set(factors) == {"NB"}
+    assert factors["NB"] == applied["by_bu"][0]["mean_signed_bias"]
 
 
 def test_slip_summary_mean_quarter_delta():
@@ -512,3 +586,26 @@ def test_drill_filter_does_not_change_scorecard():
     assert out["scorecard"]["planned_units"] == portfolio_sc["planned_units"]
     assert len(out["drill_rows"]) == 1
     assert out["drill_rows"][0]["customer_label"] == "A"
+
+
+def test_prefetched_ship_date_skips_the_evidence_query():
+    db = MagicMock()
+    db.execute = AsyncMock(side_effect=AssertionError("ship dates were already captured"))
+    rows = [
+        {
+            "case_id": 1,
+            "product_id": 10,
+            "year": 2026,
+            "quarter": 1,
+            "planned_units": 1.0,
+            "shipped_units": 1.0,
+            "_ship_date_prefetched": True,
+            "_prefetched_ship_date": date(2026, 3, 15),
+        }
+    ]
+    asyncio.run(_real_attach_ship_quarters(db, rows))
+    assert rows[0]["first_ship_date"] == "2026-03-15"
+    assert rows[0]["ship_quarter_ordinal"] is not None
+    assert "_ship_date_prefetched" not in rows[0]
+    assert "_prefetched_ship_date" not in rows[0]
+    db.execute.assert_not_called()

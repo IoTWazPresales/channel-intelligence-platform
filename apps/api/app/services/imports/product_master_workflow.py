@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.ingestion.infer import infer_schema, read_tabular
 from app.models.dimensions import DimProduct
 from app.models.ingestion import ImportJob, ImportRowResult, RawFileMetadata, SourceDefinition
-from app.services.catalog.product_import_sync import sync_bulk_upsert_products_from_rows
+from app.services.catalog.product_import_sync import _parse_date_val, sync_bulk_upsert_products_from_rows
 from app.services.imports.import_background_slots import (
     SLOT_PM_COMMIT,
     SLOT_PM_VALIDATE,
@@ -45,7 +45,12 @@ from app.services.imports.pm_dataframe_sanitize import (
     scalar_to_clean_str,
     strip_leading_descriptor_rows,
 )
-from app.services.imports.pm_mapping_memory import load_by_header_norm, merge_memory_from_pm_save
+from app.services.imports.pm_mapping_memory import (
+    headers_parity_first,
+    load_by_header_norm,
+    merge_memory_from_pm_save,
+    tenant_column_grain_sync,
+)
 from app.services.imports.pm_suggest_mapping import suggest_pm_mapping
 from app.storage.local import get_storage_backend
 from app.utils.json_safe import to_jsonable
@@ -424,9 +429,15 @@ def suggest_mapping_decisions(
     headers: list[str],
     source: Any,
     inferred_schema: dict[str, Any] | None = None,
+    product_line: str | None = None,
+    *,
+    grain: str | None = None,
 ) -> dict[str, Any]:
-    mem = load_by_header_norm(source)
-    return suggest_pm_mapping(headers, source, inferred_schema, header_memory=mem)
+    # Same axis as save_mapping_sync, so a line's learned set is read where it was written.
+    mem = load_by_header_norm(source, product_line=product_line, grain=grain)
+    ordered = headers_parity_first(headers, mem)
+    suggested = suggest_pm_mapping(ordered, source, inferred_schema, header_memory=mem)
+    return {h: suggested[h] for h in headers if h in suggested}
 
 
 def validate_mapping_payload(headers: list[str], columns: list[dict[str, Any]]) -> list[str]:
@@ -540,7 +551,12 @@ def infer_headers_sync(db: Session, job_id: int) -> ImportJob:
     return job
 
 
-def save_mapping_sync(db: Session, job_id: int, columns: list[dict[str, Any]]) -> ImportJob:
+def save_mapping_sync(
+    db: Session,
+    job_id: int,
+    columns: list[dict[str, Any]],
+    product_line: str | None = None,
+) -> ImportJob:
     job = db.get(ImportJob, job_id)
     if not job or job.template_slug != "product_master":
         raise ValueError("invalid job")
@@ -563,7 +579,16 @@ def save_mapping_sync(db: Session, job_id: int, columns: list[dict[str, Any]]) -
     job.validation_passed = None
     job.staged_metadata = None
     job.error_summary = None
-    merge_memory_from_pm_save(db, source_id=job.source_id, mapping_decisions=job.mapping_decisions or {})
+    tenant_id = getattr(job, "tenant_id", None)
+    grain_name = tenant_column_grain_sync(db, tenant_id if isinstance(tenant_id, str) else None)
+    merge_memory_from_pm_save(
+        db,
+        source_id=job.source_id,
+        tenant_id=str(job.tenant_id),
+        mapping_decisions=job.mapping_decisions or {},
+        product_line=product_line,
+        grain=grain_name,
+    )
     db.commit()
     db.refresh(job)
     return job
@@ -593,6 +618,21 @@ def _append_pm_row_result(
             "raw_payload": to_jsonable(raw_payload) if raw_payload is not None else None,
         }
     )
+
+
+def pm_row_inverted_window(row: Any, launch_col: str | None, eol_col: str | None) -> dict[str, str] | None:
+    """Launch/end-of-life pair when the file's own end-of-life is before its launch, else None.
+
+    FLAG, not BLOCK (N-0047 / BACKLOG-034): commit still stores the file's values as given; the
+    steward sees the window before commit instead of finding it later as a silently ineligible product.
+    """
+    if not launch_col or not eol_col:
+        return None
+    ld = _parse_date_val(normalize_scalar_for_pm(row.get(launch_col)))
+    eol = _parse_date_val(normalize_scalar_for_pm(row.get(eol_col)))
+    if ld is None or eol is None or eol >= ld:
+        return None
+    return {"launch_date": ld.isoformat(), "end_of_life_date": eol.isoformat()}
 
 
 def _bulk_insert_row_results(db: Session, rows: list[dict[str, Any]], *, chunk_size: int = 2000) -> None:
@@ -657,6 +697,8 @@ def validate_product_master_sync(db: Session, job_id: int, *, from_worker: bool 
     cc_col = next((k for k, v in fm.items() if v == "country_code"), None)
     ean_col = next((k for k, v in fm.items() if v == "barcode_ean"), None)
     upc_col = next((k for k, v in fm.items() if v == "barcode_upc"), None)
+    launch_col = next((k for k, v in fm.items() if v == "launch_date"), None)
+    eol_col = next((k for k, v in fm.items() if v == "end_of_life_date"), None)
 
     stage_cols = stage_raw_columns_from_decisions(job.mapping_decisions)
     cand_cols = [
@@ -670,6 +712,7 @@ def validate_product_master_sync(db: Session, job_id: int, *, from_worker: bool 
 
     tech_values: list[str] = []
     market_vals: list[str] = []
+    ean_to_tech: dict[str, set[str]] = defaultdict(set)
 
     for idx, row in df.iterrows():
         tid = scalar_to_clean_str(row.get(tech_col)) or ""
@@ -759,6 +802,8 @@ def validate_product_master_sync(db: Session, job_id: int, *, from_worker: bool 
                 continue
         if ean_col:
             ev = scalar_to_clean_str(row.get(ean_col))
+            if ev and tid:
+                ean_to_tech[ev].add(tid)
             if ev and len(ev) > 32:
                 _append_pm_row_result(
                     row_results,
@@ -785,6 +830,20 @@ def validate_product_master_sync(db: Session, job_id: int, *, from_worker: bool 
                 )
                 errors += 1
                 continue
+        inverted = pm_row_inverted_window(row, launch_col, eol_col)
+        if inverted:
+            _append_pm_row_result(
+                row_results,
+                job_id=job.id,
+                row_number=int(idx) + 1,
+                severity="warning",
+                code="launch_after_end_of_life",
+                message=(
+                    f"End-of-life {inverted['end_of_life_date']} is before launch {inverted['launch_date']}; "
+                    "stored as given, the product falls outside its own window for every date."
+                ),
+                raw_payload={"technical_product_id": tid[:128], **inverted},
+            )
         if row_has_stage_raw_data(row, stage_cols):
             staged_row_count += 1
 
@@ -873,6 +932,17 @@ def validate_product_master_sync(db: Session, job_id: int, *, from_worker: bool 
     _bulk_insert_row_results(db, row_results)
 
     persist_pm_staged_row_count(job, staged_row_count)
+    meta = dict(job.staged_metadata or {}) if isinstance(job.staged_metadata, dict) else {}
+    dupes = {ean: sorted(tids) for ean, tids in ean_to_tech.items() if len(tids) > 1}
+    meta["duplicate_ean_flag"] = bool(dupes)
+    if dupes:
+        # FLAG != BLOCK — sample only; never unique-index ean.
+        meta["duplicate_eans"] = {k: v for k, v in list(dupes.items())[:50]}
+        meta["duplicate_ean_count"] = len(dupes)
+    else:
+        meta.pop("duplicate_eans", None)
+        meta.pop("duplicate_ean_count", None)
+    job.staged_metadata = meta
     job.validation_passed = errors == 0
     job.stage = STAGE_PM_VALIDATED
     job.status = "validated" if errors == 0 else "validation_failed"
@@ -1367,9 +1437,11 @@ def commit_product_master_sync(
         # list (consistent with DSI and other importers). Archiving is a user action.
         job.import_mode = "apply"
         _clear_pm_commit_task_metadata(job)
+        from app.services.catalog.product_lines import invalidate_sellable_product_lines_cache
         from app.services.imports.product_resolution_index_cache import invalidate_product_resolution_index_cache
 
         invalidate_product_resolution_index_cache()
+        invalidate_sellable_product_lines_cache()
         db.commit()
     except ValueError as exc:
         db.rollback()

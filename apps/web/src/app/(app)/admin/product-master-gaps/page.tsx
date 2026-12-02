@@ -1,14 +1,15 @@
 'use client';
 
-import { PageHeader } from '@/components/PageHeader';
-import { navPageChrome } from '@/features/shell/navPageChrome';
+import { StewardWriteGate } from '@/components/StewardWriteGate';
+import { DataChrome } from '@/features/data-stewardship/DataChrome';
 import { ProductMasterGapWorklistView } from '@/features/imports/ProductMasterGapWorklistView';
 
 export default function ProductMasterGapsPage() {
   return (
-    <>
-      <PageHeader {...navPageChrome('/admin/product-master-gaps')} />
-      <ProductMasterGapWorklistView />
-    </>
+    <DataChrome>
+      <StewardWriteGate>
+        <ProductMasterGapWorklistView />
+      </StewardWriteGate>
+    </DataChrome>
   );
 }

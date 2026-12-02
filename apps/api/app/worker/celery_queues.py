@@ -38,6 +38,7 @@ BATCH_TASK_NAMES: frozenset[str] = frozenset(
         "imports.dsi_apply",
         "imports.cpor_historical_apply",
         "imports.shipment_apply",
+        "imports.cst_apply",
         "imports.dsi_soh_reconciliation",
         "imports.dsi_velocity_compute",
         "imports.woc_observation_reconstruct",
@@ -45,6 +46,8 @@ BATCH_TASK_NAMES: frozenset[str] = frozenset(
         "imports.reap_stale_running_jobs",
         "imports.flush_deferred_dsi_post_validate_auto_apply",
         "commercial_planner.parse_lineup_case",
+        "cpor.fetch_daily_fx_rate",
+        "cpor.close_ended_windows_for_review",
     }
 )
 

@@ -15,10 +15,16 @@ import {
 import type { ColDef, ICellRendererParams } from 'ag-grid-community';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
+import NextLink from 'next/link';
 
 import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
-import { PageHeader } from '@/components/PageHeader';
+import { ModuleDataSection } from '@/components/ModuleDataSection';
+import { FundingChrome } from '@/features/promotions-funding/FundingChrome';
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
+import { FactColumnPicker, FactColumnsButton } from '@/features/workbench-ui/FactColumnPicker';
+import { factGridLayout, useFactGridChrome } from '@/features/workbench-ui/gridFind';
+import { ScopeBar } from '@/features/workbench-ui/controls';
+import { useFactColumns } from '@/features/workbench-ui/useFactColumns';
 import { apiGet, apiPatch, apiPost } from '@/lib/api';
 
 type CustomerTermRow = {
@@ -28,6 +34,7 @@ type CustomerTermRow = {
   customer_name: string;
   customer_margin_pct: number;
   customer_rebate_pct: number;
+  target_cover_weeks?: number | null;
 };
 
 type CustomerPick = {
@@ -40,9 +47,14 @@ function pctLabel(v: number): string {
   return `${(Number(v) * 100).toFixed(2)}%`;
 }
 
-export default function CustomerCommercialTermsPage() {
+function CustomerTermsEditor() {
   const qc = useQueryClient();
-  const [filter, setFilter] = useState('');
+  const factColumns = useFactColumns<CustomerTermRow>('customer-terms');
+  const gridChrome = useFactGridChrome('customer-terms', {
+    findTestId: 'customer-terms-filter',
+    label: 'Filter by code or name',
+    layout: factGridLayout(factColumns),
+  });
   const [dlg, setDlg] = useState<'add' | 'edit' | null>(null);
   const [editId, setEditId] = useState<number | null>(null);
   const [custPick, setCustPick] = useState<CustomerPick | null>(null);
@@ -50,9 +62,9 @@ export default function CustomerCommercialTermsPage() {
   const [rebate, setRebate] = useState('0.03');
 
   const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['commercial-planner', 'customer-terms', 'steward', filter],
+    queryKey: ['commercial-planner', 'customer-terms', 'steward', gridChrome.query],
     queryFn: ({ signal }) => {
-      const q = filter.trim() ? `?q=${encodeURIComponent(filter.trim())}` : '';
+      const q = gridChrome.query.trim() ? `?q=${encodeURIComponent(gridChrome.query.trim())}` : '';
       return apiGet<CustomerTermRow[]>(`/api/v1/commercial-planner/customer-terms${q}`, { signal });
     },
   });
@@ -119,6 +131,7 @@ export default function CustomerCommercialTermsPage() {
         width: 140,
         valueFormatter: (p) => (p.value == null ? '' : pctLabel(Number(p.value))),
       },
+      ...factColumns.optionalColDefs,
       {
         headerName: '',
         width: 100,
@@ -132,45 +145,69 @@ export default function CustomerCommercialTermsPage() {
           ) : null,
       },
     ],
-    [],
+    [factColumns.optionalColDefs],
   );
 
   return (
-    <>
-      <PageHeader
-        crumbs={[{ label: 'Master Data' }, { label: 'Customer commercial terms' }]}
-        title="Customer commercial terms"
-      />
-      <Alert severity="info" sx={{ mb: 2 }} data-testid="customer-terms-steward-guide">
-        Per-customer default dealer margin and rebate used by Commercial Planner and CPOR funding cases. One row per
-        customer — create or update only (no delete). Margin + rebate must stay below 0.92.
+    <FundingChrome>
+      <Alert severity="info" sx={{ mt: 2, mb: 2 }} data-testid="customer-terms-steward-guide">
+        Customer margin and rebate defaults plus per-SKU assumptions feed the waterfall in the planner
+        (dealer price → support per unit). Edited here, applied on the next recompute. SKU assumptions
+        live on Commercial planner — this leaf does not invent a second economics editor.
       </Alert>
-      <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }}>
-        <TextField
-          size="small"
-          label="Filter by code or name"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          sx={{ minWidth: 280 }}
-          data-testid="customer-terms-filter"
+      <Box sx={{ mb: 1.5 }}>
+      <ScopeBar
+        chips={[]}
+        savedViews={gridChrome.viewNames}
+        savedView={gridChrome.active}
+        onSavedView={gridChrome.selectView}
+        filters={gridChrome.filters}
+        trailing={
+          <>
+        {gridChrome.trailing}
+        <FactColumnsButton
+          gridId="customer-terms"
+          onClick={factColumns.openPicker}
+          count={factColumns.optionalFields.length}
         />
-        <Box sx={{ flex: 1 }} />
+        <Button
+          component={NextLink}
+          href="/commercial-planner"
+          variant="outlined"
+          data-testid="customer-terms-sku-assumptions"
+        >
+          Open SKU assumptions
+        </Button>
         <Button variant="contained" onClick={openAdd} data-testid="customer-terms-steward-add">
           Add terms
         </Button>
-      </Stack>
-      {isError ? (
-        <Alert severity="error">{String((error as Error)?.message ?? 'Failed to load customer terms')}</Alert>
-      ) : null}
-      <EnterpriseDataGrid
-        rowData={data ?? []}
-        columnDefs={columnDefs}
-        height={560}
-        gridOptions={{
-          getRowId: (p) => String(p.data.id),
-          loading: isLoading,
-        }}
+          </>
+        }
       />
+      </Box>
+      <ModuleDataSection
+        isLoading={isLoading}
+        isError={isError}
+        error={isError ? new Error(String((error as Error)?.message ?? 'Failed to load customer terms')) : null}
+        onRetry={() => void refetch()}
+        isEmpty={(data ?? []).length === 0}
+        empty={{
+          title: 'No customer commercial terms yet',
+          description: 'Margin and rebate assumptions per customer feed planner economics. Add the first set of terms.',
+          primary: { label: 'Add terms', onClick: openAdd },
+        }}
+      >
+        <EnterpriseDataGrid
+          ref={gridChrome.gridRef}
+          rowData={data ?? []}
+          columnDefs={columnDefs}
+          height={560}
+          gridOptions={{
+            getRowId: (p) => String(p.data.id),
+          }}
+        />
+      </ModuleDataSection>
+      <FactColumnPicker {...factColumns.pickerProps} />
 
       <Dialog open={dlg != null} onClose={() => !save.isPending && setDlg(null)} fullWidth maxWidth="sm">
         <DialogTitle>{dlg === 'edit' ? 'Edit commercial terms' : 'Create commercial terms'}</DialogTitle>
@@ -238,6 +275,10 @@ export default function CustomerCommercialTermsPage() {
           </Button>
         </DialogActions>
       </Dialog>
-    </>
+    </FundingChrome>
   );
+}
+
+export default function CustomerCommercialTermsPage() {
+  return <CustomerTermsEditor />;
 }

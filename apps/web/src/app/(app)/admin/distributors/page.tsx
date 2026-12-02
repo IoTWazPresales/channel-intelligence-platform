@@ -43,9 +43,9 @@ import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
 import { MasterDataGridShell } from '@/components/masterGrid/MasterDataGridShell';
 import { ModuleDataSection } from '@/components/ModuleDataSection';
 import { ModuleGridToolbar } from '@/components/ModuleGridToolbar';
-import { PageHeader } from '@/components/PageHeader';
-import { navPageChrome } from '@/features/shell/navPageChrome';
+import { DataChrome } from '@/features/data-stewardship/DataChrome';
 import { DistributorCommercialTermsPanel } from '@/features/admin/DistributorCommercialTermsPanel';
+import { useLineIdentifierPreference } from '@/features/tenant/useLineIdentifierPreference';
 import { gridDeleteColumn } from '@/components/gridDeleteColumn';
 import { apiDelete, apiGet, apiPatch, apiPost, HttpConflictError, safeDisplayError } from '@/lib/api';
 import { toQueryError } from '@/lib/queryError';
@@ -109,6 +109,7 @@ type DistributorContactRow = {
 type SelloutRow = {
   id: number;
   product_sku: string | null;
+  product_sales_model_name?: string | null;
   customer_code: string | null;
   period_start: string;
   units: number;
@@ -120,6 +121,7 @@ type SelloutRow = {
 type InboundRow = {
   id: number;
   product_sku: string | null;
+  product_sales_model_name?: string | null;
   eta_date: string;
   quantity: number;
   reference: string | null;
@@ -181,13 +183,13 @@ const DEFAULT_INITIALLY_HIDDEN_DISTRIBUTOR_FIELDS: readonly DistributorMasterCol
 
 const STATIC_DISTRIBUTOR_MASTER_COLUMN_GROUPS: { label: string; fields: DistributorMasterColumnField[] }[] = [
   {
-    label: 'dim_distributor',
+    label: 'Distributor',
     fields: ['id', 'distributor_code', 'distributor_name', 'no_code_disposition', 'created_at', 'updated_at'],
   },
   { label: 'Related counts', fields: ['location_count', 'contact_count'] },
   { label: 'Import & alias linkage', fields: ['alias_count', 'last_import_at', 'alias_link_status'] },
-  { label: 'Fact linkage', fields: ['linkage_status', 'linked_sellout_rows', 'linked_inbound_rows'] },
-  { label: 'Recency (facts)', fields: ['latest_sellout_period_start', 'latest_inbound_eta_date'] },
+  { label: 'Sell-out and shipment links', fields: ['linkage_status', 'linked_sellout_rows', 'linked_inbound_rows'] },
+  { label: 'Latest activity', fields: ['latest_sellout_period_start', 'latest_inbound_eta_date'] },
 ];
 
 function TabPanel({ value, index, children }: { value: number; index: number; children: ReactNode }) {
@@ -197,6 +199,7 @@ function TabPanel({ value, index, children }: { value: number; index: number; ch
 
 function AdminDistributorsPageContent() {
   const qc = useQueryClient();
+  const lineIdent = useLineIdentifierPreference();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -726,7 +729,10 @@ function AdminDistributorsPageContent() {
     () => {
       const busyDel = delSell.isPending || clearSell.isPending;
       return [
-        { field: 'product_sku', headerName: 'SKU', minWidth: 130, editable: false },
+        ...lineIdent.columns<SelloutRow>(
+          { sku: 'product_sku', salesModel: 'product_sales_model_name' },
+          { minWidth: 130, editable: false },
+        ),
         { field: 'customer_code', headerName: 'Customer', minWidth: 120, editable: false },
         { field: 'period_start', headerName: 'Period', minWidth: 120, editable: false },
         { field: 'units', headerName: 'Units', type: 'numericColumn', editable: false },
@@ -741,14 +747,17 @@ function AdminDistributorsPageContent() {
         gridDeleteColumn<SelloutRow>((id) => void delSell.mutate(id), { busy: busyDel }),
       ];
     },
-    [distCodes, delSell, delSell.isPending, clearSell.isPending]
+    [distCodes, delSell, delSell.isPending, clearSell.isPending, lineIdent]
   );
 
   const inboundCols: ColDef<InboundRow>[] = useMemo(
     () => {
       const busyDel = delInbound.isPending || clearInbound.isPending;
       return [
-        { field: 'product_sku', headerName: 'SKU', minWidth: 130, editable: false },
+        ...lineIdent.columns<InboundRow>(
+          { sku: 'product_sku', salesModel: 'product_sales_model_name' },
+          { minWidth: 130, editable: false },
+        ),
         { field: 'eta_date', headerName: 'ETA', minWidth: 120, editable: false },
         { field: 'quantity', headerName: 'Qty', type: 'numericColumn', editable: false },
         { field: 'status', headerName: 'Status', minWidth: 100, editable: false },
@@ -763,7 +772,7 @@ function AdminDistributorsPageContent() {
         gridDeleteColumn<InboundRow>((id) => void delInbound.mutate(id), { busy: busyDel }),
       ];
     },
-    [distCodes, delInbound, delInbound.isPending, clearInbound.isPending]
+    [distCodes, delInbound, delInbound.isPending, clearInbound.isPending, lineIdent]
   );
 
   const sellGrid: GridOptions<SelloutRow> = useMemo(
@@ -783,7 +792,6 @@ function AdminDistributorsPageContent() {
 
   return (
     <>
-      <PageHeader {...navPageChrome('/admin/distributors')} />
       <Alert severity="info" sx={{ mb: 2 }}>
         Maintain distributor master records first, then monitor linkage health across sell-out and inbound feeds.
         Transitional fact-mapping tabs remain available below while import and routing maturity catches up.{' '}
@@ -842,7 +850,7 @@ function AdminDistributorsPageContent() {
               : 'Use Add distributor above. Distributor master import is not currently ready.',
             primary: hasDistributorMasterImport
               ? { label: 'Import distributor master', href: '/admin/imports?template=distributor_master' }
-              : { label: 'Getting started', href: '/getting-started' },
+              : { label: 'Import Center', href: '/admin/imports' },
             secondary: hasDistributorInventoryImport
               ? { label: 'Import distributor inventory', href: '/admin/imports?template=distributor_inventory' }
               : undefined,
@@ -923,7 +931,7 @@ function AdminDistributorsPageContent() {
                   <MenuItem value="healthy">healthy</MenuItem>
                   <MenuItem value="partial">partial</MenuItem>
                   <MenuItem value="unmapped">unmapped</MenuItem>
-                  <MenuItem value="no_fact_links">no fact links</MenuItem>
+                  <MenuItem value="no_fact_links">No linked sell-out or shipments</MenuItem>
                 </Select>
               </FormControl>
               <TextField
@@ -1389,8 +1397,7 @@ function AdminDistributorsPageContent() {
                   </Alert>
                 ) : null}
                 <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.75 }}>
-                  Master import updates `dim_distributor`; inventory import validates SKU/on-hand snapshots. Deferred
-                  templates are intentionally not shown as ready paths.
+                  The distributor import updates distributor records. The inventory import checks SKU and on-hand snapshots. Types that are not ready to apply are not shown as ready paths.
                 </Typography>
               </Paper>
             </Stack>
@@ -1404,8 +1411,7 @@ function AdminDistributorsPageContent() {
           <ModuleDataSection
             intro={
               <>
-                Transitional mapper over <strong>fact_sales_sellout</strong>. Keep this for continuity while
-                distributor linkage workflows are hardened.
+                Distributor sell-out linkage. Kept while distributor matching is still being finished.
               </>
             }
             isLoading={sellLoading}
@@ -1415,8 +1421,8 @@ function AdminDistributorsPageContent() {
             isEmpty={(sellout ?? []).length === 0}
             empty={{
               title: 'No sell-out rows',
-              description: 'Load sales facts via Data imports or upstream connectors when available.',
-              primary: { label: 'Data & imports', href: '/admin/imports' },
+              description: 'Load sales facts via Import Center or upstream connectors when available.',
+              primary: { label: 'Import Center', href: '/admin/imports' },
             }}
             toolbar={
               <ModuleGridToolbar
@@ -1440,7 +1446,7 @@ function AdminDistributorsPageContent() {
           <ModuleDataSection
             intro={
               <>
-                Transitional mapper over <strong>fact_inbound_shipment</strong> to keep current operations running.
+                Inbound shipment linkage, kept so current operations keep running.
               </>
             }
             isLoading={inboundLoading}
@@ -1451,7 +1457,7 @@ function AdminDistributorsPageContent() {
             empty={{
               title: 'No inbound rows',
               description: 'Inbound shipment facts appear when purchase-order or ASN data is loaded.',
-              primary: { label: 'Data & imports', href: '/admin/imports' },
+              primary: { label: 'Import Center', href: '/admin/imports' },
             }}
             toolbar={
               <ModuleGridToolbar
@@ -1544,8 +1550,10 @@ function AdminDistributorsPageContent() {
 
 export default function AdminDistributorsPage() {
   return (
-    <Suspense fallback={<Typography color="text.secondary">Loading distributors workspace…</Typography>}>
-      <AdminDistributorsPageContent />
-    </Suspense>
+    <DataChrome>
+      <Suspense fallback={<Typography color="text.secondary">Loading distributors workspace…</Typography>}>
+        <AdminDistributorsPageContent />
+      </Suspense>
+    </DataChrome>
   );
 }

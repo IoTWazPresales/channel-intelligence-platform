@@ -31,11 +31,12 @@ import {
   type MasterBulkDeletePreview,
 } from '@/components/bulkTable/MasterBulkDeleteImpactDialog';
 import { MasterDataGridShell } from '@/components/masterGrid/MasterDataGridShell';
-import { PageHeader } from '@/components/PageHeader';
-import { navPageChrome } from '@/features/shell/navPageChrome';
+import { DataChrome } from '@/features/data-stewardship/DataChrome';
 import { ProductSkuEconomicsPanel } from '@/features/admin/ProductSkuEconomicsPanel';
+import { useLineIdentifierPreference } from '@/features/tenant/useLineIdentifierPreference';
 import { gridDeleteColumn } from '@/components/gridDeleteColumn';
 import { apiDelete, apiDeleteJson, apiGet, apiPatch, apiPost, HttpConflictError, safeDisplayError } from '@/lib/api';
+import { guardedCsvCell } from '@/lib/csvFormulaGuard';
 import { toQueryError } from '@/lib/queryError';
 
 const DSI_REFERENCE_LABELS = new Set(['Distributor inventory', 'Sell-out']);
@@ -194,6 +195,7 @@ function parseProductCsv(text: string): {
 
 function AdminProductsPageContent() {
   const qc = useQueryClient();
+  const lineIdent = useLineIdentifierPreference();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -421,7 +423,11 @@ function AdminProductsPageContent() {
 
   const colDefs: ColDef<ProductRow>[] = useMemo(() => {
     const staticCols: ColDef<ProductRow>[] = [
-      { field: 'sku', headerName: 'SKU', pinned: 'left', minWidth: 140, editable: false },
+      ...lineIdent.columns<ProductRow>(
+        { sku: 'sku', salesModel: 'sales_model_name' },
+        { pinned: 'left', minWidth: 140, editable: false },
+      ),
+      { field: 'sku', headerName: 'SKU', minWidth: 140, editable: false },
       { field: 'name', headerName: 'Name', flex: 1, minWidth: 180, editable: true },
       { field: 'category', headerName: 'Category', minWidth: 120, editable: true },
       { field: 'part_number', headerName: 'Part number', minWidth: 140, editable: false },
@@ -501,7 +507,7 @@ function AdminProductsPageContent() {
           'Delete this product from the global catalogue? Derived metrics and aliases are removed automatically. If sales, inventory, pricing, lineup, or other core facts still reference this SKU, the delete will be blocked.',
       }),
     ];
-  }, [onDeleteProduct, delProduct.isPending, accumulatedSpecKeys]);
+  }, [onDeleteProduct, delProduct.isPending, accumulatedSpecKeys, lineIdent]);
 
   const columnLabelByField = useMemo(() => {
     const out: Record<string, string> = {};
@@ -605,7 +611,6 @@ function AdminProductsPageContent() {
 
   return (
     <>
-      <PageHeader {...navPageChrome('/admin/products')} />
       <Alert severity="info" sx={{ mb: 2 }}>
         Edit product attributes inline in the grid, or paste CSV: <code>sku,name,category</code>. Channel is not a
         product attribute — it lives on sell-out, pricing, lineup, and customer records.
@@ -638,15 +643,15 @@ function AdminProductsPageContent() {
               {dsiConflictActive && blockedDeleteProductId != null ? (
                 <Paper variant="outlined" sx={{ p: 2, bgcolor: 'action.hover' }}>
                   <Typography variant="overline" color="text.secondary">
-                    Admin maintenance / dev cleanup
+                    Maintenance
                   </Typography>
                   <Typography variant="subtitle2" sx={{ mt: 0.5 }}>
-                    Distributor sales &amp; inventory (DSI) facts
+                    Distributor sales &amp; inventory
                   </Typography>
                   <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                    Recommended: keep the SKU and set <strong>Active</strong> to false, or re-import Product Master as an
-                    upsert. Clearing DSI facts removes imported sell-out and distributor inventory evidence rows for this
-                    product only — not normal day-to-day operations.
+                    Recommended: keep the SKU and set <strong>Active</strong> to false, or re-import the product list.
+                    Clearing sell-out and distributor inventory removes those imported rows for this product only — not
+                    a normal day-to-day step.
                   </Typography>
                   {dsiDetailQuery.isLoading ? (
                     <Typography variant="body2" sx={{ mt: 1 }}>
@@ -659,11 +664,11 @@ function AdminProductsPageContent() {
                   ) : dsiDetailQuery.data ? (
                     <Stack spacing={1} sx={{ mt: 1.5 }}>
                       <Typography variant="body2">
-                        Distributor inventory facts:{' '}
+                        Distributor inventory:{' '}
                         <strong>{dsiDetailQuery.data.distributor_inventory.count}</strong> rows
                       </Typography>
                       <Typography variant="body2">
-                        Sell-out facts: <strong>{dsiDetailQuery.data.sell_out.count}</strong> rows
+                        Sell-out: <strong>{dsiDetailQuery.data.sell_out.count}</strong> rows
                       </Typography>
                       <Typography variant="body2" color="text.secondary">
                         This data was imported through <strong>Distributor sales &amp; inventory</strong> and is not yet
@@ -710,11 +715,11 @@ function AdminProductsPageContent() {
                             setDsiConfirmOpen(true);
                           }}
                         >
-                          Clear distributor inventory facts for this product
+                          Clear distributor inventory and sell-out for this product
                         </Button>
                       ) : (
                         <Typography variant="body2" color="success.main">
-                          No DSI fact rows remain for this product in the maintenance scope.
+                          No distributor inventory or sell-out rows remain for this product.
                         </Typography>
                       )}
                     </Stack>
@@ -742,14 +747,13 @@ function AdminProductsPageContent() {
         onRetry={() => void refetchProducts()}
         intro={
           <>
-            Rows are stored in <strong>dim_product</strong>.
+            Product records. Channel and catalogue fields stay on the product.
           </>
         }
         empty={{
           title: 'No products yet',
-          description: 'Upload a CSV paste or use Data imports when a product source is registered.',
-          primary: { label: 'Getting started', href: '/getting-started' },
-          secondary: { label: 'Data & imports', href: '/admin/imports' },
+          description: 'Upload a CSV paste or use Import Center when a product source is registered.',
+          primary: { label: 'Import Center', href: '/admin/imports' },
         }}
         url={{
           page,
@@ -786,7 +790,9 @@ function AdminProductsPageContent() {
             <Button
               variant="outlined"
               disabled={!gridApi}
-              onClick={() => gridApi?.exportDataAsCsv({ fileName: `products_control_view_page${page}.csv` })}
+              onClick={() =>
+                gridApi?.exportDataAsCsv({ fileName: `products_control_view_page${page}.csv`, processCellCallback: guardedCsvCell })
+              }
             >
               Export current filtered/sorted view
             </Button>
@@ -1022,7 +1028,7 @@ function AdminProductsPageContent() {
         fullWidth
         maxWidth="sm"
       >
-        <DialogTitle>Confirm DSI fact removal</DialogTitle>
+        <DialogTitle>Confirm removal of sell-out and inventory</DialogTitle>
         <DialogContent>
           <Typography variant="body2" sx={{ mb: 1 }}>
             Second confirmation: this removes imported <strong>sell-out</strong> and{' '}
@@ -1124,8 +1130,10 @@ function AdminProductsPageContent() {
 
 export default function AdminProductsPage() {
   return (
-    <Suspense fallback={<Typography color="text.secondary">Loading products workspace…</Typography>}>
-      <AdminProductsPageContent />
-    </Suspense>
+    <DataChrome>
+      <Suspense fallback={<Typography color="text.secondary">Loading products workspace…</Typography>}>
+        <AdminProductsPageContent />
+      </Suspense>
+    </DataChrome>
   );
 }

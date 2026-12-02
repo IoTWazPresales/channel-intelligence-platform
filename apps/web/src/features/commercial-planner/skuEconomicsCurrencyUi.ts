@@ -1,5 +1,7 @@
-/** Common ISO codes for controlled-cost / PM-bottom currency pickers (not exhaustive). */
-export const COMMON_SKU_COST_ISO_CODES = ['USD', 'ZAR', 'EUR', 'GBP', 'AED', 'CNY', 'JPY'] as const;
+import { currencyCodes } from '@/features/settings/localeCatalog';
+
+/** Every ISO 4217 code Intl can name. The old short list is not a tenant currency. */
+export const COMMON_SKU_COST_ISO_CODES = currencyCodes();
 
 /** Select value when user enters a custom ISO code. */
 export const SKU_COST_CURRENCY_OTHER = '__other__';

@@ -18,6 +18,7 @@ from typing import Any
 import pandas as pd
 
 from app.services.imports.cst_d1 import apply_listing_seed_fields
+from app.services.imports.parsers.customer_sell_through_grain import year_for_week
 from app.services.imports.parsers.customer_sell_through_measures import (
     apply_unit_total_derivation,
     apply_unit_total_derivation_many,
@@ -28,7 +29,13 @@ from app.utils.json_safe import to_jsonable
 EXPECTED_COLUMNS_META_KEY = "__expected_columns__"
 
 CANONICAL_FIELDS = (
+    # Older layouts: one column that may hold any product identifier (resolved as before).
     "raw_product_token",
+    # N-0111 (Warren 2026-10-19): one slot per identifier, stored separately and resolved in the
+    # platform order Part number -> Barcode -> Sales model. Only ever read from an explicit mapping.
+    "raw_part_number_token",
+    "raw_barcode_token",
+    "raw_sales_model_token",
     "raw_location_token",
     "raw_period_ref",
     "units_sold",
@@ -43,7 +50,27 @@ CANONICAL_FIELDS = (
     "total_sell_amount",
     "total_cost_amount",
     "total_soh_value",
+    # N-0110: optional pipeline columns, stored apart from on-hand.
+    "in_transit_units",
+    "on_order_units",
 )
+
+# The identifier slots. They have no alias fallback when a file is read: a file only carries a part
+# number, barcode or sales model when the layout maps that column, so an older layout (one product
+# column) reads exactly as before. Suggested header names for the mapping step are in
+# ``cst_layouts.SLOT_SUGGESTIONS``.
+IDENTIFIER_SLOT_FIELDS = ("raw_part_number_token", "raw_barcode_token", "raw_sales_model_token")
+# Every column that names a product: the slots, the older single column, the customer's own code.
+PRODUCT_IDENTIFIER_FIELDS = ("raw_product_token", *IDENTIFIER_SLOT_FIELDS, "raw_article_token")
+
+# Built-in aliases for fields added after customer templates were seeded.
+_DEFAULT_ALIASES: dict[str, tuple[str, ...]] = {
+    "in_transit_units": ("in transit", "in_transit", "intransit", "in transit qty", "goods in transit"),
+    "on_order_units": ("on order", "on_order", "open order", "open orders", "on order qty"),
+    # A sale date column makes each row a day (N-0110). A column headed just "Date" is a
+    # sale date too (Warren 2026-10-16); template and mapped columns still win over it.
+    "raw_period_ref": ("sale date", "sales date", "transaction date", "date sold", "date"),
+}
 
 # Import-template / steward keys historically used synonyms; parsers resolve CANONICAL_FIELDS.
 _TEMPLATE_KEY_TO_CANONICAL = {
@@ -56,6 +83,7 @@ _PERIOD_RANGE_RE = re.compile(r"(\d{8})[_\-\s]+(\d{8})")
 _PERIOD_SINGLE_RE = re.compile(r"(\d{8})")
 _WEEK_RE = re.compile(r"week[\s_]*(\d{1,2})|w(\d{1,2})", re.IGNORECASE)
 _ISO_WEEK_RE = re.compile(r"(\d{4})-W(\d{1,2})", re.IGNORECASE)
+_WEEK_BAND_RE = re.compile(r"^(?P<measure>.+?)\s+(?P<band>\d{1,3}[./-]\d{4})$")
 
 
 @dataclass
@@ -65,6 +93,8 @@ class ParseResult:
     period_type: str = "weekly"
     warnings: list[str] = field(default_factory=list)
     error: str | None = None
+    # N-0111 repair: source rows the parser could not stage, by reason (the job reports them).
+    skipped_rows: dict[str, int] = field(default_factory=dict)
 
 
 def _normalize_text(value: Any) -> str | None:
@@ -84,6 +114,88 @@ def _normalize_text(value: Any) -> str | None:
     return s if s and s.lower() != "nan" else None
 
 
+def _identifier_text(value: Any, *, barcode: bool = False) -> str | None:
+    """An identifier cell as text: trimmed, Excel's trailing ``.0`` on a number dropped.
+
+    A barcode also loses inner spaces (``4 711 081 …``), as the shipment evidence import does.
+    """
+    s = _normalize_text(value)
+    if s is None:
+        return None
+    if barcode:
+        s = re.sub(r"\s+", "", s)
+    if s.endswith(".0") and s[:-2].isdigit():
+        s = s[:-2]
+    return s or None
+
+
+def _row_identifiers(
+    series: pd.Series,
+    col_map: dict[str, str | None],
+    extra: dict[str, list[str]] | None = None,
+) -> dict[str, str | None]:
+    """Every product identifier one row carries, by target column (separate slots, never merged).
+
+    A report may carry the same kind of identifier in more than one column (an EAN column and a UPC
+    column, both mapped to Barcode): the first of them, in file order, that has a value is used.
+    """
+
+    def cell(canon: str, *, barcode: bool = False, plain: bool = False) -> str | None:
+        for col in [col_map.get(canon), *((extra or {}).get(canon) or [])]:
+            if not col:
+                continue
+            value = _normalize_text(series.get(col)) if plain else _identifier_text(series.get(col), barcode=barcode)
+            if value is not None:
+                return value
+        return None
+
+    return {
+        "raw_product_token": _normalize_text(series.get(col_map["raw_product_token"]))
+        if col_map.get("raw_product_token")
+        else None,
+        "raw_part_number_token": cell("raw_part_number_token"),
+        "raw_barcode_token": cell("raw_barcode_token", barcode=True),
+        "raw_sales_model_token": cell("raw_sales_model_token"),
+        # The customer's own code keeps its former cleaning (no trailing ``.0`` rule).
+        "raw_article_token": cell("raw_article_token", plain=True),
+    }
+
+
+def _extra_identifier_columns(columns: list[str], field_mapping: dict[str, str]) -> dict[str, list[str]]:
+    """Other file columns mapped to the same identifier target, beyond the one ``col_map`` names.
+
+    ``_resolve_source_columns`` keeps one column per target; this returns the rest (file order) so a
+    row can fall back to them when the first is empty.
+    """
+    targets = set(IDENTIFIER_SLOT_FIELDS) | {"raw_article_token"}
+    col_lower = {str(c).strip().lower(): str(c) for c in columns}
+    mapped: dict[str, set[str]] = {}
+    for src, canon in (field_mapping or {}).items():
+        if src == EXPECTED_COLUMNS_META_KEY or canon not in targets:
+            continue
+        real = col_lower.get(str(src).strip().lower())
+        if real is not None:
+            mapped.setdefault(canon, set()).add(real)
+    order = {str(c): i for i, c in enumerate(columns)}
+    return {canon: sorted(cols, key=lambda c: order[c]) for canon, cols in mapped.items() if len(cols) > 1}
+
+
+def _identifier_columns_mapped(col_map: dict[str, str | None]) -> bool:
+    return any(col_map.get(c) for c in PRODUCT_IDENTIFIER_FIELDS)
+
+
+def _row_names_a_product(col_map: dict[str, str | None], ids: dict[str, str | None]) -> bool:
+    """A row can be staged when it carries an identifier.
+
+    A layout with the older single product column and no identifier slot keeps its former rule: that
+    column must be filled (a customer code alone does not stage a row).
+    """
+    slots_mapped = any(col_map.get(c) for c in IDENTIFIER_SLOT_FIELDS)
+    if not slots_mapped and col_map.get("raw_product_token"):
+        return ids["raw_product_token"] is not None
+    return any(ids[c] is not None for c in PRODUCT_IDENTIFIER_FIELDS)
+
+
 def _parse_decimal(value: Any) -> float | None:
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return None
@@ -92,7 +204,7 @@ def _parse_decimal(value: Any) -> float | None:
     s = _normalize_text(value)
     if not s:
         return None
-    # Takealot / ZA currency cells: "R  1 486.00", "R1,999.00"
+    # ZA currency cells: "R  1 486.00", "R1,999.00"
     s = s.replace(",", "")
     s = re.sub(r"^[^\d\-]+", "", s)
     s = re.sub(r"\s+", "", s)
@@ -173,6 +285,8 @@ def _aliases_for_canonical(
         for a in meta.get("aliases") or []:
             if isinstance(a, str) and a.strip():
                 _add(a)
+    for a in _DEFAULT_ALIASES.get(canonical, ()):
+        _add(a)
     _add(canonical)
     return ordered
 
@@ -190,7 +304,15 @@ def _build_alias_index(
 
 # Identity canons outweigh repeated measure hits (Game 2026 week band = 6× "Sales U TY").
 _HEADER_IDENTITY_CANONS = frozenset(
-    {"raw_product_token", "raw_location_token", "raw_article_token", "listing_external_id"}
+    {
+        "raw_product_token",
+        "raw_part_number_token",
+        "raw_barcode_token",
+        "raw_sales_model_token",
+        "raw_location_token",
+        "raw_article_token",
+        "listing_external_id",
+    }
 )
 
 
@@ -427,14 +549,30 @@ def _resolve_source_columns(
     col_lower = {str(c).strip().lower(): str(c) for c in columns}
     resolved: dict[str, str | None] = {c: None for c in CANONICAL_FIELDS}
 
+    file_order = {str(c).strip().lower(): i for i, c in enumerate(columns)}
     for src, canon in field_mapping.items():
         if src == EXPECTED_COLUMNS_META_KEY:
             continue
-        if canon in resolved and src.strip().lower() in col_lower:
-            resolved[canon] = col_lower[src.strip().lower()]
+        key = src.strip().lower()
+        if canon in resolved and key in col_lower:
+            current = resolved[canon]
+            # Several headers may map to one identifier (EAN and UPC -> Barcode): keep the first in
+            # file order (the others are read as fallbacks). Any other target keeps the former rule.
+            if (
+                canon in IDENTIFIER_SLOT_FIELDS
+                and current is not None
+                and file_order[key] > file_order[str(current).strip().lower()]
+            ):
+                continue
+            resolved[canon] = col_lower[key]
 
+    # N-0111: once a layout names a part number, barcode or sales model column, it names the
+    # product columns itself; the older single-column alias guess must not pick a second copy.
+    slots_mapped = any(resolved[c] is not None for c in IDENTIFIER_SLOT_FIELDS)
     for canon in CANONICAL_FIELDS:
         if resolved[canon] is not None:
+            continue
+        if canon in IDENTIFIER_SLOT_FIELDS or (canon == "raw_product_token" and slots_mapped):
             continue
         for alias in _aliases_for_canonical(canon, field_mapping, expected):
             if alias in col_lower:
@@ -460,7 +598,7 @@ def enrich_flat_rows_from_companion_soh(
 ) -> list[dict[str, Any]]:
     """Fill missing sell/cost/SOH from a companion SOH sheet described by feed_profile.
 
-    Takealot WEEK workbooks carry qty on the sales sheet and prices/SOH on ``soh``.
+    WEEK workbooks carry qty on the sales sheet and prices/SOH on ``soh``.
     Join key defaults to barcode (override via ``soh_join_columns``).
     """
     if not rows or not isinstance(feed_profile, dict):
@@ -571,9 +709,10 @@ def enrich_flat_rows_from_companion_soh(
     filled = 0
     for row in rows:
         candidates: list[str] = []
-        tok = _normalize_text(row.get("raw_product_token"))
-        if tok:
-            candidates.append(tok.strip().lower())
+        for slot in ("raw_product_token", "raw_barcode_token"):
+            tok = _normalize_text(row.get(slot))
+            if tok:
+                candidates.append(tok.strip().lower())
         payload = row.get("raw_row_payload")
         if isinstance(payload, dict):
             for key in ("Barcode", "barcode", "EAN", "ean", "EAN/UPC"):
@@ -680,7 +819,7 @@ def _extract_period(
     m_week = _WEEK_RE.search(base)
     if m_week:
         week_no = int(m_week.group(1) or m_week.group(2))
-        year = date.today().year
+        year = year_for_week(week_no)
         try:
             return date.fromisocalendar(year, week_no, 1)
         except ValueError:
@@ -701,11 +840,54 @@ def _extract_period(
             if m:
                 week_no = int(m.group(1) or m.group(2))
                 try:
-                    return date.fromisocalendar(date.today().year, week_no, 1)
+                    return date.fromisocalendar(year_for_week(week_no), week_no, 1)
                 except ValueError:
                     pass
 
     warnings.append("Period could not be extracted from file or filename — manual entry required")
+    return None
+
+
+def _file_period_fields(
+    filename: str,
+    *,
+    week_calendar: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Grain fields the file name states (N-0110), or None.
+
+    A dated range: one day -> day; a whole calendar month -> month; otherwise a week
+    that starts on the first date. A single date -> the week it falls in, with no
+    week start unless the customer's calendar is known.
+    """
+    from app.services.imports.parsers.customer_sell_through_grain import (
+        day_fields,
+        fields_from_token,
+        month_fields,
+        period_end,
+        stated_week_fields,
+        week_fields,
+    )
+
+    base = filename or ""
+    m_range = _PERIOD_RANGE_RE.search(base)
+    if m_range:
+        d0 = _parse_yyyymmdd(m_range.group(1))
+        d1 = _parse_yyyymmdd(m_range.group(2))
+        if d0 is not None and d1 is not None and d1 >= d0:
+            if d0 == d1:
+                return day_fields(d0)
+            if d0.day == 1 and d1 == period_end(d0, "month"):
+                return month_fields(d0.year, d0.month)
+            return stated_week_fields(d0)
+    singles = _PERIOD_SINGLE_RE.findall(base)
+    if len(singles) == 1:
+        d = _parse_yyyymmdd(singles[0])
+        if d is not None:
+            iso = d.isocalendar()
+            return week_fields(iso[0], iso[1], week_calendar=week_calendar)
+    m_iso = _ISO_WEEK_RE.search(base)
+    if m_iso:
+        return fields_from_token(f"{m_iso.group(1)}-W{m_iso.group(2)}")
     return None
 
 
@@ -752,9 +934,10 @@ def parse_flat_report(
         return ParseResult(error="Could not detect header row")
 
     col_map = _resolve_source_columns(list(df.columns), fm, expected_columns)
+    identifier_extra = _extra_identifier_columns(list(df.columns), fm)
     available = [str(c) for c in df.columns]
 
-    if col_map["raw_product_token"] is None:
+    if not _identifier_columns_mapped(col_map):
         return ParseResult(
             error=f"Required field product identifier could not be mapped. Available columns: {available}"
         )
@@ -766,6 +949,14 @@ def parse_flat_report(
         df=df,
         warnings=warnings,
     )
+    from app.services.imports.parsers.customer_sell_through_grain import (
+        fields_from_token,
+        week_calendar_from_feed_profile,
+    )
+
+    week_calendar = week_calendar_from_feed_profile(feed_profile)
+    file_fields = _file_period_fields(filename, week_calendar=week_calendar)
+    year_hint = (file_fields or {}).get("period_year") or (period_start.year if period_start else None)
 
     units_aliases = list(_aliases_for_canonical("units_sold", fm, expected_columns))
     # Include mapped source header so dual-header bare measure always matches.
@@ -792,9 +983,15 @@ def parse_flat_report(
             warnings=warnings,
             file_bytes=file_bytes,
             filename=filename,
+            week_calendar=week_calendar,
+            file_fields=file_fields,
+            identifier_extra=identifier_extra,
         )
 
-    if col_map["units_sold"] is None:
+    # N-0111: a stock-only file (on-hand, no units column) parses; its rows carry no units and
+    # never wipe sales. The handler loads it only when the upload is marked Stock only.
+    stock_only_file = col_map["units_sold"] is None and col_map["reported_soh"] is not None
+    if col_map["units_sold"] is None and not stock_only_file:
         return ParseResult(
             error=f"Required field units_sold could not be mapped. Available columns: {available}",
             warnings=warnings,
@@ -802,20 +999,45 @@ def parse_flat_report(
 
     rows: list[dict[str, Any]] = []
     skipped = 0
+    skipped_no_product = 0
+    skipped_no_units = 0
+    period_warnings: list[str] = []
     for pos in range(len(df)):
         series = df.iloc[pos]
         source_row_number = first_data_row + pos
         units = _parse_decimal(series.get(col_map["units_sold"])) if col_map["units_sold"] else None
-        product_tok = _normalize_text(series.get(col_map["raw_product_token"])) if col_map["raw_product_token"] else None
-        if units is None or product_tok is None:
+        ids = _row_identifiers(series, col_map, identifier_extra)
+        product_tok = ids["raw_product_token"]
+        names_product = _row_names_a_product(col_map, ids)
+        if stock_only_file:
+            if not names_product or _parse_decimal(series.get(col_map["reported_soh"])) is None:
+                skipped += 1
+                continue
+        elif units is None or not names_product:
             skipped += 1
+            # Say which one was missing, so a mapped column that is empty in the file is visible.
+            if not names_product:
+                skipped_no_product += 1
+            else:
+                skipped_no_units += 1
             continue
 
+        # N-0110: a sale date stays a day; a week number and year stay a week; a month a month.
         period_ref = None
+        row_fields: dict[str, Any] | None = None
         if col_map["raw_period_ref"]:
-            period_ref = _normalize_text(series.get(col_map["raw_period_ref"]))
-        row_period = _parse_date_value(series.get(col_map["raw_period_ref"])) if col_map["raw_period_ref"] else None
-        eff_period = row_period or period_start
+            period_cell = series.get(col_map["raw_period_ref"])
+            period_ref = _normalize_text(period_cell)
+            row_fields = fields_from_token(
+                period_ref if isinstance(period_cell, str) else period_cell,
+                header=col_map["raw_period_ref"],
+                week_calendar=week_calendar,
+                year_hint=year_hint,
+                warnings=period_warnings,
+            )
+        if row_fields is None and file_fields is not None:
+            row_fields = dict(file_fields)
+        eff_period = row_fields["period_start_date"] if row_fields else period_start
 
         loc_tok = None
         if col_map["raw_location_token"]:
@@ -829,9 +1051,16 @@ def parse_flat_report(
             "raw_location_token": loc_tok,
             "site_label": loc_tok,
             "raw_product_token": product_tok,
+            "raw_part_number_token": ids["raw_part_number_token"],
+            "raw_barcode_token": ids["raw_barcode_token"],
+            "raw_sales_model_token": ids["raw_sales_model_token"],
             "raw_period_ref": period_ref,
             "period_start_date": eff_period,
-            "period_type": "weekly",
+            "period_type": (row_fields or {}).get("period_type", "weekly"),
+            "period_grain": (row_fields or {}).get("period_grain"),
+            "period_week": (row_fields or {}).get("period_week"),
+            "period_year": (row_fields or {}).get("period_year"),
+            "week_start_date": (row_fields or {}).get("week_start_date"),
             "units_sold": units,
             "raw_mtd_units": None,
             "is_mtd_estimate": False,
@@ -852,6 +1081,12 @@ def parse_flat_report(
             "total_soh_value": _parse_decimal(series.get(col_map["total_soh_value"]))
             if col_map.get("total_soh_value")
             else None,
+            "in_transit_units": _parse_decimal(series.get(col_map["in_transit_units"]))
+            if col_map.get("in_transit_units")
+            else None,
+            "on_order_units": _parse_decimal(series.get(col_map["on_order_units"]))
+            if col_map.get("on_order_units")
+            else None,
             "raw_article_token": _normalize_text(series.get(col_map["raw_article_token"]))
             if col_map.get("raw_article_token")
             else None,
@@ -866,8 +1101,30 @@ def parse_flat_report(
         apply_listing_seed_fields(row, feed_profile)
         rows.append(row)
 
-    if skipped:
-        warnings.append(f"Skipped {skipped} row(s) with missing product token or units_sold")
+    # N-0111: a file running from week 52 into week 1 rolls the year forward (no manual split).
+    from app.services.imports.parsers.customer_sell_through_grain import roll_bare_week_years
+
+    rows = roll_bare_week_years(rows, year_hint=year_hint, week_calendar=week_calendar)
+
+    skipped_rows: dict[str, int] = {}
+    if skipped and stock_only_file:
+        warnings.append(f"Skipped {skipped} row(s) with missing product token or on-hand")
+        skipped_rows["missing_product_or_on_hand"] = skipped
+    elif skipped:
+        if skipped_no_product:
+            warnings.append(f"Skipped {skipped_no_product} row(s) with no product identifier")
+            skipped_rows["missing_product"] = skipped_no_product
+        if skipped_no_units:
+            units_col = col_map["units_sold"]
+            if not rows and skipped_no_product == 0:
+                warnings.append(
+                    f"The column mapped to Units sold ({units_col}) has no number in any row; "
+                    "check the mapping (another column may hold the units)"
+                )
+            else:
+                warnings.append(f"Skipped {skipped_no_units} row(s) with no number in {units_col}")
+            skipped_rows["missing_units"] = skipped_no_units
+    warnings.extend(dict.fromkeys(period_warnings))
 
     rows = enrich_flat_rows_from_companion_soh(
         file_bytes,
@@ -885,6 +1142,7 @@ def parse_flat_report(
         period_type="weekly",
         warnings=warnings,
         error=None,
+        skipped_rows=skipped_rows,
     )
 
 
@@ -899,8 +1157,22 @@ def _parse_flat_wide_week_unpivot(
     warnings: list[str],
     file_bytes: bytes,
     filename: str,
+    week_calendar: dict[str, Any] | None = None,
+    file_fields: dict[str, Any] | None = None,
+    identifier_extra: dict[str, list[str]] | None = None,
 ) -> ParseResult:
     """Emit one staging row per product×week when dual-header exposes multiple unit weeks."""
+    from app.services.imports.parsers.customer_sell_through_grain import fields_from_token
+
+    # N-0110: a band such as ``027.2026`` is week 27 of 2026; its start is known only
+    # from the customer's calendar. The bare focus column takes the file-name period.
+    fields_by_col: dict[str, dict[str, Any] | None] = {}
+    for col_name, period_date, _ptype in week_unit_cols:
+        m_band = _WEEK_BAND_RE.match(str(col_name))
+        fields = fields_from_token(m_band.group("band"), week_calendar=week_calendar) if m_band else None
+        if fields is None and file_fields is not None and file_fields.get("period_start_date") == period_date:
+            fields = dict(file_fields)
+        fields_by_col[col_name] = fields
     latest_period = max((p for _, p, _ in week_unit_cols), default=None)
     rows: list[dict[str, Any]] = []
     skipped_products = 0
@@ -908,10 +1180,9 @@ def _parse_flat_wide_week_unpivot(
     for pos in range(len(df)):
         series = df.iloc[pos]
         source_row_number = first_data_row + pos
-        product_tok = (
-            _normalize_text(series.get(col_map["raw_product_token"])) if col_map["raw_product_token"] else None
-        )
-        if not product_tok:
+        ids = _row_identifiers(series, col_map, identifier_extra)
+        product_tok = ids["raw_product_token"]
+        if not _row_names_a_product(col_map, ids):
             skipped_products += 1
             continue
 
@@ -938,6 +1209,12 @@ def _parse_flat_wide_week_unpivot(
         total_soh = (
             _parse_decimal(series.get(col_map["total_soh_value"])) if col_map.get("total_soh_value") else None
         )
+        in_transit = (
+            _parse_decimal(series.get(col_map["in_transit_units"])) if col_map.get("in_transit_units") else None
+        )
+        on_order = (
+            _parse_decimal(series.get(col_map["on_order_units"])) if col_map.get("on_order_units") else None
+        )
         article_tok = (
             _normalize_text(series.get(col_map["raw_article_token"]))
             if col_map.get("raw_article_token")
@@ -959,7 +1236,9 @@ def _parse_flat_wide_week_unpivot(
             units = _parse_decimal(series.get(col_name))
             if units is None or units <= 0:
                 continue
-            reported_soh = soh_val if latest_period and period_date == latest_period else None
+            is_latest = bool(latest_period and period_date == latest_period)
+            reported_soh = soh_val if is_latest else None
+            col_fields = fields_by_col.get(col_name) or {}
             row = {
                 "import_job_id": int(job_id),
                 "source_row_number": int(source_row_number),
@@ -968,9 +1247,16 @@ def _parse_flat_wide_week_unpivot(
                 "raw_location_token": loc_tok,
                 "site_label": loc_tok,
                 "raw_product_token": product_tok,
+                "raw_part_number_token": ids["raw_part_number_token"],
+                "raw_barcode_token": ids["raw_barcode_token"],
+                "raw_sales_model_token": ids["raw_sales_model_token"],
                 "raw_period_ref": str(col_name),
-                "period_start_date": period_date,
-                "period_type": period_type,
+                "period_start_date": col_fields.get("period_start_date", period_date),
+                "period_type": col_fields.get("period_type", period_type),
+                "period_grain": col_fields.get("period_grain"),
+                "period_week": col_fields.get("period_week"),
+                "period_year": col_fields.get("period_year"),
+                "week_start_date": col_fields.get("week_start_date"),
                 "units_sold": units,
                 "raw_mtd_units": None,
                 "is_mtd_estimate": False,
@@ -981,6 +1267,9 @@ def _parse_flat_wide_week_unpivot(
                 "total_sell_amount": total_sell,
                 "total_cost_amount": total_cost,
                 "total_soh_value": total_soh if reported_soh is not None else None,
+                # Stock-side columns describe the latest week only, like on-hand.
+                "in_transit_units": in_transit if is_latest else None,
+                "on_order_units": on_order if is_latest else None,
                 "raw_article_token": article_tok,
                 "listing_external_id": listing_ext_id,
                 "listing_marketplace": listing_mkt,
@@ -1013,4 +1302,5 @@ def _parse_flat_wide_week_unpivot(
         period_type="weekly",
         warnings=warnings,
         error=None,
+        skipped_rows={"no_positive_week_units": skipped_products} if skipped_products else {},
     )

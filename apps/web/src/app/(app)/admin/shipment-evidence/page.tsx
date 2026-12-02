@@ -25,16 +25,19 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
 import { ModuleDataSection } from '@/components/ModuleDataSection';
 import { ModuleGridToolbar } from '@/components/ModuleGridToolbar';
-import { PageHeader } from '@/components/PageHeader';
-import { navPageChrome } from '@/features/shell/navPageChrome';
+import { StewardWriteGate } from '@/components/StewardWriteGate';
+import { SupplyChrome } from '@/features/supply-inbound/SupplyChrome';
 import { apiGet, apiPost } from '@/lib/api';
 import { toQueryError } from '@/lib/queryError';
 import { fetchDsiImportPipelineProgress } from '@/features/background-tasks/fetchImportJobProgress';
 
+import { ColumnPickerDialog } from '@/features/workbench-ui/ColumnPickerDialog';
+
 import {
+  RAW_KEY_PREFIX,
   SHIPMENT_EVIDENCE_OPTIONAL_FIELDS,
-  ShipmentEvidenceColumnsDialog,
-} from './ShipmentEvidenceColumnsDialog';
+  SHIPMENT_EVIDENCE_OPTIONAL_FIELD_SET,
+} from './shipmentEvidenceOptionalFields';
 import { ShipmentEntityStewardPanel } from './ShipmentEntityStewardPanel';
 
 const LS_GRID = 'cip.admin.shipment-evidence.grid.v1';
@@ -119,8 +122,6 @@ type ApplyImportResponse = {
   message?: string;
 };
 
-const SHIPMENT_DISTRIBUTOR_ENTITY = 'shipment_distributor';
-
 function unresolvedDistributorWarning(n: number): string | null {
   if (n <= 0) return null;
   return `${n} distributor mapping candidate(s) are still in needs_review. You are not blocked — resolve them in the steward panel when ready.`;
@@ -168,6 +169,7 @@ export default function ShipmentEvidenceAdminPage() {
   const [search, setSearch] = useState('');
   const [detailId, setDetailId] = useState<number | null>(null);
   const [colDialogOpen, setColDialogOpen] = useState(false);
+  const [colSearch, setColSearch] = useState('');
   const [optionalFields, setOptionalFields] = useState<string[]>([]);
   const [rawKeys, setRawKeys] = useState<string[]>([]);
   const [persistReady, setPersistReady] = useState(false);
@@ -363,16 +365,18 @@ export default function ShipmentEvidenceAdminPage() {
   });
 
   // Derive the steward warning after a background apply completes (job at `loaded`).
+  // Use tab-counts (BACKLOG-006) instead of the non-paginated mapping-candidates list.
   useQuery({
     queryKey: ['shipment-apply-unresolved', parsedJobId],
     queryFn: async ({ signal }) => {
-      const cands = await apiGet<Array<{ entity_type: string; status: string }>>(
-        `/api/v1/shipment-evidence/import-jobs/${parsedJobId}/mapping-candidates`,
+      const res = await apiGet<{
+        import_job_id: number;
+        counts: Record<string, { open: number; needs_work: number; needs_review: number }>;
+      }>(
+        `/api/v1/shipment-evidence/import-jobs/${parsedJobId}/mapping-candidates/tab-counts`,
         { signal }
       );
-      const n = cands.filter(
-        (c) => c.entity_type === SHIPMENT_DISTRIBUTOR_ENTITY && (c.status || '').trim() === 'needs_review'
-      ).length;
+      const n = res.counts?.distributor?.needs_review ?? 0;
       setApplyStewardWarning(unresolvedDistributorWarning(n));
       return n;
     },
@@ -460,20 +464,21 @@ export default function ShipmentEvidenceAdminPage() {
   const importApplied = trackedImportJob?.stage === 'loaded';
 
   return (
-    <Box sx={{ p: 2 }}>
-      <PageHeader {...navPageChrome('/admin/shipment-evidence')} />
+    <SupplyChrome>
+    <StewardWriteGate>
+    <Box>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2, maxWidth: 900 }}>
-        Canonical lines from shipment / open-order imports (report auto-detect). Upload via Data imports using
+        Canonical lines from shipment / open-order imports (report auto-detect). Upload via Import Center using
         template &quot;Shipment / order evidence&quot;.
       </Typography>
 
       <Stack spacing={2} sx={{ mt: 2 }}>
         <Alert severity="info">
           Use{' '}
-          <Link href="/admin/imports?template=inbound_shipments">Data imports → Shipment / order evidence</Link> to
+          <Link href="/admin/imports?template=inbound_shipments">Import Center → Shipment / order evidence</Link> to
           load CSV or XLSX. After the job reaches stage <strong>validated</strong>, resolve distributors below, then
-          click <strong>Apply import</strong> to mark the job <strong>loaded</strong>. Re-run the import from Data
-          imports to refresh evidence lines. Open{' '}
+          click <strong>Apply import</strong> to mark the job <strong>loaded</strong>. Re-run the import from Import
+          Center to refresh evidence lines. Open{' '}
           <Link href="/admin/shipment-evidence?importJobId=">this page with <code>?importJobId=&lt;id&gt;</code></Link> to
           pre-fill the job filter. Purchase orders observed in applied shipments roll up under{' '}
           <Link href="/admin/po-management">PO management</Link>, where you can reconcile them against confirmed
@@ -760,17 +765,59 @@ export default function ShipmentEvidenceAdminPage() {
         </ModuleDataSection>
       </Stack>
 
-      <ShipmentEvidenceColumnsDialog
+      <ColumnPickerDialog
+        size="md"
+        data-testid="shipment-evidence-column-dialog"
         open={colDialogOpen}
         onClose={() => setColDialogOpen(false)}
-        optionalFields={optionalFields}
-        onOptionalFieldsChange={setOptionalFields}
-        rawKeys={rawKeys}
-        onRawKeysChange={setRawKeys}
-        catalogJobId={rawCatalogJobId}
-        catalogKeys={catalogKeys}
-        catalogLoading={rawCatalogJobId != null && rawKeysFetching}
-        catalogUnavailableHint={rawCatalogUnavailableHint}
+        title="Additional columns"
+        description="Add optional shipment fields to the grid. When an import job is in scope, you can also show columns from the original file. Large pages with many of those columns are slower."
+        groups={[
+          {
+            label: 'Shipment fields',
+            description: 'API-backed columns; values match the evidence line record.',
+            fields: SHIPMENT_EVIDENCE_OPTIONAL_FIELDS.map((c) => c.field),
+          },
+          {
+            label: 'Raw import columns',
+            description: 'Values read from raw_source_row for the catalog job.',
+            fields: rawCatalogJobId == null ? [] : catalogKeys.map((k) => `${RAW_KEY_PREFIX}${k}`),
+            loading: rawCatalogJobId != null && rawKeysFetching,
+            emptyHint:
+              rawCatalogJobId == null
+                ? rawCatalogUnavailableHint
+                : 'No raw keys found for this job (or no rows yet).',
+          },
+        ]}
+        columnLabelByField={{
+          ...Object.fromEntries(SHIPMENT_EVIDENCE_OPTIONAL_FIELDS.map((c) => [c.field, c.label])),
+          ...Object.fromEntries(catalogKeys.map((k) => [`${RAW_KEY_PREFIX}${k}`, k])),
+        }}
+        visibility={{
+          ...Object.fromEntries(optionalFields.map((f) => [f, true])),
+          ...Object.fromEntries(rawKeys.map((k) => [`${RAW_KEY_PREFIX}${k}`, true])),
+        }}
+        onToggle={(id, visible) => {
+          const apply = (prev: string[], key: string) => {
+            const s = new Set(prev);
+            if (visible) s.add(key);
+            else s.delete(key);
+            return [...s];
+          };
+          if (id.startsWith(RAW_KEY_PREFIX)) {
+            setRawKeys((prev) => apply(prev, id.slice(RAW_KEY_PREFIX.length)));
+          } else if (SHIPMENT_EVIDENCE_OPTIONAL_FIELD_SET.has(id)) {
+            setOptionalFields((prev) => apply(prev, id));
+          }
+        }}
+        onReset={() => {
+          setOptionalFields([]);
+          setRawKeys([]);
+          setColSearch('');
+        }}
+        gridReady
+        search={colSearch}
+        onSearchChange={setColSearch}
       />
 
       <Dialog open={detailId != null} onClose={() => setDetailId(null)} maxWidth="md" fullWidth>
@@ -812,5 +859,7 @@ export default function ShipmentEvidenceAdminPage() {
         </DialogContent>
       </Dialog>
     </Box>
+    </StewardWriteGate>
+    </SupplyChrome>
   );
 }

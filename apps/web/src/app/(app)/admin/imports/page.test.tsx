@@ -1,6 +1,6 @@
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,6 +11,7 @@ import AdminImportsPage from './page';
 let searchString = '';
 
 const mockState = vi.hoisted(() => ({
+  cstJobDetail: null as any,
   templates: [
     {
       id: 10,
@@ -82,6 +83,8 @@ const mockState = vi.hoisted(() => ({
     template_slug: 'product_master',
     import_mode: 'validate',
   } as any,
+  // N-0086: role returned by /auth/me; null keeps the role unknown (controls stay on).
+  meRole: null as string | null,
   // Populated in Apply button tests' beforeEach so the ?source=100 URL param resolves
   hlSources: [] as any[],
   dsiSources: [{ id: 5, code: 'distributor_inventory', name: 'Distributor feed', import_template_slug: 'distributor_inventory' }] as any[],
@@ -127,6 +130,20 @@ const mockRouterReplace = vi.fn();
 vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(searchString),
   useRouter: () => ({ replace: mockRouterReplace, push: vi.fn() }),
+  usePathname: () => '/admin/imports',
+}));
+
+vi.mock('@/features/data-stewardship/DataChrome', () => ({
+  DataChrome: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+}));
+
+vi.mock('@/features/data-stewardship/ImportCenterOverview', () => ({
+  ImportCenterOverview: () => <div>Import Center</div>,
+  ImportStartPanel: () => <div>Start an import</div>,
+}));
+
+vi.mock('@/features/data-stewardship/ImportJobCards', () => ({
+  ImportJobCards: () => <div>job cards</div>,
 }));
 
 vi.mock('@/components/PageHeader', () => ({
@@ -164,6 +181,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return {
     ...actual,
     apiGet: vi.fn(async (url: string) => {
+      if (url === '/api/v1/auth/me') return mockState.meRole ? { id: 'u1', role: mockState.meRole } : [];
       if (url === '/api/v1/imports/templates') return mockState.templates;
       if (
         url === '/api/v1/imports/jobs' ||
@@ -178,6 +196,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
         return [];
       }
       if (url === '/api/v1/imports/jobs/42') return mockState.jobDetail;
+      if (url === '/api/v1/imports/jobs/77') return mockState.cstJobDetail;
       if (url === '/api/v1/imports/jobs/42/rows') return mockState.jobRows;
       if (url === '/api/v1/imports/jobs/50') return mockState.hlValidateJobDetail;
       if (url === '/api/v1/imports/jobs/50/rows') return mockState.hlValidateJobRows;
@@ -188,6 +207,14 @@ vi.mock('@/lib/api', async (importOriginal) => {
       if (url.match(/\/api\/v1\/imports\/jobs\/\d+$/)) return null;
       return [];
     }),
+    apiPost: vi.fn(async (url: string) => {
+      if (url === '/api/v1/imports/jobs/77/cst-load') {
+        // Broker unavailable in the test: apply ran inline, the job is already loaded.
+        mockState.cstJobDetail = { ...mockState.cstJobDetail, stage: 'loaded', status: 'completed' };
+        return { async: false, task_id: null, status: 'completed', stage: 'loaded' };
+      }
+      return {};
+    }),
     apiUrl: (path: string) => path,
     readFetchError: async () => 'error',
     safeDisplayError: () => 'error',
@@ -195,6 +222,33 @@ vi.mock('@/lib/api', async (importOriginal) => {
 });
 
 vi.mock('@/lib/queryError', () => ({ toQueryError: () => null }));
+
+vi.mock('./CstImportJobResolutionSection', () => ({
+  CstImportJobResolutionSection: () => <div data-testid="cst-steward-stub" />,
+}));
+
+vi.mock('./ImportJobLoadReport', () => ({
+  ImportJobLoadReport: () => <div data-testid="load-report-stub" />,
+  importJobLoadReportQueryKey: (id: number) => ['import-job-load-report', id],
+  useImportJobLoadReport: () => ({
+    data: {
+      job_id: 77,
+      status: 'completed',
+      display_status: 'Loaded',
+      report: {
+        kind: 'customer_sell_through',
+        rows_read: 12210,
+        rows_loaded: 7650,
+        rows_partly_loaded: 0,
+        rows_not_loaded: 4560,
+        identical_copies_counted_once: 0,
+        not_loaded: [{ reason: 'product_not_matched', label: 'Product not matched', rows: 4560, partly_loaded: false }],
+        files_not_read: [],
+        files_excluded: 0,
+      },
+    },
+  }),
+}));
 
 describe('AdminImportsPage deferred template visibility', () => {
   function renderPage() {
@@ -549,7 +603,7 @@ describe('AdminImportsPage historical_lineup mapping review panel', () => {
 
     // Map previously-unmapped Customer column → customer_token (creates override delta).
     await user.click(await screen.findByTestId('hl-map-Customer'));
-    const option = await screen.findByRole('option', { name: /Customer \(customer_token\)/i });
+    const option = await screen.findByRole('option', { name: /^Customer$/i });
     await user.click(option);
 
     const revalidateBtn = await screen.findByRole('button', { name: /Re-validate with corrections/i });
@@ -584,7 +638,7 @@ describe('AdminImportsPage historical_lineup mapping review panel', () => {
     await user.click(screen.getByRole('button', { name: /Show \/ edit/i }));
 
     await user.click(await screen.findByTestId('hl-map-Customer'));
-    const option = await screen.findByRole('option', { name: /Customer \(customer_token\)/i });
+    const option = await screen.findByRole('option', { name: /^Customer$/i });
     await user.click(option);
 
     const applyBtn = await screen.findByRole('button', { name: /Apply validated file/i });
@@ -681,8 +735,9 @@ describe('AdminImportsPage Phase 3B — mapping review label clarity', () => {
     await screen.findByText(/Column mapping review/i);
     await user.click(screen.getByRole('button', { name: /Show \/ edit/i }));
 
-    // Header-centric panel: sku_raw target label appears on the mapped Part Number chip.
-    expect(await screen.findByText(/Product identity \(SKU\) \(sku_raw\)/)).toBeInTheDocument();
+    // Header-centric panel: the sku_raw target label appears on the mapped Part Number chip, in plain words
+    // (the internal field name is no longer printed after it).
+    expect(await screen.findByText(/^Product identity \(SKU\)$/)).toBeInTheDocument();
     expect(screen.queryAllByText(/^SKU$/)).toHaveLength(0);
   });
 
@@ -698,7 +753,7 @@ describe('AdminImportsPage Phase 3B — mapping review label clarity', () => {
 
     await user.click(await screen.findByTestId('hl-map-Customer'));
     expect(
-      await screen.findByRole('option', { name: /Base unit \(descriptor\) \(base_unit_raw\)/i })
+      await screen.findByRole('option', { name: /^Base unit \(descriptor\)$/i })
     ).toBeInTheDocument();
   });
 
@@ -748,8 +803,8 @@ describe('AdminImportsPage Phase 3B — mapping review label clarity', () => {
     await screen.findByText(/Column mapping review/i);
     await user.click(screen.getByRole('button', { name: /Show \/ edit/i }));
 
-    expect(await screen.findByText(/Base unit \(descriptor\) \(base_unit_raw\)/)).toBeInTheDocument();
-    expect(screen.queryByText(/Product identity \(SKU\) \(sku_raw\)/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/^Base unit \(descriptor\)$/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Product identity \(SKU\)$/)).not.toBeInTheDocument();
 
     mockState.hlValidateJobDetail.field_mapping = savedMapping;
   });
@@ -1256,5 +1311,224 @@ describe('AdminImportsPage distributor sales & inventory guidance', () => {
     expect(screen.getByTestId('dsi-shipping-copy')).toHaveTextContent(/Inbound shipments/i);
     expect(screen.getByTestId('dsi-customer-copy')).toHaveTextContent(/not/i);
     expect(screen.getByTestId('dsi-customer-copy')).toHaveTextContent(/auto-created/i);
+  });
+});
+
+describe('AdminImportsPage steward write gating (N-0086)', () => {
+  function renderPage() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return renderWithProviders(
+      <QueryClientProvider client={qc}>
+        <AdminImportsPage />
+      </QueryClientProvider>
+    );
+  }
+
+  beforeEach(() => {
+    searchString = '';
+    mockRouterReplace.mockReset();
+  });
+
+  afterEach(() => {
+    mockState.meRole = null;
+  });
+
+  it('a steward sees no notice and every template card is enabled', async () => {
+    mockState.meRole = 'steward';
+    renderPage();
+    const card = await screen.findByTestId('import-template-card-distributor_inventory');
+    await waitFor(() => expect(card).toBeEnabled());
+    expect(screen.queryByTestId('steward-write-notice')).not.toBeInTheDocument();
+    expect(screen.getByTestId('steward-write-area')).toBeEnabled();
+  });
+
+  it('a planner gets the reason, steward template cards are off, lineup cards stay on', async () => {
+    mockState.meRole = 'planner';
+    renderPage();
+    const notice = await screen.findByTestId('steward-write-notice');
+    expect(notice).toHaveTextContent('signed in as planner');
+    expect(notice).toHaveTextContent(/lineup import cards/i);
+    expect(screen.getByTestId('import-template-card-distributor_inventory')).toBeDisabled();
+    expect(screen.getByTestId('import-template-card-customer_master')).toBeDisabled();
+    expect(within(screen.getByTestId('unified-lineup-import-card')).getByRole('button')).toBeEnabled();
+  });
+
+  it('a viewer opening a steward template by URL gets a disabled wizard', async () => {
+    mockState.meRole = 'viewer';
+    searchString = 'template=distributor_inventory';
+    renderPage();
+    expect(await screen.findByTestId('steward-write-notice')).toHaveTextContent('signed in as viewer');
+    await waitFor(() => expect(screen.getByTestId('steward-write-area')).toBeDisabled());
+  });
+});
+
+describe('AdminImportsPage customer sell-through (N-0111: a reporting customer, not a source)', () => {
+  const cstTemplate = {
+    id: 15,
+    slug: 'customer_sell_through',
+    display_name: 'Customer sell-through',
+    description: 'Retailer sell-through reports',
+    requires_provider: true,
+    accepted_file_types: ['.csv', '.xlsx'],
+    required_fields: [],
+    optional_fields: [],
+    pipeline_ready: true,
+    destructive_apply_requires_confirm: false,
+  };
+
+  function renderPage() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return {
+      user: userEvent.setup(),
+      ...renderWithProviders(
+        <QueryClientProvider client={qc}>
+          <AdminImportsPage />
+        </QueryClientProvider>
+      ),
+    };
+  }
+
+  beforeEach(() => {
+    searchString = '';
+    mockRouterReplace.mockReset();
+    mockState.templates.push(cstTemplate);
+  });
+
+  afterEach(() => {
+    mockState.templates = mockState.templates.filter((t) => t.slug !== 'customer_sell_through');
+    searchString = '';
+  });
+
+  it('offers no source to pick and goes on without one', async () => {
+    const { user } = renderPage();
+    await user.click(await screen.findByText('Customer sell-through'));
+    expect(await screen.findByTestId('cst-no-source-note')).toHaveTextContent(/reporting customer/i);
+    expect(screen.queryByLabelText(/Data provider/i)).not.toBeInTheDocument();
+    expect(screen.getAllByText('Reporting customer').length).toBeGreaterThan(0); // the step is named for the customer
+    const next = screen.getByRole('button', { name: /^Next$/i });
+    expect(next).toBeEnabled();
+    await user.click(next);
+    await user.click(await screen.findByRole('button', { name: /^Next$/i }));
+    await user.click(await screen.findByRole('button', { name: /^Next$/i }));
+    // Upload step: one customer upload button, no single-file zone that needs a source.
+    expect(await screen.findByTestId('cst-bulk-upload-open')).toHaveTextContent('Upload sell-through files');
+    expect(screen.getByTestId('cst-bulk-upload-open')).toBeEnabled();
+    expect(screen.queryByRole('button', { name: /Choose file$/i })).not.toBeInTheDocument();
+  });
+});
+
+describe('AdminImportsPage customer sell-through finishes like the other importers (N-0111)', () => {
+  const CST_TEMPLATE = {
+    id: 15,
+    slug: 'customer_sell_through',
+    display_name: 'Customer sell-through',
+    description: 'Retailer sell-through reports',
+    requires_provider: true,
+    accepted_file_types: ['.csv', '.xlsx'],
+    required_fields: [],
+    optional_fields: [],
+    pipeline_ready: true,
+    destructive_apply_requires_confirm: false,
+  };
+
+  function renderPage() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    return {
+      user: userEvent.setup(),
+      ...renderWithProviders(
+        <QueryClientProvider client={qc}>
+          <AdminImportsPage />
+        </QueryClientProvider>
+      ),
+    };
+  }
+
+  beforeEach(() => {
+    mockRouterReplace.mockReset();
+    mockState.templates.push(CST_TEMPLATE);
+    mockState.cstJobDetail = {
+      id: 77,
+      template_slug: 'customer_sell_through',
+      file_name: 'amazon.xlsx',
+      stage: 'validated',
+      status: 'completed_with_errors',
+      import_mode: 'validate',
+      staged_metadata: { customer_id: 299, cst_file_periods: [] },
+    };
+    searchString = 'job=77';
+  });
+
+  afterEach(() => {
+    mockState.templates = mockState.templates.filter((t) => t.slug !== 'customer_sell_through');
+    searchString = '';
+  });
+
+  it('opens a stewarded job on Validate & resolve, then Apply loads it and shows it loaded', async () => {
+    const { user } = renderPage();
+    const resolve = await screen.findByTestId('cst-step-resolve');
+    expect(within(resolve).getByTestId('cst-steward-stub')).toBeInTheDocument();
+    expect(screen.getAllByText('Validate & resolve').length).toBeGreaterThan(0);
+
+    await user.click(screen.getByTestId('cst-continue-apply'));
+    const apply = await screen.findByTestId('cst-step-apply');
+    await user.click(within(apply).getByTestId('cst-apply-import'));
+
+    expect(await screen.findByTestId('cst-import-loaded-success')).toBeInTheDocument();
+  });
+
+  it('a loaded job opens on Apply with its result', async () => {
+    mockState.cstJobDetail = { ...mockState.cstJobDetail, stage: 'loaded', status: 'completed' };
+    renderPage();
+    const done = await screen.findByTestId('cst-import-loaded-success');
+    expect(within(done).getByText(/7,650 of 12,210 rows were written to customer sell-through/)).toBeInTheDocument();
+    expect(within(done).getByText(/Not loaded: 4,560 rows, product not matched or ignored in the steward/)).toBeInTheDocument();
+    // As shipment: once loaded there is no second Apply on this step.
+    expect(screen.queryByTestId('cst-apply-import')).not.toBeInTheDocument();
+  });
+});
+
+describe('AdminImportsPage customer sell-through Apply runs in the worker (import-parity rule 2)', () => {
+  const CST_TEMPLATE = {
+    id: 15,
+    slug: 'customer_sell_through',
+    display_name: 'Customer sell-through',
+    description: 'Retailer sell-through reports',
+    requires_provider: true,
+    accepted_file_types: ['.csv', '.xlsx'],
+    required_fields: [],
+    optional_fields: [],
+    pipeline_ready: true,
+    destructive_apply_requires_confirm: false,
+  };
+
+  beforeEach(() => {
+    mockRouterReplace.mockReset();
+    mockState.templates.push(CST_TEMPLATE);
+    searchString = 'job=77';
+  });
+
+  afterEach(() => {
+    mockState.templates = mockState.templates.filter((t) => t.slug !== 'customer_sell_through');
+    searchString = '';
+  });
+
+  it('shows progress while the worker applies and keeps Apply disabled', async () => {
+    mockState.cstJobDetail = {
+      id: 77,
+      template_slug: 'customer_sell_through',
+      file_name: 'amazon.xlsx',
+      stage: 'loaded',
+      status: 'running',
+      import_mode: 'apply',
+      staged_metadata: { customer_id: 299, cst_file_periods: [] },
+    };
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={qc}>
+        <AdminImportsPage />
+      </QueryClientProvider>
+    );
+    expect(await screen.findByTestId('cst-apply-running')).toBeInTheDocument();
+    expect(screen.getByTestId('cst-apply-import')).toBeDisabled();
   });
 });

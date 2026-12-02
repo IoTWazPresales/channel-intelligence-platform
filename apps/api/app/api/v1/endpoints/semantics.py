@@ -36,6 +36,9 @@ def _user_is_admin(user: dict | None) -> bool:
 def _catalog_payload(catalog: SemanticCatalog, user: dict | None) -> dict:
     """Non-admins omit hidden metrics; admins see them flagged so they can un-hide."""
     payload = catalog.as_dict()
+    # Builders offer only metrics a query can actually run (audit 2026-10-20: 10 had no handler).
+    for m in payload["metrics"]:
+        m["handler_backed"] = handler_name_for(m.get("key") or "", catalog) is not None
     if _user_is_admin(user):
         return payload
     payload["metrics"] = [m for m in payload["metrics"] if not m.get("hidden")]
@@ -50,6 +53,15 @@ def _catalog_for_request(user: dict | None):
 def get_semantic_catalog(user: dict | None = Depends(get_optional_current_user)) -> dict:
     """Full governed metric + dimension registry (config-driven; tenant overlay merged)."""
     return _catalog_payload(_catalog_for_request(user), user)
+
+
+@router.get("/v2/catalog")
+def get_semantic_catalog_v2(user: dict = Depends(get_current_user)) -> dict:
+    """N-0115 model catalog: measures (base / calculated / governed), derived breakdowns, walls."""
+    from app.query.model.catalog import catalog_v2
+    from app.query.model.loader import default_model
+
+    return catalog_v2(default_model(), _catalog_for_request(user), is_admin=_user_is_admin(user))
 
 
 @router.get("/metrics")
@@ -83,10 +95,14 @@ def list_semantic_dimensions(user: dict | None = Depends(get_optional_current_us
 
 
 class OverlayBody(BaseModel):
-    """Admin-authored overlay. formula / source_facts / owner_surface are ignored on save."""
+    """Admin-authored overlay. formula / source_facts / owner_surface are ignored on save.
+
+    spec_keys names top-level dim_product.specs_json keys. Omitted leaves the saved list.
+    """
 
     metrics: dict[str, dict[str, Any]] = Field(default_factory=dict)
     composed: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    spec_keys: list[str] | None = None
 
 
 def _overlay_editor_payload(tenant_id: str) -> dict:
@@ -135,10 +151,19 @@ def put_semantic_overlay(
     tid = tenant_id_from_user(admin)
     try:
         tenant_profile.save_tenant_profile_overrides(
-            tid, {"semantic_overlay": body.model_dump()}
+            tid, {"semantic_overlay": body.model_dump(exclude_none=True)}
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    from app.services.platform_audit import record_platform_audit_committed
+
+    record_platform_audit_committed(
+        admin,
+        area="settings",
+        action="semantic_overlay",
+        target_type="tenant",
+        target_id=tid,
+    )
     return _overlay_editor_payload(tid)
 
 

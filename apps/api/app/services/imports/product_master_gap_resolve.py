@@ -11,19 +11,26 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
-from sqlalchemy import func, select, update
+from sqlalchemy import bindparam, case, func, null, select, true, update
 from sqlalchemy.orm import Session
 
+from app.models.dimensions import DimProduct
 from app.models.cpor import CporClaimEvidenceLine
 from app.models.import_distributor_si import ImportDistributorSiStagingLine, ImportEntityMappingCandidate
 from app.models.mapping import ProductAlias
 from app.models.shipment_evidence import ShipmentEvidenceLine
 from app.services.imports.distributor_sales_inventory import _product_token_key
+from app.services.imports.shipment_evidence_rows import (
+    EvidenceRow,
+    latest_observation_lateral,
+    load_evidence_rows,
+)
 from app.services.imports.product_resolution_index_cache import (
     get_product_resolution_index,
     invalidate_product_resolution_index_cache,
 )
 from app.services.imports.product_resolution_standard import resolve_product_id_single_match
+from app.services.imports.tenant_mapping_scope import effective_tenant_id, tenant_scope_predicate
 from app.utils.json_safe import to_jsonable
 
 _SHIPMENT_UNRESOLVED = frozenset({"no_match", "inactive_only", "ambiguous", "no_identifier"})
@@ -40,6 +47,8 @@ def _norm_token(raw: str | None) -> str:
 def match_token_to_product(
     session: Session,
     token: str,
+    *,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Exact-tier match only. Never auto-creates dim_product."""
     display = _norm_token(token)
@@ -47,7 +56,7 @@ def match_token_to_product(
     if not key:
         return {"token": display or (token or ""), "matched": False, "reason": "blank_token"}
 
-    idx = get_product_resolution_index(session)
+    idx = get_product_resolution_index(session, tenant_id=tenant_id)
 
     steward = idx.steward_alias_by_key.get(key)
     if steward is not None:
@@ -84,15 +93,29 @@ def preview_gap_resolve(
     session: Session,
     tokens: list[str],
 ) -> dict[str, Any]:
-    """Read-only: match + affected counts by source. No writes."""
+    """Read-only: match + affected counts by source. No writes.
+
+    Each source is read once per call (not once per token) and tallied by key in Python; a token's
+    key is its match token, or its normalized raw value when that is empty.
+    """
+    matches = [match_token_to_product(session, raw) for raw in tokens]
+    keys = [m.get("token") or _norm_token(raw) for m, raw in zip(matches, tokens, strict=True)]
+    wanted = set(keys)
+    ship: _Tally = {}
+    dsi: _Tally = {}
+    claims: _Tally = {}
+    cst: _Tally = {}
+    if wanted:
+        ship = _shipment_counts_by_key(session, wanted)
+        dsi = _dsi_staging_counts_by_key(session, wanted)
+        claims = _cpor_claim_counts_by_key(session, wanted)
+        cst = _cst_staging_counts_by_key(session, wanted)
     items: list[dict[str, Any]] = []
-    for raw in tokens:
-        m = match_token_to_product(session, raw)
-        tok = m.get("token") or _norm_token(raw)
-        ship_n, ship_jobs = _count_shipment(session, tok)
-        dsi_n, dsi_jobs = _count_dsi_staging(session, tok)
-        claim_n, claim_jobs = _count_cpor_claims(session, tok)
-        cst_n, cst_jobs = _count_cst_staging(session, tok)
+    for m, tok in zip(matches, keys, strict=True):
+        ship_n, ship_jobs = ship.get(tok, _NO_HITS)
+        dsi_n, dsi_jobs = dsi.get(tok, _NO_HITS)
+        claim_n, claim_jobs = claims.get(tok, _NO_HITS)
+        cst_n, cst_jobs = cst.get(tok, _NO_HITS)
         flags: list[str] = []
         flag_detail: str | None = None
         if dsi_n > 0:
@@ -124,70 +147,108 @@ def preview_gap_resolve(
     }
 
 
-def _count_shipment(session: Session, tok: str) -> tuple[int, set[int]]:
-    jobs: set[int] = set()
-    n = 0
-    lines = session.scalars(
-        select(ShipmentEvidenceLine).where(
+# key -> (affected row count, affected import job ids)
+_Tally = dict[str, tuple[int, set[int]]]
+_NO_HITS: tuple[int, frozenset[int]] = (0, frozenset())
+
+
+def _tally_add(tally: _Tally, key: str, n: int, job_id: Any) -> None:
+    count, jobs = tally.get(key, (0, set()))
+    if job_id is not None:
+        jobs.add(int(job_id))
+    tally[key] = (count + n, jobs)
+
+
+def _shipment_counts_by_key(session: Session, keys: set[str]) -> _Tally:
+    """Open shipment lines per key: a line counts once for each key ANY of its fields normalizes to.
+
+    One grouped query over the same line set and fields as ``_unresolved_shipment_rows`` +
+    ``_line_tokens``: lines sharing job, observation presence and all seven raw fields form one
+    group, normalized once. Payload fields count only when the line has an observation.
+    """
+    lateral, obs = latest_observation_lateral()
+    group = (
+        ShipmentEvidenceLine.import_job_id,
+        obs.id.is_not(None),
+        ShipmentEvidenceLine.product_resolution_token,
+        obs.item_code,
+        obs.ean_code,
+        obs.upc_code,
+        obs.sales_model_name,
+        obs.customer_item,
+        obs.mpor_item_no,
+    )
+    stmt = (
+        select(*group, func.count())
+        .select_from(ShipmentEvidenceLine)
+        .outerjoin(lateral, true())
+        .where(
             ShipmentEvidenceLine.product_id.is_(None),
             ShipmentEvidenceLine.product_resolution_status.in_(tuple(_SHIPMENT_UNRESOLVED)),
         )
-    ).all()
-    for line in lines:
-        if _line_token_match(line, tok):
-            n += 1
-            if line.import_job_id is not None:
-                jobs.add(int(line.import_job_id))
-    return n, jobs
+        .group_by(*group)
+    )
+    tally: _Tally = {}
+    for job_id, has_payload, line_token, *payload, n in session.execute(stmt).all():
+        fields = (line_token, *payload) if has_payload else (line_token,)
+        for key in {_norm_token(field) for field in fields} & keys:
+            _tally_add(tally, key, int(n), job_id)
+    return tally
 
 
-def _line_token_match(line: ShipmentEvidenceLine, tok: str) -> bool:
-    for field in (
-        line.product_resolution_token,
-        line.item_code,
-        line.ean_code,
-        line.upc_code,
-        line.sales_model_name,
-        line.customer_item,
-        line.mpor_item_no,
-    ):
-        if _norm_token(field) == tok:
-            return True
-    return False
+def _unresolved_shipment_rows(session: Session) -> list[EvidenceRow]:
+    """Product-unresolved lines (state on the line) with their payload (observation) for token matching."""
+    return load_evidence_rows(
+        session,
+        where=(
+            ShipmentEvidenceLine.product_id.is_(None),
+            ShipmentEvidenceLine.product_resolution_status.in_(tuple(_SHIPMENT_UNRESOLVED)),
+        ),
+        order_by_id=False,
+    )
 
 
-def _count_dsi_staging(session: Session, tok: str) -> tuple[int, set[int]]:
+def _line_tokens(line: EvidenceRow) -> tuple[Any, ...]:
+    payload = (
+        (line.item_code, line.ean_code, line.upc_code, line.sales_model_name, line.customer_item, line.mpor_item_no)
+        if line.has_payload
+        else ()
+    )
+    return (line.product_resolution_token, *payload)
+
+
+def _line_token_match(line: EvidenceRow, tok: str) -> bool:
+    return any(_norm_token(field) == tok for field in _line_tokens(line))
+
+
+def _dsi_staging_counts_by_key(session: Session, keys: set[str]) -> _Tally:
     cands = session.scalars(
         select(ImportEntityMappingCandidate).where(
             ImportEntityMappingCandidate.entity_type == "product_identifier",
             ImportEntityMappingCandidate.status.in_(("needs_review", "ignored")),
         )
     ).all()
-    jobs: set[int] = set()
-    n = 0
+    tally: _Tally = {}
     for c in cands:
-        if _norm_token(getattr(c, "normalized_key", None)) == tok:
-            n += 1
-            if c.import_job_id is not None:
-                jobs.add(int(c.import_job_id))
-    return n, jobs
+        key = _norm_token(getattr(c, "normalized_key", None))
+        if key in keys:
+            _tally_add(tally, key, 1, c.import_job_id)
+    return tally
 
 
-def _count_cpor_claims(session: Session, tok: str) -> tuple[int, set[int]]:
+def _cpor_claim_counts_by_key(session: Session, keys: set[str]) -> _Tally:
     rows = session.scalars(
         select(CporClaimEvidenceLine).where(CporClaimEvidenceLine.product_id.is_(None))
     ).all()
-    jobs: set[int] = set()
-    n = 0
+    tally: _Tally = {}
     for r in rows:
-        if _norm_token(r.source_model_token) == tok:
-            n += 1
-            if r.import_job_id is not None:
-                jobs.add(int(r.import_job_id))
-    return n, jobs
+        key = _norm_token(r.source_model_token)
+        if key in keys:
+            _tally_add(tally, key, 1, r.import_job_id)
+    return tally
 
 
-def _count_cst_staging(session: Session, tok: str) -> tuple[int, set[int]]:
+def _cst_staging_counts_by_key(session: Session, keys: set[str]) -> _Tally:
     from app.services.imports.cst_mapping_candidates import CST_PRODUCT_ENTITY
 
     cands = session.scalars(
@@ -196,14 +257,12 @@ def _count_cst_staging(session: Session, tok: str) -> tuple[int, set[int]]:
             ImportEntityMappingCandidate.status.in_(("needs_review", "ignored")),
         )
     ).all()
-    jobs: set[int] = set()
-    n = 0
+    tally: _Tally = {}
     for c in cands:
-        if _norm_token(getattr(c, "normalized_key", None)) == tok:
-            n += int(c.row_count or 1)
-            if c.import_job_id is not None:
-                jobs.add(int(c.import_job_id))
-    return n, jobs
+        key = _norm_token(getattr(c, "normalized_key", None))
+        if key in keys:
+            _tally_add(tally, key, int(c.row_count or 1), c.import_job_id)
+    return tally
 
 
 def apply_gap_resolve(
@@ -275,12 +334,7 @@ def apply_gap_resolve(
 
 
 def _repoint_shipment(session: Session, tok: str, product_id: int) -> int:
-    lines = session.scalars(
-        select(ShipmentEvidenceLine).where(
-            ShipmentEvidenceLine.product_id.is_(None),
-            ShipmentEvidenceLine.product_resolution_status.in_(tuple(_SHIPMENT_UNRESOLVED)),
-        )
-    ).all()
+    lines = _unresolved_shipment_rows(session)
     ids: list[int] = []
     for line in lines:
         if _line_token_match(line, tok):
@@ -402,20 +456,30 @@ def _repoint_cst_staging(session: Session, tok: str, product_id: int) -> int:
                 ImportCustomerSellthroughStagingLine.resolved_product_id.is_(None),
             )
         ).all()
+        from app.services.imports.customer_sell_through import line_primary_token
+
         for row in staging:
-            if _norm_token(row.raw_product_token) == tok:
+            if _norm_token(line_primary_token(row)) == tok:
                 row.resolved_product_id = int(product_id)
                 row.resolution_status = "resolved"
+                row.product_match_tier = "steward"
                 session.add(row)
     return n
 
 
-def _ensure_product_alias(session: Session, tok: str, product_id: int) -> tuple[bool, bool]:
+def _ensure_product_alias(
+    session: Session, tok: str, product_id: int, *, tenant_id: str | None = None
+) -> tuple[bool, bool]:
     """Return (written, skipped_conflict). Never auto-creates dim_product."""
     alias_val = tok[:256]
     key = _product_token_key(alias_val)
+    prod = session.get(DimProduct, int(product_id))
+    tid = effective_tenant_id(tenant_id or (getattr(prod, "tenant_id", None) if prod else None))
     existing = session.scalar(
-        select(ProductAlias).where(func.lower(ProductAlias.alias_value) == key)
+        select(ProductAlias).where(
+            func.lower(ProductAlias.alias_value) == key,
+            tenant_scope_predicate(ProductAlias, tid),
+        )
     )
     if existing is not None:
         if int(existing.product_id) == int(product_id):
@@ -423,6 +487,7 @@ def _ensure_product_alias(session: Session, tok: str, product_id: int) -> tuple[
         return False, True
     session.add(
         ProductAlias(
+            tenant_id=tid,
             product_id=int(product_id),
             alias_value=alias_val,
             alias_kind="source_import_token",
@@ -432,55 +497,80 @@ def _ensure_product_alias(session: Session, tok: str, product_id: int) -> tuple[
     return True, False
 
 
-def scan_open_gaps_for_matches(session: Session, *, limit: int = 500) -> dict[str, Any]:
-    """On-demand / post-PM: worklist unresolved tokens that now match PM."""
-    tokens: set[str] = set()
-    for line in session.scalars(
-        select(ShipmentEvidenceLine).where(
+# Every character ``str.isspace()`` accepts: what ``str.strip()`` and ``re``'s ``\s`` remove in
+# ``_norm_token``. A field normalizes to "" iff it is NULL/empty or made only of these, so SQL can
+# decide "first non-empty" exactly.
+_PY_WHITESPACE = "\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f \x85\xa0" + "".join(
+    map(chr, (0x1680, *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F, 0x3000))
+)
+# PostgreSQL regex: the value holds at least one character ``_norm_token`` keeps.
+_HAS_TOKEN_CHAR_RE = f"[^{_PY_WHITESPACE}]"
+
+
+def _distinct_open_shipment_tokens(session: Session) -> list[str]:
+    """Raw value of each product-unresolved line's first non-empty token field, DISTINCT in SQL.
+
+    Same line set and field order as ``_unresolved_shipment_rows`` + ``_line_tokens``: the line's
+    ``product_resolution_token``, then the payload fields of its newest observation (all NULL when
+    the line has no observation).
+    """
+    lateral, obs = latest_observation_lateral()
+    fields = (
+        ShipmentEvidenceLine.product_resolution_token,
+        obs.item_code,
+        obs.ean_code,
+        obs.upc_code,
+        obs.sales_model_name,
+        obs.customer_item,
+        obs.mpor_item_no,
+    )
+    pattern = bindparam("has_token_char", _HAS_TOKEN_CHAR_RE)
+    first_field = case(*((field.op("~")(pattern), field) for field in fields), else_=null())
+    stmt = (
+        select(first_field)
+        .select_from(ShipmentEvidenceLine)
+        .outerjoin(lateral, true())
+        .where(
             ShipmentEvidenceLine.product_id.is_(None),
             ShipmentEvidenceLine.product_resolution_status.in_(tuple(_SHIPMENT_UNRESOLVED)),
         )
-    ).all():
-        for field in (
-            line.product_resolution_token,
-            line.item_code,
-            line.ean_code,
-            line.upc_code,
-            line.sales_model_name,
-            line.customer_item,
-            line.mpor_item_no,
-        ):
-            t = _norm_token(field)
-            if t:
-                tokens.add(t)
-                break
-    for c in session.scalars(
-        select(ImportEntityMappingCandidate).where(
+        .distinct()
+    )
+    return [raw for raw in session.scalars(stmt).all() if raw is not None]
+
+
+def _collect_open_gap_tokens(session: Session) -> set[str]:
+    """Normalized open catalogue-gap tokens from every source; SQL returns distinct values only."""
+    from app.services.imports.cst_mapping_candidates import CST_PRODUCT_ENTITY
+
+    raw_values: list[str | None] = list(_distinct_open_shipment_tokens(session))
+    raw_values += session.scalars(
+        select(ImportEntityMappingCandidate.normalized_key)
+        .where(
             ImportEntityMappingCandidate.entity_type == "product_identifier",
             ImportEntityMappingCandidate.status == "needs_review",
         )
-    ).all():
-        t = _norm_token(getattr(c, "normalized_key", None))
-        if t:
-            tokens.add(t)
-    from app.services.imports.cst_mapping_candidates import CST_PRODUCT_ENTITY
-
-    for c in session.scalars(
-        select(ImportEntityMappingCandidate).where(
+        .distinct()
+    ).all()
+    raw_values += session.scalars(
+        select(ImportEntityMappingCandidate.normalized_key)
+        .where(
             ImportEntityMappingCandidate.entity_type == CST_PRODUCT_ENTITY,
             ImportEntityMappingCandidate.status.in_(("needs_review", "ignored")),
         )
-    ).all():
-        t = _norm_token(getattr(c, "normalized_key", None))
-        if t:
-            tokens.add(t)
-    for r in session.scalars(
-        select(CporClaimEvidenceLine).where(CporClaimEvidenceLine.product_id.is_(None))
-    ).all():
-        t = _norm_token(r.source_model_token)
-        if t:
-            tokens.add(t)
+        .distinct()
+    ).all()
+    raw_values += session.scalars(
+        select(CporClaimEvidenceLine.source_model_token)
+        .where(CporClaimEvidenceLine.product_id.is_(None))
+        .distinct()
+    ).all()
+    return {t for t in (_norm_token(raw) for raw in raw_values) if t}
 
+
+def scan_open_gaps_for_matches(session: Session, *, limit: int = 500) -> dict[str, Any]:
+    """On-demand / post-PM: worklist unresolved tokens that now match PM."""
+    tokens = _collect_open_gap_tokens(session)
     token_list = sorted(tokens)[:limit]
     preview = preview_gap_resolve(session, token_list)
     matched = [i for i in preview["items"] if i.get("matched")]

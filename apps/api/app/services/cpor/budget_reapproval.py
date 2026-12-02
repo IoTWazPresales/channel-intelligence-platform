@@ -34,6 +34,27 @@ def case_support_usd(session: Session, case_id: int) -> float:
 
 
 def portfolio_committed_usd(session: Session, *, include_case_id: int | None = None) -> float:
+    """Sum support USD across cases in committed lifecycle statuses.
+
+    When the budget ledger exists, this is the ledger draw. Draft and cancelled
+    cases are not on that draw, because the ledger only holds ``commit`` rows once a
+    case is approved. So the case being checked (``include_case_id``) is added at its
+    own support when the ledger holds no draw row for it (commit, commit_adjust,
+    release or consume: the kinds ``used_usd`` sums). A case with any of those rows,
+    including a settled case with consume rows and no commit, is already in the draw
+    and is not counted twice.
+    """
+    from app.services.budget_ledger import case_has_draw_rows, used_usd
+
+    ledger = used_usd(session)
+    if ledger is not None:
+        if include_case_id is not None and not case_has_draw_rows(session, int(include_case_id)):
+            return ledger + case_support_usd(session, int(include_case_id))
+        return ledger
+    return _portfolio_committed_from_cases(session, include_case_id=include_case_id)
+
+
+def _portfolio_committed_from_cases(session: Session, *, include_case_id: int | None = None) -> float:
     """Sum support USD across cases in committed lifecycle statuses."""
     cases = session.scalars(
         select(CporCase).where(CporCase.status.in_(sorted(_COMMITTED_STATUSES)))

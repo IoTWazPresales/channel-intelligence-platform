@@ -1,44 +1,150 @@
-﻿# CURRENT state
+# CURRENT state
 
-**Last updated:** 2026-08-31 (VERIFY debt cleared; NS-2 readiness)
+**Last updated:** 2026-12-01 SAST.
+**Branch:** `feat/integrate-20261103`.
+**Ledger on this branch:** committed ledger remains `7b03c38c` (events 2964–2980) and `a9ed28c8` (close-off views and run log). Working tree, not committed: programme snapshot revision 2991 (events 2986–2991). `git add` of `.eif` paths was refused `CONTROL_PLANE_PROTECTED`.
+**Live checkout:** `a985f3aaa668da06766e19df1279152b6cf688df`. Web BUILD_ID `ZbLRwknU5c3swqYwwNNdK` (was `kIF7P8KGc65lis50EOqeF`). This supply warm-up change is not deployed. The 1 Dec suite repair is not deployed. Code tip on origin is `4772fcd777faf88af49c1040266b8d5758897804`. No promote to `main`.
+**Database:** live `cip` was not migrated. `20261127_0067` was not applied to live `cip` or `cip_test`. No margins write. `main` was not promoted. 30 Nov backup is a custom-format dump, 3381013490 bytes, 2026 table-of-contents entries. The path is not recorded here.
 
-**Branch:** `main`
+## Ledger through seq 2980 (1 Dec 2026)
 
-**Last content pin:** `12404bc` — confirm HEAD with `git rev-parse`
+`7b03c38c` records events 2964–2980. `a9ed28c8` records the close-off views and run log. This close-off did not record a suite result.
 
-**Alembic (code):** `20260818_0019` (`20260818_0019_shipping_mailer_recipient.py`)
+- **N-0099** is `complete` in the working-tree ledger (seq 2991). Testing and observability are filled (seq 2988–2989). Warren's acceptance is seq 2990. API suite at `eb8e3e57` on `cip_test`: 5231 passed, 0 failed, 80 skipped. Web vitest: 2053 passed, 0 failed. Named tunnel up 1 Dec 2026 14:51 SAST, pid 52048, readyConnections 4. GET `/login` 200, GET `/api/v1/auth/me` 401, GET `/docs` 404. No Cloudflare 1101 (seq 2982–2984).
+- **N-0074** is `complete`. The 14:51 SAST named-tunnel check is seq 2982–2984. D-0054 is superseded and BL-0014 is cleared.
+- **N-0108** is `complete`. Row sets match on live `cip`. Remeasure finished 1 Dec 2026 afternoon SAST. Brief `/api/v1/brief/signals`: 12 samples, 2 over 1.5s, max 3.615s. Cover `/api/v1/channel-ops/cover-distribution`: 12 samples, 1 over 1.5s, max 1.613s. Warren accepted those times (seq 2981).
+- **N-0119** check matches live `cip` (EV-N0119-OTW-20261201) and acceptance is recorded. Baseline `BLN-N0119` is seq 2986–2987 and cites the existing retroactive close (seq 2963) plus `9213902f` (history query joins the job tenant; pulled-in ETA text) and `558c2d73` (map caption outside the map). `node.stage` to `implement` was refused: `RETROACTIVE_COMPLETE: cannot stamp implementation_run on a retroactively completed node`. `program.py verify` still lists N-0119.
+- **N-0114** passed light, dark, desktop, and phone (EV-N0114-CHARTS-20261201). Acceptance is recorded. The node is `complete` (seq 2985).
+- **N-0082** note corrected (seq 2979) and the node is `complete` (seq 2980). The corrected note is VERIFIED_WITH_LIMITATIONS: public GET and POST return 429 with Retry-After; the invalid-link check showed the not-valid message and no login. The second look is N-0099.
 
-**Alembic on cip:** `20260818_0019`
+## 1 Dec 2026
 
-## On main
+Suite repair on `feat/integrate-20261103`, tested only on `cip_test`. 0067 was not applied. No margins or controlled-cost change. No deploy. No push to `main`.
 
-- **VERIFY debt cleared (2026-08-31 · `12404bc`).** All seven charter v1.3 amendment 7 units
-  (6f, 7, 8, 11, 12, 15B, B4) closed with Opus CONSULT fourth-pass PASS; register empty in
-  `docs/BACKLOG.md`. Promotion to `main` no longer gated by VERIFY debt.
-- **Design language FROZEN v1.1** + nav map + charter v1.3 governing (`83b4290` promotion).
-- **NS-1a display groundwork** in tree (`settle_readiness.py`, `missing_roe` on CPOR list/detail)
-  — BACKLOG-148 not formally VERIFY-closed as a north-star unit.
-- **NS-2 readiness** documented in `docs/design/NS2_READINESS.md` — discovery only; no
-  implementation this session.
+The red run was not one bug. A fresh alembic database is missing pieces a long-lived database already had (import templates, the grain check, budget-ledger write policies, and a second permissive policy on listing links). Discovery fetched robots twice and treated a cut-short search as "not found". An import-triggered report still reused the shared portfolio cache. CPOR tests omitted `channel` and `currency_code`, which have no server default.
 
-## VERIFY arc findings (retained)
+Previously failing API nodes, re-run on `cip_test`: 142 passed, 3 skipped, 0 failed. Previously failing web tests plus the supply warm-up tests: 52 passed. At that moment the full suite had not been re-run, and the bulk lineup test skipped because `cip_bulk_smoke` was still at `20261123_0066`.
 
-- 19 web tests broken by RBAC `5b2a6a4` — fixed via `importOriginal` partial mock
-  (`WEB_TEST_FAILURE_DIAGNOSIS.md`).
-- HL mapping parity gap closed (Unit 11 fix pass).
-- Shipment steward S2/S3/S4 closed (tab reset, debounced search, confidence band).
-- S11 apply stall = worker/API DB binding mismatch, not product defect.
+Full API suite after that repair: 5241 passed, 2 failed, 0 errors, 68 skipped, 7 xfailed. Web suite: 2053 passed, 0 failed. `cip_bulk_smoke` was migrated to `20261127_0067` for the lineup test only. `cip` and `cip_test` stayed unmigrated (`cip_test` is still `20261123_0066`). No margins or controlled-cost write.
 
-## Deferred (not VERIFY debt)
+The two API failures from the 5241-pass run are fixed on this branch. The preview write check allows a preceding product-line `set_config`: that is transaction context from a pooled connection, and `SET TRANSACTION READ ONLY` still rejects a write. The bulk lineup fixture marks Amazon and PlanCustomer reporting, so the fan-out parse keeps the NB and NR lines. Those two tests passed on re-run. `test_write_pattern_on_cip_test_rolls_back` still skips: it reads confirmed URLs from `cip`, which is not on this machine.
 
-- CPOR case #313 on `cip` (SESSION F fixture contamination).
-- Evidence-chip pass state unproven — no dev case with claim evidence rows.
-- HL disposition backend gap — no disposition channel; `mapping_override` only.
+The full run at `c27e5d0d` then failed four tests. `806439c1` fixes them. Historical DSI validate auto-apply had committed approved aliases and provisional masters for Mystery Dealer Zed, the Wootware group, and NO-SUCH-DISTI, so the next run resolved those tokens. The three tests retire only those exact matches and do not enqueue auto-apply. The assertions are unchanged. The preview check now accepts either statement order: read-only first on a fresh connection, `set_config` first when the pooled connection already carried a product-line scope. Write SQL is still rejected.
+
+Full API suite after `806439c1`, on a `cip_test` at `20261123_0066`: 5231 passed, 0 failed, 0 errors, 80 skipped, 7 xfailed, 306.47s. No database named `cip`. This machine had no `cip_bulk_smoke`, so 80 tests skipped against 37 on the machine that already had `cip_bulk_smoke` at `20261127_0067`. 0067 was not applied to `cip` or `cip_test`. No margins write. Web suite not re-run. No push to `main`.
+
+**Next:** leave 0067 and margins until Warren asks. Do not promote this branch to `main` from this repair.
+
+## 30 Nov 2026
+
+Trunk `feat/integrate-20261103` at `a985f3aa`, pushed. Deployed. BUILD_ID `ZbLRwknU5c3swqYwwNNdK`. API ready 200, worker heartbeat fresh, web `/login` 200 twice 60 seconds apart. 0067 not applied. No margins write. No push to `main`.
+
+- Warm-up merged `e16932b8`. A settled background poll no longer pauses nav warm-up.
+- Supply overview: the warm-up prefetch keeps an observer until `GET /api/v1/supply/overview` settles, so a route change no longer aborts that in-flight read and makes `/supply` ask again. Wired and unit-tested. Not deployed.
+- Targets merged `b49dcd45`. `/dashboards/targets` uses My accounts, a per-tile comparison, the saved calendar, and actual-to-date through the reporting day.
+- Page colours merged `a985f3aa`. Three leftover washes use the palette. Chart series, the map and the email sheet were left.
+- Full note: `docs/handoffs/2026-11-30/RUN-REPORT.md`.
+
+**Next:** leave 0067 and margins until Warren asks. Warren's open calls are in the run report (editable dates without a calendar, live tile instead of the mock ring, catalog unit text).
+
+## 29 Nov 2026 evening
+
+Units A, B and F were already deployed at `f26e96f3` / BUILD_ID `BFJqpUbLAb4CFNhChntie`. This session reviewed C, shipped D and E, then deployed.
+
+- C review merged `4094ffe23f383968a574eb73d1747561c87c64a0`. An older preview can no longer replace the current run. Codex re-review: no new findings.
+- D theme merged `561b2f97701fae0828f8c1c71cd21cb228a4fa33`. Shared type matches the dashboard mock-up. Login gradient and page-owned shadows and chips were left.
+- E targets merged `021aaf81`. Route `/dashboards/targets`. No new table. The tile uses `definition_v2.display.target`.
+- Preview plan type merged `ee76ef99c89138733acb538deef6bce791a50627` so `next build` accepts the cancelled status the API already stores.
+- Deploy `ee76ef99` -> BUILD_ID `kIF7P8KGc65lis50EOqeF`. Public proof on `https://cip-public.cursorclaudemcp.workers.dev`: Edge `/login` 200, `/api/v1/auth/me` 401, `/docs` `/redoc` `/openapi.json` 404. Signed-in `/brief` (h1 Dashboard), promotions, CPOR case book, Settings, Monitored listings, Discover sites and Targets, dark and light.
+- First supervisor restart did not restore the tunnel within 2 minutes. `cloudflared` 2026.9.1 rejects `--metrics` after `run`. Fix `f7868244`. Second restart: Edge `/login` 200 at about 60 seconds. A client with no browser user agent gets Cloudflare error 1010.
+- BACKLOG-275 warm-up is on the deployed shell. It prefetches after the page is idle. It does not render other pages. Warren's "pages do not seem to load in the background" matches that.
+
+**Next:** leave 0067 and margins until Warren asks. Do not restart the supervisor on a checkout older than `f7868244`. The separate `/dashboard` URL timed out through the public host; the dashboard screen is `/brief`.
+
+## 28 Nov 2026 morning
+
+Deploy did not run. `pg_dump` as role `cip` failed on row security for `budget_ledger_entry`. The partial 28 Nov dump was deleted. The last complete dump is the 26 Nov file, header `PGDMP`, 3375201234 bytes. 0067 is in the tree and was not applied. Margins were not saved. The clone stays blocked (42501). The note is `docs/handoffs/2026-11-28/MORNING.md`. Next is Warren's call on a complete backup, then deploy of this trunk. Do not push `main`. Do not claim closure.
+
+
+**Deploy gate (BACKLOG-245, 2026-11-24):** `cip-deploy.ps1` now gates the worker on a fresh Redis heartbeat (`python -m app.worker.liveness_check --since <restart>`) plus a live pid; `celery inspect ping` is recorded as a diagnostic only (the solo pool cannot answer it while busy). **AI import (2026-11-24):** spec integrated at `docs/specs/AI_ASSISTED_IMPORT.md`; build waits on Warren's decisions (BACKLOG-271). BACKLOG-168 verified Done. **Theme (BACKLOG-272, 2026-11-24):** tokens aligned to the dashboard-v2 mockups (secondary text 0.82, dark Paper shadow 0.25). **Theme/scroll follow-up (t417u, 676fe8c3 / 98e19cf7, live 13:40):** typography and elevated chrome closer to the mockups; nested empty-space page scroll removed (AppShell main is the only scroller). BUILD_ID `FtjQS2XoM4HHQBgL0pHOw`. **Close-off (2026-11-24):** BACKLOG-262/263/264/250 closed (merged and live); stage/wave table at `docs/audits/STAGE_WAVE_STATUS_20261124.md`; EIF nodes N-0102/N-0119 built and live but closable only through EIF. **Deploy (2026-11-24 04:08):** first passing `cip-deploy.ps1 -Execute`; BACKLOG-245 Done; live BUILD_ID `q9HdrTrS8TCvaWBgiNm2y` at `4c8b0355`. **VAT (Opus R-04/R-05, merged 2026-11-24, Warren t417u):** planner SRP uses the tenant VAT rate (Settings -> tenant profile -> VAT rate), new case lines and incl-VAT SOH costs too; no implied 15%; gazetteer from tenant country. Live rate 0.15 saved through Settings at deploy. **Wave t417u (2026-11-24, coding by local Cursor):** VAT live (BACKLOG-273 Done); standalone `/promotions/timeline` reporting-only (BACKLOG-253, 14eb0cfc); planner Timeline by customer reporting-only and 6-month axis (c4f85535, t426u-t430u); timeline full width with detail in a drawer (035ff93c, t435u); reporting-only defaults on planner queues/headline counts, case book, plan templates, store-map chips and sell-through overview (19c7fd46, t437u-t440u); Discovery on live (BACKLOG-274, API live fetch via `apps/api/.env`); background loading (BACKLOG-275). Cursor jobs run one at a time (concurrent sessions tripped EIF SESSION_CLOSURE_REQUIRED). **Next agent:** Dashboard V2 slices 1 and 2 merged (BACKLOG-269 done except light-theme screenshots); BACKLOG-267 panel caption done. Next: BACKLOG-266 audit, then price fixes R-04/R-05. Read [durable handoff](../handoffs/2026-11-23/README.md).
+
+## 26 Nov 2026 recovery status (read `docs/handoffs/2026-11-26/CURSOR-HANDOVER.md` first)
+
+- Steps 1 (Monitored listings price matrix, SRP chain sell-out > accepted line-up > website off-promo) and 4a (theme titles, gradient, overflow, 244px nav rail to the mock-up) are merged at `f4feb367` and deployed live (backup `.tmp/backups/cip_20261126_205640_pre-step1-4a.dump`). Live text measurements pass in dark and light; mockup-vs-live comparison not done, so VERIFIED_WITH_LIMITATIONS (independent consult was cross-model Claude, Codex out of usage until 27 Nov 14:15 SAST).
+- U0 (26 Nov, no product behaviour change): discovery autoconfigure commit `5f2d6971` on `feat/discovery-autodiscover-20261125`; planner timeline commit `5444352f` on `fix/planner-sellthrough-calendar-20261125` (was `cba724cc`); step 2 brief `7fa05c68` fast-forwarded onto `origin/feat/integrate-20261103`. Step 2 still needs the mock-up finish, visual gate and hand-back. Step 3 libraries and confirm bar are not built. Programme logs that had reused seq 2929+ are recorded on this branch through seq 2980 (`7b03c38c`, views and run log `a9ed28c8`).
+- Not started or unfinished: Step 4b (theme through shared components), Step 2 web finish, Step 3 discovery libraries and confirm bar, Step 3b live activation, targets "Add tile" builder (awaiting Warren's confirmation), Step 5 clean-up (Warren approves deletions from a list).
+- Backup method when `backup_cip.ps1` would print the DB URL: `pg_dump -Fc --enable-row-security` with `PGOPTIONS="-c cip.product_lines=*"`, URL never printed.
+
+## Branch, database and topology
+
+- Web last verified atc685bf63 / BUILD_ID`CbNqqIUC9jWVb7H6po90e`. API/worker last deployedb3b54f5e; no backend restart for the final UI corrections. Integration and product feature branches were pushed; no main promotion.
+- Windows local ModeB; web3000/API8001/Postgres5432 database`cip`/Redis6379. No Docker. API Python3.12 venv; system3.14 only for non-API documentation scripts.
+- Source/applied UI Alembic`20261120_0065`, last verified22November. Warren executed natural0063->0064->0065; do not repeat the old operator wrapper. Schema/grants/798existing relation metadata/counts and3.35GB backup/hash independently checked; exact backup path/hash in handoff.
+- Retained clone`cip_ui_migrate_20261122_1df81d9e4dcb`: real backup/restore/naturalUP-DOWN-UP passed without stamping. Final browser fixtures restored to tenant1/app_user3/auth_session135/layout0 with exact full-row digests; independently rechecked READ ONLY. Sharedcip_test untouched by this continuation.
+- Original untracked`.agents/`,`.eif/upgrade-history/`,`.eif/upgrade-work/`,`apps/api/.env.bak-20261117` preserved/unstaged. Source worktrees preserved; no automatic cleanup or restoration.
+
+## Proven live / limits
+
+- Inventory:055bc770/f8bb446f integrated2d374040; six actual browser route/redirect checks pass, including same-origin filters and Movement navigation. Movement dataset acceptance is outside those route checks. BACKLOG-266 covers other aliases.
+- Line-up:071be7bb integrated7f2785d4; native button/grid double-toggle corrected.177reporting items/sixgroups and reporting header semantics checked, five acceptance records/ten real mouse-keyboard gestures pass. Approval/edit/import writes were not exercised.
+- Database-map:23f47395/567f8bfa integratedc685bf63; seven independently executed live checks pass:142tables/285FKlinks, readablefit340px/zoom1, empty/clear cycles, stable positions and FK selection. ReactFlow internal-store visibility fixes transient minimapNaN; no alternate writer/layout algorithm.
+- Final clean product gates:lint0errors/48baseline warnings, nonincremental types0, build84pages, unfiltered291files/1818tests0 (623.31s, no retry/filter/suppression). Clone browser Save/reload/user+tenant isolation passed with actual app ASGI IPC; unrelated shell readers stubbed, fixture bearer sessions. This does not test Save via the Next proxy/password logout or retained-client switching. Live normal sign-in/catalog/rendering separately proved.
+- Web-only release0; launches5->6, others unchanged; two web/API200/healthy-state/count/build samples82.349s apart. Candidate3107 stopped after ownership checks; stale PIDs in evidence are historical. Original failures retained, never relabeled PASS. Portable summaries in handoff/evidence; raw local proof under`.tmp/coordinator-20261121/` and`.tmp/coordinator-20261122/`.
+- Earlier canonical stack deploy`deploy-20261122-145442.json` remains FAILED at busy-solo Celery ping. Later idle ping/heartbeat and stability are separate evidence. BACKLOG-245 retains the heartbeat-based deploy gate follow-up; read DEV_TOPOLOGY before worker changes.
+
+## Discovery V2 and listing scope (2026-11-24)
+
+- Discovery V2 merged `a6f498ce` (Crawlee, Playwright, extruct, price-parser, tldextract, protego, ddgs; licences in the merge commit). Migration `20261123_0066_web_discovery` applied on live as owner after a 3.36 GB backup. Live Discovery settings saved 24 Nov 00:57 by Warren's approval (ZA, .co.za/.com, free web search, 5 s/10/20 s, browser on); schedule OFF. Discover is not hard-disabled. The buttons stay off only while `previewBlockReason` is set (`DiscoveryLens.tsx` lines 39-45; `discoveryApi.ts` line 290 when `capabilities.live_fetch` is false). `GET /listing-capture/discovery/capabilities` (`listing_discovery.py` lines 69-84) returns `live_fetch` from `listing_live_fetch_enabled()` (`observation.py` lines 230-243), which is true when `CIP_LISTING_LIVE_FETCH` or Settings `cip_listing_live_fetch` is truthy. D-0061 is not worker-only (`observation.py` line 235). This session did not read `.env`. The scheduled beat runs discovery only for tenants with `discovery.schedule_enabled` true (`tasks.py` lines 885-895); a missing `tenant_setting` row is off (migration `20261120_0064` docstring). This session did not query that row. The "schedule OFF" words above are the 24 Nov CURRENT claim, not a new query.
+- Stock-based listing scope (BACKLOG-270) uses existing stock facts and the existing poll beat. Off until `listing_scope.settings` is saved for the tenant.
+
+## Store map (BACKLOG-268) — OpenFreeMap chosen 2026-11-23
+
+- 2026-11-24 t417u: StoreMap shares On the water's side hover cards and basemap dot/land treatment (pps/web/src/features/maps/mapHover.tsx, mapBasemap.ts). Merged a3fcbd5d to integrate (pending this deploy). Steward pin flows unchanged.
+
+- Sell-through shows the MapLibre store map when this tenant has a TileJSON URL in tenant settings. No provider URL is hardcoded in code or migrations; Warren chose OpenFreeMap and it is stored as this tenant's setting via the existing settings API. The SVG dotted basemap remains the fallback and is still used by On the water. Attribution stays the compact OSM/provider (i) control.
+- Shared land dots stay on the dense 0.7 deg / 4px grid, but are smaller and semi-transparent (SVG stroke 1.0 at about 0.42–0.45 opacity; MapLibre dotted-land uses a tighter, ~0.42 alpha stipple) so the land reads cleanly.
+- Confirmed pins are not draggable until the user presses Move pin. Unconfirmed and proposed pins stay draggable. Pin moves can be undone in the session with Ctrl+Z / Cmd+Z or Undo, through the same save path. Boundary rings were replaced with the shipping-map soft glow (`MapMarker`). No store locations were auto-confirmed. BACKLOG-267 still applies. Fourways A02 and Clearwater A01 stay unverified.
+
+## Targets / Dashboard V2 - slice 1 shipped 2026-11-24
+
+- Personal KPI targets live on existing KPI widgets as `definition_v2.display.target` (no migration). Editor: Number options -> My target. Tile: target line, attainment rail, On track / At risk / Behind. Slice 2 (2026-11-24) adds the home dashboard choice and role-default reset (`dashboard.home` ui-layout plus the tenant setting `dashboard.job_defaults`, unset on live), stock-below-sales starters, the Overview stock health panel, attention owner/age, target period and the trend target line. See BACKLOG-269.
+
+- Only a design spec and standalone HTML Dashboard/target-builder prototypes were recovered. Submit opens an illustrative dialog; no matching new Targets route/API/product implementation was found. Draft dark/light styling exists; the requested live redesign is not delivered.
+- Exact original drafts now preserved in`docs/design/dashboard-v2/` and`docs/specs/DASHBOARD_V2.md`; they retain design-only provenance. See handoff/TARGETS_STATUS.md for source evidence and limitations.
+- Earlier Dashboard visual direction approved in **both themes**, stock health BELOW sales charts. Expanded replenishment/aged-stock mock-up/detail/build pending. Previous saved light screenshot duplicated dark and is not light-theme acceptance evidence. BACKLOG-269 tracks remaining delivery.
+
+## 24 Nov regressions and recovery
+
+Checked in this session against `ca8f5f7f` unless a commit is named. This session did not query live `cip`.
+
+- Theme2 `edbdfc00` (merged `b79b1d33`, ancestor of this tip) sets `h5` to `0.9375rem` (`apps/web/src/theme/cipTheme.ts` line 36). Page titles use `h5` (`PageHeader.tsx` line 29, `DomainHeader.tsx` line 43). The dashboard mock-up `h1` is 27px (`docs/design/dashboard-v2/index.html` line 62). 0.9375rem is 15px when the root is 16px. Step 4a.
+- The page gradient puts a colour in `background-image` (`cipTheme.ts` line 65: `radial-gradient(...), ${t.bg.default}`). A colour is not a valid `background-image` layer, so browsers drop the declaration. The shell root paints `bgcolor: 'background.default'` (`apps/web/src/features/shell/AppShell.tsx` line 129). Step 4a.
+- `f1a561cb` renders `PriceMatrixLens` for the listings lens (`MarketSurface.tsx` line 918) and does not render `ListingCaptureHealth` there. Current tests expect the matrix and expect `listing-capture-health` to be absent (`MarketSurface.test.tsx` lines 135 and 138). `0bd7ed1b` does not rewrite six tests: `git show 0bd7ed1b` is a 5-line `beforeEach` that sets `nav.search = 'tab=observations'` in `MarketSurface.test.tsx`. Step 1.
+- The planner calendar scope sends `reporting_only` and `official_promotion_types` (`planner/plannerCalendarScope.ts` lines 2-10). Official types are Sell out PP, Sell-Through PP, and Stock PP (In-Direct) (`promotion_type_vocab.py` lines 9-13; filter at `cpor_cases.py` line 653). The planner list query does not drop ended rows (`PromotionPlannerSurface.tsx` lines 170-179 and 270-271). Create-case defaults the type to `Sell out PP` (line 991). Ended cases are loaded on purpose (lines 194-202 and 518). Step 2.
+- Live case counts were not re-queried. `terminals\audit-20261124-recovery-sql.txt` section `cpor_superseded` is the row `0 | 310`. The Opus audit reads that as 310 live cases and 0 open (`docs/audits/RECOVERY_AUDIT_20261124.md`). The same file's type/status breakdown includes draft, ended, settled and cancelled rows.
+- Takealot and Amazon `listing_site.adapter_key` values are empty; Evetech is `html_page` (same SQL file, section `listing_site`). Observations in that file: Evetech 2026-11-24, Amazon and Takealot 2026-11-04. The 19 Nov audit says commit `3ea6cce4` (3 Nov) deleted the per-site readers, and Warren stopped the 19 Nov restore because the deletion was on purpose (`docs/audits/LIVE_SCREEN_AUDIT_20261119.md` lines 31 and 146). The step prompt's "removed on 19 Nov" mixes those two dates. Step 3.
+- `web_discovery/__init__.py` lines 9-10 say the scheduled path applies auto-linked sites. `apply.py` lines 300-313 queue both `auto_accept` and `queue` as proposed sites. `scheduled.py` lines 85-86 call `apply_plan(..., sites_only=True)`, which skips `apply_link_items` (`apply.py` lines 376-384). `scoring.py` lines 230-232: `auto_accept` is exact name key plus country, product hits, home HTTP 200 and robots allowed. That outcome is queued, not confirmed.
 
 ## Next
 
-- **NS-2** (BACKLOG-149): nav collapse + Brief landing per `docs/design/NS2_READINESS.md` when
-  Warren schedules unit start (BACKLOG-148 FX display or waiver still on TRIGGER).
-- Shared shell extraction feeds NS-3–NS-7.
+The 24-26 Nov recovery steps 0-4b have landed on `feat/integrate-20261103` (BACKLOG-269, 276-278, 280-281). Remaining work:
 
-**Env:** local Windows. Web `:3000` + API `:8001`.
+1. N-0099 is `complete` in the working-tree ledger (seq 2991). The `.eif` commit is not on origin: `git add` was refused `CONTROL_PLANE_PROTECTED`.
+2. N-0074 named-tunnel check is recorded (seq 2982–2984). The node is `complete`.
+3. N-0108 remeasure is recorded and Warren accepted the times (seq 2981). The node is `complete`.
+4. N-0119: `program.py verify` still lists it. `node.stage` to `implement` refused `RETROACTIVE_COMPLETE`. Baseline `BLN-N0119` is seq 2986–2987. No further event on that node.
+5. Promote still waiting: do not push or merge to `main` until Warren explicitly says to promote. Leave `20261127_0067` and margins until Warren asks.
+
+Still deferred until Warren asks: BACKLOG-279 (discovery live activation and reader gaps), BACKLOG-282 (worktree rescue/prune), BACKLOG-283 (appearance settings), BACKLOG-271 (AI-assisted import). Store-location confirmation stays unauthorised (BACKLOG-267).
+
+## Boundaries / blockers
+
+- No main push/promotion. OpenFreeMap is this tenant's setting only, not a product default. No store-location confirmation is authorized.
+- Codex session registration was absent on22November. Future protected DB work requires installed operator mechanism; never fabricate state/self-grant/borrow a session/use missing hooks as permission. Do not set ALLOW_TESTS_ON_DEV_DB casually. Cloud guard denial is a stop condition.
+- No hook/policy/.claude/CLAUDE.md edits; engineering-rules.mdc missing and not invented. Preserve existing failed artifacts and the two-attempt stop rule. Agent quotas may be exhausted; all outstanding scope is durable outside chat.
+
+## Opus R-04 / R-05 (2026-11-24)
+
+- **R-04:** the planner price read now selects `vat_basis`. `planner_sellthrough.srp_from_price`: incl-VAT price is the SRP; ex-VAT is grossed up by the tenant VAT rate; unknown basis gives `price_vat_basis_unknown`; no rate gives `vat_rate_not_configured`. The planner draft (`promo_plan_builder`) and aged-stock Promote (`stock_actions._srp_for_line`) use `srp`, not the raw price. Live price rows: 2,804 ex_vat, 59 inc_vat, so ex-VAT SRPs were understated by the VAT factor before this.
+- **R-05:** `commercial_tenant_profile.configured_vat_rate_pct` returns only the tenant's own `vat_rate_pct` (None when unset). It is used for case-line `vat_rate` (case create refuses with `vat_rate_not_configured`) and the SOH check divisor (incl-VAT costs are withheld with the flag `vat_rate_not_configured`). Settings -> tenant profile has a VAT rate field that is empty until set. The store-map gazetteer is `data/<tenant.country code>_populated_places.csv`; with no country or no file the proposal is manual `no_gazetteer_for_country`. Live has tenant.country ZA, so the store map is unchanged.
+- **Still built in elsewhere (not in R-05 scope):** `DEFAULT_VAT_RATE_PCT = 0.15` behind `vat_rate_pct()` (sell-through overview and others) and `support_bias` 0.15 fallback.

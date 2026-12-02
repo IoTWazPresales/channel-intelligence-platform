@@ -18,15 +18,17 @@ import {
 } from '@mui/material';
 import type { ColDef, ICellRendererParams } from 'ag-grid-community';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
-import { PageHeader } from '@/components/PageHeader';
-import { navPageChrome } from '@/features/shell/navPageChrome';
+import { StewardWriteGate } from '@/components/StewardWriteGate';
+import { ModuleDataSection } from '@/components/ModuleDataSection';
+import { DataChrome } from '@/features/data-stewardship/DataChrome';
 import { OPS_LIST_GRID_PAGINATION } from '@/features/shell/opsListGridPagination';
 import { apiGet, apiPatch, apiPost } from '@/lib/api';
 
 import { CstArticleAliasesSection } from './CstArticleAliasesSection';
+import { CstStockGapSection } from './CstStockGapSection';
 
 type KeyAccountRow = {
   id: number | null;
@@ -40,6 +42,8 @@ type KeyAccountRow = {
   overdue_threshold_days: number;
   notes: string | null;
   feed_profile_json: Record<string, unknown> | null;
+  replen_min_weeks_of_cover?: number | null;
+  replen_target_weeks_of_cover?: number | null;
 };
 
 type SlotItem = {
@@ -54,6 +58,12 @@ type SlotItem = {
 export default function CstStewardPage() {
   const qc = useQueryClient();
   const [tab, setTab] = useState(0);
+  useEffect(() => {
+    const requested = new URLSearchParams(window.location.search).get('tab');
+    if (requested === 'slots') setTab(1);
+    if (requested === 'aliases') setTab(2);
+    if (requested === 'stock-gap') setTab(3);
+  }, []);
   const [filter, setFilter] = useState('');
   const [dlg, setDlg] = useState<KeyAccountRow | null>(null);
   const [keyFlag, setKeyFlag] = useState(false);
@@ -61,6 +71,8 @@ export default function CstStewardPage() {
   const [cadence, setCadence] = useState('weekly');
   const [structureType, setStructureType] = useState('');
   const [threshold, setThreshold] = useState('10');
+  const [replenMin, setReplenMin] = useState('');
+  const [replenTarget, setReplenTarget] = useState('');
   const [notes, setNotes] = useState('');
   const [feedRaw, setFeedRaw] = useState('');
 
@@ -93,6 +105,8 @@ export default function CstStewardPage() {
         expected_cadence: cadence,
         report_structure_type: structureType.trim() || null,
         overdue_threshold_days: Number(threshold),
+        replen_min_weeks_of_cover: replenMin.trim() ? Number(replenMin) : null,
+        replen_target_weeks_of_cover: replenTarget.trim() ? Number(replenTarget) : null,
         notes: notes.trim() || null,
         feed_profile_raw: feedRaw.trim() || '',
       });
@@ -118,6 +132,8 @@ export default function CstStewardPage() {
     setCadence(row.expected_cadence || 'weekly');
     setStructureType(row.report_structure_type || '');
     setThreshold(String(row.overdue_threshold_days ?? 10));
+    setReplenMin(row.replen_min_weeks_of_cover != null ? String(row.replen_min_weeks_of_cover) : '');
+    setReplenTarget(row.replen_target_weeks_of_cover != null ? String(row.replen_target_weeks_of_cover) : '');
     setNotes(row.notes ?? '');
     setFeedRaw(row.feed_profile_json ? JSON.stringify(row.feed_profile_json, null, 2) : '');
   };
@@ -172,8 +188,8 @@ export default function CstStewardPage() {
   );
 
   return (
-    <>
-      <PageHeader {...navPageChrome('/admin/cst-steward')} />
+    <DataChrome>
+      <StewardWriteGate>
       <Alert severity="info" sx={{ mb: 2 }} data-testid="cst-steward-guide">
         Key-account flag, report cadence / feed profile, expected-report worklist, and article-alias confirm. FLAG ≠
         BLOCK — unconfirmed aliases never auto-resolve. Slot advance is steward/dev triggered here; beat job is
@@ -183,6 +199,7 @@ export default function CstStewardPage() {
         <Tab label="Key accounts & feed profile" />
         <Tab label={`Report slots${worklist ? ` (${worklist.counts?.due ?? 0}/${worklist.counts?.late ?? 0}/${worklist.counts?.missing ?? 0})` : ''}`} />
         <Tab label="Article aliases" />
+        <Tab label="Stock gap" data-testid="cst-tab-stock-gap" />
       </Tabs>
 
       {tab === 0 ? (
@@ -197,17 +214,30 @@ export default function CstStewardPage() {
               data-testid="cst-key-filter"
             />
           </Stack>
-          {errAccounts ? <Alert severity="error">{String((accountsError as Error)?.message)}</Alert> : null}
-          <EnterpriseDataGrid
-            rowData={accounts ?? []}
-            columnDefs={accountCols}
-            height={520}
-            gridOptions={{
-              getRowId: (p) => String(p.data!.customer_id),
-              loading: loadingAccounts,
-              ...OPS_LIST_GRID_PAGINATION,
+          <ModuleDataSection
+            isLoading={loadingAccounts}
+            isError={errAccounts}
+            error={errAccounts ? new Error(String((accountsError as Error)?.message)) : null}
+            onRetry={() => void refetchAccounts()}
+            isEmpty={(accounts ?? []).length === 0}
+            empty={{
+              title: filter.trim() ? 'No key accounts match the filter' : 'No key accounts yet',
+              description: filter.trim()
+                ? 'Clear or change the filter to see other customers.'
+                : 'Customers appear here once the customer master has rows; flag key accounts and set their feed profile.',
+              primary: { label: 'Customers', href: '/admin/customers' },
             }}
-          />
+          >
+            <EnterpriseDataGrid
+              rowData={accounts ?? []}
+              columnDefs={accountCols}
+              height={520}
+              gridOptions={{
+                getRowId: (p) => String(p.data!.customer_id),
+                ...OPS_LIST_GRID_PAGINATION,
+              }}
+            />
+          </ModuleDataSection>
         </>
       ) : null}
 
@@ -228,20 +258,31 @@ export default function CstStewardPage() {
             </Button>
           </Stack>
           {advance.isError ? <Alert severity="error">{String((advance.error as Error)?.message)}</Alert> : null}
-          <EnterpriseDataGrid
-            rowData={worklist?.items ?? []}
-            columnDefs={slotCols}
-            height={520}
-            gridOptions={{
-              getRowId: (p) => String(p.data!.id),
-              loading: loadingSlots,
-              ...OPS_LIST_GRID_PAGINATION,
+          <ModuleDataSection
+            isLoading={loadingSlots}
+            onRetry={() => void refetchSlots()}
+            isEmpty={(worklist?.items ?? []).length === 0}
+            empty={{
+              title: 'No due, late or missing report slots',
+              description: 'Every expected customer sell-through report has been received for the current cadence.',
             }}
-          />
+          >
+            <EnterpriseDataGrid
+              rowData={worklist?.items ?? []}
+              columnDefs={slotCols}
+              height={520}
+              gridOptions={{
+                getRowId: (p) => String(p.data!.id),
+                ...OPS_LIST_GRID_PAGINATION,
+              }}
+            />
+          </ModuleDataSection>
         </>
       ) : null}
 
       {tab === 2 ? <CstArticleAliasesSection /> : null}
+
+      {tab === 3 ? <CstStockGapSection /> : null}
 
       <Dialog open={dlg != null} onClose={() => !save.isPending && setDlg(null)} fullWidth maxWidth="sm">
         <DialogTitle>
@@ -266,6 +307,7 @@ export default function CstStewardPage() {
               onChange={(e) => setCadence(e.target.value)}
               fullWidth
             >
+              <option value="daily">daily</option>
               <option value="weekly">weekly</option>
               <option value="monthly">monthly</option>
               <option value="adhoc">adhoc</option>
@@ -295,6 +337,30 @@ export default function CstStewardPage() {
               onChange={(e) => setThreshold(e.target.value)}
               fullWidth
             />
+            <Stack direction="row" spacing={1}>
+              <TextField
+                size="small"
+                type="number"
+                label="Replenish below (weeks of cover)"
+                value={replenMin}
+                onChange={(e) => setReplenMin(e.target.value)}
+                placeholder="4"
+                helperText="Empty uses 4 weeks"
+                fullWidth
+                inputProps={{ 'data-testid': 'cst-replen-min', min: 0.5, step: 0.5 }}
+              />
+              <TextField
+                size="small"
+                type="number"
+                label="Order up to (weeks of cover)"
+                value={replenTarget}
+                onChange={(e) => setReplenTarget(e.target.value)}
+                placeholder="6"
+                helperText="Empty uses 6 weeks"
+                fullWidth
+                inputProps={{ 'data-testid': 'cst-replen-target', min: 0.5, step: 0.5 }}
+              />
+            </Stack>
             <TextField
               size="small"
               label="Notes"
@@ -312,7 +378,7 @@ export default function CstStewardPage() {
               fullWidth
               multiline
               minRows={6}
-              helperText="Declarative per-customer variance (vat_basis, sheet roles, column map). Empty clears."
+              helperText='Declarative per-customer variance (vat_basis, sheet roles, column map). A known week calendar: "week_calendar": "iso", or "fiscal" with "fiscal_year_start_month". Empty clears.'
               data-testid="cst-feed-profile-editor"
             />
             {save.isError ? <Alert severity="error">{String((save.error as Error)?.message)}</Alert> : null}
@@ -327,6 +393,7 @@ export default function CstStewardPage() {
           </Button>
         </DialogActions>
       </Dialog>
-    </>
+      </StewardWriteGate>
+    </DataChrome>
   );
 }

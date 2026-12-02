@@ -15,6 +15,7 @@ from app.models.import_distributor_si import ImportDistributorSiStagingLine
 from app.models.ingestion import ImportJob
 from app.services.imports.distributor_sales_inventory import (
     _load_product_resolution_index,
+    build_refresh_context,
     refresh_dsi_staging_line_resolution,
     upsert_dsi_facts_for_staging_job,
 )
@@ -26,7 +27,7 @@ class DsiApplyCompletionError(ValueError):
     """Business-rule failure for DSI apply completion."""
 
 
-def complete_dsi_import_job_to_loaded(db: Session, job_id: int) -> dict[str, Any]:
+def complete_dsi_import_job_to_loaded(db: Session, job_id: int, *, on_progress: Any = None) -> dict[str, Any]:
     """Re-resolve staging lines, upsert facts, set job to ``loaded`` when rules pass.
 
     Completion rules:
@@ -58,8 +59,19 @@ def complete_dsi_import_job_to_loaded(db: Session, job_id: int) -> dict[str, Any
     if not lines:
         raise DsiApplyCompletionError("No DSI staging lines for this job")
 
-    for line in lines:
-        refresh_dsi_staging_line_resolution(db, job, line, prod_idx)
+    # Shipment-evidence cache and ignored customers are loaded once for the whole job: a per-row
+    # shipment-evidence count took ~1 s each and made a 36k-line apply run for hours.
+    ctx = build_refresh_context(db, job, lines)
+    total = len(lines)
+    for i, line in enumerate(lines, start=1):
+        refresh_dsi_staging_line_resolution(db, job, line, prod_idx, **ctx)
+        if on_progress is not None and (i % 500 == 0 or i == total):
+            try:
+                on_progress("refreshing_lines", "Re-checking staged rows", i, total)
+            except Exception:
+                pass
+        if i % 5000 == 0:
+            logger.info("DSI apply refresh job_id=%s %d / %d lines", job.id, i, total)
 
     from app.services.imports.dsi_product_running_change import (
         build_dsi_apply_exclusion_summary,
@@ -82,7 +94,7 @@ def complete_dsi_import_job_to_loaded(db: Session, job_id: int) -> dict[str, Any
     apply_exclusion = build_dsi_apply_exclusion_summary(db, int(job.id), lines)
 
     db.flush()
-    _sell, _inv, _ret, apply_errors = upsert_dsi_facts_for_staging_job(db, job)
+    _sell, _inv, _ret, apply_errors = upsert_dsi_facts_for_staging_job(db, job, on_progress=on_progress)
     if apply_errors:
         msg = "; ".join(apply_errors[:12])
         logger.warning("DSI fact apply reported errors job_id=%s: %s", job.id, msg)
@@ -159,18 +171,10 @@ def complete_dsi_import_job_to_loaded(db: Session, job_id: int) -> dict[str, Any
             except Exception:
                 logger.exception("DSI post-load rollback failed job_id=%s", job.id)
 
-    # BACKLOG-098: fan-out on_import_complete report schedules (best-effort).
-    # Only delivers ReportSchedule rows with enabled=True (config/opt-in).
-    try:
-        from app.services.report_schedule_runner import dispatch_import_complete_report_fanout
+    # Import-complete rail: merged-id leftover flag (warning, not a block) then report fan-out.
+    from app.services.imports.merged_id_leftover_check import run_import_complete_rail
 
-        tid = getattr(job, "tenant_id", None) or "default"
-        dispatch_import_complete_report_fanout(tenant_id=str(tid))
-    except Exception:
-        logger.exception(
-            "DSI post-load report schedule fan-out failed job_id=%s; job remains loaded",
-            job.id,
-        )
+    run_import_complete_rail(db, job)
 
     return {
         "ok": True,

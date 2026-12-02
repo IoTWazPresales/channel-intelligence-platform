@@ -1,0 +1,222 @@
+{
+  "action_classes": {
+    "artifact_write": true,
+    "control_plane_change": false,
+    "delete": true,
+    "destructive_data": false,
+    "force_vcs": false,
+    "identity_mutation": false,
+    "infrastructure_control": false,
+    "read": true,
+    "release": false,
+    "remote_push": true,
+    "write": true
+  },
+  "allowed_roots": [
+    "C:\\Users\\warren_eliason\\channel-intelligence-platform"
+  ],
+  "artifact_scopes": [
+    ".eif/audit/**"
+  ],
+  "budgets": {
+    "debug_iterations": 30,
+    "debug_iterations_role": "advisory",
+    "repeat_mutating_limit": 12,
+    "tool_calls": 3000,
+    "wall_clock_minutes": 720,
+    "wall_clock_role": "advisory_wrap_up",
+    "wrap_up_ratio": 0.85
+  },
+  "change_scopes": [
+    ".eif/**",
+    "apps/api/**",
+    "apps/web/**",
+    "packages/ui/**",
+    "docs/**",
+    "CONTEXT.md",
+    "AGENTS.md",
+    ".worktrees/*/apps/api/**",
+    ".worktrees/*/apps/web/**",
+    ".worktrees/*/packages/ui/**",
+    ".worktrees/*/docs/**",
+    ".worktrees/*/CONTEXT.md"
+  ],
+  "control_plane_paths": [
+    ".cursor/eif-runtime-policy.json",
+    ".cursor/hooks.json",
+    ".cursor/hooks/**",
+    ".cursor/rules/eif-core.mdc",
+    ".cursor/rules/eif-project-adapter.mdc",
+    ".cursor/permissions.json",
+    ".eif/PROJECT_MANIFEST.md",
+    ".eif/AUTONOMY_POLICY.md",
+    ".eif/ENVIRONMENT_POLICY.md",
+    ".eif/RUNTIME_CAPABILITIES.md",
+    ".eif/runtime-events.jsonl",
+    ".eif/runtime-budget/**",
+    ".eif/program/**",
+    ".eif/runtime/programme/**",
+    ".eif/upgrade-work/**",
+    ".eif/hook-guard.log",
+    ".eif/hook-guard.json",
+    ".cursor/eif-runtime-manifest.json",
+    ".eif/runtime-upgrade.lock",
+    ".eif/upgrade-history/**",
+    ".claude/**",
+    "CLAUDE.md"
+  ],
+  "derived": true,
+  "enforcement": {
+    "profile": "lean",
+    "protected_branches": [
+      "main"
+    ],
+    "protected_database_flags": [
+      "ALLOW_TESTS_ON_DEV_DB"
+    ],
+    "protected_databases": [
+      "cip"
+    ]
+  },
+  "framework_version": "0.4.0-draft",
+  "identity": {
+    "declared_anchors": [
+      {
+        "path": "/workspace",
+        "remote": "https://github.com/IoTWazPresales/channel-intelligence-platform.git",
+        "root_commit": "8f7f1b53e3555dd3010244c7fe8b398ecb881548"
+      }
+    ],
+    "expected_remotes": [
+      "https://github.com/IoTWazPresales/channel-intelligence-platform.git"
+    ],
+    "expected_vcs_root": "C:\\Users\\warren_eliason\\channel-intelligence-platform",
+    "repository_anchors": [
+      {
+        "allowed_root": "C:\\Users\\warren_eliason\\channel-intelligence-platform",
+        "expected_remotes": [
+          "https://github.com/IoTWazPresales/channel-intelligence-platform.git"
+        ],
+        "expected_vcs_root": "C:\\Users\\warren_eliason\\channel-intelligence-platform",
+        "root_commit": "8f7f1b53e3555dd3010244c7fe8b398ecb881548"
+      }
+    ],
+    "root_commit": "8f7f1b53e3555dd3010244c7fe8b398ecb881548"
+  },
+  "max_authority": "L3",
+  "max_risk_without_escalation": "R3",
+  "mcp": {
+    "browser": "interact",
+    "mode": "allowlist",
+    "tools": [
+      {
+        "server_pattern": "*",
+        "tool_pattern": "browser_*"
+      },
+      {
+        "server_pattern": "mcp__claude-in-chrome",
+        "tool_pattern": "*"
+      },
+      {
+        "server_pattern": "*",
+        "tool_pattern": "rename_chat"
+      },
+      {
+        "server_pattern": "*",
+        "tool_pattern": "browser_navigate"
+      },
+      {
+        "server_pattern": "*",
+        "tool_pattern": "browser_tabs"
+      },
+      {
+        "server_pattern": "*",
+        "tool_pattern": "browser_snapshot"
+      },
+      {
+        "server_pattern": "*",
+        "tool_pattern": "browser_take_screenshot"
+      },
+      {
+        "server_pattern": "*",
+        "tool_pattern": "browser_console_messages"
+      },
+      {
+        "server_pattern": "*",
+        "tool_pattern": "browser_network_requests"
+      }
+    ]
+  },
+  "network": {
+    "classes": [
+      "loopback",
+      "public_read"
+    ],
+    "destinations": []
+  },
+  "observation_scopes": [
+    ".eif/**",
+    "**"
+  ],
+  "path_scopes": [
+    ".eif/**",
+    "apps/api/**",
+    "apps/web/**",
+    "packages/ui/**",
+    "docs/**",
+    "CONTEXT.md",
+    "AGENTS.md",
+    ".worktrees/*/apps/api/**",
+    ".worktrees/*/apps/web/**",
+    ".worktrees/*/packages/ui/**",
+    ".worktrees/*/docs/**",
+    ".worktrees/*/CONTEXT.md"
+  ],
+  "policy_id": "AUTONOMY-001",
+  "policy_status": "accepted",
+  "project_id": "channel-intelligence-platform",
+  "protected_paths": [
+    "vendor/**",
+    "**/vendor/**",
+    "dist/**",
+    "build/**",
+    "**/generated/**",
+    ".worktrees/*/.cursor/**",
+    ".worktrees/*/.claude/**",
+    ".worktrees/*/CLAUDE.md",
+    ".worktrees/*/.eif/**",
+    ".worktrees/*/dist/**",
+    ".worktrees/*/build/**"
+  ],
+  "runtime_mode": "local",
+  "schema_version": 3,
+  "secrets": {
+    "mode": "none",
+    "names": []
+  },
+  "sensitive_read_paths": [
+    ".env",
+    ".env.*",
+    "**/*.pem",
+    "**/*secret*",
+    "**/*credential*"
+  ],
+  "shell": {
+    "mode": "workspace"
+  },
+  "sources": {
+    "autonomy_policy": {
+      "path": ".eif/AUTONOMY_POLICY.md",
+      "sha256": "7aafb52f2f19be535b585f2de958bff9ad50f33bf7a3303fb11f0453a1b4b8c9"
+    },
+    "environment_policy": {
+      "path": ".eif/ENVIRONMENT_POLICY.md",
+      "sha256": "5f597113e9480cf21e4a937dcb43a686e2eddb930925bdbd98d1d0ca97d70a20"
+    },
+    "manifest": {
+      "path": ".eif/PROJECT_MANIFEST.md",
+      "sha256": "7d5fabce39f05827f33b521f546f4c8cba840f4252033c1e1a68ef891f75ee89"
+    }
+  },
+  "state_root": ".eif"
+}

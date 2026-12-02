@@ -45,16 +45,41 @@ def build_beat_schedule() -> dict:
             "task": "imports.cst_advance_report_slots",
             "schedule": crontab(hour=6, minute=15),
         },
+        # Daily at 05:20 UTC. The listing-capture poll runs every 30 minutes
+        # (minute */30, all day), not only at 05:30. Also callable on demand (on_demand=True).
+        "listing-capture-autoconfigure": {
+            "task": "listing_capture.autoconfigure_sites",
+            # 05:20 UTC wakes the process. The gap between a tenant's runs is
+            # discovery.scheduled_run_debounce_hours, not this clock.
+            "schedule": crontab(hour=5, minute=20),
+        },
         # Listing Capture poller (LC-U1): gated no-op unless schedule enabled + listings exist.
         "listing-capture-poll": {
             "task": "listing_capture.poll_listings",
             "schedule": crontab(minute="*/30"),
+        },
+        # N-0101 snapshot retention (Warren 2026-10-08): clear raw page snapshots older than
+        # 90 days; payload only, observation rows kept. Bounded batches + time limit.
+        "listing-capture-snapshot-retention": {
+            "task": "listing_capture.clear_expired_snapshots",
+            "schedule": crontab(hour=3, minute=15),
         },
         # BACKLOG-098: deliver due calendar schedules (including catch-up).
         # Only delivers ReportSchedule rows with enabled=True (config/opt-in).
         "reports-run-due-schedules": {
             "task": "reports.run_due_schedules",
             "schedule": schedule(run_every=float(report_schedule_poll_interval_seconds())),
+        },
+        # Booked FX: ECB daily ZAR/USD via Frankfurter. API lifespan poller covers Windows-without-beat.
+        "cpor-fetch-daily-fx-rate": {
+            "task": "cpor.fetch_daily_fx_rate",
+            "schedule": crontab(hour=6, minute=30),
+        },
+        # CPOR close for review (Warren 2026-11-27): active sell-through promotions whose window
+        # ended are reconciled and moved to `ended`. Idempotent: only `active` cases close.
+        "cpor-close-ended-windows-for-review": {
+            "task": "cpor.close_ended_windows_for_review",
+            "schedule": crontab(hour=6, minute=45),
         },
     }
 
@@ -73,9 +98,21 @@ else:
 celery_app.conf.task_routes = build_task_routes()
 
 import app.worker.tasks  # noqa: E402, F401 — register tasks
+import app.worker.job_log_signals  # noqa: E402, F401 — N-0089: tag import task log lines with the job id
+import app.worker.liveness  # noqa: E402, F401 — N-0089: worker heartbeat in Redis for the stale-job reaper
 
 
 @worker_ready.connect
 def _log_worker_code_pin(**_kwargs) -> None:
     # BACKLOG-111: restart this process after lineup parser commits; pin is in worker logs.
     logger.info("%s", describe_worker_code_pin())
+
+
+@worker_ready.connect
+def _discover_when_worker_is_up(**_kwargs) -> None:
+    # Step 3 (Warren, 25 Nov): discovery runs when the services are up, not only at the next 05:20 UTC
+    # slot. Beat being off does not skip it. The tenant schedule, both timings and the debounce
+    # still do. See app/services/listing_capture/autoconfig_schedule.py.
+    from app.services.listing_capture.autoconfig_schedule import run_startup_autoconfigure
+
+    run_startup_autoconfigure()

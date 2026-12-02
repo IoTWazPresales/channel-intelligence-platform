@@ -18,7 +18,7 @@ CST_TEMPLATE_SLUG = "customer_sell_through"
 CST_CAPABLE_GROUP_SIGNATURE = "cst_capable"
 CST_UNMAPPABLE_GROUP_SIGNATURE = "unmappable"
 
-# Header tokens that indicate a Takealot-style / flat CST sales sheet (case-insensitive).
+# Header tokens that indicate a flat CST sales sheet (case-insensitive).
 _CST_SIGNAL_TOKENS = (
     "transaction week",
     "transaction month",
@@ -119,7 +119,7 @@ def propose_cst_batch_groups(
     """Group uploaded files by CST capability (read-only, no DB).
 
     All CST-capable files join one ``cst_capable`` group so one steward session covers
-    multi-week Takealot-style batches. Unmappable files are listed separately.
+    multi-week flat CST batches. Unmappable files are listed separately.
     """
     previews: list[CstFilePreview] = []
     for filename, raw_bytes in files:
@@ -162,14 +162,36 @@ def _batch_job_display_name(filenames: list[str]) -> str:
 def create_cst_batch_job_sync(
     db: Session,
     *,
-    source_id: int,
+    source_id: int | None = None,
     filenames_and_bytes: list[tuple[str, bytes]],
     import_mode: str = "validate",
+    sales_only: bool = False,
+    stock_only: bool = False,
+    confirmed_year: int | None = None,
+    customer_id: int | None = None,
+    field_mapping: dict[str, str] | None = None,
+    layout_ids: list[int] | None = None,
+    report_structure_type: str | None = None,
 ) -> ImportJob:
-    """Create one CST import job with N raw files; run process sync."""
+    """Create one CST import job with N raw files; run process sync.
+
+    ``sales_only`` (N-0110): the operator marked the upload as units without on-hand.
+    ``stock_only`` (N-0111): on-hand without units sold; it never wipes sales.
+    ``confirmed_year`` (N-0111): the year of week numbers that carry none.
+
+    A customer upload (N-0111, Warren 2026-10-16) passes ``customer_id`` and no source: the job hangs
+    on the one internal source, carries the customer, and uses the saved layout's ``field_mapping`` and
+    ``report_structure_type``. ``source_id`` alone is the former path (tests, scripts).
+    """
     if not filenames_and_bytes:
         raise ValueError("create_cst_batch_job_sync requires at least one file")
 
+    if source_id is None:
+        if customer_id is None:
+            raise ValueError("create_cst_batch_job_sync needs a customer_id or a source_id")
+        from app.services.imports.cst_layouts import get_or_create_anchor_source
+
+        source_id = int(get_or_create_anchor_source(db).id)
     source = db.scalar(
         select(SourceDefinition)
         .options(joinedload(SourceDefinition.import_template))
@@ -191,6 +213,7 @@ def create_cst_batch_job_sync(
         stage="uploaded",
         file_name=filenames[0],
         content_type=None,
+        field_mapping=to_jsonable(dict(field_mapping)) if field_mapping else None,
     )
     db.add(job)
     db.flush()
@@ -199,7 +222,17 @@ def create_cst_batch_job_sync(
     sm["cst_multi_file"] = len(filenames_and_bytes) > 1
     sm["cst_batch_filenames"] = filenames
     sm["cst_batch_display_name"] = _batch_job_display_name(filenames)
-    sm.setdefault("report_structure_type", "flat")
+    sm.setdefault("report_structure_type", report_structure_type or "flat")
+    if customer_id is not None:
+        sm["customer_id"] = int(customer_id)
+    if layout_ids:
+        sm["cst_layout_ids"] = [int(i) for i in layout_ids]
+    if sales_only:
+        sm["cst_sales_only"] = True
+    if stock_only:
+        sm["cst_stock_only"] = True
+    if confirmed_year:
+        sm["cst_confirmed_year"] = int(confirmed_year)
     job.staged_metadata = to_jsonable(sm)
     db.add(job)
 
@@ -228,6 +261,8 @@ def create_cst_batch_job_sync(
 
 
 def batch_groups_preview_to_dict(groups: list[CstBatchGroupPreview]) -> list[dict[str, Any]]:
+    from app.services.imports.parsers.customer_sell_through_grain import suggest_year_from_names
+
     return [
         {
             "signature": g.signature,
@@ -239,6 +274,8 @@ def batch_groups_preview_to_dict(groups: list[CstBatchGroupPreview]) -> list[dic
                     "sheet_count": f.sheet_count,
                     "unmappable": f.unmappable,
                     "unmappable_reason": f.unmappable_reason,
+                    # N-0111: the year the file name states, to pre-fill the confirmed year.
+                    "suggested_year": suggest_year_from_names(f.filename),
                 }
                 for f in g.files
             ],

@@ -13,19 +13,36 @@ from typing import Any, Callable
 
 from app.services.listing_capture.marketplace_vocab import PARSER_VERSION
 
-LISTING_CAPTURE_USER_AGENT = "CIP-listing-capture/1.0"
+# D-0063 (Warren, 2026-10-07): fetch every site with an ordinary desktop browser
+# User-Agent. Politeness comes from per-site spacing, the per-site 403/429 pause and
+# the run time limit — never from CAPTCHA solving, proxy/IP rotation or evasion.
+# Refresh the Chrome major version now and then so it stays a mainstream string.
+LISTING_CAPTURE_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+)
+LISTING_CAPTURE_ACCEPT_LANGUAGE = "en-ZA,en;q=0.9"
 LISTING_CAPTURE_HTTP_TIMEOUT_SECONDS = 20
 
-# Polite defaults (seconds between fetches per marketplace).
-RATE_LIMIT_SECONDS: dict[str, float] = {
-    "takealot": 2.0,
-    "evetech": 2.0,
-    "amazon": 2.0,
-}
+# Seconds between fetches to the same site when its ``listing_site.rate_limit_seconds`` is
+# empty (N-0085 design: 5 s).
+DEFAULT_RATE_LIMIT_SECONDS = 5.0
 
 # Dead-link backoff: after N consecutive 404/410, wait this many hours before retry.
 DEAD_LINK_BACKOFF_HOURS = 24
 DEAD_LINK_CONSECUTIVE_THRESHOLD = 3
+
+# Site refusal (D-0063): a 403 or 429 pauses that site — 1 h, doubling up to 24 h.
+SITE_PAUSE_HTTP_STATUSES: frozenset[int] = frozenset({403, 429})
+SITE_PAUSE_BASE_HOURS = 1
+SITE_PAUSE_MAX_HOURS = 24
+
+# Each poll run stops after this long (beat runs every 30 min on a single worker).
+POLL_RUN_TIME_LIMIT_SECONDS = 600.0
+# The currency the schema.org Offer price reader accepts (``parse_listing_price``). The
+# JSON-LD seller matcher uses it too, so a same-amount offer in another currency is not
+# mistaken for the priced offer (Codex review of PR #104, round 3 B3).
+PARSED_PRICE_CURRENCY = "ZAR"
 
 
 def compress_snapshot(raw: str | bytes) -> bytes:
@@ -47,6 +64,7 @@ class ParseResult:
     availability: str | None = None
     promo_badge: str | None = None
     flags: dict[str, Any] | None = None
+    offers: list[dict[str, Any]] | None = None
 
 
 def parse_snapshot_text(
@@ -56,7 +74,11 @@ def parse_snapshot_text(
     parser_version: str = PARSER_VERSION,
     preferred_sku: str | None = None,
 ) -> ParseResult:
-    """JSON envelope, Takealot REST buybox, JSON-LD, then HTML price regex. FLAG on failure."""
+    """JSON envelope, JSON-LD, then HTML price regex. FLAG on failure.
+
+    The generic page parser (``html_page`` reader). Readers with their own document shape
+    parse in their adapter module.
+    """
     flags: dict[str, Any] = {"parser_version": parser_version, "marketplace": marketplace}
     if not text.strip():
         return ParseResult(parse_status="parse_failed", flags={**flags, "reason": "empty_snapshot"})
@@ -64,15 +86,6 @@ def parse_snapshot_text(
     # Try JSON envelope first
     try:
         data = json.loads(text)
-        if isinstance(data, dict) and isinstance(data.get("buybox"), dict):
-            from app.services.listing_capture.takealot_fetch import parse_takealot_product_json
-
-            return parse_takealot_product_json(
-                data,
-                preferred_sku=preferred_sku,
-                parser_version=parser_version,
-                marketplace=marketplace,
-            )
         if isinstance(data, dict) and "price" in data:
             price = data.get("price")
             return ParseResult(
@@ -90,16 +103,23 @@ def parse_snapshot_text(
     except (json.JSONDecodeError, TypeError, ValueError):
         pass
 
-    # JSON-LD / embedded schema.org Offer price (common on Evetech / many PDPs).
+    # Generic reader: schema.org structured data (JSON-LD, microdata, OpenGraph) read by
+    # extruct, the price string read by price-parser. The regex readers below stay as the
+    # fallback for pages without structured offer data.
+    structured = _structured_offer(text, flags)
+    if structured is not None:
+        return structured
+
+    # JSON-LD / embedded schema.org Offer price (common on product pages).
     # Prefer currency-tagged Offer blocks; ignore tiny noise values (< 50).
     offer_m = re.search(
-        r'"priceCurrency"\s*:\s*"ZAR"\s*,\s*"price"\s*:\s*(\d+(?:\.\d+)?)',
+        r'"priceCurrency"\s*:\s*"' + PARSED_PRICE_CURRENCY + r'"\s*,\s*"price"\s*:\s*(\d+(?:\.\d+)?)',
         text,
         flags=re.IGNORECASE,
     )
     if not offer_m:
         offer_m = re.search(
-            r'"price"\s*:\s*(\d+(?:\.\d+)?)\s*,\s*"priceCurrency"\s*:\s*"ZAR"',
+            r'"price"\s*:\s*(\d+(?:\.\d+)?)\s*,\s*"priceCurrency"\s*:\s*"' + PARSED_PRICE_CURRENCY + r'"',
             text,
             flags=re.IGNORECASE,
         )
@@ -140,7 +160,7 @@ def parse_snapshot_text(
         raw_num = m.group(1).replace(" ", "").replace(",", "")
         try:
             price_val = float(raw_num)
-            # Bare first-digit matches on SPA shells (Takealot Next.js loader) are noise.
+            # Bare first-digit matches on single-page-app shells are noise.
             if price_val < 50:
                 return ParseResult(
                     parse_status="parse_failed",
@@ -158,6 +178,41 @@ def parse_snapshot_text(
     return ParseResult(parse_status="parse_failed", flags={**flags, "reason": "no_price_found"})
 
 
+_SCHEMA_AVAILABILITY = {"instock": "in_stock", "outofstock": "out_of_stock"}
+
+
+def _availability_from_text(text: str) -> str:
+    if re.search(r"OutOfStock|out of stock", text, flags=re.IGNORECASE):
+        return "out_of_stock"
+    if re.search(r"InStock|in stock", text, flags=re.IGNORECASE):
+        return "in_stock"
+    return "unknown"
+
+
+def _structured_offer(text: str, flags: dict[str, Any]) -> ParseResult | None:
+    """Price and stock from the page's structured Product/Offer data, else None."""
+    try:
+        from app.services.listing_capture.web_discovery.page_facts import page_facts_from_html
+
+        facts = page_facts_from_html(text)
+    except Exception:  # noqa: BLE001 - unreadable markup falls through to the old readers
+        return None
+    amount = facts.price_amount
+    if amount is None or (facts.price_currency or "").upper() != PARSED_PRICE_CURRENCY:
+        return None
+    price_val = float(amount)
+    if price_val < 50:
+        return None
+    raw = str(facts.availability or "").rstrip("/").rsplit("/", 1)[-1].lower()
+    availability = _SCHEMA_AVAILABILITY.get(raw) or _availability_from_text(text)
+    return ParseResult(
+        parse_status="ok",
+        price=price_val,
+        availability=availability,
+        flags={**flags, "method": "structured_data"},
+    )
+
+
 def should_backoff_dead_link(
     *,
     consecutive_dead: int,
@@ -172,17 +227,36 @@ def should_backoff_dead_link(
     return now < last_fetch_at + timedelta(hours=DEAD_LINK_BACKOFF_HOURS)
 
 
-def default_http_get(url: str) -> tuple[int, str]:
+def listing_live_fetch_enabled() -> bool:
+    """Live HTTP for listing capture and Discovery. Default off.
+
+    Truthy ``CIP_LISTING_LIVE_FETCH`` in ``os.environ`` (supervisor worker) **or** truthy
+    ``cip_listing_live_fetch`` on API ``Settings`` (``apps/api/.env``) enables live fetch.
+    D-0061 (2026-11-24): the API process may fetch live pages so Discover works from the screen.
+    """
+    import os
+
+    if os.environ.get("CIP_LISTING_LIVE_FETCH", "").strip().lower() in ("1", "true", "on"):
+        return True
+    from app.core.config import get_settings
+
+    return bool(get_settings().cip_listing_live_fetch)
+
+
+def default_http_get(url: str, *, headers: dict[str, str] | None = None) -> tuple[int, str]:
     """Live HTTP fetch — only invoked when the caller explicitly enables live fetch (P5).
 
-    Uses urllib (stdlib, no new dependency) with a declared User-Agent and a bounded
-    timeout so a slow/unreachable marketplace host cannot hang the beat task.
+    Uses urllib (stdlib, no new dependency) with an ordinary browser User-Agent (D-0063)
+    and a bounded timeout so a slow/unreachable site cannot hang the beat task.
+    ``headers`` come from the site's page reader (e.g. a JSON ``Accept``).
     """
-    headers = {"User-Agent": LISTING_CAPTURE_USER_AGENT}
-    if "api.takealot.com" in url:
-        headers["Accept"] = "application/json"
-        headers["Referer"] = "https://www.takealot.com/"
-    request = urllib.request.Request(url, headers=headers)
+    sent = {
+        "User-Agent": LISTING_CAPTURE_USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": LISTING_CAPTURE_ACCEPT_LANGUAGE,
+        **(headers or {}),
+    }
+    request = urllib.request.Request(url, headers=sent)
     try:
         with urllib.request.urlopen(request, timeout=LISTING_CAPTURE_HTTP_TIMEOUT_SECONDS) as response:
             status = int(getattr(response, "status", None) or response.getcode())

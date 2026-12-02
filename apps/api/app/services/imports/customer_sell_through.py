@@ -21,7 +21,15 @@ from app.services.imports.distributor_sales_inventory import (
     _load_product_resolution_index,
     _product_token_key,
 )
-from app.services.imports.product_resolution_standard import resolve_product_id_single_match
+from app.services.imports.product_resolution_standard import (
+    SLOT_ANY,
+    SLOT_BARCODE,
+    SLOT_CUSTOMER_CODE,
+    SLOT_PART_NUMBER,
+    SLOT_SALES_MODEL,
+    resolve_product_by_identifiers,
+    resolve_product_id_single_match,
+)
 from app.services.imports.cst_d1 import (
     apply_listing_seed_fields,
     corroborate_period,
@@ -68,6 +76,34 @@ STRUCTURE_MTD_DELTA = "mtd_delta"
 STRUCTURE_WIDE_EXTRACT = "wide_extract"
 
 _SITE_LABEL_KEY_RE = re.compile(r"[^A-Z0-9]+")
+# ``sl:{norm}`` is kept only for labels that are *already* plain ASCII alphanumerics (no spaces,
+# punctuation, or non-Latin). Anything else uses ``slh:`` over the raw UTF-8 bytes so two different
+# labels (``A-1`` vs ``A 1``, ``店-A1`` vs ``A1``) never collide just because they share the same
+# folded ``norm``.
+_RAW_SITE_LABEL_SL_NORM_RE = re.compile(r"^[A-Za-z0-9]+$")
+
+
+def _site_label_source_key_token(*, raw: str, norm: str) -> str:
+    """Stable site token for the source key when there is no location FK.
+
+    **Canonical** (ASCII letters and digits only): ``sl:{norm}`` with ``norm == raw.upper()`` —
+    unchanged from historical rows, including long labels digested to ``sl:{sha1_12}``.
+
+    **Non-canonical** (any separator, space, or non-ASCII): ``slh:{sha1_12}`` over the full raw
+    string so normalization is never used as an unintentional alias key.
+
+    Empty ``norm`` (punctuation-only scripts) still uses ``slh:`` over ``raw``.
+    """
+    if not norm:
+        digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+        return f"slh:{digest}"
+    if _RAW_SITE_LABEL_SL_NORM_RE.fullmatch(raw) and raw.upper() == norm:
+        if len(norm) > 80:
+            digest = hashlib.sha1(norm.encode("utf-8")).hexdigest()[:12]
+            return f"sl:{digest}"
+        return f"sl:{norm}"
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+    return f"slh:{digest}"
 
 
 def _source_key_site_part(
@@ -79,6 +115,10 @@ def _source_key_site_part(
 
     Unmapped Game (and similar) site codes must not share loc=0 — that last-write-wins
     the week down to one store. FLAG ≠ BLOCK: we do not auto-create customer_location.
+
+    A non-empty site label whose alphanumeric normalization is empty (punctuation-only,
+    non-Latin scripts, etc.) must not use ``0`` — that would collide with the chain-level key
+    and a re-apply would overwrite the wrong fact.
     """
     if customer_location_id is not None:
         return str(int(customer_location_id))
@@ -86,12 +126,7 @@ def _source_key_site_part(
     if not raw:
         return "0"
     norm = _SITE_LABEL_KEY_RE.sub("_", raw.upper()).strip("_")
-    if not norm:
-        return "0"
-    if len(norm) > 80:
-        digest = hashlib.sha1(norm.encode("utf-8")).hexdigest()[:12]
-        return f"sl:{digest}"
-    return f"sl:{norm}"
+    return _site_label_source_key_token(raw=raw, norm=norm)
 
 
 def customer_sellthrough_source_key(
@@ -102,7 +137,7 @@ def customer_sellthrough_source_key(
     period_start_date: date,
     site_label: str | None = None,
 ) -> str:
-    """Natural upsert key: ``ct:{customer}:{loc|sl:SITE|0}:{product}:{period}``.
+    """Natural upsert key: ``ct:{customer}:{loc|sl|slh|0}:{product}:{period}``.
 
     Siteless reports (Amazon ASIN) stay ``…:0:…``. Site-named reports (Game G007)
     persist one fact per site×product×week without requiring a location master.
@@ -112,6 +147,18 @@ def customer_sellthrough_source_key(
         site_label=site_label,
     )
     return f"ct:{customer_id}:{loc_part}:{product_id}:{period_start_date.isoformat()}"
+
+
+# ``ct:{customer}:0:{product}:{period}`` — no location id and no site label in the key.
+_CHAIN_LEVEL_SELLTHROUGH_SOURCE_KEY = re.compile(
+    r"^ct:[0-9]+:0:[0-9]+:[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+)
+CHAIN_LEVEL_SELLTHROUGH_SOURCE_KEY_SQL = _CHAIN_LEVEL_SELLTHROUGH_SOURCE_KEY.pattern
+
+
+def is_chain_level_sellthrough_source_key(source_key: str | None) -> bool:
+    """True when the fact key is customer, product and period with no site."""
+    return bool(source_key and _CHAIN_LEVEL_SELLTHROUGH_SOURCE_KEY.fullmatch(source_key))
 
 
 def new_customer_sellthrough_staging_line(
@@ -302,6 +349,118 @@ def _steward_resolved_product_id(
         raw_row_payload=raw_row_payload,
     ):
         key = _product_token_key(candidate)
+        if key and key in resolved_products:
+            return int(resolved_products[key])
+    return None
+
+
+# ---------------------------------------------------------------- identifier slots (N-0111, 2026-10-19)
+
+# A row's product identifiers, by resolver slot, and the staging column each is stored in.
+IDENTIFIER_STAGING_ATTRS: tuple[tuple[str, str], ...] = (
+    (SLOT_PART_NUMBER, "raw_part_number_token"),
+    (SLOT_BARCODE, "raw_barcode_token"),
+    (SLOT_SALES_MODEL, "raw_sales_model_token"),
+    (SLOT_ANY, "raw_product_token"),
+    (SLOT_CUSTOMER_CODE, "raw_article_token"),
+)
+_NEW_SLOT_ATTRS = ("raw_part_number_token", "raw_barcode_token", "raw_sales_model_token")
+
+
+def _line_value(line: Any, attr: str) -> str | None:
+    value = line.get(attr) if isinstance(line, dict) else getattr(line, attr, None)
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def line_uses_identifier_slots(line: Any) -> bool:
+    """True when the row is resolved from its own identifier columns.
+
+    A row from an older layout (the single product column, no part number / barcode / sales model
+    column) keeps the former resolution exactly; so does any row from a structure that has no slots.
+    """
+    return any(_line_value(line, a) for a in _NEW_SLOT_ATTRS) or not _line_value(line, "raw_product_token")
+
+
+def line_identifier_tokens(line: Any) -> dict[str, str]:
+    """Every identifier the row carried, by slot (blank ones left out)."""
+    out: dict[str, str] = {}
+    for slot, attr in IDENTIFIER_STAGING_ATTRS:
+        value = _line_value(line, attr)
+        if value:
+            out[slot] = value
+    return out
+
+
+def line_primary_token(line: Any) -> str | None:
+    """The token a steward candidate is keyed by: the older single column, else the first identifier
+    in the platform order (part number, barcode, sales model), else the customer's product code."""
+    for attr in ("raw_product_token", "raw_part_number_token", "raw_barcode_token", "raw_sales_model_token", "raw_article_token"):
+        value = _line_value(line, attr)
+        if value:
+            return value
+    return None
+
+
+def resolve_line_product(
+    idx: ProductResolutionIndex,
+    line: Any,
+    *,
+    session: Session | None,
+    customer_id: int | None,
+    alias_cache: dict[tuple[str, date | None], int | None] | None = None,
+) -> tuple[int | None, str | None, dict[str, Any] | None]:
+    """``(product_id, match tier, per-identifier check)`` for a staged row.
+
+    A row from an older layout resolves as before (``resolve_product_id_for_sellthrough``). A row with
+    identifier columns resolves through the shared resolver in the platform order, with the customer's
+    own product code looked up in that customer's confirmed aliases; identifiers that disagree give no
+    product (``identifier_conflict``) and the check records what each one matched.
+    """
+    as_of = line.get("period_start_date") if isinstance(line, dict) else getattr(line, "period_start_date", None)
+    payload = line.get("raw_row_payload") if isinstance(line, dict) else getattr(line, "raw_row_payload", None)
+    if not line_uses_identifier_slots(line):
+        pid = resolve_product_id_for_sellthrough(
+            idx,
+            _line_value(line, "raw_product_token"),
+            session=session,
+            customer_id=customer_id,
+            article_token=_line_value(line, "raw_article_token"),
+            raw_row_payload=payload if isinstance(payload, dict) else None,
+            as_of=as_of,
+        )
+        return pid, ("any_identifier" if pid is not None else None), None
+
+    cache = alias_cache if alias_cache is not None else {}
+
+    def customer_alias(token: str) -> int | None:
+        if session is None or customer_id is None:
+            return None
+        key = (_product_token_key(token), as_of)
+        if key not in cache:
+            cache[key] = resolve_customer_article_alias(
+                session, customer_id=customer_id, article_token=token, as_of=as_of
+            )
+        return cache[key]
+
+    match = resolve_product_by_identifiers(idx, line_identifier_tokens(line), customer_code_alias=customer_alias)
+    return match.product_id, match.tier, match.to_json()
+
+
+def _steward_resolved_product_id_for_line(resolved_products: dict[str, int], line: Any) -> int | None:
+    """A steward-resolved candidate for any identifier the row carries."""
+    if not line_uses_identifier_slots(line):
+        payload = line.get("raw_row_payload") if isinstance(line, dict) else getattr(line, "raw_row_payload", None)
+        return _steward_resolved_product_id(
+            resolved_products,
+            primary=_line_value(line, "raw_product_token"),
+            article_token=_line_value(line, "raw_article_token"),
+            raw_row_payload=payload if isinstance(payload, dict) else None,
+        )
+    for token in line_identifier_tokens(line).values():
+        key = _product_token_key(token)
         if key and key in resolved_products:
             return int(resolved_products[key])
     return None
@@ -507,6 +666,103 @@ def _apply_ai_resolution_to_line(
     return product_ok, location_ok
 
 
+NO_ON_HAND_MESSAGE = (
+    "This file has units sold and no on-hand column. Upload it again marked Sales-only to load "
+    "the units without stock, or add the customer's on-hand column."
+)
+
+
+NO_UNITS_MESSAGE = (
+    "This file has on-hand and no units sold column. Upload it again marked Stock only to load "
+    "the on-hand without touching sales, or add the customer's units sold column."
+)
+
+
+YEAR_PENDING_APPLY_MESSAGE = (
+    "Not applied: this load has week or month numbers without a year. Confirm the year first."
+)
+
+
+def year_required_message(suggested: int | None) -> str:
+    hint = f" The file name or folder suggests {suggested}." if suggested else ""
+    return (
+        "This file has week or month numbers without a year. Enter the year of the week numbers "
+        f"and tick Year confirmed; nothing from this file loads until then.{hint}"
+    )
+
+
+def job_is_sales_only(job: ImportJob) -> bool:
+    """N-0110: the operator marked this upload as sales-only (units, no stock position)."""
+    meta = job.staged_metadata if isinstance(job.staged_metadata, dict) else {}
+    return bool(meta.get("cst_sales_only"))
+
+
+def job_is_stock_only(job: ImportJob) -> bool:
+    """N-0111: the operator marked this upload as stock-only (on-hand, no units sold)."""
+    meta = job.staged_metadata if isinstance(job.staged_metadata, dict) else {}
+    return bool(meta.get("cst_stock_only"))
+
+
+def job_confirmed_year(job: ImportJob) -> int | None:
+    """N-0111: the year the uploader confirmed for week or month numbers without a year."""
+    meta = job.staged_metadata if isinstance(job.staged_metadata, dict) else {}
+    try:
+        year = int(meta.get("cst_confirmed_year") or 0)
+    except (TypeError, ValueError):
+        return None
+    return year if 2000 <= year <= 2099 else None
+
+
+def job_year_pending(job: ImportJob) -> bool:
+    """N-0111: the job's files carry week numbers without a year and no year is confirmed yet."""
+    meta = job.staged_metadata if isinstance(job.staged_metadata, dict) else {}
+    return bool(meta.get("cst_year_required")) and job_confirmed_year(job) is None
+
+
+def _mark_year_required(job: ImportJob, entries: list[dict[str, Any]]) -> None:
+    meta = dict(job.staged_metadata or {}) if isinstance(job.staged_metadata, dict) else {}
+    meta["cst_year_required"] = to_jsonable(entries)
+    job.staged_metadata = to_jsonable(meta)
+
+
+def _store_load_parse(job: ImportJob, load_parse: dict[str, Any]) -> None:
+    """Rows the parser could not stage and files it refused (N-0111 repair; see ``import_load_report``)."""
+    meta = dict(job.staged_metadata or {}) if isinstance(job.staged_metadata, dict) else {}
+    meta["cst_load_parse"] = to_jsonable(load_parse)
+    job.staged_metadata = to_jsonable(meta)
+
+
+def _job_feed_profile(cfg: CustomerReportConfig | None, job: ImportJob) -> dict[str, Any]:
+    """The customer's feed profile with the tenant default week calendar (N-0111)."""
+    from app.services.imports.parsers.customer_sell_through_grain import with_tenant_week_calendar
+
+    raw = cfg.feed_profile_json if cfg and isinstance(cfg.feed_profile_json, dict) else None
+    return with_tenant_week_calendar(raw, getattr(job, "tenant_id", None))
+
+
+def rows_carry_on_hand(rows: list[dict[str, Any]] | None) -> bool:
+    return any(isinstance(r, dict) and r.get("reported_soh") is not None for r in (rows or []))
+
+
+def rows_carry_units(rows: list[dict[str, Any]] | None) -> bool:
+    return any(isinstance(r, dict) and r.get("units_sold") is not None for r in (rows or []))
+
+
+def _period_fields_for(grain: str | None, eff: date, week_calendar: dict[str, Any] | None) -> dict[str, Any]:
+    """Grain fields when a steward-declared period replaces the file's period."""
+    from app.services.imports.parsers.customer_sell_through_grain import day_fields, month_fields, week_fields
+
+    if grain == "day":
+        return day_fields(eff)
+    if grain == "month":
+        return month_fields(eff.year, eff.month) or {}
+    iso = eff.isocalendar()
+    fields = week_fields(iso[0], iso[1], week_calendar=week_calendar) or {}
+    if fields.get("week_start_date") is None:
+        fields["period_start_date"] = eff
+    return fields
+
+
 def _ingest_parse_result(
     db: Session,
     job: ImportJob,
@@ -520,6 +776,24 @@ def _ingest_parse_result(
 ) -> int:
     if result.error:
         _write_parse_failed(job, result.error)
+        return 1
+    if result.rows and not rows_carry_on_hand(result.rows) and not job_is_sales_only(job):
+        _write_parse_failed(job, NO_ON_HAND_MESSAGE)
+        return 1
+    if result.rows and not rows_carry_units(result.rows) and not job_is_stock_only(job):
+        _write_parse_failed(job, NO_UNITS_MESSAGE)
+        return 1
+    from app.services.imports.parsers.customer_sell_through_grain import (
+        current_year_guesses,
+        suggest_year_from_names,
+    )
+
+    # N-0111: week or month numbers without a year wait for the uploader to confirm the year.
+    if current_year_guesses() and job_confirmed_year(job) is None:
+        fname = getattr(job, "file_name", None)
+        suggested = suggest_year_from_names(fname)
+        _mark_year_required(job, [{"filename": fname, "suggested_year": suggested}])
+        _write_parse_failed(job, year_required_message(suggested))
         return 1
 
     db.execute(
@@ -538,7 +812,13 @@ def _ingest_parse_result(
     prod_idx = _load_product_resolution_index(db)
     cfg = db.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == customer_id))
     vat_basis = feed_profile_vat_basis(cfg)
-    feed_profile = cfg.feed_profile_json if cfg and isinstance(cfg.feed_profile_json, dict) else None
+    feed_profile = _job_feed_profile(cfg, job)
+    from app.services.imports.parsers.customer_sell_through_grain import (
+        stamp_period_grain,
+        week_calendar_from_feed_profile,
+    )
+
+    week_calendar = week_calendar_from_feed_profile(feed_profile)
     resolved_n = 0
     unresolved_n = 0
     ai_assist_used = [False]
@@ -548,7 +828,8 @@ def _ingest_parse_result(
 
     for idx, row in enumerate(result.rows):
         if isinstance(row, dict):
-            apply_listing_seed_fields(row, feed_profile)
+            apply_listing_seed_fields(row, feed_profile, session=db, customer_id=customer_id)
+            stamp_period_grain(row, week_calendar)
         line = ImportCustomerSellthroughStagingLine(**row)
         line.resolved_customer_id = customer_id
         # D1: site_label first-class (verbatim); siteless reports stay NULL.
@@ -686,7 +967,7 @@ def _ingest_parse_result(
 
     # Stamp steward/corroborated period onto staging lines.
     # Preserve pivoted / wide-week multi-period dates; overwrite single-period
-    # file_inferred (week-only filenames use date.today().year) when steward wins.
+    # file_inferred (a week-only filename takes the latest such week received by then) when steward wins.
     if effective_period is not None:
         distinct_periods = db.scalar(
             select(func.count(func.distinct(ImportCustomerSellthroughStagingLine.period_start_date))).where(
@@ -695,10 +976,15 @@ def _ingest_parse_result(
             )
         )
         if distinct_periods is None or int(distinct_periods) <= 1:
+            first = next((r for r in result.rows if isinstance(r, dict) and r.get("period_grain")), None)
+            fields: dict[str, Any] = {"period_start_date": effective_period}
+            if first is not None and first.get("period_start_date") != effective_period:
+                fields = _period_fields_for(first.get("period_grain"), effective_period, week_calendar)
+                fields["period_start_date"] = fields.get("period_start_date") or effective_period
             db.execute(
                 update(ImportCustomerSellthroughStagingLine)
                 .where(ImportCustomerSellthroughStagingLine.import_job_id == job.id)
-                .values(period_start_date=effective_period)
+                .values(**fields)
             )
         else:
             db.execute(
@@ -722,6 +1008,10 @@ def _ingest_parse_result(
     }
     if ai_assist_used[0]:
         summary["ai_assist_used"] = True
+    meta["cst_load_parse"] = to_jsonable(
+        {"rows_not_staged": dict(getattr(result, "skipped_rows", None) or {}), "file_rows_refused": {},
+         "files_not_read": [], "files_excluded": 0}
+    )
     meta[summary_key] = to_jsonable(summary)
     job.staged_metadata = to_jsonable(meta)
 
@@ -831,8 +1121,20 @@ def _handle_flat(
     storage = get_storage_backend()
     parse_mapping, _ = _build_parse_mapping(db, job, mapping, template)
     cfg = db.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == customer_id))
-    feed_profile = cfg.feed_profile_json if cfg and isinstance(cfg.feed_profile_json, dict) else None
+    feed_profile = _job_feed_profile(cfg, job)
     vat_basis = feed_profile_vat_basis(cfg)
+    from app.services.imports.parsers.customer_sell_through_grain import (
+        stamp_period_grain,
+        suggest_year_from_names,
+        week_calendar_from_feed_profile,
+        year_guess_log,
+    )
+
+    week_calendar = week_calendar_from_feed_profile(feed_profile)
+    sales_only = job_is_sales_only(job)
+    stock_only = job_is_stock_only(job)
+    year_confirmed = job_confirmed_year(job) is not None
+    year_required: list[dict[str, Any]] = []
 
     # Job-level steward declare (fallback when a file has no inference).
     meta = dict(job.staged_metadata or {}) if isinstance(job.staged_metadata, dict) else {}
@@ -858,6 +1160,7 @@ def _handle_flat(
 
     resolved_products, resolved_locations = load_resolved_cst_candidates(db, job.id)
     prod_idx = _load_product_resolution_index(db)
+    alias_cache: dict[tuple[str, date | None], int | None] = {}
     resolved_n = 0
     unresolved_n = 0
     all_warnings: list[str] = []
@@ -865,10 +1168,17 @@ def _handle_flat(
     total_rows = 0
     periods_marked: set[date] = set()
     parse_errors: list[str] = []
+    # N-0111 repair: what the parser could not stage, so the job reports every row it read.
+    load_parse: dict[str, Any] = {"rows_not_staged": {}, "file_rows_refused": {}, "files_not_read": [], "files_excluded": 0}
+
+    def _refuse(reason: str, rows: int) -> None:
+        refused = load_parse["file_rows_refused"]
+        refused[reason] = int(refused.get(reason, 0)) + int(rows)
 
     for file_idx, raw in enumerate(raws):
         fname = _raw_display_name(raw)
         if fname in excluded:
+            load_parse["files_excluded"] += 1
             file_period_reports.append(
                 {
                     "filename": fname,
@@ -880,15 +1190,17 @@ def _handle_flat(
             continue
 
         file_bytes = storage.read(raw.storage_key)
-        result = parse_flat_report(
-            file_bytes,
-            fname,
-            parse_mapping,
-            int(job.id),
-            feed_profile=feed_profile,
-        )
+        with year_guess_log() as guessed:
+            result = parse_flat_report(
+                file_bytes,
+                fname,
+                parse_mapping,
+                int(job.id),
+                feed_profile=feed_profile,
+            )
         if result.error:
             parse_errors.append(f"{fname}: {result.error}")
+            load_parse["files_not_read"].append({"filename": fname, "reason": "parse_error", "error": result.error[:300]})
             file_period_reports.append(
                 {
                     "filename": fname,
@@ -900,11 +1212,65 @@ def _handle_flat(
             )
             continue
 
+        # N-0110: on-hand is the stock position. Units without it load only as sales-only.
+        file_rows_read = len(result.rows) + sum(int(v) for v in (result.skipped_rows or {}).values())
+        if result.rows and not rows_carry_on_hand(result.rows) and not sales_only:
+            parse_errors.append(f"{fname}: {NO_ON_HAND_MESSAGE}")
+            _refuse("no_on_hand", file_rows_read)
+            file_period_reports.append(
+                {
+                    "filename": fname,
+                    "excluded": False,
+                    "period_start_date": None,
+                    "flags": ["no_on_hand"],
+                    "error": NO_ON_HAND_MESSAGE,
+                }
+            )
+            continue
+
+        # N-0111: on-hand without units loads only as stock-only, and never wipes sales.
+        if result.rows and not rows_carry_units(result.rows) and not stock_only:
+            parse_errors.append(f"{fname}: {NO_UNITS_MESSAGE}")
+            _refuse("no_units", file_rows_read)
+            file_period_reports.append(
+                {
+                    "filename": fname,
+                    "excluded": False,
+                    "period_start_date": None,
+                    "flags": ["no_units"],
+                    "error": NO_UNITS_MESSAGE,
+                }
+            )
+            continue
+
+        # N-0111: week or month numbers without a year wait for the uploader to confirm the year.
+        # A steward period stamp for the file states the full date and counts as confirmed.
+        if guessed and not year_confirmed and not period_stamps.get(fname) and job_steward_period is None:
+            suggested = suggest_year_from_names(fname)
+            message = year_required_message(suggested)
+            year_required.append({"filename": fname, "suggested_year": suggested})
+            parse_errors.append(f"{fname}: {message}")
+            _refuse("year_required", file_rows_read)
+            file_period_reports.append(
+                {
+                    "filename": fname,
+                    "excluded": False,
+                    "period_start_date": None,
+                    "flags": ["year_required"],
+                    "error": message,
+                    "suggested_year": suggested,
+                }
+            )
+            continue
+
         drift_warnings = _format_drift_warnings(job, _sniff_file_headers(file_bytes, fname))
         if drift_warnings:
             all_warnings.extend(f"{fname}: {w}" for w in drift_warnings)
         if result.warnings:
             all_warnings.extend(f"{fname}: {w}" for w in result.warnings)
+        for reason, n in (result.skipped_rows or {}).items():
+            not_staged = load_parse["rows_not_staged"]
+            not_staged[reason] = int(not_staged.get(reason, 0)) + int(n)
 
         # Per-file steward stamp wins over job-level declare for corroboration.
         steward_period = job_steward_period
@@ -938,7 +1304,7 @@ def _handle_flat(
         )
 
         # Wide-week unpivot emits multiple period dates — keep them. Single-period
-        # files often guess week year via date.today(); steward/corroborated wins.
+        # files guess a week's year from the receive date; steward/corroborated wins.
         row_periods = {
             r.get("period_start_date")
             for r in result.rows
@@ -956,9 +1322,15 @@ def _handle_flat(
                 if is_wide_week:
                     if row.get("period_start_date") is None:
                         row["period_start_date"] = effective_period
-                else:
-                    row["period_start_date"] = effective_period
-            apply_listing_seed_fields(row, feed_profile)
+                elif row.get("period_start_date") is None or (
+                    steward_period is not None and row.get("period_start_date") != effective_period
+                ):
+                    # A steward-declared period replaces the file's; otherwise the row keeps
+                    # its own period (the file-level guess is Monday-snapped).
+                    row.update(_period_fields_for(row.get("period_grain"), effective_period, week_calendar))
+                    row["period_start_date"] = row.get("period_start_date") or effective_period
+            stamp_period_grain(row, week_calendar)
+            apply_listing_seed_fields(row, feed_profile, session=db, customer_id=customer_id)
 
             line = ImportCustomerSellthroughStagingLine(**row)
             line.resolved_customer_id = customer_id
@@ -970,26 +1342,18 @@ def _handle_flat(
             product_ok = False
             article_tok = getattr(line, "raw_article_token", None)
             payload_dict = line.raw_row_payload if isinstance(line.raw_row_payload, dict) else None
-            if line.raw_product_token or payload_dict:
-                pid = resolve_product_id_for_sellthrough(
-                    prod_idx,
-                    line.raw_product_token,
-                    session=db,
-                    customer_id=customer_id,
-                    article_token=article_tok,
-                    raw_row_payload=payload_dict,
-                    as_of=getattr(line, "period_start_date", None),
+            if line.raw_product_token or payload_dict or line_identifier_tokens(line):
+                pid, tier, check = resolve_line_product(
+                    prod_idx, line, session=db, customer_id=customer_id, alias_cache=alias_cache
                 )
+                line.product_identifier_check = check
                 if pid is None:
-                    pid = _steward_resolved_product_id(
-                        resolved_products,
-                        primary=line.raw_product_token,
-                        article_token=article_tok,
-                        raw_row_payload=payload_dict,
-                    )
+                    pid = _steward_resolved_product_id_for_line(resolved_products, line)
+                    tier = "steward" if pid is not None else tier
                 if pid is not None:
                     line.resolved_product_id = pid
                     product_ok = True
+                line.product_match_tier = tier
 
             if line.raw_location_token:
                 loc_id = db.scalar(
@@ -1007,13 +1371,16 @@ def _handle_flat(
             if product_ok:
                 line.resolution_status = "resolved"
                 resolved_n += 1
-                if article_tok and line.resolved_product_id is not None:
+                if article_tok and line.resolved_product_id is not None and line.product_match_tier != "customer_alias":
                     propose_customer_article_alias(
                         db,
                         customer_id=customer_id,
                         article_token=article_tok,
                         product_id=int(line.resolved_product_id),
-                        evidence={"co_occurred_with": line.raw_product_token, "import_job_id": job.id},
+                        evidence={
+                            "co_occurred_with": line.raw_product_token or line_primary_token(line),
+                            "import_job_id": job.id,
+                        },
                     )
             else:
                 line.resolution_status = "unresolved"
@@ -1044,6 +1411,9 @@ def _handle_flat(
             )
             periods_marked.add(effective_period)
 
+    if year_required:
+        _mark_year_required(job, year_required)
+    _store_load_parse(job, load_parse)
     if parse_errors and total_rows == 0:
         _write_parse_failed(job, "; ".join(parse_errors))
         return 1
@@ -1190,6 +1560,20 @@ def _write_parser_not_implemented(job: ImportJob, structure_type: str, message: 
     job.error_summary = message[:500]
 
 
+def job_received_on(job: ImportJob) -> date | None:
+    """The day a job's file was received: ``staged_metadata.received_on`` (a replay of an
+    older load keeps that load's day), else the day the job was created (N-0110)."""
+    meta = job.staged_metadata if isinstance(job.staged_metadata, dict) else {}
+    raw = meta.get("received_on")
+    if isinstance(raw, str) and raw.strip():
+        try:
+            return date.fromisoformat(raw.strip()[:10])
+        except ValueError:
+            pass
+    created = getattr(job, "created_at", None)
+    return created.date() if created is not None else None
+
+
 def process_customer_sell_through(
     db: Session,
     job: ImportJob,
@@ -1226,8 +1610,15 @@ def process_customer_sell_through(
         _write_parser_not_implemented(job, structure_type, msg)
         return 1
 
+    from app.services.imports.parsers.customer_sell_through_grain import (
+        confirmed_year,
+        received_on_date,
+        year_guess_log,
+    )
+
     try:
-        return handler(db, job, df, mapping, template, on_progress=on_progress)
+        with received_on_date(job_received_on(job)), confirmed_year(job_confirmed_year(job)), year_guess_log():
+            return handler(db, job, df, mapping, template, on_progress=on_progress)
     except NotImplementedError as exc:
         _write_parser_not_implemented(job, structure_type, str(exc))
         return 1

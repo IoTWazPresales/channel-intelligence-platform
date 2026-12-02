@@ -46,9 +46,9 @@ class _R:
 
 
 def _db(case, results):
+    """Batched reconcile_cases query order: cases first, then the shared per-batch queries."""
     db = MagicMock()
-    db.get = AsyncMock(return_value=case)
-    db.execute = AsyncMock(side_effect=list(results))
+    db.execute = AsyncMock(side_effect=[_R([], scalar_rows=[case] if case else []), *results])
     return db
 
 
@@ -88,8 +88,13 @@ def _with_product_results(
     if customers is None:
         customers = [(cid, f"Customer {cid}") for cid in sorted(cust_ids)]
     resolved_scalar = sorted({int(r[0]) for r in shipped if r[0] is not None})
+    union_rows = [("shipped", 1, *row, None) for row in shipped]
+    union_rows += [("resolved", 1, cust, None, None, None, None) for cust in resolved_scalar]
+    if po_shipped:
+        union_rows.append(("po", 1, 500, None, None, None, None))
     lineup_lines = [
         SimpleNamespace(
+            case_id=1,
             product_id=int(product_id),
             customer_id=int(cust_id) if cust_id is not None else None,
             quantity_units=float(units),
@@ -100,14 +105,15 @@ def _with_product_results(
         for cust_id, product_id, units, val in planned
     ]
     return [
-        _R([(500, "PO-1", "1")]),  # po_rows
         _R([], scalar_one=None),  # OPEN_CHANNEL canonical id
         _R([], scalar_rows=[]),  # OPEN_CHANNEL alias ids
+        _R([(1, 500, "PO-1", "1")]),  # po_rows (case_id, po_id, raw, norm)
         _R([], scalar_rows=lineup_lines),  # lineup lines for planned aggregation
-        _R(shipped),  # shipped_rows (resolved_customer_id, product_id, units, value) — line_state='shipped'
-        _R(pipeline or []),  # pipeline_rows (resolved_customer_id, product_id, units) — line_state='open_order'
-        _R([], scalar_rows=resolved_scalar),  # resolved_customers on POs
-        _R([], scalar_rows=([500] if po_shipped else [])),  # po_with_shipments
+        # one evidence read: shipped (kind, case, customer, product, units, value),
+        # resolved customers, and purchase orders that have any evidence
+        _R(union_rows),
+        # pipeline_rows (case_id, resolved_customer_id, product_id, units) — line_state='open_order'
+        _R([(1, *r) for r in (pipeline or [])]),
         _R(meta),  # product meta
         _R([(10, fx)] if fx is not None else []),  # fx
         _R(customers),  # customer names
@@ -223,16 +229,62 @@ def test_unplanned_different_product_line():
     assert out["summary"]["unplanned"] == 1
 
 
-def test_po_no_match_no_shipments_anywhere():
+def test_ship_date_is_captured_and_a_dateless_one_is_not_a_purchase_order():
+    """A ship-date row feeds the slip handoff. A dateless one must not clear po_no_match."""
+    from datetime import date
+
     results = [
-        _R([(500, "PO-1", "1")]),
         _R([], scalar_one=None),
         _R([], scalar_rows=[]),
+        _R([(1, 500, "PO-1", "1")]),
         _R([], scalar_rows=[]),
-        _R([]),  # shipped_rows
+        _R(
+            [
+                ("ship_date", 1, 10, None, None, None, date(2026, 6, 1)),
+                ("ship_date", 1, 500, None, None, None, None),
+            ]
+        ),
+        _R([]),
+    ]
+    async def _run():
+        dates: dict = {}
+        out = await mod.reconcile_cases(_db(_case(), results), [1], ship_dates_out=dates)
+        return out, dates
+
+    out, dates = asyncio.run(_run())
+    assert dates == {(1, 10): date(2026, 6, 1)}
+    assert out[1]["summary"]["po_no_match"] == 1
+    assert out[1]["po_flags"][0]["purchase_order_id"] == 500
+
+
+def test_unknown_case_clears_a_previous_ship_date_capture():
+    from datetime import date
+
+    results = [
+        _R([], scalar_one=None),
+        _R([], scalar_rows=[]),
+        _R([(1, 500, "PO-1", "1")]),
+        _R([], scalar_rows=[]),
+        _R([("ship_date", 1, 10, None, None, None, date(2026, 6, 1))]),
+        _R([]),
+    ]
+    async def _run():
+        dates: dict = {}
+        await mod.reconcile_cases(_db(_case(), results), [1], ship_dates_out=dates)
+        await mod.reconcile_cases(_db(None, []), [999], ship_dates_out=dates)
+        return dates
+
+    assert asyncio.run(_run()) == {}
+
+
+def test_po_no_match_no_shipments_anywhere():
+    results = [
+        _R([], scalar_one=None),
+        _R([], scalar_rows=[]),
+        _R([(1, 500, "PO-1", "1")]),
+        _R([], scalar_rows=[]),
+        _R([]),  # evidence union (shipped, resolved customers, purchase orders)
         _R([]),  # pipeline_rows
-        _R([], scalar_rows=[]),
-        _R([], scalar_rows=[]),
     ]
     out = asyncio.run(mod.reconcile_case(_db(_case(), results), 1))
     assert out["summary"]["po_no_match"] == 1

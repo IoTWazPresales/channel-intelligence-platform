@@ -24,7 +24,11 @@ from app.services.imports.cst_candidate_suggestions import (
     build_cst_suggestions_for_candidate,
     load_product_index,
 )
-from app.services.imports.customer_sell_through import resolve_customer_id_for_job
+from app.services.imports.customer_sell_through import (
+    line_identifier_tokens,
+    line_primary_token,
+    resolve_customer_id_for_job,
+)
 from app.services.imports.distributor_sales_inventory import _product_token_key
 from app.utils.json_safe import to_jsonable
 
@@ -34,6 +38,8 @@ CST_PRODUCT_ENTITY = "cst_product_token"
 CST_LOCATION_ENTITY = "cst_location_token"
 _CST_ENTITY_TYPES = (CST_PRODUCT_ENTITY, CST_LOCATION_ENTITY)
 _CST_TERMINAL_STATUSES = frozenset({"resolved", "ignored"})
+# Staging-line statuses a steward mapping turns into "resolved" (the same ones a re-process would).
+_STEWARD_RESOLVABLE_STATUSES = frozenset({"pending", "unresolved", "ai_suggested", "ai_auto_resolved"})
 _CST_READY_SCORE_THRESHOLD = 0.90
 
 
@@ -134,6 +140,20 @@ def enrich_cst_open_candidates(db: Session, job_id: int) -> None:
     db.flush()
 
 
+def _identifier_context(context: Any, data: dict[str, Any]) -> dict[str, Any]:
+    """The candidate's context with the identifiers its rows carried (N-0111); other keys kept."""
+    ctx = dict(context) if isinstance(context, dict) else {}
+    if data.get("identifier_rows"):
+        ctx["identifier_rows"] = data["identifier_rows"]
+    else:
+        ctx.pop("identifier_rows", None)
+    if data.get("conflict_rows"):
+        ctx["identifier_conflict_rows"] = int(data["conflict_rows"])
+    else:
+        ctx.pop("identifier_conflict_rows", None)
+    return ctx
+
+
 def upsert_cst_mapping_candidates(db: Session, job_id: int) -> None:
     """Aggregate unresolved staging tokens into ImportEntityMappingCandidate rows.
 
@@ -151,15 +171,36 @@ def upsert_cst_mapping_candidates(db: Session, job_id: int) -> None:
     location_agg: dict[str, dict[str, Any]] = {}
 
     for line in lines:
-        if line.resolved_product_id is None and line.raw_product_token:
-            key = _product_token_key(line.raw_product_token)
+        primary = line_primary_token(line)
+        if line.resolved_product_id is None and primary:
+            key = _product_token_key(primary)
             if key:
-                agg = product_agg.setdefault(key, {"row_count": 0, "total_units": None, "samples": []})
+                agg = product_agg.setdefault(
+                    key,
+                    {"row_count": 0, "total_units": None, "samples": [], "identifier_rows": [], "conflict_rows": 0},
+                )
                 agg["row_count"] += 1
                 if line.units_sold is not None:
                     agg["total_units"] = (agg["total_units"] or 0.0) + float(line.units_sold)
-                if len(agg["samples"]) < 5 and line.raw_product_token not in agg["samples"]:
-                    agg["samples"].append(line.raw_product_token)
+                if len(agg["samples"]) < 5 and primary not in agg["samples"]:
+                    agg["samples"].append(primary)
+                # N-0111: show the steward every identifier the row carried, and what each matched.
+                is_conflict = getattr(line, "product_match_tier", None) == "identifier_conflict"
+                if is_conflict:
+                    agg["conflict_rows"] += 1
+                ids = line_identifier_tokens(line)
+                shown = {"identifiers": ids, "tier": getattr(line, "product_match_tier", None)}
+                check = getattr(line, "product_identifier_check", None)
+                check = check if isinstance(check, dict) else None
+                if check:
+                    shown["matched"] = [
+                        {"slot": o.get("slot"), "token": o.get("token"), "status": o.get("status"),
+                         "tier": o.get("tier"), "product_ids": o.get("product_ids")}
+                        for o in (check.get("outcomes") or [])
+                    ]
+                if len(ids) > 1 or is_conflict:
+                    if len(agg["identifier_rows"]) < 5 and shown not in agg["identifier_rows"]:
+                        agg["identifier_rows"].append(shown)
 
         if line.resolved_location_id is None and line.raw_location_token:
             key = _location_token_key(line.raw_location_token)
@@ -191,12 +232,14 @@ def upsert_cst_mapping_candidates(db: Session, job_id: int) -> None:
                     total_units=data["total_units"],
                     sample_raw_values=to_jsonable(data["samples"]),
                     status="needs_review",
+                    context=to_jsonable(_identifier_context({}, data)),
                 )
             )
         elif ex.status not in _CST_TERMINAL_STATUSES:
             ex.row_count = data["row_count"]
             ex.total_units = data["total_units"]
             ex.sample_raw_values = to_jsonable(data["samples"])
+            ex.context = to_jsonable(_identifier_context(getattr(ex, "context", None), data))
 
     for (etype, key), ex in list(existing.items()):
         if etype == CST_PRODUCT_ENTITY and key not in product_agg and ex.status not in _CST_TERMINAL_STATUSES:
@@ -366,8 +409,13 @@ def _patch_staging_for_resolved_candidate(
         for line in lines:
             if line.resolved_product_id is not None:
                 continue
-            if _product_token_key(line.raw_product_token) == cand.normalized_key:
+            if _product_token_key(line_primary_token(line)) == cand.normalized_key:
                 line.resolved_product_id = int(entity_id)
+                line.product_match_tier = "steward"
+                # The load step takes only rows marked resolved; a steward-mapped row is one (as a
+                # re-process would mark it). Without this, mapped rows never reached the facts.
+                if line.resolution_status in _STEWARD_RESOLVABLE_STATUSES:
+                    line.resolution_status = "resolved"
     elif cand.entity_type == CST_LOCATION_ENTITY:
         for line in lines:
             if line.resolved_location_id is not None:
@@ -469,3 +517,26 @@ def list_cst_mapping_candidates_sync(
         "skip": skip,
         "limit": limit,
     }
+
+
+def mark_steward_mapped_cst_lines_resolved(session: Session, job_id: int) -> int:
+    """Rows that carry a product but were never marked resolved (steward-mapped before the fix above).
+
+    Earlier steward mappings set the product without the status, so those rows could not load. The
+    Apply step calls this first and marks them resolved, as a re-process would; returns how many.
+    """
+    from sqlalchemy import update
+
+    res = session.execute(
+        update(ImportCustomerSellthroughStagingLine)
+        .where(
+            ImportCustomerSellthroughStagingLine.import_job_id == int(job_id),
+            ImportCustomerSellthroughStagingLine.resolved_product_id.is_not(None),
+            ImportCustomerSellthroughStagingLine.resolved_customer_id.is_not(None),
+            ImportCustomerSellthroughStagingLine.resolution_status.in_(tuple(_STEWARD_RESOLVABLE_STATUSES)),
+        )
+        .values(resolution_status="resolved")
+        .execution_options(synchronize_session="fetch")
+    )
+    session.flush()
+    return int(res.rowcount or 0)

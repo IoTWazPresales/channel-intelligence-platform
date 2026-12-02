@@ -8,18 +8,17 @@ import {
   Paper,
   Select,
   Stack,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableRow,
   TextField,
   Typography,
 } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
+import type { ColDef } from 'ag-grid-community';
 import { useMemo, useState } from 'react';
 
-import { PageHeader } from '@/components/PageHeader';
+import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
+import { ModuleDataSection } from '@/components/ModuleDataSection';
+
+import { DataChrome } from '@/features/data-stewardship/DataChrome';
 import { apiGet, safeDisplayError } from '@/lib/api';
 import { useCurrentUser } from '@/features/shell/useCurrentUser';
 
@@ -66,19 +65,49 @@ export default function StewardAuditPage() {
   });
 
   const rows = useMemo(() => query.data?.events ?? [], [query.data]);
+  const auditCols = useMemo<ColDef<AuditEvent>[]>(
+    () => [
+      {
+        field: 'created_at',
+        headerName: 'When',
+        minWidth: 160,
+        valueFormatter: (p) => (p.value ? String(p.value).replace('T', ' ').slice(0, 19) : '—'),
+      },
+      { field: 'actor', headerName: 'Actor', minWidth: 120 },
+      { field: 'action', headerName: 'Action', minWidth: 120 },
+      { field: 'importer', headerName: 'Importer', minWidth: 110 },
+      {
+        headerName: 'Entity',
+        minWidth: 180,
+        flex: 1,
+        valueGetter: (p) => [p.data?.entity_type, p.data?.entity_token].filter(Boolean).join(': ') || '—',
+      },
+      {
+        field: 'import_job_id',
+        headerName: 'Job',
+        minWidth: 80,
+        valueFormatter: (p) => p.value ?? '—',
+      },
+      {
+        headerName: 'Target',
+        minWidth: 140,
+        valueGetter: (p) =>
+          p.data?.target_dim && p.data.target_id != null ? `${p.data.target_dim}#${p.data.target_id}` : '—',
+      },
+    ],
+    [],
+  );
 
   if (meError || (me && !allowed)) {
     return (
-      <>
-        <PageHeader crumbs={[{ label: 'Admin' }, { label: 'Steward audit' }]} title="Steward audit" />
+      <DataChrome>
         <Alert severity="warning">Admin or steward role required.</Alert>
-      </>
+      </DataChrome>
     );
   }
 
   return (
-    <>
-      <PageHeader crumbs={[{ label: 'Admin' }, { label: 'Steward audit' }]} title="Steward audit" />
+    <DataChrome>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
         Append-only log of steward resolve / map / ignore / provisional / bulk decisions (DSI first).
       </Typography>
@@ -110,46 +139,24 @@ export default function StewardAuditPage() {
       </Stack>
 
       <Paper sx={{ p: 2 }} data-testid="steward-audit-table">
-        {query.isError ? (
-          <Alert severity="error">{safeDisplayError(query.error)}</Alert>
-        ) : (
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>When</TableCell>
-                <TableCell>Actor</TableCell>
-                <TableCell>Action</TableCell>
-                <TableCell>Importer</TableCell>
-                <TableCell>Entity</TableCell>
-                <TableCell>Job</TableCell>
-                <TableCell>Target</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {rows.map((e) => (
-                <TableRow key={e.id}>
-                  <TableCell>{e.created_at ? e.created_at.replace('T', ' ').slice(0, 19) : '—'}</TableCell>
-                  <TableCell>{e.actor}</TableCell>
-                  <TableCell>{e.action}</TableCell>
-                  <TableCell>{e.importer}</TableCell>
-                  <TableCell>
-                    {[e.entity_type, e.entity_token].filter(Boolean).join(': ') || '—'}
-                  </TableCell>
-                  <TableCell>{e.import_job_id ?? '—'}</TableCell>
-                  <TableCell>
-                    {e.target_dim && e.target_id != null ? `${e.target_dim}#${e.target_id}` : '—'}
-                  </TableCell>
-                </TableRow>
-              ))}
-              {!query.isLoading && rows.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={7}>No steward audit events yet.</TableCell>
-                </TableRow>
-              ) : null}
-            </TableBody>
-          </Table>
-        )}
+        <ModuleDataSection
+          isLoading={query.isPending}
+          isError={query.isError}
+          error={query.isError ? new Error(safeDisplayError(query.error)) : null}
+          onRetry={() => void query.refetch()}
+          isEmpty={rows.length === 0}
+          empty={{
+            title: 'No steward audit events yet',
+            description:
+              importer || jobId
+                ? 'No steward decisions match the current importer / job filter.'
+                : 'Steward resolve, map, ignore, provisional and bulk decisions appear here once made.',
+            primary: { label: 'Import Center', href: '/admin/imports' },
+          }}
+        >
+          <EnterpriseDataGrid rowData={rows} columnDefs={auditCols} height={480} />
+        </ModuleDataSection>
       </Paper>
-    </>
+    </DataChrome>
   );
 }

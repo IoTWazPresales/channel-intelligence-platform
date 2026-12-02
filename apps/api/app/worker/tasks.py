@@ -1,4 +1,5 @@
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -145,9 +146,16 @@ def shipment_apply_task(self, job_id: int) -> dict:
         except Exception:
             pass
 
+    started = time.perf_counter()
     try:
         with SessionLocal() as db:
             result = run_shipment_apply_sync(db, job_id, on_progress=_on_progress)
+            logger.info(
+                "shipment_stage job_id=%s stage=%s elapsed_s=%.3f",
+                int(job_id),
+                "shipment_apply_task",
+                time.perf_counter() - started,
+            )
             if result.get("outcome") == "failed":
                 return result
             return result
@@ -156,6 +164,35 @@ def shipment_apply_task(self, job_id: int) -> dict:
         from app.services.imports.shipment_apply_failure import record_shipment_apply_failure
 
         return record_shipment_apply_failure(job_id, exc)
+
+
+@celery_app.task(name="imports.cst_apply", bind=True, ack_late=True)
+def cst_apply_task(self, job_id: int) -> dict:
+    """Background apply for a ``customer_sell_through`` job (N-0111; mirrors ``imports.shipment_apply``)."""
+    from app.db.session_sync import SessionLocal
+    from app.services.imports.cst_apply_sync import record_cst_apply_failure, run_cst_apply_sync
+
+    def _on_progress(phase: str, phase_label: str, current_row: int, total_rows: int) -> None:
+        try:
+            self.update_state(
+                state="PROGRESS",
+                meta=_celery_progress_meta(
+                    phase=phase,
+                    phase_label=phase_label,
+                    current_row=current_row,
+                    total_rows=total_rows,
+                    pct=round(current_row / total_rows * 100) if total_rows else 0,
+                ),
+            )
+        except Exception:
+            pass
+
+    try:
+        with SessionLocal() as db:
+            return run_cst_apply_sync(db, job_id, on_progress=_on_progress)
+    except Exception as exc:
+        logger.exception("cst_apply_task failed job_id=%s — recording failure", job_id)
+        return record_cst_apply_failure(job_id, exc)
 
 
 def _shipment_bulk_progress(self, phase: str, phase_label: str):
@@ -817,38 +854,285 @@ def reports_fanout_import_complete_task(tenant_id: str) -> dict:
 
 def _listing_live_fetch_enabled() -> bool:
     """`CIP_LISTING_LIVE_FETCH` truthy values: 1/true/on — default off (P5)."""
-    import os
+    from app.services.listing_capture.observation import listing_live_fetch_enabled
 
-    return os.environ.get("CIP_LISTING_LIVE_FETCH", "").strip().lower() in ("1", "true", "on")
+    return listing_live_fetch_enabled()
+
+
+@celery_app.task(name="listing_capture.autoconfigure_sites")
+def listing_capture_autoconfigure_sites_task(
+    tenant_id: str | None = None,
+    on_demand: bool = False,
+    tenant_ids: list[str] | None = None,
+    startup: bool = False,
+) -> dict:
+    """Beat task: fill empty listing-site rows for reporting customers. Idempotent.
+
+    Scheduled daily at 05:20 UTC. The listing-capture poll runs every 30 minutes.
+    ``on_demand=True`` runs even when dev beat is disabled (the steward endpoint
+    calls the service directly). ``startup=True`` is the worker-up catch-up: it
+    uses the scheduled tenant gates and is not skipped because beat is off.
+    """
+    import logging
+
+    from app.db.session_sync import SessionLocal
+    from app.services.listing_capture.autoconfig import autoconfigure_sites
+    from app.services.listing_capture.observation import default_http_get
+    from app.worker.celery_queues import dev_beat_disabled
+
+    log = logging.getLogger(__name__)
+    if dev_beat_disabled() and not on_demand and not startup:
+        return {"skipped": True, "reason": "dev_beat_disabled"}
+
+    live = _listing_live_fetch_enabled()
+    if not on_demand:
+        # Scheduled run: discovery runs only for tenants whose user switched
+        # ``discovery.schedule_enabled`` on, and only when that tenant saved both
+        # timings. Off by default; a missing timing is not filled in.
+        if tenant_ids:
+            scheduled_tenants = [str(item) for item in tenant_ids]
+        else:
+            from app.services.listing_capture.autoconfig_schedule import due_scheduled_tenants
+            from app.services.tenant_settings import KEY_DISCOVERY_SCHEDULE, tenants_with_true
+
+            with SessionLocal() as gate_session:
+                enabled = tenants_with_true(gate_session, KEY_DISCOVERY_SCHEDULE)
+                if tenant_id is not None:
+                    enabled = [item for item in enabled if item == tenant_id]
+                if not enabled:
+                    log.info("listing capture autoconfigure skipped: discovery_schedule_off")
+                    return {"skipped": True, "reason": "discovery_schedule_off"}
+                due, skipped_tenants = due_scheduled_tenants(gate_session)
+            if tenant_id is not None:
+                due = [item for item in due if item == tenant_id]
+                skipped_tenants = [
+                    row for row in skipped_tenants if row.get("tenant_id") == tenant_id
+                ]
+            if not due:
+                log.info("listing capture autoconfigure skipped: %s", skipped_tenants)
+                reason = (
+                    skipped_tenants[0]["reason"]
+                    if len(skipped_tenants) == 1
+                    else "discovery_timing_not_configured"
+                )
+                return {"skipped": True, "reason": reason, "tenants": skipped_tenants}
+            scheduled_tenants = due
+    else:
+        scheduled_tenants = None
+    with SessionLocal() as session:
+        report = autoconfigure_sites(
+            session,
+            tenant_id=tenant_id,
+            tenant_ids=scheduled_tenants,
+            http_get=default_http_get if live else None,
+        )
+        session.commit()
+    log.info(
+        "listing capture autoconfigure: configured=%s excluded=%s needs_pattern=%s not_polled=%s",
+        len(report["configured"]),
+        len(report["excluded"]),
+        len(report["needs_pattern"]),
+        {
+            f"{s['tenant_id']}/{s['site_key']}": s["skipped_not_configured"]
+            for s in (report.get("run") or {}).get("sites") or []
+            if int(s.get("skipped_not_configured") or 0) > 0
+        },
+    )
+    return {"skipped": False, **report}
+
+
+@celery_app.task(name="listing_capture.discovery_preview")
+def listing_capture_discovery_preview_task(tenant_id: str, preview_id: str, request: dict) -> dict:
+    """On-demand Discovery V2 preview. Writes nothing to the database.
+
+    The session runs ``SET TRANSACTION READ ONLY`` first and is rolled back at the end; only Redis
+    (the plan, the caches and the site pause records) is written. There is no beat entry: a
+    preview only ever starts from a steward's request. The ``wd:running`` lock is always released.
+    Restart the worker after deploying this task.
+    """
+    import logging
+
+    from app.db.session_sync import SessionLocal
+    from app.services.listing_capture.observation import POLL_RUN_TIME_LIMIT_SECONDS
+    from app.services.listing_capture.site_fetch import FetchPolicy
+    from app.services.listing_capture.web_discovery import preview as web_preview
+    from app.services.listing_capture.web_discovery.cache import HttpCache, RobotsCache, SearchCache
+    from app.services.listing_capture.web_discovery.pages import make_page_finder
+    from app.services.listing_capture.web_discovery.polite import PoliteGetter, dns_resolve
+
+    log = logging.getLogger(__name__)
+    try:
+        store = web_preview.default_plan_store()
+    except web_preview.StoreUnavailable:
+        log.warning("discovery preview %s: plan store unavailable", preview_id)
+        return {"status": web_preview.STATUS_FAILED, "error": "store_unavailable"}
+    try:
+        if not _listing_live_fetch_enabled():
+            web_preview.mark_failed(store, tenant_id, preview_id, "live_fetch_off")
+            return {"status": web_preview.STATUS_FAILED, "error": "live_fetch_off"}
+        log.info("discovery preview %s started", preview_id)
+        getter = PoliteGetter(
+            FetchPolicy(time_limit_seconds=POLL_RUN_TIME_LIMIT_SECONDS),
+            HttpCache(),
+            RobotsCache(),
+            resolve=dns_resolve,
+        )
+        search_cache = SearchCache()
+        with SessionLocal() as session:
+            try:
+                plan = web_preview.run_preview(
+                    session,
+                    tenant_id=tenant_id,
+                    preview_id=preview_id,
+                    request=request,
+                    getter=getter,
+                    resolve=dns_resolve,
+                    plan_store=store,
+                    search_factory=lambda settings: web_preview.default_search_fn(
+                        settings, getter, search_cache
+                    ),
+                    find_pages=make_page_finder(),
+                )
+            finally:
+                session.rollback()
+        log.info("discovery preview %s finished status=%s", preview_id, plan.get("status"))
+        return {"status": plan.get("status"), "error": plan.get("error")}
+    except Exception as exc:  # noqa: BLE001 - the plan records the class name, never the message
+        log.exception("discovery preview %s failed", preview_id)
+        try:
+            web_preview.mark_failed(store, tenant_id, preview_id, type(exc).__name__)
+        except Exception:  # noqa: BLE001
+            log.warning("discovery preview %s: could not record the failure", preview_id)
+        return {"status": web_preview.STATUS_FAILED, "error": type(exc).__name__}
+    finally:
+        store.release(tenant_id, preview_id)
 
 
 @celery_app.task(name="listing_capture.poll_listings")
-def listing_capture_poll_listings_task() -> dict:
-    """Beat task: gated no-op unless schedule enabled and listings exist.
+def listing_capture_poll_listings_task(run: dict | None = None) -> dict:
+    """Beat task: one small batch per invocation, then the next batch is queued.
 
-    Live HTTP fetch only runs when `CIP_LISTING_LIVE_FETCH` is truthy AND the
-    schedule gate (`CIP_LISTING_CAPTURE_SCHEDULE`) passes — otherwise this stays a
-    no-op with a skip reason (P5).
+    A full poll used to hold the solo worker for minutes. Each task now fetches
+    about five listings and enqueues the rest, so an import waiting on this
+    worker sits behind at most the batch already running. Back-off, pause,
+    stopped_reason and duration are summed into one run record, logged once
+    when the run finishes.
     """
+    import logging
+
+    from app.db.session_sync import SessionLocal
+    from app.services.listing_capture.observation import POLL_RUN_TIME_LIMIT_SECONDS, default_http_get
+    from app.services.listing_capture.registry import (
+        LISTING_POLL_BATCH_SIZE,
+        finish_listing_poll_run,
+        fresh_listing_poll_run,
+        merge_listing_poll_batch,
+        poll_active_listings,
+        scheduler_should_run,
+    )
+    from app.worker.celery_queues import dev_beat_disabled
+
+    log = logging.getLogger(__name__)
+    continuing = run is not None
+    if not continuing and dev_beat_disabled():
+        return {"skipped": True, "reason": "dev_beat_disabled"}
+
+    with SessionLocal() as session:
+        gate: dict = {}
+        if not continuing:
+            gate = scheduler_should_run(session)
+            if not gate["should_run"]:
+                return {"skipped": True, "reason": "schedule_disabled_or_empty", **gate}
+            if not _listing_live_fetch_enabled():
+                return {"skipped": True, "reason": "live_fetch_not_enabled", **gate}
+            run = fresh_listing_poll_run()
+
+        assert run is not None
+        spent = float(run.get("duration_seconds") or 0)
+        remaining = POLL_RUN_TIME_LIMIT_SECONDS - spent
+        if remaining <= 0:
+            run = {**run, "stopped_reason": run.get("stopped_reason") or "time_limit"}
+            record = finish_listing_poll_run(run, log)
+            return {"skipped": False, **record, **gate} if gate else {"skipped": False, **record}
+
+        batch = poll_active_listings(
+            session,
+            http_get=default_http_get,
+            limit=LISTING_POLL_BATCH_SIZE,
+            exclude_ids=list(run.get("visited_ids") or []),
+            time_limit_seconds=remaining,
+            log_result=False,
+        )
+        run = merge_listing_poll_batch(run, batch)
+        session.commit()
+
+        page_full = len(batch.get("considered_ids") or []) >= LISTING_POLL_BATCH_SIZE
+        if not run.get("stopped_reason") and page_full:
+            listing_capture_poll_listings_task.apply_async(kwargs={"run": run})
+            return {"continued": True, "polled": run["polled"], "duration_seconds": run["duration_seconds"]}
+
+        record = finish_listing_poll_run(run, log)
+        if gate:
+            return {"skipped": False, **record, **gate}
+        return {"skipped": False, **record}
+
+
+@celery_app.task(name="listing_capture.fetch_now")
+def listing_capture_fetch_now_task(listing_ids: list[int]) -> dict:
+    """Fetch now: poll exactly these listings, whatever their stock-scope tier."""
     from app.db.session_sync import SessionLocal
     from app.services.listing_capture.observation import default_http_get
-    from app.services.listing_capture.registry import poll_active_listings, scheduler_should_run
+    from app.services.listing_capture.registry import poll_active_listings
+
+    if not _listing_live_fetch_enabled():
+        return {"skipped": True, "reason": "live_fetch_not_enabled"}
+    ids = [int(i) for i in listing_ids or []][:50]
+    if not ids:
+        return {"skipped": True, "reason": "no_listings"}
+    with SessionLocal() as session:
+        result = poll_active_listings(session, http_get=default_http_get, listing_ids=ids)
+        session.commit()
+    return {"skipped": False, **result}
+
+
+@celery_app.task(name="listing_capture.clear_expired_snapshots")
+def listing_capture_clear_expired_snapshots_task() -> dict:
+    """Beat task (daily): clear raw page snapshots older than 90 days (payload only, rows kept)."""
+    from app.db.session_sync import SessionLocal
+    from app.services.listing_capture.snapshot_retention import clear_expired_snapshots
     from app.worker.celery_queues import dev_beat_disabled
 
     if dev_beat_disabled():
         return {"skipped": True, "reason": "dev_beat_disabled"}
 
     with SessionLocal() as session:
-        gate = scheduler_should_run(session)
-        if not gate["should_run"]:
-            return {"skipped": True, "reason": "schedule_disabled_or_empty", **gate}
-
-        if not _listing_live_fetch_enabled():
-            return {"skipped": True, "reason": "live_fetch_not_enabled", **gate}
-
-        result = poll_active_listings(session, http_get=default_http_get)
+        result = clear_expired_snapshots(session)
         session.commit()
-        return {"skipped": False, **result, **gate}
+        return {"skipped": False, **result}
+
+
+@celery_app.task(name="cpor.fetch_daily_fx_rate")
+def cpor_fetch_daily_fx_rate_task() -> dict:
+    """Beat/lifespan task: persist today's USDZAR quote. Never raises to the worker."""
+    from app.services.cpor.fx_rate_poller import fetch_daily_fx_rate_safe
+    from app.worker.celery_queues import dev_beat_disabled
+
+    if dev_beat_disabled():
+        return {"skipped": True, "reason": "dev_beat_disabled"}
+    return fetch_daily_fx_rate_safe(reason="beat")
+
+
+@celery_app.task(name="cpor.close_ended_windows_for_review")
+def cpor_close_ended_windows_for_review_task() -> dict:
+    """Beat task (daily): reconcile active sell-through promotions whose window ended; end them."""
+    from app.db.session_sync import SessionLocal
+    from app.services.cpor.close_for_review import close_due_cases
+    from app.worker.celery_queues import dev_beat_disabled
+
+    if dev_beat_disabled():
+        return {"skipped": True, "reason": "dev_beat_disabled"}
+    with SessionLocal() as session:
+        return {"skipped": False, **close_due_cases(session)}
 
 
 @celery_app.task(name="imports.flush_deferred_dsi_post_validate_auto_apply")

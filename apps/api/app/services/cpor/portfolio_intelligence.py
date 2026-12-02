@@ -15,6 +15,13 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer, DimProduct
+from app.services.commercial_tenant_profile import tenant_currency_code
+from app.services.cpor.intelligence_scope import where_commercial_intelligence
+from app.services.cpor.evidence_basis import (
+    CLAIM_EVIDENCED,
+    evidence_basis_counts,
+    load_evidence_basis_by_case,
+)
 from app.services.cpor.pivot import _line_ttl_support_usd, is_voided_line
 
 
@@ -27,17 +34,38 @@ def _line_ttl_support_zar(line: CporCaseLine) -> float | None:
         return None
 
 
-def build_portfolio_intelligence(session: Session) -> dict[str, Any]:
-    """Portfolio aggregates over non-superseded cases."""
+def build_portfolio_intelligence(
+    session: Session, *, tenant_id: str | None = None, customer_id: int | None = None,
+    bu: str | None = None, include_incremental: bool = True,
+) -> dict[str, Any]:
+    """Portfolio aggregates over non-superseded cases.
+
+    Query filters select cases/lines before every rollup, including ratio
+    denominators. The query caller omits the separate incremental-cost summary;
+    that summary has its own cohort and is not one of these governed measures.
+    Existing owner-surface calls without arguments retain their full payload.
+    """
+    scoped = tenant_id is not None or customer_id is not None or bu is not None
+    stmt = (
+        select(CporCase)
+        .where(CporCase.superseded_by_case_id.is_(None))
+        .where(where_commercial_intelligence())
+        .options(joinedload(CporCase.lines))
+    )
+    if tenant_id is not None:
+        stmt = stmt.where(CporCase.tenant_id == tenant_id)
+    if customer_id is not None:
+        stmt = stmt.where(CporCase.customer_id == customer_id)
+    from app.core.my_accounts import account_predicate
+
+    account_on = account_predicate(CporCase.customer_id)
+    if account_on is not None:
+        stmt = stmt.where(account_on)
     cases = list(
-        session.scalars(
-            select(CporCase)
-            .where(CporCase.superseded_by_case_id.is_(None))
-            .options(joinedload(CporCase.lines))
-        ).unique().all()
+        session.scalars(stmt).unique().all()
     )
     if not cases:
-        return _empty_payload(cases_in_scope=0, lines_included=0)
+        return _empty_payload(cases_in_scope=0, lines_included=0, tenant_id=tenant_id)
 
     customer_ids = {int(c.customer_id) for c in cases if c.customer_id is not None}
     cust_rows = (
@@ -66,6 +94,18 @@ def build_portfolio_intelligence(session: Session) -> dict[str, Any]:
     bu_by_product = {
         int(r[0]): (str(r[1]).strip() if r[1] else None) or "(unassigned)" for r in prod_rows
     }
+    # Do not mutate ORM relationships: another caller may reuse this session.
+    lines_by_case = {
+        int(case.id): [
+            line for line in case.lines or []
+            if bu is None or bu_by_product.get(line.product_id, "(unassigned)").casefold() == bu.strip().casefold()
+        ]
+        for case in cases
+    }
+    if bu is not None:
+        cases = [case for case in cases if lines_by_case[int(case.id)]]
+        if not cases:
+            return _empty_payload(cases_in_scope=0, lines_included=0, tenant_id=tenant_id)
 
     by_customer: dict[int, dict[str, float]] = defaultdict(
         lambda: {
@@ -98,11 +138,20 @@ def build_portfolio_intelligence(session: Session) -> dict[str, Any]:
     tot_res = 0.0
     lines_included = 0
     lines_excluded_voided = 0
+    claim_usd = 0.0
+    claim_zar = 0.0
+    claim_est = 0.0
+    claim_res = 0.0
+    claim_lines = 0
+
+    basis_by = load_evidence_basis_by_case(session, cases)
+    mix = evidence_basis_counts(basis_by)
 
     for case in cases:
         promo = (case.promotion_type or "").strip() or "(unknown)"
         cid = int(case.customer_id)
-        for line in case.lines or []:
+        is_claim = basis_by.get(int(case.id)) == CLAIM_EVIDENCED
+        for line in lines_by_case[int(case.id)]:
             if is_voided_line(line):
                 lines_excluded_voided += 1
                 continue
@@ -125,10 +174,16 @@ def build_portfolio_intelligence(session: Session) -> dict[str, Any]:
             tot_est += est
             tot_res += res
             lines_included += 1
+            if is_claim:
+                claim_usd += usd_v
+                claim_zar += zar_v
+                claim_est += est
+                claim_res += res
+                claim_lines += 1
 
-            bu = bu_by_product.get(int(line.product_id), "(unassigned)") if line.product_id else "(unassigned)"
+            line_bu = bu_by_product.get(int(line.product_id), "(unassigned)") if line.product_id else "(unassigned)"
 
-            for bucket in (by_customer[cid], by_bu[bu], by_promo[promo]):
+            for bucket in (by_customer[cid], by_bu[line_bu], by_promo[promo]):
                 bucket["support_usd"] += usd_v
                 bucket["support_zar"] += zar_v
                 bucket["estimate_qty"] += est
@@ -200,11 +255,17 @@ def build_portfolio_intelligence(session: Session) -> dict[str, Any]:
 
     from app.services.cpor.incremental_unit_cost import build_portfolio_incremental_summary
 
-    incremental = build_portfolio_incremental_summary(session)
+    # This separate metric has no matching filter contract. Never attach an
+    # unfiltered supplement to a scoped portfolio, even for a direct caller.
+    incremental = build_portfolio_incremental_summary(session) if include_incremental and not scoped else None
+
+    claim_delivery = (claim_res / claim_est) if claim_est > 0 else None
+    claim_spu_usd = (claim_usd / claim_res) if claim_res > 0 else None
+    claim_spu_zar = (claim_zar / claim_res) if claim_res > 0 else None
 
     return {
         "currency_compute": "USD",
-        "currency_display_secondary": "ZAR",
+        "currency_display_secondary": tenant_currency_code(tenant_id or "default"),
         "fx_note": (
             "ZAR totals sum each line at its case FX (booked or floating); "
             "never one period rate applied to a USD total."
@@ -212,6 +273,12 @@ def build_portfolio_intelligence(session: Session) -> dict[str, Any]:
         "cases_in_scope": len(cases),
         "lines_included": lines_included,
         "lines_excluded_voided": lines_excluded_voided,
+        "evidence_basis_mix": mix,
+        "evidence_basis_note": (
+            "Headline totals mix all CIP cases. claim_evidenced_only is the same formulas "
+            "restricted to cases with cpor_claim_evidence_line rows. Source-attested history "
+            "is not in these support/delivery figures (those cases often have no result_qty)."
+        ),
         "totals": {
             "support_usd": round(tot_usd, 4),
             "support_zar": round(tot_zar, 4),
@@ -221,6 +288,17 @@ def build_portfolio_intelligence(session: Session) -> dict[str, Any]:
             "support_per_unit_sold_usd": support_per_unit_usd,
             "support_per_unit_sold_zar": support_per_unit_zar,
         },
+        "claim_evidenced_only": {
+            "cases_in_scope": mix.get(CLAIM_EVIDENCED, 0),
+            "lines_included": claim_lines,
+            "support_usd": round(claim_usd, 4),
+            "support_zar": round(claim_zar, 4),
+            "estimate_qty": round(claim_est, 4),
+            "result_qty": round(claim_res, 4),
+            "delivery_rate": claim_delivery,
+            "support_per_unit_sold_usd": claim_spu_usd,
+            "support_per_unit_sold_zar": claim_spu_zar,
+        },
         "incremental_unit_cost": incremental,
         "by_customer": customers_out,
         "by_bu": bu_out,
@@ -228,10 +306,10 @@ def build_portfolio_intelligence(session: Session) -> dict[str, Any]:
     }
 
 
-def _empty_payload(*, cases_in_scope: int, lines_included: int) -> dict[str, Any]:
+def _empty_payload(*, cases_in_scope: int, lines_included: int, tenant_id: str | None) -> dict[str, Any]:
     return {
         "currency_compute": "USD",
-        "currency_display_secondary": "ZAR",
+        "currency_display_secondary": tenant_currency_code(tenant_id or "default"),
         "fx_note": (
             "ZAR totals sum each line at its case FX (booked or floating); "
             "never one period rate applied to a USD total."
@@ -239,7 +317,23 @@ def _empty_payload(*, cases_in_scope: int, lines_included: int) -> dict[str, Any
         "cases_in_scope": cases_in_scope,
         "lines_included": lines_included,
         "lines_excluded_voided": 0,
+        "evidence_basis_mix": {"claim_evidenced": 0, "source_attested": 0, "none": 0},
+        "evidence_basis_note": (
+            "Headline totals mix all CIP cases. claim_evidenced_only is the same formulas "
+            "restricted to cases with cpor_claim_evidence_line rows."
+        ),
         "totals": {
+            "support_usd": 0.0,
+            "support_zar": 0.0,
+            "estimate_qty": 0.0,
+            "result_qty": 0.0,
+            "delivery_rate": None,
+            "support_per_unit_sold_usd": None,
+            "support_per_unit_sold_zar": None,
+        },
+        "claim_evidenced_only": {
+            "cases_in_scope": 0,
+            "lines_included": 0,
             "support_usd": 0.0,
             "support_zar": 0.0,
             "estimate_qty": 0.0,

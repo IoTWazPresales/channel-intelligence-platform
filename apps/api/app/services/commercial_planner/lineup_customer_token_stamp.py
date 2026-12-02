@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.commercial_lineup import CommercialLineupCasePo, CommercialLineupLine
 from app.models.dimensions import DimCustomer, DimDistributor
 from app.models.facts import FactInboundShipment
+from app.services.shipment_live_line import live_line
 from app.models.import_distributor_si import CustomerSourceTokenAlias
 from app.models.purchase_order import PurchaseOrder
 from app.services.commercial_planner.lineup_customer_alias_resolution import (
@@ -27,6 +28,7 @@ from app.services.commercial_planner.lineup_customer_alias_resolution import (
 from app.services.commercial_planner.lineup_distributor_token import match_distributor_token
 from app.services.commercial_planner.open_channel_customer import get_open_channel_customer_id
 from app.services.imports.distributor_sales_inventory import _norm_key
+from app.services.imports.tenant_mapping_scope import effective_tenant_id, tenant_scope_predicate
 from app.services.imports.shipment_evidence_resolution_plan import (
     build_unique_approved_customer_alias_id_by_token,
 )
@@ -60,13 +62,17 @@ def _clear_unknown_customer(diag: list | None) -> list | None:
 
 
 async def _load_approved_alias_rows(
-    db: AsyncSession, *, norm_token: str | None = None
+    db: AsyncSession, *, norm_token: str | None = None, tenant_id: str | None = None
 ) -> list[tuple[str, int, int | None]]:
+    tid = effective_tenant_id(tenant_id)
     q = select(
         CustomerSourceTokenAlias.normalized_token,
         CustomerSourceTokenAlias.customer_id,
         CustomerSourceTokenAlias.source_definition_id,
-    ).where(CustomerSourceTokenAlias.status == "approved")
+    ).where(
+        CustomerSourceTokenAlias.status == "approved",
+        tenant_scope_predicate(CustomerSourceTokenAlias, tid),
+    )
     if norm_token is not None:
         q = q.where(CustomerSourceTokenAlias.normalized_token == norm_token)
     return list((await db.execute(q)).all())
@@ -137,6 +143,32 @@ def _isolated_product_ids(
     return my_prods - excluded
 
 
+async def _live_ship_rows_for_pos(
+    db: AsyncSession, po_ids: list[int], *, product_ids: list[int] | None = None
+) -> list[Any]:
+    """(po, product, resolved customer, PO distributor) of the live shipment facts on these POs.
+
+    A closed fact (the shared live-line rule, GOV-008 B1) is history and is not evidence for a customer.
+    """
+    stmt = (
+        select(
+            FactInboundShipment.purchase_order_id,
+            FactInboundShipment.product_id,
+            FactInboundShipment.resolved_customer_id,
+            PurchaseOrder.distributor_id,
+        )
+        .join(PurchaseOrder, PurchaseOrder.id == FactInboundShipment.purchase_order_id, isouter=True)
+        .where(
+            FactInboundShipment.purchase_order_id.in_(po_ids),
+            FactInboundShipment.resolved_customer_id.isnot(None),
+            live_line(FactInboundShipment.line_state),
+        )
+    )
+    if product_ids is not None:
+        stmt = stmt.where(FactInboundShipment.product_id.in_(product_ids))
+    return list((await db.execute(stmt)).all())
+
+
 async def _ship_evidence_for_token_lines(
     db: AsyncSession,
     *,
@@ -189,28 +221,7 @@ async def _ship_evidence_for_token_lines(
         return set(), []
 
     if ship_rows is None:
-        ship_rows = list(
-            (
-                await db.execute(
-                    select(
-                        FactInboundShipment.purchase_order_id,
-                        FactInboundShipment.product_id,
-                        FactInboundShipment.resolved_customer_id,
-                        PurchaseOrder.distributor_id,
-                    )
-                    .join(
-                        PurchaseOrder,
-                        PurchaseOrder.id == FactInboundShipment.purchase_order_id,
-                        isouter=True,
-                    )
-                    .where(
-                        FactInboundShipment.purchase_order_id.in_(po_ids),
-                        FactInboundShipment.product_id.in_(list(product_ids)),
-                        FactInboundShipment.resolved_customer_id.isnot(None),
-                    )
-                )
-            ).all()
-        )
+        ship_rows = await _live_ship_rows_for_pos(db, po_ids, product_ids=list(product_ids))
 
     cids: set[int] = set()
     provenance: list[dict[str, Any]] = []
@@ -343,6 +354,7 @@ async def preview_customer_token_stamp(
     *,
     norm_token: str,
     target_customer_id: int,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Blast-radius preview — no writes. Includes candidate provenance (W5/W7)."""
     nt = _norm_key(norm_token)
@@ -356,6 +368,7 @@ async def preview_customer_token_stamp(
     target = await db.get(DimCustomer, int(target_customer_id))
     if target is None:
         raise CustomerTokenStampError(f"target customer {target_customer_id} does not exist")
+    alias_tid = effective_tenant_id(tenant_id or getattr(target, "tenant_id", None))
 
     lines = await _lines_for_norm_token(db, nt)
     stampable = [
@@ -375,6 +388,7 @@ async def preview_customer_token_stamp(
                 CustomerSourceTokenAlias.status == "approved",
                 CustomerSourceTokenAlias.source_definition_id.is_(None),
                 CustomerSourceTokenAlias.distributor_id.is_(None),
+                tenant_scope_predicate(CustomerSourceTokenAlias, alias_tid),
             )
         )
     ).scalars().first()
@@ -459,6 +473,7 @@ async def apply_customer_token_stamp(
     reason: str,
     commit: bool = True,
     allow_distributor_token: bool = True,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """One txn: refuse conflict → upsert global alias → stamp lines (+ optional dist) → audit."""
     nt = _norm_key(norm_token)
@@ -476,6 +491,7 @@ async def apply_customer_token_stamp(
     target = await db.get(DimCustomer, int(target_customer_id))
     if target is None:
         raise CustomerTokenStampError(f"target customer {target_customer_id} does not exist")
+    alias_tid = effective_tenant_id(tenant_id or getattr(target, "tenant_id", None))
 
     oc_id = await get_open_channel_customer_id(db)
     lines = await _lines_for_norm_token(db, nt)
@@ -529,6 +545,7 @@ async def apply_customer_token_stamp(
                 CustomerSourceTokenAlias.status == "approved",
                 CustomerSourceTokenAlias.source_definition_id.is_(None),
                 CustomerSourceTokenAlias.distributor_id.is_(None),
+                tenant_scope_predicate(CustomerSourceTokenAlias, alias_tid),
             )
         )
     ).scalars().first()
@@ -539,6 +556,7 @@ async def apply_customer_token_stamp(
     )
     if existing is None:
         alias = CustomerSourceTokenAlias(
+            tenant_id=alias_tid,
             customer_id=int(target_customer_id),
             source_definition_id=None,
             distributor_id=None,
@@ -802,16 +820,27 @@ async def list_customer_token_worklist(
 
     W10: SQL filter + preload — zero per-token queries in the loop.
     W9: exclude_prefix applied before grouping.
+
+    Speed (T1b): every read is a column read (no full ORM rows with their JSON payloads); the
+    isolation preload is narrowed to the lines isolation can use; shipment rows are indexed by PO
+    once; the confirmer offers and the customer labels are built only for the returned page. The
+    buckets, totals and counts still cover every token.
     """
     oc_id = await get_open_channel_customer_id(db)
 
-    # SQL-filter unresolved lines (customer_id IS NULL)
+    # SQL-filter unresolved lines (customer_id IS NULL); only the columns the grouping reads
     lines = list(
         (
             await db.execute(
-                select(CommercialLineupLine).where(CommercialLineupLine.customer_id.is_(None))
+                select(
+                    CommercialLineupLine.id,
+                    CommercialLineupLine.case_id,
+                    CommercialLineupLine.customer_token,
+                    CommercialLineupLine.customer_id,
+                    CommercialLineupLine.product_id,
+                ).where(CommercialLineupLine.customer_id.is_(None))
             )
-        ).scalars().all()
+        ).all()
     )
 
     # Preload: all approved aliases
@@ -837,16 +866,26 @@ async def list_customer_token_worklist(
     case_ids = {int(ln.case_id) for tlines in by_token.values() for ln in tlines}
     case_ids |= {int(ln.case_id) for ln in empty_lines}
 
-    # Preload case lines (for W6 isolation) — only cases we need
-    case_lines_by_case: dict[int, list[CommercialLineupLine]] = defaultdict(list)
+    # Preload case lines (for W6 isolation) — only cases we need, and only the lines that can
+    # isolate a product: resolved to a customer, with a token and a product (the other lines are
+    # skipped by _isolated_product_ids).
+    case_lines_by_case: dict[int, list[Any]] = defaultdict(list)
     if case_ids:
         for ln in (
             await db.execute(
-                select(CommercialLineupLine).where(
+                select(
+                    CommercialLineupLine.case_id,
+                    CommercialLineupLine.customer_token,
+                    CommercialLineupLine.customer_id,
+                    CommercialLineupLine.product_id,
+                ).where(
                     CommercialLineupLine.case_id.in_(list(case_ids)),
+                    CommercialLineupLine.customer_id.is_not(None),
+                    CommercialLineupLine.customer_token.is_not(None),
+                    CommercialLineupLine.product_id.is_not(None),
                 )
             )
-        ).scalars().all():
+        ).all():
             case_lines_by_case[int(ln.case_id)].append(ln)
 
     # Preload case→PO
@@ -867,31 +906,20 @@ async def list_customer_token_worklist(
     # Preload ship rows for those POs (all products — filter in memory per token)
     ship_rows_all: list[Any] = []
     if all_po_ids:
-        ship_rows_all = list(
-            (
-                await db.execute(
-                    select(
-                        FactInboundShipment.purchase_order_id,
-                        FactInboundShipment.product_id,
-                        FactInboundShipment.resolved_customer_id,
-                        PurchaseOrder.distributor_id,
-                    )
-                    .join(
-                        PurchaseOrder,
-                        PurchaseOrder.id == FactInboundShipment.purchase_order_id,
-                        isouter=True,
-                    )
-                    .where(
-                        FactInboundShipment.purchase_order_id.in_(list(all_po_ids)),
-                        FactInboundShipment.resolved_customer_id.isnot(None),
-                    )
-                )
-            ).all()
-        )
+        ship_rows_all = await _live_ship_rows_for_pos(db, list(all_po_ids))
+    # One pass: shipment rows by PO, each keeping its place in the original order, so a token
+    # reads only the rows of its own POs (not every row once per token) in the same order as before.
+    ship_by_po: dict[int, list[tuple[int, Any]]] = defaultdict(list)
+    for idx, srow in enumerate(ship_rows_all):
+        ship_by_po[int(srow[0])].append((idx, srow))
+
+    def _ship_rows_of(pos: set[int]) -> list[Any]:
+        picked = [pair for po in pos for pair in ship_by_po.get(po, ())]
+        picked.sort(key=lambda pair: pair[0])
+        return [srow for _idx, srow in picked]
 
     name_map, alias_map_dist = await _load_distributor_match_maps(db)
 
-    cust_ids_needed: set[int] = set()
     items: list[dict[str, Any]] = []
 
     for nt, token_lines in sorted(by_token.items(), key=lambda x: (-len(x[1]), x[0])):
@@ -903,9 +931,7 @@ async def list_customer_token_worklist(
         ship_cids: set[int] = set()
         ship_prov: list[dict[str, Any]] = []
         seen: set[tuple[int, int, int]] = set()
-        for po_id, product_id, resolved_cid, po_dist in ship_rows_all:
-            if int(po_id) not in t_pos:
-                continue
+        for po_id, product_id, resolved_cid, po_dist in _ship_rows_of(t_pos):
             if product_id is None or int(product_id) not in product_ids:
                 continue
             rc = int(resolved_cid)
@@ -968,11 +994,6 @@ async def list_customer_token_worklist(
         cand_ids = set(all_cands)
         if bucket == "distributor_token" and oc_id is not None:
             cand_ids.add(int(oc_id))
-        cust_ids_needed.update(cand_ids)
-        if preferred is not None:
-            cust_ids_needed.add(preferred)
-        if oc_id is not None:
-            cust_ids_needed.add(int(oc_id))
 
         items.append(
             {
@@ -1022,9 +1043,7 @@ async def list_customer_token_worklist(
             seen: set[tuple[int, int, int]] = set()
             sole_po_customers: dict[int, int] = {}
             po_cust_sets: dict[int, set[int]] = defaultdict(set)
-            for po_id, product_id, resolved_cid, po_dist in ship_rows_all:
-                if int(po_id) not in t_pos:
-                    continue
+            for po_id, product_id, resolved_cid, po_dist in _ship_rows_of(t_pos):
                 if product_ids and (product_id is None or int(product_id) not in product_ids):
                     continue
                 rc = int(resolved_cid)
@@ -1059,7 +1078,6 @@ async def list_customer_token_worklist(
             cand_ids = set(hint_ids)
             if oc_id is not None:
                 cand_ids.add(int(oc_id))
-            cust_ids_needed.update(cand_ids)
 
             line_ids = [int(ln.id) for ln in case_empty]
             items.append(
@@ -1088,29 +1106,47 @@ async def list_customer_token_worklist(
                 }
             )
 
-    # D-040: attach sole-exact ship corroboration offers for free-pick / clean tokens
-    offer_tokens = [
-        it["norm_token"]
-        for it in items
-        if it["bucket"] not in {"distributor_token", "empty_token", "genuine_conflict"}
-        and it.get("free_target_allowed")
-        and it.get("norm_token")
-    ]
-    if offer_tokens:
+    counts: dict[str, int] = defaultdict(int)
+    for it in items:
+        counts[it["bucket"]] += 1
+        counts["all"] += 1
+
+    # BACKLOG-124: empty_token first so default limit does not starve the bucket
+    empty_first = [it for it in items if it["bucket"] == "empty_token"]
+    rest = [it for it in items if it["bucket"] != "empty_token"]
+    ordered = empty_first + rest
+    page = ordered[: max(1, min(int(limit), 500))]
+
+    # D-040: attach sole-exact ship corroboration offers for free-pick / clean tokens.
+    # The confirmer preview only ever reads the first 500 of these tokens in token order, so a
+    # token past that cap has no offer; keep that rule, but ask only for the tokens on the page.
+    def _offer_token(it: dict[str, Any]) -> bool:
+        return bool(
+            it["bucket"] not in {"distributor_token", "empty_token", "genuine_conflict"}
+            and it.get("free_target_allowed")
+            and it.get("norm_token")
+        )
+
+    offer_tokens = [it["norm_token"] for it in items if _offer_token(it)]
+    offer_cap = set(sorted(offer_tokens)[: max(1, min(len(offer_tokens), 500))])
+    page_offer_tokens = [it["norm_token"] for it in page if _offer_token(it) and it["norm_token"] in offer_cap]
+    if page_offer_tokens:
         from app.services.commercial_planner.lineup_distributor_attribution import (
             preview_distributor_confirmer,
         )
 
         offer_preview = await preview_distributor_confirmer(
-            db, norm_tokens=offer_tokens, limit_tokens=len(offer_tokens)
+            db, norm_tokens=page_offer_tokens, limit_tokens=len(page_offer_tokens)
         )
         offer_by_token = {
             it["norm_token"]: it.get("ship_corroboration_offer") for it in offer_preview["items"]
         }
-        for it in items:
+        for it in page:
             if it["norm_token"] in offer_by_token:
                 it["ship_corroboration_offer"] = offer_by_token[it["norm_token"]]
 
+    # Labels only for the customers the page's candidates name.
+    cust_ids_needed = {int(cid) for it in page for cid in it["alias_candidate_ids"]}
     labels: dict[int, str] = {}
     if cust_ids_needed:
         for c in (
@@ -1118,7 +1154,7 @@ async def list_customer_token_worklist(
         ).scalars().all():
             labels[int(c.id)] = f"{c.name or c.code or c.id} (id {c.id})"
 
-    for it in items:
+    for it in page:
         cands = []
         sole_hint = it.get("sole_ship_hint_customer_id")
         for cid in it["alias_candidate_ids"]:
@@ -1148,18 +1184,8 @@ async def list_customer_token_worklist(
         cands.sort(key=lambda x: (0 if x["meta"].get("preferred") else 1, x["label"]))
         it["alias_candidates"] = cands
 
-    counts: dict[str, int] = defaultdict(int)
-    for it in items:
-        counts[it["bucket"]] += 1
-        counts["all"] += 1
-
-    # BACKLOG-124: empty_token first so default limit does not starve the bucket
-    empty_first = [it for it in items if it["bucket"] == "empty_token"]
-    rest = [it for it in items if it["bucket"] != "empty_token"]
-    ordered = empty_first + rest
-
     return {
-        "items": ordered[: max(1, min(int(limit), 500))],
+        "items": page,
         "total": len(ordered),
         "bucket_counts": dict(counts),
         "open_channel_customer_id": oc_id,
@@ -1169,7 +1195,10 @@ async def list_customer_token_worklist(
     }
 
 
-async def list_minted_global_aliases(db: AsyncSession, *, limit: int = 100) -> dict[str, Any]:
+async def list_minted_global_aliases(
+    db: AsyncSession, *, limit: int = 100, tenant_id: str | None = None
+) -> dict[str, Any]:
+    tid = effective_tenant_id(tenant_id)
     rows = list(
         (
             await db.execute(
@@ -1178,6 +1207,7 @@ async def list_minted_global_aliases(db: AsyncSession, *, limit: int = 100) -> d
                     CustomerSourceTokenAlias.source_definition_id.is_(None),
                     CustomerSourceTokenAlias.distributor_id.is_(None),
                     CustomerSourceTokenAlias.notes.ilike("lineup_customer_token_stamp:%"),
+                    tenant_scope_predicate(CustomerSourceTokenAlias, tid),
                 )
                 .order_by(CustomerSourceTokenAlias.id.desc())
                 .limit(max(1, min(int(limit), 500)))

@@ -16,6 +16,7 @@ from app.services.customer_full_repoint import (
     _assert_zero_loser_refs,
     count_customer_fk_refs,
     repoint_customer_footprint_full,
+    tenant_bound_context,
 )
 from app.services.merge_redirect import follow_customer_merge_redirect_sync
 
@@ -24,12 +25,6 @@ _LEFTOVER_SKIP = {("dim_customer", "merged_into_customer_id")}
 
 EXPECTED_DIRTY_LOSERS = 9
 EXPECTED_LEFTOVER_ROWS = 3266
-COMPUSPEED_LOSER_ID = 1152
-
-WINNER_SNAPSHOT_IDS: tuple[tuple[int, str], ...] = (
-    (788, "Esquire"),
-    (299, "Amazon"),
-)
 
 
 class LeftoverRepairDriftError(RuntimeError):
@@ -40,18 +35,21 @@ def leftover_fk_counts(db: Session, customer_id: int) -> dict[str, int]:
     """Per-FK leftover counts excluding ``dim_customer.merged_into_customer_id``."""
     cid = int(customer_id)
     counts: dict[str, int] = {}
-    for table, column in discover_customer_fk_columns(db):
-        if (table, column) in _LEFTOVER_SKIP:
-            continue
-        n = int(
-            db.execute(
-                text(f"SELECT count(*) FROM {table} WHERE {column} = :cid"),
-                {"cid": cid},
-            ).scalar()
-            or 0
-        )
-        if n:
-            counts[f"{table}.{column}"] = n
+    pairs = discover_customer_fk_columns(db)
+    # Tenant-bound row-security tables are counted under the customer's tenant.
+    with tenant_bound_context(db, pairs, customer_id=cid):
+        for table, column in pairs:
+            if (table, column) in _LEFTOVER_SKIP:
+                continue
+            n = int(
+                db.execute(
+                    text(f"SELECT count(*) FROM {table} WHERE {column} = :cid"),
+                    {"cid": cid},
+                ).scalar()
+                or 0
+            )
+            if n:
+                counts[f"{table}.{column}"] = n
     return counts
 
 
@@ -97,7 +95,6 @@ def preview_leftover_repair(db: Session) -> dict[str, Any]:
             "winner_name": str(w[2]) if w is not None else None,
             "row_count": nsum,
             "fk_counts": counts,
-            "compuspeed_unexplained": lid == COMPUSPEED_LOSER_ID,
         }
         dirty.append(item)
         total_rows += nsum
@@ -108,10 +105,14 @@ def preview_leftover_repair(db: Session) -> dict[str, Any]:
         "dirty_loser_count": len(dirty),
         "total_leftover_rows": total_rows,
         "losers": dirty,
-        "winner_snapshots": {
-            label: winner_snapshot(db, cid) for cid, label in WINNER_SNAPSHOT_IDS
-        },
+        "winner_snapshots": winner_snapshots_for(db, dirty),
     }
+
+
+def winner_snapshots_for(db: Session, items: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Snapshot each distinct merge survivor already named by the preview."""
+    ids = sorted({int(item["winner_id"]) for item in items if item.get("winner_id") is not None})
+    return {str(cid): winner_snapshot(db, cid) for cid in ids}
 
 
 def winner_snapshot(db: Session, customer_id: int) -> dict[str, int]:
@@ -186,7 +187,6 @@ def repair_dirty_losers(
             {
                 "loser_id": lid,
                 "winner_id": int(kid),
-                "compuspeed_unexplained": bool(item["compuspeed_unexplained"]),
                 "stats": stats,
             }
         )
@@ -198,7 +198,5 @@ def repair_dirty_losers(
             int(item["loser_id"]): count_customer_fk_refs(db, int(item["loser_id"]))
             for item in prev["losers"]
         },
-        "winner_snapshots_after": {
-            label: winner_snapshot(db, cid) for cid, label in WINNER_SNAPSHOT_IDS
-        },
+        "winner_snapshots_after": winner_snapshots_for(db, prev["losers"]),
     }

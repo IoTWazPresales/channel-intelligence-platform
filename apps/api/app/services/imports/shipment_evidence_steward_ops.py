@@ -36,6 +36,7 @@ from app.models.import_distributor_si import (
 from app.models.shipment_evidence import ShipmentEvidenceLine
 from app.utils.json_safe import to_jsonable
 from app.services.imports.distributor_sales_inventory import _norm_key
+from app.services.imports.tenant_mapping_scope import assert_source_tenant, effective_tenant_id, tenant_scope_predicate
 from app.services.imports.dsi_steward_candidate_ops import DISTRIBUTOR_PROVISIONAL_SUSPICIOUS
 from app.services.imports.provisional_entity_consolidation import _repoint_customer_id_references
 from app.services.imports.provisional_entity_identity import (
@@ -100,14 +101,17 @@ def _conflicting_customer_alias(
     target_customer_id: int,
     normalized_token: str,
     source_definition_id: int | None,
+    tenant_id: str | None = None,
 ) -> CustomerSourceTokenAlias | None:
     nt = (normalized_token or "").strip()[:512]
     if not nt:
         return None
+    tid = effective_tenant_id(tenant_id)
     q = select(CustomerSourceTokenAlias).where(
         CustomerSourceTokenAlias.normalized_token == nt,
         CustomerSourceTokenAlias.status == "approved",
         CustomerSourceTokenAlias.customer_id != int(target_customer_id),
+        tenant_scope_predicate(CustomerSourceTokenAlias, tid),
     )
     if source_definition_id is not None:
         q = q.where(
@@ -834,6 +838,43 @@ def execute_manual_special_category_shipment_candidate(
     }
 
 
+def _remember_special_case_clear(db: Session, cand: ImportEntityMappingCandidate) -> None:
+    """Remember a steward clear by normalised token and by item code on the source."""
+    if cand.source_definition_id is None:
+        return
+    from app.models.ingestion import ImportJob, SourceDefinition
+
+    job = db.get(ImportJob, int(cand.import_job_id)) if cand.import_job_id else None
+    job_tid = effective_tenant_id(getattr(job, "tenant_id", None) if job else None)
+    src = db.get(SourceDefinition, int(cand.source_definition_id))
+    if not assert_source_tenant(src, job_tid):
+        return
+    norms = sorted({_norm_key(token) for token in _source_tokens_from_context(cand) if _norm_key(token)})
+    line_ids = _line_ids_from_context(cand)
+    item_codes: set[str] = set()
+    if line_ids:
+        from app.services.imports.shipment_evidence_rows import latest_observation_payload_for_line_ids
+
+        for payload in latest_observation_payload_for_line_ids(db, line_ids).values():
+            code = payload.get("item_code")
+            if code and str(code).strip():
+                item_codes.add(str(code).strip())
+    root: dict[str, Any] = dict(src.column_mapping_memory or {})
+    token_key = (
+        "cleared_customer_tokens"
+        if cand.entity_type == SHIPMENT_CUSTOMER_ENTITY
+        else "cleared_distributor_tokens"
+    )
+    stored_tokens = {str(item) for item in (root.get(token_key) or []) if str(item).strip()}
+    stored_tokens.update(norms)
+    stored_items = {str(item) for item in (root.get("cleared_item_codes") or []) if str(item).strip()}
+    stored_items.update(item_codes)
+    root[token_key] = sorted(stored_tokens)
+    root["cleared_item_codes"] = sorted(stored_items)
+    src.column_mapping_memory = root
+    db.add(src)
+
+
 def execute_clear_special_category_shipment_candidate(
     db: Session,
     cand: ImportEntityMappingCandidate,
@@ -846,6 +887,7 @@ def execute_clear_special_category_shipment_candidate(
             "Clear special category is only for candidates in needs_review or ignored (manual special category)",
             status_code=400,
         )
+    _remember_special_case_clear(db, cand)
     ctx = dict(cand.context) if isinstance(cand.context, dict) else {}
     if "special_category" not in ctx and not ctx.get("steward_manual_special_category"):
         raise ShipmentStewardOpError("No special category flag is set on this candidate", status_code=400)

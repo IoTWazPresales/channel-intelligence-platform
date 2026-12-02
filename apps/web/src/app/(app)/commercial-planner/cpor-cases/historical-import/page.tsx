@@ -9,10 +9,13 @@ import {
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { useCallback, useEffect, useState, Suspense } from 'react';
 
-import { PageHeader } from '@/components/PageHeader';
-import { navPageChrome } from '@/features/shell/navPageChrome';
+import { PlanTemplatesSurface } from '@/features/promotions-funding/PlanTemplatesSurface';
+
+import { invalidateAfterCaseWrite } from '@/features/promotions-funding/calendarClashKeys';
+import { FundingChrome } from '@/features/promotions-funding/FundingChrome';
 import { registerClientBackgroundTask } from '@/features/background-tasks/backgroundTaskRegistry';
 import { useImportJobProgressQuery } from '@/features/background-tasks/useImportJobProgressQuery';
 import { apiGet, apiPostFormData, safeDisplayError } from '@/lib/api';
@@ -55,7 +58,7 @@ const CPOR_PROGRESS_PHASES = [
   { id: 'complete', label: 'Complete' },
 ] as const;
 
-export default function CporHistoricalImportPage() {
+function CporHistoricalImportWizard({ mode }: { mode: 'upload' | 'learn' }) {
   const qc = useQueryClient();
   const [file, setFile] = useState<File | null>(null);
   const [jobId, setJobId] = useState<number | null>(null);
@@ -108,6 +111,8 @@ export default function CporHistoricalImportPage() {
       void refetchSummary();
     }
     if (progressPhase === 'failed') return;
+    // An applied job wrote cases: refresh the case lists, exact counts and the clash summary.
+    if (step === 'apply') void invalidateAfterCaseWrite(qc);
     if (step === 'validate') {
       setStep('resolve');
     }
@@ -180,6 +185,7 @@ export default function CporHistoricalImportPage() {
         setPipelineRunning(false);
         setPollProgress(false);
         void refetchSummary();
+        void invalidateAfterCaseWrite(qc);
       }
     },
   });
@@ -194,18 +200,22 @@ export default function CporHistoricalImportPage() {
   const stepIndex = STEP_LABELS.findIndex((s) => s.id === step);
 
   return (
-    <>
-      <PageHeader
-        {...navPageChrome('/commercial-planner/cpor-cases/historical-import', {
-          extraCrumbs: [{ label: 'Historical import' }],
-          title: 'CPOR historical import',
-        })}
-      />
-      <Alert severity="info" sx={{ mb: 2 }}>
-        Upload an ASUS-style tracking workbook. Settled Results are stored as a frozen snapshot (parity
-        flags only). Unresolved entities block that case only — never auto-create masters. Column mapping
-        is driven by the seeded profile; steward mapping resolves products, customers, and distributors.
+    <FundingChrome>
+      <Alert severity="info" sx={{ mt: 2, mb: 2 }} data-testid="cpor-historical-intent">
+        {mode === 'upload'
+          ? 'Upload a historical CPOR or funding workbook. The file is validated, unmatched names are resolved, then the cases are applied. Settled results are kept as a snapshot. Unmatched names block that case only. Products, customers, and distributors are never created from the file.'
+          : 'Learn a column map from an example workbook. You can validate and apply that same file as historical cases once the names match. Export writes a plan back into that stored layout.'}
       </Alert>
+      <Button
+        size="small"
+        variant="text"
+        component={Link}
+        href="/commercial-planner/cpor-cases/historical-import"
+        sx={{ mb: 1 }}
+        data-testid="cpor-historical-back-templates"
+      >
+        Back to plan templates
+      </Button>
 
       <Stack direction="row" spacing={1} sx={{ mb: 2 }} flexWrap="wrap" useFlexGap>
         {STEP_LABELS.map((s, i) => (
@@ -390,6 +400,25 @@ export default function CporHistoricalImportPage() {
           ) : null}
         </Stack>
       ) : null}
-    </>
+    </FundingChrome>
+  );
+}
+
+function CporHistoricalImportGate() {
+  const search = useSearchParams();
+  if (search.get('upload') === '1') return <CporHistoricalImportWizard mode="upload" />;
+  if (search.get('learn') === '1') return <CporHistoricalImportWizard mode="learn" />;
+  return (
+    <FundingChrome>
+      <PlanTemplatesSurface />
+    </FundingChrome>
+  );
+}
+
+export default function CporHistoricalImportPage() {
+  return (
+    <Suspense fallback={null}>
+      <CporHistoricalImportGate />
+    </Suspense>
   );
 }

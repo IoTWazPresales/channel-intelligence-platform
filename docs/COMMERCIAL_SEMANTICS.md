@@ -22,6 +22,13 @@ cite their source module. Defined-but-not-built metrics are marked **SPEC ONLY**
 2. **Extend, never parallel-build.**
 3. **Declare the owner before building** (unit prompt). No owner → halt and ask.
 4. **Read across, don't rebuild across.**
+5. **Steward and mapping resolve in the steward workspace.** Mapping/resolution work
+   completes at `/admin/mappings?workspace=resolve` (all entity types, including
+   shipment). Jumping between application pages to finish a mapping is wrong.
+   Ingest still starts at Import Center. Per-job engines remain the resolver.
+   Locked as `docs/STEWARD_ENGINE_DECISIONS.md` D-066. Programme D-0011 KEEP:
+   `entity_mapping_queue` is pipeline state, not a UI to restore or retire
+   (supersedes D-0006 / D-0002).
 
 A metric mattering to a **phase** means that phase may **consume** it. It does not mean the
 phase's screen owns or renders it.
@@ -61,15 +68,16 @@ Print audit output in the unit report.
 | Line-up planning items CRUD | Line-up Planning | `/lineup` |
 | **Demand forecast** (units, confidence, bands, method, analogue) | Demand Forecast | `/forecasts` |
 | Masters / merges / gaps / channels | Admin masters | `/admin/customers` · `/products` · `/distributors` · … |
+| **Entity mapping / steward resolution** | Steward workspace | `/admin/mappings?workspace=resolve` |
 
 ### Split surfaces (same domain, different job)
 
-| Domain | Ingest / steward | Ops / analytics read |
-|---|---|---|
-| Inbound | Import Center + Shipment Evidence | **Shipping** |
-| DSI | Import Center | **Channel Operations** (`/sell-out`) |
-| CST | Import Center | CST steward · CST channel intelligence |
-| Lineups | Commercial Planner · Line-up Planning · PO Management | **Plan vs Executed** (outcomes only) |
+| Domain | Ingest | Resolve (mapping) | Ops / analytics read |
+|---|---|---|---|
+| Inbound | Import Center (`inbound_shipments`) | `/admin/mappings?workspace=resolve` | **Shipping**; shipment line browse `/admin/shipment-evidence` |
+| DSI | Import Center | `/admin/mappings?workspace=resolve` | **Channel Operations** (`/sell-out`) |
+| CST | Import Center | `/admin/mappings?workspace=resolve` | CST steward ops (`/admin/cst-steward`) · CST channel intelligence |
+| Lineups | Commercial Planner · Line-up Planning · PO Management | `/admin/mappings?workspace=resolve` | **Plan vs Executed** (outcomes only) |
 
 ---
 
@@ -164,7 +172,7 @@ domain §1.5). **Never** convert a USD portfolio total through one period FX rat
 | A3-02 | **Weeks of cover** | IMPLEMENTED | `derived_stock / velocity` at **distributor × product only**. Velocity = sell-out units over 364d ÷ 52 from `fact_sales_sellout` (same grain). Portfolio = Σstock / Σvelocity. Zero / near-zero velocity → **undefined**. | distributor × product | Channel Operations |
 | A3-03 | **Replenishment flag (v1)** | IMPLEMENTED | Threshold flag when `0 < weeks_of_cover < REPLENISHMENT_WOC_THRESHOLD_WEEKS` (tenant config default **4**). Not a recommendation engine. Portfolio summary reports pair count below threshold + portfolio flag. Row field `replenishment_flag` (`reorder_signal` alias). | distributor × product | Channel Operations |
 | A3-04 | **Sell-out YoY / coverage** | IMPLEMENTED | YoY = (current − prior) / prior only when **current calendar quarter has ≥1 sell-out row**. Empty current quarter → `has_data=false`, `sell_out_yoy_pct=null` (never −100%), declare `sell_out_data_vintage.max_transaction_date`. True zero with rows is distinct from no coverage. | portfolio (optional distributor filter) | Channel Operations |
-| A3-05 | **Sell-out units** | IMPLEMENTED | `Σ units` from `fact_sales_sellout`, bucketed by `period_grain` of `transaction_date` (`week` / `month` / `quarter`, default quarter). Raw units only — never velocity/WoC. Daily widget grain refused (storage may be day-dated). DSI `customer_id` = dealer/end-customer, not CST retailer. `POST /query/execute` metric `sellout_units` emits ordered `series`. | distributor×product; +period; +customer; +product | Channel Operations |
+| A3-05 | **Sell-out units** | IMPLEMENTED | Sum of distributor sell-out units, bucketed by week, month, or quarter of the sale date (default quarter). Raw units only — never velocity or weeks of cover. Daily widget grain refused (storage may be day-dated). DSI customer is the dealer, not the retailer sell-through customer. `POST /query/execute` metric `sellout_units` emits ordered `series`. Source table stays `fact_sales_sellout` in the registry, not in the widget caption. | distributor×product; +period; +customer; +product | Channel Operations |
 
 CST `/channel-intelligence` remains a **separate** customer×product×site velocity surface — do not conflate with Channel Ops WoC grain. A3-05 and CST-01 are **raw-volume** metrics and do not compute velocity, so this wall is retained. The two metrics may never share one widget.
 
@@ -172,7 +180,7 @@ CST `/channel-intelligence` remains a **separate** customer×product×site veloc
 
 | ID | Metric | Status | Formula / rule | Grain | Owner |
 |---|---|---|---|---|---|
-| CST-01 | **CST sell-through units** | IMPLEMENTED | `Σ units_sold` from `fact_customer_sellthrough`, bucketed by `period_start_date`. Never finer than stored `period_type` (week request against monthly rows is refused). `POST /query/execute` metric `cst_sellthrough_units`. | customer; product; customer×product×site_label; +period (≤ stored grain) | CST `/channel-intelligence` |
+| CST-01 | **CST sell-through units** | IMPLEMENTED | Sum of customer sell-through units, bucketed by the stored period. Never finer than that period (a week request against monthly rows is refused). `POST /query/execute` metric `cst_sellthrough_units`. Source table stays `fact_customer_sellthrough` in the registry, not in the widget caption. | customer; product; customer×product×site_label; +period (≤ stored grain) | CST `/channel-intelligence` |
 
 ### 4.5 Demand forecast — `/forecasts`
 

@@ -114,6 +114,23 @@ def _table_objects_excluding_views():
     return [t for t in Base.metadata.sorted_tables if not t.info.get("is_view")]
 
 
+def _seed_import_templates(bind) -> None:
+    """Import templates and provider rows. Later migrations do not insert them."""
+    from sqlalchemy.orm import Session
+
+    from app.services.seed_demo import _seed_import_core
+
+    session = Session(bind=bind)
+    try:
+        _seed_import_core(session)
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
 def upgrade() -> None:
     _register_all_models()
     bind = op.get_bind()
@@ -141,6 +158,7 @@ def upgrade() -> None:
             )
         )
         ensure_commercial_planner_system_reference_data_sync(bind)
+        _seed_import_templates(bind)
         return
 
     # Populated DB (e.g. cip stamp path): additive only — demand-forecast contract.
@@ -212,6 +230,8 @@ def upgrade() -> None:
         )
 
     ensure_commercial_planner_system_reference_data_sync(bind)
+    if "import_template" in existing:
+        _seed_import_templates(bind)
 
     # Migrate legacy manual forecast rows (idempotent).
     bind.execute(

@@ -31,8 +31,7 @@ import {
 } from '@/components/bulkTable/MasterBulkDeleteImpactDialog';
 import type { BulkTableSelectionMode } from '@/components/bulkTable/BulkSelectionToolbar';
 import { MasterDataGridShell } from '@/components/masterGrid/MasterDataGridShell';
-import { PageHeader } from '@/components/PageHeader';
-import { navPageChrome } from '@/features/shell/navPageChrome';
+import { DataChrome } from '@/features/data-stewardship/DataChrome';
 import { CustomerCommercialTermsPanel } from '@/features/admin/CustomerCommercialTermsPanel';
 import { CustomerBulkPromoteDialog } from '@/features/admin/CustomerBulkPromoteDialog';
 import { CustomerDispositionDialog } from '@/features/admin/CustomerDispositionDialog';
@@ -159,13 +158,13 @@ const DEFAULT_INITIALLY_HIDDEN_CUSTOMER_FIELDS: readonly CustomerColumnField[] =
 ];
 
 const STATIC_CUSTOMER_COLUMN_GROUPS: { label: string; fields: CustomerColumnField[] }[] = [
-  { label: 'dim_customer — identity', fields: ['id', 'customer_code', 'customer_name', 'customer_status'] },
-  { label: 'dim_customer — foreign keys', fields: ['region_id', 'channel_id', 'preferred_distributor_id'] },
-  { label: 'Resolved codes (joins)', fields: ['region_code', 'channel_code', 'preferred_distributor_code'] },
-  { label: 'dim_customer — classification & notes', fields: ['partner_tier', 'account_owner_internal', 'notes_summary'] },
-  { label: 'Related counts (not on dim row)', fields: ['location_count', 'contact_count'] },
-  { label: 'Import & alias linkage', fields: ['alias_count', 'last_import_at', 'alias_link_status'] },
-  { label: 'dim_customer — timestamps', fields: ['created_at', 'updated_at'] },
+  { label: 'Customer — identity', fields: ['id', 'customer_code', 'customer_name', 'customer_status'] },
+  { label: 'Customer — links', fields: ['region_id', 'channel_id', 'preferred_distributor_id'] },
+  { label: 'Resolved codes', fields: ['region_code', 'channel_code', 'preferred_distributor_code'] },
+  { label: 'Customer — classification and notes', fields: ['partner_tier', 'account_owner_internal', 'notes_summary'] },
+  { label: 'Related counts', fields: ['location_count', 'contact_count'] },
+  { label: 'Import and alias linkage', fields: ['alias_count', 'last_import_at', 'alias_link_status'] },
+  { label: 'Customer — timestamps', fields: ['created_at', 'updated_at'] },
 ];
 const STATUS_OPTIONS = ['', 'active', 'inactive', 'onboarding', 'blocked', 'unverified', 'needs_review'];
 const PARTNER_TIER_OPTIONS = ['', 'strategic', 'tier_1', 'tier_2', 'tier_3', 'core', 'long_tail'];
@@ -827,9 +826,8 @@ function AdminCustomersPageContent() {
 
   return (
     <>
-      <PageHeader {...navPageChrome('/admin/customers')} />
       <Alert severity="info" sx={{ mb: 2 }}>
-        Customer account master is governed here. For bulk updates use Data & imports; use this table for operational
+        Customer account master is governed here. For bulk updates use Import Center; use this table for operational
         maintenance, filters, and classification edits.
       </Alert>
       {statusPatchWarning ? (
@@ -868,8 +866,7 @@ function AdminCustomersPageContent() {
         onRetry={() => void refetchCustomers()}
         intro={
           <>
-            Master list is stored in <strong>dim_customer</strong>. Channel codes must match catalog
-            channels.
+            Customer records. Channel codes must match the channel list.
           </>
         }
         empty={{
@@ -1697,8 +1694,10 @@ function AdminCustomersPageContent() {
 
 export default function AdminCustomersPage() {
   return (
-    <Suspense fallback={<Typography color="text.secondary">Loading customers workspace…</Typography>}>
-      <AdminCustomersPageContent />
-    </Suspense>
+    <DataChrome>
+      <Suspense fallback={<Typography color="text.secondary">Loading customers workspace…</Typography>}>
+        <AdminCustomersPageContent />
+      </Suspense>
+    </DataChrome>
   );
 }

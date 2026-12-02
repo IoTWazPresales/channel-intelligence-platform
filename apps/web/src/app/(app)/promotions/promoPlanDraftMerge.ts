@@ -29,11 +29,39 @@ export type IntakeWeighted = {
   not_in_blend?: string[];
 };
 
+export type PromotionEvidence = {
+  read_failed?: boolean;
+  listing?: { listed?: boolean; listing_count?: number; status?: string | null; last_observed_price?: number | null; data_unavailable?: boolean };
+  competitor_price?: { data_unavailable?: boolean; row_count?: number; price?: number | null; note?: string };
+  observed_cover?: { weeks?: number | null; flag?: string | null; grain?: string; writes_target_cover?: boolean; note?: string; data_unavailable?: boolean };
+};
+
+function competitorCaption(evidence: PromotionEvidence | null | undefined): string {
+  const price = evidence?.competitor_price?.price;
+  if (price != null && Number.isFinite(Number(price))) return `Competitor price ${price}`;
+  const rows = evidence?.competitor_price?.row_count ?? 0;
+  return rows > 0 ? 'Competitor price not on this product' : 'No competitor price';
+}
+
+function coverCaption(evidence: PromotionEvidence | null | undefined): string {
+  const weeks = evidence?.observed_cover?.weeks;
+  if (weeks == null) return 'No observed cover';
+  if (evidence?.observed_cover?.flag === 'high_cover') return `Observed cover ${weeks}w (high, flag only)`;
+  return `Observed cover ${weeks}w (flag only)`;
+}
+
+export function evidenceCaption(evidence: PromotionEvidence | null | undefined): string {
+  if (evidence?.read_failed) return 'Evidence unavailable';
+  const listed = evidence?.listing?.listed ? 'Listed' : 'Not listed';
+  return `${listed} · ${competitorCaption(evidence)} · ${coverCaption(evidence)}`;
+}
+
 export type SuggestionLine = {
   row_key: string;
   seed_line_id?: number | null;
   product_id: number;
   product_sku?: string | null;
+  product_sales_model_name?: string | null;
   product_name?: string | null;
   distributor_id?: number | null;
   customer_id?: number | null;
@@ -45,6 +73,7 @@ export type SuggestionLine = {
   cover?: { weeks?: number | null; source?: string; override_weeks?: number | null };
   intake_weighted?: IntakeWeighted;
   flags?: string[];
+  promotion_evidence?: PromotionEvidence | null;
 };
 
 export type PlannerRow = {
@@ -52,6 +81,7 @@ export type PlannerRow = {
   seed_line_id: number | null;
   product_id: number;
   product_sku: string | null;
+  product_sales_model_name: string | null;
   product_name: string | null;
   distributor_id: number | null;
   customer_id: number | null;
@@ -71,6 +101,7 @@ export type PlannerRow = {
   dirty_fields: DirtyField[];
   intake_weighted: IntakeWeighted;
   flags: string[];
+  evidence_caption: string;
 };
 
 function identityKey(row: { row_key?: string; product_id: number; distributor_id?: number | null; pod_quarter?: string | null; seed_line_id?: number | null }): string {
@@ -87,6 +118,7 @@ export function hydratePlannerRows(lines: SuggestionLine[]): PlannerRow[] {
       seed_line_id: line.seed_line_id ?? null,
       product_id: line.product_id,
       product_sku: line.product_sku ?? null,
+      product_sales_model_name: line.product_sales_model_name ?? null,
       product_name: line.product_name ?? null,
       distributor_id: line.distributor_id ?? null,
       customer_id: line.customer_id ?? null,
@@ -106,6 +138,7 @@ export function hydratePlannerRows(lines: SuggestionLine[]): PlannerRow[] {
       dirty_fields: [],
       intake_weighted: line.intake_weighted ?? {},
       flags: line.flags ?? line.intake_weighted?.flags ?? [],
+      evidence_caption: evidenceCaption(line.promotion_evidence),
     };
   });
 }

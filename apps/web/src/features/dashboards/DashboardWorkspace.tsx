@@ -8,7 +8,6 @@ import {
   useSensors,
   type DragEndEvent,
 } from '@dnd-kit/core';
-import { arrayMove } from '@dnd-kit/sortable';
 import {
   Alert,
   Box,
@@ -18,7 +17,11 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Divider,
   FormControlLabel,
+  ListSubheader,
+  Menu,
+  MenuItem,
   Paper,
   Stack,
   Switch,
@@ -28,13 +31,34 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { PageHeader } from '@/components/PageHeader';
+import { MyAccountsBar } from '@/features/shell/MyAccountsBar';
 import { navPageChrome } from '@/features/shell/navPageChrome';
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut, safeDisplayError } from '@/lib/api';
+import { apiDelete, apiGet, apiPatch, apiPost, safeDisplayError } from '@/lib/api';
 
-import { CanvasDropTarget, MetricPalette } from './MetricPalette';
+import {
+  createFromTemplate,
+  createWidgetV2,
+  duplicateBody,
+  fetchCatalogV2,
+  fetchTemplates,
+  patchWidgetV2,
+  persistLayout,
+  saveDashboardFilters,
+} from './builder/api';
+import { BuilderEditorDialog, definitionFromV1, type BuilderEditorInitial, type BuilderEditorValue } from './builder/BuilderEditorDialog';
+import { measureOf } from './builder/catalog';
+import { MeasurePalette } from './builder/MeasurePalette';
+import { DashboardFilterBar, normaliseFilters } from './builder/FilterBar';
+import { requestFor } from './builder/requestFor';
+import { StarterGallery, TemplateChip, TemplateNote } from './builder/Starters';
+import type { CatalogV2, DashboardFilters } from './builder/types';
+import { useDashboardRun } from './builder/useDashboardRun';
+import { CanvasDropTarget } from './CanvasDropTarget';
+import { useDashboardList } from './dashboardList';
+import { MetricBrowser } from './MetricBrowser';
 import { DashboardWidgetCard } from './DashboardWidgetCard';
 import { WidgetEditorDialog, type WidgetEditorValue } from './WidgetEditorDialog';
 import {
@@ -44,65 +68,126 @@ import {
   type DashboardWidget,
   type SemanticMetric,
 } from './types';
+import { visualsFor } from './widgetModel';
 
 const DashboardGrid = dynamic(() => import('./DashboardGrid').then((m) => m.DashboardGrid), {
   ssr: false,
   loading: () => <Typography variant="body2">Loading canvas…</Typography>,
 });
 
-const PALETTE_ORDER_KEY = 'cip.dashboards.paletteOrder.v1';
-
-function loadPaletteOrder(): string[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(PALETTE_ORDER_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
+/** Models the dashboard's v2 widgets read (filter values come from them). */
+export function dashboardModels(catalog: CatalogV2 | null | undefined, widgets: DashboardWidget[]): string[] {
+  const out = new Set<string>();
+  for (const w of widgets) {
+    const id = w.definition_v2?.query.measures[0];
+    const model = id ? measureOf(catalog, id)?.model : null;
+    if (model) out.add(model);
   }
+  return [...out];
 }
 
-function savePaletteOrder(keys: string[]) {
-  window.localStorage.setItem(PALETTE_ORDER_KEY, JSON.stringify(keys));
+/** A v1 metric key as the v2 measure it maps to (legacy key), or the governed metric itself. */
+export function v2MeasureFor(catalog: CatalogV2 | null | undefined, metricKey: string): string {
+  return catalog?.measures.find((m) => m.kind !== 'governed' && m.legacy_key === metricKey)?.id ?? metricKey;
 }
 
-export function DashboardWorkspace() {
+/** New builder (v2 editor, filter bar) only when the server has the v2 catalog AND v2 storage (0048). */
+export function isBuilderAvailable(catalog: CatalogV2 | null | undefined, dashboard: Pick<Dashboard, 'filters_json'> | undefined): boolean {
+  return Boolean(catalog) && dashboard != null && dashboard.filters_json !== undefined;
+}
+
+export const MY_ACCOUNTS_TEMPLATE = 'my_accounts';
+
+/** D-0141: the caller's own dashboard made from the My accounts starter (newest first), if any. */
+export function myAccountsStarterId(items: Dashboard[], userId: string | number | null | undefined): number | null {
+  if (userId == null) return null;
+  const own = items.find(
+    (d) => d.template_key === MY_ACCOUNTS_TEMPLATE && d.owner_user_id != null && String(d.owner_user_id) === String(userId),
+  );
+  return own ? own.id : null;
+}
+
+export function DashboardWorkspace({ hidePageHeader = false }: { hidePageHeader?: boolean }) {
   const qc = useQueryClient();
-  const listQ = useQuery({
-    queryKey: ['dashboards'],
-    queryFn: ({ signal }) => apiGet<{ items: Dashboard[] }>('/api/v1/dashboards', { signal }),
-    retry: false,
-  });
+  // The API list depends on identity: one key per tenant and user, shared with Overview and Reports.
+  const { me, queryKey: listKey, query: listQ } = useDashboardList();
   const catalogQ = useQuery({
     queryKey: ['semantics-catalog'],
     queryFn: ({ signal }) => apiGet<CatalogResponse>('/api/v1/semantics/catalog', { signal }),
   });
+  // N-0116: the v2 catalog (null when the server has none yet: the v1 editor stays).
+  const catalogV2Q = useQuery({
+    queryKey: ['semantics-v2-catalog'],
+    queryFn: ({ signal }) => fetchCatalogV2(signal),
+    retry: false,
+    staleTime: 5 * 60_000,
+  });
+  const templatesQ = useQuery({
+    queryKey: ['dashboard-templates'],
+    queryFn: ({ signal }) => fetchTemplates(signal),
+    retry: false,
+    staleTime: 5 * 60_000,
+  });
+  const catalogV2: CatalogV2 | null | undefined = catalogV2Q.isError ? null : catalogV2Q.data;
+  const templates = templatesQ.data?.items ?? [];
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [newMenu, setNewMenu] = useState<HTMLElement | null>(null);
   const [name, setName] = useState('');
   const [publish, setPublish] = useState(false);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorInitial, setEditorInitial] = useState<Partial<WidgetEditorValue> & { widgetId?: number }>({});
+  const [builderOpen, setBuilderOpen] = useState(false);
+  const [builderInitial, setBuilderInitial] = useState<BuilderEditorInitial>({});
   const [editorError, setEditorError] = useState<string | null>(null);
-  const [paletteOrder, setPaletteOrder] = useState<string[]>([]);
-
-  useEffect(() => {
-    setPaletteOrder(loadPaletteOrder());
-  }, []);
+  const [promoteMessage, setPromoteMessage] = useState<string | null>(null);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }));
 
   const queryableMetrics = useMemo(() => {
-    const metrics = (catalogQ.data?.metrics ?? []).filter((m) => m.status === 'implemented' && !m.refuse_all);
+    const metrics = (catalogQ.data?.metrics ?? []).filter(
+      (m) => m.status === 'implemented' && !m.refuse_all && m.handler_backed !== false,
+    );
     const volume = VOLUME_METRIC_KEYS.map((k) => metrics.find((m) => m.key === k)).filter(Boolean) as SemanticMetric[];
     const rest = metrics.filter((m) => !VOLUME_METRIC_KEYS.includes(m.key as (typeof VOLUME_METRIC_KEYS)[number]));
-    const combined = [...volume, ...rest];
-    if (!paletteOrder.length) return combined;
-    const rank = new Map(paletteOrder.map((k, i) => [k, i]));
-    return [...combined].sort((a, b) => (rank.get(a.key) ?? 999) - (rank.get(b.key) ?? 999));
-  }, [catalogQ.data, paletteOrder]);
+    return [...volume, ...rest];
+  }, [catalogQ.data]);
+
+  const active = (listQ.data?.items ?? []).find((d) => d.id === activeId) ?? listQ.data?.items?.[0];
+  // Widgets already on the board when it opened keep the size they were given.
+  // A chart added afterwards may grow in height only.
+  const openedWith = useRef(new Map<number, Set<number>>());
+  if (active && listQ.isSuccess && !openedWith.current.has(active.id)) {
+    openedWith.current.set(active.id, new Set((active.widgets ?? []).map((w) => w.id)));
+  }
+
+  // Filter bar: the saved filters of the active dashboard, edited locally until "Save filters".
+  // Keyed by content, not identity: a refetch after a widget save must not wipe unsaved bar edits.
+  const savedKey = `${active?.id ?? ''}:${JSON.stringify(active?.filters_json ?? null)}`;
+  const saved = useMemo(() => normaliseFilters(active?.filters_json), [savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [bar, setBar] = useState<DashboardFilters>(saved);
+  const [previousSaved, setPreviousSaved] = useState(saved);
+  if (previousSaved !== saved) {
+    setPreviousSaved(saved);
+    setBar(saved);
+  }
+  const clearBar = useCallback(
+    () => setBar((b) => ({ date: { preset: 'all_time', from: null, to: null }, compare: b.compare, ...(b.required ? { required: b.required } : {}) })),
+    [],
+  );
+  const { ctx, clicks, dispatch, addNames } = useDashboardRun(catalogV2, bar, clearBar, active?.id);
+  const dirty = JSON.stringify(bar) !== JSON.stringify(saved);
+  const models = useMemo(() => dashboardModels(catalogV2, active?.widgets ?? []), [catalogV2, active?.widgets]);
+  // The builder needs both the v2 catalog (N-0115) and v2 storage (0048: `filters_json` on every dashboard).
+  // An API with the catalog but without 0048 keeps the v1 editor and shows no filter bar (v1 widgets ignore it).
+  const builderAvailable = isBuilderAvailable(catalogV2, active);
+
+  const replaceDashboard = (d: Dashboard) =>
+    qc.setQueryData(listKey, (old: { items: Dashboard[] } | undefined) => {
+      if (!old) return old;
+      return { ...old, items: old.items.map((x) => (x.id === d.id ? d : x)) };
+    });
 
   const createMut = useMutation({
     mutationFn: () =>
@@ -116,11 +201,31 @@ export function DashboardWorkspace() {
       setCreateOpen(false);
       setName('');
       setActiveId(d.id);
-      await qc.invalidateQueries({ queryKey: ['dashboards'] });
+      await qc.invalidateQueries({ queryKey: listKey });
     },
   });
 
-  const active = (listQ.data?.items ?? []).find((d) => d.id === activeId) ?? listQ.data?.items?.[0];
+  const fromTemplateMut = useMutation({
+    mutationFn: (key: string) => createFromTemplate(key),
+    onSuccess: async (d) => {
+      setActiveId(d.id);
+      await qc.invalidateQueries({ queryKey: listKey });
+    },
+  });
+
+  // D-0141: /dashboards?start=my_accounts (the account manager's starting screen) opens the caller's
+  // My accounts starter, creating it from the template once if they have none.
+  const startHandled = useRef(false);
+  const startMyAccounts = fromTemplateMut.mutate;
+  useEffect(() => {
+    if (startHandled.current || !listQ.isSuccess || !me || typeof window === 'undefined') return;
+    if (new URLSearchParams(window.location.search).get('start') !== MY_ACCOUNTS_TEMPLATE) return;
+    startHandled.current = true;
+    window.history.replaceState(null, '', window.location.pathname);
+    const existing = myAccountsStarterId(listQ.data?.items ?? [], me.id);
+    if (existing != null) setActiveId(existing);
+    else startMyAccounts(MY_ACCOUNTS_TEMPLATE);
+  }, [listQ.isSuccess, listQ.data, me, startMyAccounts]);
 
   const saveWidgetMut = useMutation({
     mutationFn: async (value: WidgetEditorValue) => {
@@ -133,7 +238,22 @@ export function DashboardWorkspace() {
     onSuccess: async () => {
       setEditorOpen(false);
       setEditorError(null);
-      await qc.invalidateQueries({ queryKey: ['dashboards'] });
+      await qc.invalidateQueries({ queryKey: listKey });
+    },
+    onError: (e) => setEditorError(safeDisplayError(e)),
+  });
+
+  const saveBuilderMut = useMutation({
+    mutationFn: async (value: BuilderEditorValue) => {
+      if (!active) throw new Error('No dashboard selected');
+      if (builderInitial.widgetId) return patchWidgetV2(active.id, builderInitial.widgetId, value);
+      const bottom = Math.max(0, ...(active.widgets ?? []).map((w) => (w.layout_json?.y ?? 0) + (w.layout_json?.h ?? 8)));
+      return createWidgetV2(active.id, { ...value, layout_json: { x: 0, y: bottom, w: 6, h: 8 } });
+    },
+    onSuccess: async () => {
+      setBuilderOpen(false);
+      setEditorError(null);
+      await qc.invalidateQueries({ queryKey: listKey });
     },
     onError: (e) => setEditorError(safeDisplayError(e)),
   });
@@ -143,53 +263,104 @@ export function DashboardWorkspace() {
       if (!active) throw new Error('No dashboard');
       return apiDelete(`/api/v1/dashboards/${active.id}/widgets/${widgetId}`);
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['dashboards'] }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: listKey }),
+  });
+
+  const duplicateMut = useMutation({
+    mutationFn: async (w: DashboardWidget) => {
+      if (!active) throw new Error('No dashboard');
+      return apiPost<Dashboard>(`/api/v1/dashboards/${active.id}/widgets`, duplicateBody(active, w));
+    },
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: listKey });
+      // The copy sits below every widget: bring it into view once the list reloads.
+      setTimeout(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }), 300);
+    },
   });
 
   const promoteMut = useMutation({
-    mutationFn: async (widgetId: number) => {
+    mutationFn: async (w: DashboardWidget) => {
       if (!active) throw new Error('No dashboard');
-      return apiPost(`/api/v1/dashboards/${active.id}/widgets/${widgetId}/promote`);
+      setPromoteMessage(null);
+      const path = `/api/v1/dashboards/${active.id}/widgets/${w.id}/promote`;
+      if (!w.definition_v2) {
+        await apiPost(path);
+        return 'Saved report. Open Reports to download, send or schedule it.';
+      }
+      const plan = requestFor(w.definition_v2, { catalog: catalogV2, ...ctx });
+      if (plan.status === 'blocked') throw new Error(plan.message);
+      await apiPost(path, { execution: plan.request });
+      return plan.window
+        ? `Saved report with fixed dates: ${plan.window.from} to ${plan.window.to}. Current filters are saved; these dates stay fixed for downloads and schedules.`
+        : 'Saved report with the current filters and no date range. Open Reports to download, send or schedule it.';
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['dashboards'] }),
+    onSuccess: async (message) => {
+      setPromoteMessage(message);
+      await qc.invalidateQueries({ queryKey: listKey });
+      await qc.invalidateQueries({ queryKey: ['saved-reports'] });
+    },
   });
 
+  const saveFiltersMut = useMutation({
+    mutationFn: async () => {
+      if (!active) throw new Error('No dashboard');
+      return saveDashboardFilters(active.id, bar);
+    },
+    onSuccess: (d) => replaceDashboard(d),
+  });
+
+  // S3: drag / resize writes positions only (PATCH /layout); an older server gets the old PUT.
   const persistLayoutMut = useMutation({
     mutationFn: async (next: Array<{ id: number; layout: { x: number; y: number; w: number; h: number } }>) => {
       if (!active) return;
-      const byId = new Map(next.map((n) => [n.id, n.layout]));
-      const widgets = (active.widgets ?? []).map((w, i) => ({
-        id: w.id,
-        title: w.title,
-        visual: w.visual,
-        metric_key: w.metric_key,
-        grains: w.grains,
-        filters: w.filters,
-        period_grain: w.period_grain,
-        layout_json: byId.get(w.id) ?? w.layout_json,
-        saved_report_id: w.saved_report_id,
-        sort_order: i,
-      }));
-      return apiPut<Dashboard>(`/api/v1/dashboards/${active.id}/widgets`, { widgets });
+      const { dashboard } = await persistLayout(
+        active,
+        next.map((n) => ({ id: n.id, ...n.layout })),
+      );
+      return dashboard;
     },
     onSuccess: (d) => {
-      if (!d) return;
-      qc.setQueryData(['dashboards'], (old: { items: Dashboard[] } | undefined) => {
-        if (!old) return old;
-        return { ...old, items: old.items.map((x) => (x.id === d.id ? d : x)) };
-      });
+      if (d) replaceDashboard(d);
     },
   });
 
   const openAdd = (metricKey?: string) => {
+    setEditorError(null);
+    if (catalogV2 && builderAvailable) {
+      setBuilderInitial({ measure: metricKey ? v2MeasureFor(catalogV2, metricKey) : undefined });
+      setBuilderOpen(true);
+      return;
+    }
     const metric = queryableMetrics.find((m) => m.key === metricKey);
+    const grains = metric?.allowed_grains[0] ? [...metric.allowed_grains[0]] : [];
     setEditorInitial({
       metric_key: metricKey,
-      grains: metric?.allowed_grains[0] ? [...metric.allowed_grains[0]] : [],
-      visual: metricKey === 'sellout_units' ? 'line' : metricKey === 'cst_sellthrough_units' ? 'bar' : 'kpi',
+      grains,
+      // Start from the chart that best fits the metric's first breakdown; the editor previews it live.
+      visual: visualsFor(grains)[0],
       period_grain: metricKey === 'sellout_units' ? 'week' : null,
     });
+    setEditorOpen(true);
+  };
+
+  const openEdit = (w: DashboardWidget) => {
     setEditorError(null);
+    // A failed catalog fetch must never open a v2 definition in the lossy v1 editor.
+    if (w.definition_v2 && !catalogV2) return;
+    if (catalogV2 && builderAvailable) {
+      // A v1 widget opens on the new builder, pre-filled from its v1 fields; saving moves it to v2.
+      setBuilderInitial({ widgetId: w.id, title: w.title, visual: w.visual, definition: w.definition_v2 ?? definitionFromV1(catalogV2, w) });
+      setBuilderOpen(true);
+      return;
+    }
+    setEditorInitial({
+      widgetId: w.id,
+      title: w.title,
+      metric_key: w.metric_key,
+      grains: w.grains,
+      period_grain: w.period_grain,
+      visual: w.visual,
+    });
     setEditorOpen(true);
   };
 
@@ -206,46 +377,119 @@ export function DashboardWorkspace() {
       openAdd(metricKey);
       return;
     }
-    const overKey = String(over.id).startsWith('metric:') ? String(over.id).slice('metric:'.length) : null;
-    if (metricKey && overKey && metricKey !== overKey) {
-      const keys = queryableMetrics.map((m) => m.key);
-      const oldIndex = keys.indexOf(metricKey);
-      const newIndex = keys.indexOf(overKey);
-      if (oldIndex >= 0 && newIndex >= 0) {
-        const next = arrayMove(keys, oldIndex, newIndex);
-        setPaletteOrder(next);
-        savePaletteOrder(next);
-      }
-    }
   };
+
+  const newButton = (
+    <>
+      <Button
+        size="small"
+        variant="contained"
+        onClick={(e) => (templates.length ? setNewMenu(e.currentTarget) : setCreateOpen(true))}
+        aria-haspopup={templates.length ? 'menu' : undefined}
+        data-testid="dashboard-create"
+      >
+        New{templates.length ? ' ▸' : ''}
+      </Button>
+      <Menu anchorEl={newMenu} open={Boolean(newMenu)} onClose={() => setNewMenu(null)}>
+        <MenuItem
+          onClick={() => {
+            setNewMenu(null);
+            setCreateOpen(true);
+          }}
+          data-testid="dashboard-create-blank"
+        >
+          Blank dashboard…
+        </MenuItem>
+        <Divider />
+        <ListSubheader>From a starter</ListSubheader>
+        {templates.map((t) => (
+          <MenuItem
+            key={t.key}
+            onClick={() => {
+              setNewMenu(null);
+              fromTemplateMut.mutate(t.key);
+            }}
+            data-testid={`dashboard-create-starter-${t.key}`}
+          >
+            {t.title}
+          </MenuItem>
+        ))}
+      </Menu>
+    </>
+  );
+
+  const activeTemplate = active?.template_key ? templates.find((t) => t.key === active.template_key) : undefined;
 
   return (
     <>
-      <PageHeader
-        {...navPageChrome('/dashboards')}
-        actions={
-          <Button size="small" variant="contained" onClick={() => setCreateOpen(true)} data-testid="dashboard-create">
-            New
-          </Button>
-        }
-      />
+      {hidePageHeader ? (
+        <Stack direction="row" justifyContent="flex-end" sx={{ mb: 1 }}>
+          {newButton}
+        </Stack>
+      ) : (
+        <PageHeader {...navPageChrome('/dashboards')} actions={newButton} />
+      )}
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2, maxWidth: 760 }}>
-        Governed metric canvas — one widget is one metric. Formula and data vintage sit on every face. Schedules still live
-        on the <Link href="/reports">report builder</Link> after Promote.
+        {builderAvailable
+          ? 'Build widgets from the data model: pick measures, break them down, and filter the whole dashboard from the bar or by clicking a chart.'
+          : 'Governed metric canvas — one widget is one metric.'}{' '}
+        Formula and data vintage sit on every face. Schedules still live on the <Link href="/reports">report builder</Link> after Promote.
+        {builderAvailable ? ' Promote saves the current filters and selected dates as fixed dates for the report.' : ''}
       </Typography>
+      <Box sx={{ mb: 2 }}>
+        <MyAccountsBar />
+      </Box>
 
       {listQ.isError && (
         <Alert severity="warning" sx={{ mb: 2 }}>
           Dashboards API unavailable — {safeDisplayError(listQ.error)}
         </Alert>
       )}
+      {active && !catalogV2Q.isLoading && !builderAvailable ? (
+        <Alert severity="info" variant="outlined" sx={{ mb: 2 }} data-testid="dashboard-v1-only-note">
+          The new widget builder is not on this server yet, so widgets use the governed metric list and the dashboard has no filter bar.
+        </Alert>
+      ) : null}
+      {catalogV2Q.isError && active?.widgets.some((w) => w.definition_v2) ? (
+        <Alert severity="warning" sx={{ mb: 2 }} action={<Button color="inherit" onClick={() => void catalogV2Q.refetch()}>Reload data model</Button>}>
+          The data model could not load. Saved model widgets are paused so filters and definitions stay intact.
+        </Alert>
+      ) : null}
+      {fromTemplateMut.isError ? (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          {safeDisplayError(fromTemplateMut.error)}
+        </Alert>
+      ) : null}
+      {fromTemplateMut.isPending ? (
+        <Alert severity="info" sx={{ mb: 2 }}>
+          Creating your copy of the starter…
+        </Alert>
+      ) : null}
+      {promoteMut.isError ? <Alert severity="error" sx={{ mb: 2 }} data-testid="dashboard-promote-error">{safeDisplayError(promoteMut.error)}</Alert> : null}
+      {promoteMessage ? <Alert severity="success" sx={{ mb: 2 }} data-testid="dashboard-promote-result">{promoteMessage}</Alert> : null}
 
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems="flex-start">
-        <Paper sx={{ p: 2, width: { md: 260 }, flexShrink: 0 }}>
-          <Typography variant="subtitle1" fontWeight={700} sx={{ mb: 1 }}>
-            Yours
-          </Typography>
+        <Stack
+          spacing={1}
+          sx={{
+            width: { xs: '100%', md: 300 },
+            flexShrink: 0,
+            position: { md: 'sticky' },
+            top: 8,
+            maxHeight: { md: 'calc(100vh - 96px)' },
+            alignSelf: 'flex-start',
+          }}
+        >
+        <Paper sx={{ p: 1.5, maxHeight: { md: 220 }, overflow: 'auto' }}>
+          <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+            <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }}>
+              Yours
+            </Typography>
+            <Button component={Link} href="/dashboards/targets" variant="outlined" size="small" data-testid="dashboard-set-target">
+              Set a target
+            </Button>
+          </Stack>
           <Stack spacing={1}>
             {(listQ.data?.items ?? []).map((d) => (
               <Button
@@ -267,25 +511,86 @@ export function DashboardWorkspace() {
             )}
           </Stack>
         </Paper>
+        <Paper sx={{ p: 1.5, flex: 1, minHeight: 240, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          <Typography variant="subtitle1" fontWeight={700}>
+            Measures
+          </Typography>
+          <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
+            Click to build a widget, or drag it onto the canvas.
+          </Typography>
+          {catalogV2 ? (
+            <MeasurePalette
+              catalog={catalogV2}
+              onPick={(id) => {
+                if (!active) {
+                  setCreateOpen(true);
+                  return;
+                }
+                openAdd(id);
+              }}
+            />
+          ) : catalogV2Q.isLoading ? (
+            <Typography variant="body2" color="text.secondary">Loading measures…</Typography>
+          ) : active ? (
+            <MetricBrowser metrics={queryableMetrics} onPick={(k) => openAdd(k)} draggable maxHeight="60vh" />
+          ) : (
+            <Typography variant="body2" color="text.secondary">The measure list could not be loaded.</Typography>
+          )}
+        </Paper>
+        </Stack>
 
-        <Box sx={{ flex: 1, width: '100%' }}>
+        <Box sx={{ flex: 1, width: '100%', minWidth: 0 }}>
           {active ? (
             <Stack spacing={2}>
-              <Stack direction="row" justifyContent="space-between" alignItems="center">
-                <Typography variant="h6">{active.name}</Typography>
+              <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1} flexWrap="wrap" useFlexGap>
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
+                  <Typography variant="h6" component="h2" noWrap>
+                    {active.name}
+                  </Typography>
+                  {active.template_key ? <TemplateChip /> : null}
+                </Stack>
                 <Button
                   size="small"
                   variant="outlined"
                   onClick={() => openAdd()}
+                  disabled={catalogV2Q.isLoading}
                   data-testid="dashboard-add-widget"
                 >
                   Add widget
                 </Button>
               </Stack>
-              <MetricPalette metrics={queryableMetrics} />
+              {active.template_key ? <TemplateNote dashboardId={active.id} description={active.description} template={activeTemplate} /> : null}
+              {catalogV2 && builderAvailable ? (
+                <DashboardFilterBar
+                  catalog={catalogV2}
+                  value={bar}
+                  onChange={setBar}
+                  models={models}
+                  clicks={clicks}
+                  onRemoveChip={(key, value) => dispatch({ type: 'remove', key, value })}
+                  onClearPeriod={() => dispatch({ type: 'clearPeriod' })}
+                  onClearChips={() => dispatch({ type: 'clear' })}
+                  onSave={() => saveFiltersMut.mutate()}
+                  saving={saveFiltersMut.isPending}
+                  dirty={dirty}
+                  canSave
+                  onNames={addNames}
+                />
+              ) : null}
+              {saveFiltersMut.isError ? <Alert severity="error">{safeDisplayError(saveFiltersMut.error)}</Alert> : null}
               <CanvasDropTarget>
                 {(active.widgets || []).length === 0 ? (
-                  <Alert severity="info">Drop a metric here, or Add widget. No SQL.</Alert>
+                  <Stack spacing={2}>
+                    <Alert severity="info">Pick a metric on the left (or drag it here) to add your first widget.</Alert>
+                    {templates.length ? (
+                      <StarterGallery
+                        templates={templates}
+                        onPick={(k) => fromTemplateMut.mutate(k)}
+                        creatingKey={fromTemplateMut.isPending ? fromTemplateMut.variables : null}
+                        heading="Or start a new dashboard from a starter"
+                      />
+                    ) : null}
+                  </Stack>
                 ) : (
                   <DashboardGrid
                     widgets={active.widgets}
@@ -294,20 +599,30 @@ export function DashboardWorkspace() {
                       <DashboardWidgetCard
                         widget={w}
                         metric={queryableMetrics.find((m) => m.key === w.metric_key)}
-                        onEdit={() => {
-                          setEditorInitial({
-                            widgetId: w.id,
-                            title: w.title,
-                            metric_key: w.metric_key,
-                            grains: w.grains,
-                            period_grain: w.period_grain,
-                            visual: w.visual,
-                          });
-                          setEditorError(null);
-                          setEditorOpen(true);
-                        }}
+                        catalog={catalogV2Q.isLoading ? undefined : catalogV2 ?? null}
+                        ctx={ctx}
+                        dashboardName={active.name}
+                        onEdit={() => openEdit(w)}
                         onDelete={() => deleteMut.mutate(w.id)}
-                        onPromote={() => promoteMut.mutate(w.id)}
+                        onPromote={() => promoteMut.mutate(w)}
+                        onDuplicate={() => duplicateMut.mutate(w)}
+                        onFitLayout={(id, span) => {
+                          if (openedWith.current.get(active.id)?.has(id)) return;
+                          persistLayoutMut.mutate(
+                            (active.widgets || []).map((item) => {
+                              const box = item.layout_json || {};
+                              return {
+                                id: item.id,
+                                layout: {
+                                  x: typeof box.x === 'number' ? box.x : 0,
+                                  y: typeof box.y === 'number' ? box.y : 0,
+                                  w: item.id === id ? span.w : typeof box.w === 'number' ? box.w : 6,
+                                  h: item.id === id ? span.h : typeof box.h === 'number' ? box.h : 8,
+                                },
+                              };
+                            }),
+                          );
+                        }}
                       />
                     )}
                   />
@@ -315,7 +630,14 @@ export function DashboardWorkspace() {
               </CanvasDropTarget>
             </Stack>
           ) : (
-            !listQ.isError && <Typography color="text.secondary">Select or create a dashboard.</Typography>
+            !listQ.isError && (
+              <Stack spacing={2}>
+                <Typography color="text.secondary">Select or create a dashboard.</Typography>
+                {templates.length ? (
+                  <StarterGallery templates={templates} onPick={(k) => fromTemplateMut.mutate(k)} creatingKey={fromTemplateMut.isPending ? fromTemplateMut.variables : null} />
+                ) : null}
+              </Stack>
+            )
           )}
         </Box>
       </Stack>
@@ -360,6 +682,19 @@ export function DashboardWorkspace() {
         onClose={() => setEditorOpen(false)}
         onSave={(v) => saveWidgetMut.mutate(v)}
       />
+      {catalogV2 && builderAvailable ? (
+        <BuilderEditorDialog
+          open={builderOpen}
+          catalog={catalogV2}
+          initial={builderInitial}
+          ctx={ctx}
+          dashboardModels={models}
+          error={editorError}
+          saving={saveBuilderMut.isPending}
+          onClose={() => setBuilderOpen(false)}
+          onSave={(v) => saveBuilderMut.mutate(v)}
+        />
+      ) : null}
       </DndContext>
     </>
   );

@@ -1,4 +1,5 @@
 import { clearAuthToken, getAuthToken } from '@/lib/authSession';
+import { myAccountsChoice } from '@/lib/myAccounts';
 
 /**
  * API origin for browser `fetch`.
@@ -104,6 +105,10 @@ export function authHeaders(init?: RequestInit, includeJsonContentType = true): 
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
+  const accounts = myAccountsChoice();
+  if (accounts) {
+    headers['X-Cip-My-Accounts'] = accounts;
+  }
   return {
     ...headers,
     ...init?.headers,
@@ -115,7 +120,11 @@ function redirectToLoginOn401(status: number, requestPath: string): void {
   if (status !== 401) return;
   if (typeof window === 'undefined') return;
   if (requestPath.includes('/api/v1/auth/login')) return;
+  if (requestPath.includes('/api/v1/auth/invites/accept')) return;
   if (window.location.pathname === '/login') return;
+  if (window.location.pathname === '/set-password') return;
+  if (window.location.pathname === '/case-approval') return;
+  if (requestPath.includes('/api/v1/case-approval')) return;
   clearAuthToken();
   window.location.assign('/login');
 }
@@ -211,7 +220,8 @@ export type ApiReferenceCount = { label: string; count: number };
 export class HttpConflictError extends Error {
   constructor(
     message: string,
-    public readonly references: ApiReferenceCount[]
+    public readonly references: ApiReferenceCount[],
+    public readonly previewId: string | null = null,
   ) {
     super(message);
     this.name = 'HttpConflictError';
@@ -278,15 +288,22 @@ function conflictPayloadFrom409Body(text: string): { message: string; references
 }
 
 function parseConflictError(status: number, text: string): Error {
+  let previewId: string | null = null;
+  try {
+    const body = JSON.parse(text) as { preview_id?: unknown };
+    if (typeof body.preview_id === 'string' && body.preview_id) previewId = body.preview_id;
+  } catch {
+    previewId = null;
+  }
   if (status === 409) {
     const parsed = conflictPayloadFrom409Body(text);
-    if (parsed) return new HttpConflictError(parsed.message, parsed.references);
+    if (parsed) return new HttpConflictError(parsed.message, parsed.references, previewId);
     try {
       JSON.parse(text);
-      return new HttpConflictError(errorMessageFromResponse(409, text), []);
+      return new HttpConflictError(errorMessageFromResponse(409, text), [], previewId);
     } catch {
       const plain = text.trim();
-      return new HttpConflictError(plain || 'Conflict', []);
+      return new HttpConflictError(plain || 'Conflict', [], previewId);
     }
   }
   return new Error(errorMessageFromResponse(status, text));

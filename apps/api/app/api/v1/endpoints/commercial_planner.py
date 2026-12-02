@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from datetime import date, datetime, timezone
 
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 
@@ -37,6 +37,8 @@ from app.models.historical_lineup import HistoricalLineupImportHeader, Historica
 from app.models.ingestion import ImportJob
 from app.models.purchase_order import PurchaseOrder
 from app.services.commercial_planner.calculator import CommercialCalcInputs, compute_line_economics
+from app.services.profit_definition import compute_profit, profit_payload
+from app.services.commercial_tenant_profile import vat_rate_for_data
 from app.services.commercial_planner.economics_trust import (
     classify_line_economics_trust,
     plan_trust_from_line_tiers,
@@ -77,6 +79,7 @@ from app.services.commercial_planner.lineup_case_distributor_assign import (
 from app.services.commercial_planner.lineup_po_reconciliation import (
     CaseNotFoundError as ReconCaseNotFoundError,
     reconcile_case,
+    reconcile_cases,
 )
 from app.services.commercial_planner.lineup_po_gap import (
     PurchaseOrderNotFoundError,
@@ -85,6 +88,7 @@ from app.services.commercial_planner.lineup_po_gap import (
     restore_gap_po,
 )
 from app.services.commercial_planner.lineup_po_auto_link import po_auto_link_proposals
+from app.services.grid_fields import fact_row_dict
 from app.services.imports.shipment_po_normalization import normalize_po_number
 from app.services.commercial_planner.lineup_po_auto_link_actions import (
     ProposalNotFoundError,
@@ -424,6 +428,7 @@ async def _line_payload_for_row(db: AsyncSession, line: CommercialPlanLine) -> d
                 CommercialSkuAssumption.promo_reserve_split_pct,
                 CommercialSkuAssumption.controlled_cost_amount,
                 CommercialSkuAssumption.controlled_cost_currency_code,
+                CommercialSkuAssumption.landed_cost_amount,
             )
             .select_from(CommercialPlanLine)
             .join(DimCustomer, DimCustomer.id == CommercialPlanLine.customer_id)
@@ -463,6 +468,7 @@ async def _line_payload_for_row(db: AsyncSession, line: CommercialPlanLine) -> d
         sa_pr,
         sa_cc,
         sa_ccy,
+        sa_landed,
     ) = r
     read_ext = plan_line_read_model_extensions(
         line,
@@ -476,10 +482,16 @@ async def _line_payload_for_row(db: AsyncSession, line: CommercialPlanLine) -> d
         sku_promo_reserve_split_pct=float(sa_pr) if sa_pr is not None else None,
         sku_controlled_cost_amount=float(sa_cc) if sa_cc is not None else None,
         sku_controlled_cost_currency_code=str(sa_ccy).strip() if sa_ccy is not None else None,
+        sku_landed_cost_amount=float(sa_landed) if sa_landed is not None else None,
         join_customer_term_present=ct_margin is not None,
         join_distributor_term_present=dt_margin is not None,
         join_sku_assumption_present=sa_cc is not None,
         distributor_code=dc,
+        fallback_vat_rate_pct=(
+            await _plan_vat_fallback(db, line.commercial_plan_id)
+            if line.override_vat_rate_pct is None and sa_vat is None
+            else None
+        ),
     )
     return _line_payload(
         line,
@@ -502,11 +514,21 @@ async def _line_payload_for_row(db: AsyncSession, line: CommercialPlanLine) -> d
     )
 
 
+async def _plan_vat_fallback(db: AsyncSession, plan_id: int) -> float | None:
+    """VAT for plan lines with no line or SKU rate: the plan country's rate, else the tenant rate.
+
+    Plans carry no tenant id, so the planner reads the default tenant profile.
+    """
+    plan = await db.get(CommercialPlan, plan_id)
+    return vat_rate_for_data("default", plan.country_code if plan is not None else None)
+
+
 async def _resolve_terms_and_calc(
     db: AsyncSession,
     line: CommercialPlanLine,
     *,
     unassigned_distributor_id: int | None = None,
+    fallback_vat_rate_pct: float | None = None,
 ) -> tuple[dict, list[str]]:
     missing: list[str] = []
     cterm = (
@@ -530,12 +552,36 @@ async def _resolve_terms_and_calc(
         missing.append("unassigned_distributor_placeholder")
     if sku is None and line.override_fx_plan_currency_per_cost_currency is None:
         missing.append("economics_placeholder_fx_without_sku")
-    if sku is None and line.override_vat_rate_pct is None:
-        missing.append("economics_placeholder_vat_without_sku")
+    if line.override_vat_rate_pct is not None:
+        vat_rate_pct: float | None = float(line.override_vat_rate_pct)
+    elif sku is not None and sku.vat_rate_pct is not None:
+        vat_rate_pct = float(sku.vat_rate_pct)
+    else:
+        vat_rate_pct = fallback_vat_rate_pct
     if sku is None and (
         line.override_reserve_total_pct is None or line.override_promo_reserve_split_pct is None
     ):
         missing.append("economics_placeholder_reserves_without_sku")
+    if vat_rate_pct is None:
+        missing.append("vat_rate_not_configured")
+        not_priced = {
+            key: None
+            for key in (
+                "calc_oem_sell_in_amount",
+                "calc_distributor_net_amount",
+                "calc_campaign_support_reserve_amount",
+                "calc_non_campaign_reserve_amount",
+                "calc_internal_gp_amount",
+                "calc_customer_margin_input_pct",
+                "calc_distributor_margin_input_pct",
+            )
+        }
+        payload = {
+            **not_priced,
+            "calc_flags": list(dict.fromkeys(missing)),
+            "calc_explanation": "Not priced: no VAT rate for this line, its SKU, or the plan country.",
+        }
+        return payload, payload["calc_flags"]
 
     inp = CommercialCalcInputs(
         target_units=float(line.target_units),
@@ -546,7 +592,7 @@ async def _resolve_terms_and_calc(
             line.override_fx_plan_currency_per_cost_currency
             or (sku.fx_plan_currency_per_cost_currency if sku else 1.0)
         ),
-        vat_rate_pct=float(line.override_vat_rate_pct or (sku.vat_rate_pct if sku else 0.15)),
+        vat_rate_pct=vat_rate_pct,
         controlled_cost_amount=float(line.override_controlled_cost_amount or (sku.controlled_cost_amount if sku else 0.0)),
         customer_margin_pct=float(line.override_customer_margin_pct or (cterm.customer_margin_pct if cterm else 0.0)),
         customer_rebate_pct=float(line.override_customer_rebate_pct or (cterm.customer_rebate_pct if cterm else 0.0)),
@@ -735,6 +781,7 @@ async def list_plan_lines(plan_id: int, db: AsyncSession = Depends(get_db)):
                 CommercialSkuAssumption.promo_reserve_split_pct.label("row_sa_pr"),
                 CommercialSkuAssumption.controlled_cost_amount.label("row_sa_cc"),
                 CommercialSkuAssumption.controlled_cost_currency_code.label("row_sa_ccy"),
+                CommercialSkuAssumption.landed_cost_amount.label("row_sa_landed"),
             )
             .join(DimCustomer, DimCustomer.id == CommercialPlanLine.customer_id)
             .join(DimDistributor, DimDistributor.id == CommercialPlanLine.distributor_id)
@@ -746,6 +793,7 @@ async def list_plan_lines(plan_id: int, db: AsyncSession = Depends(get_db)):
             .order_by(CommercialPlanLine.id)
         )
     ).all()
+    plan_vat = await _plan_vat_fallback(db, plan_id)
     out = []
     for (
         line,
@@ -774,6 +822,7 @@ async def list_plan_lines(plan_id: int, db: AsyncSession = Depends(get_db)):
         sa_pr,
         sa_cc,
         sa_ccy,
+        sa_landed,
     ) in rows:
         read_ext = plan_line_read_model_extensions(
             line,
@@ -787,10 +836,12 @@ async def list_plan_lines(plan_id: int, db: AsyncSession = Depends(get_db)):
             sku_promo_reserve_split_pct=float(sa_pr) if sa_pr is not None else None,
             sku_controlled_cost_amount=float(sa_cc) if sa_cc is not None else None,
             sku_controlled_cost_currency_code=str(sa_ccy).strip() if sa_ccy is not None else None,
+            sku_landed_cost_amount=float(sa_landed) if sa_landed is not None else None,
             join_customer_term_present=ct_margin is not None,
             join_distributor_term_present=dt_margin is not None,
             join_sku_assumption_present=sa_cc is not None,
             distributor_code=dc,
+            fallback_vat_rate_pct=plan_vat,
         )
         out.append(
             _line_payload(
@@ -890,9 +941,12 @@ async def recalculate_plan(plan_id: int, db: AsyncSession = Depends(get_db)):
         }
     all_flags: list[str] = []
     unassigned_id = await get_unassigned_distributor_id(db)
+    plan_vat = await _plan_vat_fallback(db, plan_id)
     line_trust_rows: list[tuple[int, list[str], str]] = []
     for row in rows:
-        payload, flags = await _resolve_terms_and_calc(db, row, unassigned_distributor_id=unassigned_id)
+        payload, flags = await _resolve_terms_and_calc(
+            db, row, unassigned_distributor_id=unassigned_id, fallback_vat_rate_pct=plan_vat
+        )
         for k, v in payload.items():
             setattr(row, k, v)
         all_flags.extend(flags)
@@ -1421,6 +1475,7 @@ class SkuAssumptionCreate(BaseModel):
     product_id: int
     controlled_cost_amount: float = Field(gt=0)
     controlled_cost_currency_code: str = Field(default="USD", min_length=3, max_length=8)
+    landed_cost_amount: float | None = Field(default=None, gt=0)
     vat_rate_pct: float = Field(ge=0.0, le=1.0)
     fx_plan_currency_per_cost_currency: float = Field(gt=0)
     reserve_total_pct: float = Field(ge=0.0, le=1.0)
@@ -1430,6 +1485,8 @@ class SkuAssumptionCreate(BaseModel):
 class SkuAssumptionPatch(BaseModel):
     controlled_cost_amount: float | None = Field(default=None, gt=0)
     controlled_cost_currency_code: str | None = Field(default=None, min_length=3, max_length=8)
+    # Null clears it (not recorded). Never folded into the margin.
+    landed_cost_amount: float | None = Field(default=None, gt=0)
     vat_rate_pct: float | None = Field(default=None, ge=0.0, le=1.0)
     fx_plan_currency_per_cost_currency: float | None = Field(default=None, gt=0)
     reserve_total_pct: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -1467,6 +1524,7 @@ def _sku_assumption_json(row: CommercialSkuAssumption, sku: str, product_name: s
         "product_name": product_name,
         "controlled_cost_amount": float(row.controlled_cost_amount),
         "controlled_cost_currency_code": str(row.controlled_cost_currency_code or "USD").strip(),
+        "landed_cost_amount": float(row.landed_cost_amount) if row.landed_cost_amount is not None else None,
         "vat_rate_pct": float(row.vat_rate_pct),
         "fx_plan_currency_per_cost_currency": float(row.fx_plan_currency_per_cost_currency),
         "reserve_total_pct": float(row.reserve_total_pct),
@@ -1491,7 +1549,12 @@ async def list_customer_terms(
         needle = f"%{q.strip()}%"
         stmt = stmt.where(or_(DimCustomer.code.ilike(needle), DimCustomer.name.ilike(needle)))
     rows = (await db.execute(stmt)).all()
-    return [_customer_term_json(t, code, name) for t, code, name in rows]
+    return [customer_term_grid_row_dict(t, code, name) for t, code, name in rows]
+
+
+def customer_term_grid_row_dict(row: CommercialCustomerTerm, customer_code: str, customer_name: str) -> dict:
+    """Customer-terms grid row (grid ``customer-terms``): registry columns under ``_customer_term_json``."""
+    return {**fact_row_dict(row, "customer-terms"), **_customer_term_json(row, customer_code, customer_name)}
 
 
 @router.post("/customer-terms", status_code=201)
@@ -1698,6 +1761,7 @@ async def create_sku_assumption(body: SkuAssumptionCreate, db: AsyncSession = De
         product_id=body.product_id,
         controlled_cost_amount=body.controlled_cost_amount,
         controlled_cost_currency_code=(body.controlled_cost_currency_code or "USD").strip(),
+        landed_cost_amount=body.landed_cost_amount,
         vat_rate_pct=body.vat_rate_pct,
         fx_plan_currency_per_cost_currency=body.fx_plan_currency_per_cost_currency,
         reserve_total_pct=body.reserve_total_pct,
@@ -1845,6 +1909,7 @@ async def get_lineup_coverage(
             HistoricalLineupImportHeader.country_code,
             HistoricalLineupImportHeader.currency_code,
             DimProduct.sku.label("product_sku"),
+            DimProduct.sales_model_name.label("product_sales_model_name"),
             DimProduct.name.label("product_name"),
             HistoricalLineupImportHeader.customer_id.label("header_customer_id"),
             header_customer.code.label("header_customer_code"),
@@ -1872,6 +1937,7 @@ async def get_lineup_coverage(
         country_code,
         currency_code,
         product_sku,
+        product_sales_model_name,
         product_name,
         header_customer_id,
         header_customer_code,
@@ -1890,6 +1956,7 @@ async def get_lineup_coverage(
                 "source_row_number": ln.source_row_number,
                 "product_id": ln.product_id,
                 "product_sku": product_sku,
+                "product_sales_model_name": product_sales_model_name,
                 "product_name": product_name,
                 "part_number_raw": ln.part_number_raw,
                 "model_raw": ln.model_raw,
@@ -1957,6 +2024,7 @@ async def get_lineup_product_gaps(
         select(
             HistoricalLineupImportLine.product_id,
             DimProduct.sku.label("product_sku"),
+            DimProduct.sales_model_name.label("product_sales_model_name"),
             DimProduct.name.label("product_name"),
             func.max(HistoricalLineupImportLine.dap_local).label("dap_local"),
             func.max(HistoricalLineupImportLine.actual_dap_local).label("actual_dap_local"),
@@ -1978,7 +2046,12 @@ async def get_lineup_product_gaps(
             HistoricalLineupImportHeader.import_job_id == job_id,
             HistoricalLineupImportLine.product_id.isnot(None),
         )
-        .group_by(HistoricalLineupImportLine.product_id, DimProduct.sku, DimProduct.name)
+        .group_by(
+            HistoricalLineupImportLine.product_id,
+            DimProduct.sku,
+            DimProduct.sales_model_name,
+            DimProduct.name,
+        )
         .order_by(DimProduct.sku)
     )
     rows = (await db.execute(stmt)).all()
@@ -1999,6 +2072,7 @@ async def get_lineup_product_gaps(
             {
                 "product_id": r.product_id,
                 "product_sku": r.product_sku,
+                "product_sales_model_name": r.product_sales_model_name,
                 "product_name": r.product_name,
                 "has_sku_assumption": r.sku_assumption_id is not None,
                 "lineup_evidence": {
@@ -2426,14 +2500,42 @@ async def _validate_entity_resolution_items(db: AsyncSession, resolutions: list[
                 raise HTTPException(status_code=400, detail=f"Unknown distributor_id={item.dim_id}")
 
 
+def _lineup_line_profit(
+    ln: CommercialLineupLine,
+    sku_controlled_cost: Any,
+    sku_cost_currency: Any,
+    sku_landed_cost: Any,
+) -> dict[str, Any]:
+    """N-0080: the lineup profit figure under the one profit definition.
+
+    PM controlled cost is the one the stored calc used (pricing chain input), else the current SKU
+    value. DAP is the calculated DAP. Landed cost is the SKU value, shown and never subtracted.
+    """
+    chain = ln.pricing_chain_json if isinstance(ln.pricing_chain_json, dict) else {}
+    chain_inputs = chain.get("inputs") if isinstance(chain.get("inputs"), dict) else {}
+    pm_cost = chain_inputs.get("controlled_cost_amount")
+    if pm_cost is None and sku_controlled_cost is not None:
+        pm_cost = float(sku_controlled_cost)
+    fig = compute_profit(
+        dap_per_unit=float(ln.calc_dap_cost_currency) if ln.calc_dap_cost_currency is not None else None,
+        pm_controlled_cost=pm_cost,
+        landed_cost=float(sku_landed_cost) if sku_landed_cost is not None else None,
+        units=float(ln.quantity_units) if ln.quantity_units is not None else None,
+        currency=(str(sku_cost_currency).strip() or None) if sku_cost_currency is not None else None,
+    )
+    return profit_payload(fig)
+
+
 def _workbench_calc_field_metadata() -> list[dict[str, str]]:
     """Derived pricing chain outputs stored on lineup lines (pricing_chain_json.outputs)."""
     specs = [
         ("dealer_price", "Dealer price (calc)", "calc_dealer_price_local"),
         ("net_price", "Net price (calc)", "calc_net_price_local"),
         ("disti_cost", "Disti cost (calc)", "calc_disti_cost_local"),
-        ("dap", "DAP (calc)", "calc_dap_cost_currency"),
-        ("profit", "Profit total (calc)", "calc_profit_total"),
+        ("dap", "DAP, price to distributor (calc)", "calc_dap_cost_currency"),
+        ("pm_cost", "PM controlled cost", "pm_controlled_cost_per_unit"),
+        ("landed_cost", "Landed cost (not in margin)", "landed_cost_per_unit"),
+        ("profit", "Margin vs PM controlled cost, total (calc)", "calc_profit_total"),
     ]
     return [
         {"id": f"calc:{k}", "group": "calculated", "label": lab, "field": field} for k, lab, field in specs
@@ -2806,6 +2908,54 @@ async def get_po_reconciliation(
         return await reconcile_case(db, case_id)
     except ReconCaseNotFoundError:
         raise HTTPException(status_code=404, detail="Lineup case not found")
+
+
+PO_RECONCILIATION_BATCH_MAX = 100
+
+
+def _parse_case_id_list(raw: str) -> list[int]:
+    ids: list[int] = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            value = int(part)
+        except ValueError:
+            raise HTTPException(status_code=422, detail=f"case_ids must be integers, got {part!r}")
+        if value < 1:
+            raise HTTPException(status_code=422, detail="case_ids must be positive integers")
+        if value not in ids:
+            ids.append(value)
+    if not ids:
+        raise HTTPException(status_code=422, detail="case_ids must list at least one case id")
+    if len(ids) > PO_RECONCILIATION_BATCH_MAX:
+        raise HTTPException(
+            status_code=422,
+            detail=f"case_ids is capped at {PO_RECONCILIATION_BATCH_MAX} cases per request",
+        )
+    return ids
+
+
+@router.get("/lineup/po-reconciliation/batch")
+async def get_po_reconciliation_batch(
+    case_ids: str = Query(
+        ...,
+        description=f"Comma-separated lineup case ids (max {PO_RECONCILIATION_BATCH_MAX})",
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """Reconcile many cases in one request (same payload per case as ``/lineup/po-reconciliation``).
+
+    ``items`` maps case id (string key) to its reconciliation payload; ids with no matching
+    case are listed in ``missing_case_ids`` (the single-case route answers those with a 404).
+    """
+    ids = _parse_case_id_list(case_ids)
+    payloads = await reconcile_cases(db, ids)
+    return {
+        "items": {str(cid): payloads[cid] for cid in ids if cid in payloads},
+        "missing_case_ids": [cid for cid in ids if cid not in payloads],
+    }
 
 
 class GapDismissBody(BaseModel):
@@ -3313,10 +3463,14 @@ async def list_lineup_case_lines(
             DimCustomer.name.label("customer_name"),
             DimDistributor.code.label("distributor_code"),
             DimDistributor.name.label("distributor_name"),
+            CommercialSkuAssumption.controlled_cost_amount.label("sku_controlled_cost"),
+            CommercialSkuAssumption.controlled_cost_currency_code.label("sku_cost_currency"),
+            CommercialSkuAssumption.landed_cost_amount.label("sku_landed_cost"),
         )
         .outerjoin(DimProduct, DimProduct.id == CommercialLineupLine.product_id)
         .outerjoin(DimCustomer, DimCustomer.id == CommercialLineupLine.customer_id)
         .outerjoin(DimDistributor, DimDistributor.id == CommercialLineupLine.distributor_id)
+        .outerjoin(CommercialSkuAssumption, CommercialSkuAssumption.product_id == CommercialLineupLine.product_id)
         .where(CommercialLineupLine.case_id == case_id)
         .order_by(CommercialLineupLine.source_row_number, CommercialLineupLine.id)
     )
@@ -3343,6 +3497,9 @@ async def list_lineup_case_lines(
         customer_name,
         distributor_code,
         distributor_name,
+        sku_controlled_cost,
+        sku_cost_currency,
+        sku_landed_cost,
     ) in rows:
         raw_payload = ln.raw_row_payload if isinstance(ln.raw_row_payload, dict) else {}
         distributor_token_raw = raw_payload.get("distributor_token")
@@ -3390,6 +3547,7 @@ async def list_lineup_case_lines(
             if ln.calc_dap_cost_currency is not None
             else None,
             "calc_profit_total": float(ln.calc_profit_total) if ln.calc_profit_total is not None else None,
+            "profit": _lineup_line_profit(ln, sku_controlled_cost, sku_cost_currency, sku_landed_cost),
             "staging_open_channel": raw_payload.get(STAGING_OPEN_CHANNEL_KEY) is True,
             "channel_route_uploaded_cell": raw_payload.get(CHANNEL_ROUTE_UPLOADED_CELL_KEY)
             if isinstance(raw_payload.get(CHANNEL_ROUTE_UPLOADED_CELL_KEY), str)
@@ -3481,7 +3639,7 @@ async def list_lineup_case_lines(
                     and not body.fallback_distributor_id
                 ):
                     warn_parts.append(
-                        "Distributor intentionally unassigned — sync will use placeholder dim_distributor UNASSIGNED."
+                        "Distributor left blank on purpose — sync will use the Unassigned distributor."
                     )
                 if (
                     lineup_line_is_open_channel_staging(ln)
@@ -3490,7 +3648,7 @@ async def list_lineup_case_lines(
                     and not body.fallback_customer_id
                 ):
                     d["sync_customer_resolution_note"] = (
-                        "Sync will use Open Channel account (dim_customer code OPEN_CHANNEL)."
+                        "Sync will use the Open Channel account."
                     )
                 else:
                     d["sync_customer_resolution_note"] = None
@@ -3795,6 +3953,7 @@ async def parse_lineup_case_preview(
         "unresolved_products": preview.unresolved_products,
         "unknown_customer_rows": preview.unknown_customer_rows,
         "unknown_distributor_rows": preview.unknown_distributor_rows,
+        "refused_not_reporting_rows": preview.refused_not_reporting_rows,
         "warnings": preview.warnings,
         "can_apply": preview.can_apply,
         "rows": preview.rows,
@@ -3953,14 +4112,13 @@ async def bulk_lineup_backfill_get_preview(
     session_import_job_id: int,
     db: AsyncSession = Depends(get_db),
 ):
-    """Reload a persisted bulk lineup preview session."""
-    from app.services.commercial_planner.lineup_bulk_backfill_apply import load_preview_session
+    """Reload a persisted bulk lineup preview, including the apply summary when present."""
+    from app.services.commercial_planner.lineup_bulk_backfill_apply import load_backfill_session_view
 
     try:
-        preview = await load_preview_session(db, session_import_job_id)
+        return await load_backfill_session_view(db, session_import_job_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {"session_import_job_id": session_import_job_id, "preview": preview}
 
 
 @router.post("/lineup/bulk-backfill/rederivation/preview")

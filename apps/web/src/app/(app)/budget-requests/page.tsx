@@ -61,9 +61,8 @@ export default function BudgetRequestsPage() {
         <ModuleDataSection
           intro={
             <>
-              Budget requests link commercial initiatives (promos, products, roadmap) to finance justification. Data
-              comes from <strong>fact_budget_request</strong> via the API—populate through imports or future submission
-              flows.
+              Budget requests link commercial initiatives (promotions, products, roadmap) to a finance justification.
+              Add them through imports, or through a submission flow when that exists.
             </>
           }
           isLoading={isLoading}
@@ -73,8 +72,8 @@ export default function BudgetRequestsPage() {
           isEmpty={rows.length === 0}
           empty={{
             title: 'No budget requests',
-            description: 'Submit flows are not fully built in the UI yet; use Data imports when a pipeline exists.',
-            primary: { label: 'Data imports', href: '/admin/imports' },
+            description: 'Submit flows are not fully built in the UI yet; use Import Center when a pipeline exists.',
+            primary: { label: 'Import Center', href: '/admin/imports' },
             secondary: { label: 'Budgets', href: '/budgets' },
           }}
           toolbar={

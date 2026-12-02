@@ -14,6 +14,9 @@ from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporCaseEvent
 from app.models.cpor_payment import CporPaymentEvidence, ImportCporPaymentStagingLine
+from app.services.commercial_tenant_profile import tenant_currency_code
+from app.services.cpor.lifecycle import workflow_status_for
+from app.services.cpor.promotion_type_vocab import require_channel
 
 
 def _default_promo(raw: str | None) -> str:
@@ -31,6 +34,7 @@ def _ensure_shell_case(
     *,
     line: ImportCporPaymentStagingLine,
     tenant_id: str,
+    currency_code: str,
     actor: str | None,
 ) -> int | None:
     if line.linked_case_id is not None:
@@ -55,15 +59,15 @@ def _ensure_shell_case(
         window_start=ws,
         window_end=we,
         status="draft",
-        currency_code=(line.currency_code or "ZAR")[:8],
-        channel="reseller",
+        currency_code=currency_code,
+        channel=require_channel(tenant_id, None),
         origin="payment_evidence",
         notes=(
             "Shell case created from payment/CN evidence import. "
             f"File case_status_raw={line.case_status_raw!r} stored on evidence only."
         ),
         created_by=actor or "payment_evidence",
-        workflow_status="imported",
+        workflow_status=workflow_status_for("draft"),
     )
     db.add(case)
     db.flush()
@@ -98,10 +102,23 @@ def run_cpor_payment_apply_sync(
             )
         ).all()
     )
+    tenant_ccy = tenant_currency_code(tenant_id)
+
+    def _line_currency(ln: ImportCporPaymentStagingLine) -> str:
+        ccy = (ln.currency_code or "").strip().upper() or tenant_ccy
+        if not ccy:
+            raise ValueError("currency_not_configured")
+        return ccy[:8]
+
+    for ln in lines:
+        _line_currency(ln)
+
     shells = 0
     for ln in lines:
         before = ln.linked_case_id
-        cid = _ensure_shell_case(db, line=ln, tenant_id=tenant_id, actor=actor)
+        cid = _ensure_shell_case(
+            db, line=ln, tenant_id=tenant_id, currency_code=_line_currency(ln), actor=actor
+        )
         if cid is not None and before is None:
             shells += 1
 
@@ -124,7 +141,7 @@ def run_cpor_payment_apply_sync(
                 "payment_status": ln.payment_status,
                 "payment_date": ln.payment_date,
                 "amount": ln.amount,
-                "currency_code": (ln.currency_code or "ZAR")[:8],
+                "currency_code": _line_currency(ln),
                 "customer_token": ln.customer_token,
                 "distributor_token": ln.distributor_token,
                 "description": ln.description,
@@ -137,6 +154,10 @@ def run_cpor_payment_apply_sync(
                     "promotion_type_raw": ln.promotion_type_raw,
                     "flags": ln.flags_json or {},
                     "owed_amount_file": (ln.flags_json or {}).get("owed_amount_file"),
+                    "latest_comment": (ln.flags_json or {}).get("latest_comment"),
+                    "deduction_no": (ln.flags_json or {}).get("deduction_no"),
+                    "cn_status_raw": (ln.flags_json or {}).get("cn_status_raw"),
+                    "cn_closed_date": (ln.flags_json or {}).get("cn_closed_date"),
                 },
                 "raw_source_row": ln.raw_source_row or {},
                 "applied_at": datetime.now(timezone.utc),
@@ -177,6 +198,13 @@ def run_cpor_payment_apply_sync(
         upserted += len(batch)
 
     db.flush()
+    from app.models.cpor_payment import CporPaymentEvidence
+    from app.services.budget_ledger import record_paid_evidence
+
+    for source_key in by_key:
+        evidence = db.scalar(select(CporPaymentEvidence).where(CporPaymentEvidence.source_key == source_key))
+        if evidence is not None:
+            record_paid_evidence(db, evidence, actor=actor)
     return {
         "upserted": upserted,
         "shell_cases_created": shells,

@@ -7,14 +7,15 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime, timezone
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.core.security import Role, require_roles
+from app.core.security import Role, get_current_user, require_roles
+from app.core.tenant_scope import tenant_id_from_user
 from app.db.session_sync import SessionLocal
 from app.models.customer_article_alias import CustomerArticleAlias
 from app.models.customer_cst_report_slot import CustomerCstReportSlot
@@ -36,6 +37,9 @@ from app.services.imports.cst_p4_customer_bootstrap import bootstrap_p4_customer
 from app.utils.json_safe import to_jsonable
 
 router = APIRouter()
+
+# N-0086: steward writes need steward or admin (admin always passes require_roles); reads stay sign-in only.
+_STEWARD_WRITE = [Depends(require_roles(Role.ADMIN, Role.STEWARD))]
 
 
 def _actor(x_user_id: str | None) -> str | None:
@@ -62,6 +66,12 @@ def _config_json(
         "overdue_threshold_days": int(cfg.overdue_threshold_days) if cfg else 10,
         "notes": cfg.notes if cfg else None,
         "feed_profile_json": cfg.feed_profile_json if cfg else None,
+        "replen_min_weeks_of_cover": float(cfg.replen_min_weeks_of_cover)
+        if cfg and cfg.replen_min_weeks_of_cover is not None
+        else None,
+        "replen_target_weeks_of_cover": float(cfg.replen_target_weeks_of_cover)
+        if cfg and cfg.replen_target_weeks_of_cover is not None
+        else None,
     }
 
 
@@ -130,13 +140,16 @@ class KeyAccountPatch(BaseModel):
     notes: str | None = Field(default=None, max_length=512)
     feed_profile_json: dict[str, Any] | None = None
     feed_profile_raw: str | None = None  # optional JSON text from UI editor
+    # Empty string or null clears the value back to the default.
+    replen_min_weeks_of_cover: float | None = Field(default=None, gt=0, le=104)
+    replen_target_weeks_of_cover: float | None = Field(default=None, gt=0, le=104)
 
     @field_validator("expected_cadence")
     @classmethod
     def cadence_ok(cls, v: str | None) -> str | None:
         if v is None:
             return v
-        allowed = {"weekly", "monthly", "adhoc"}
+        allowed = {"daily", "weekly", "monthly", "adhoc"}
         if v.strip().lower() not in allowed:
             raise ValueError(f"expected_cadence must be one of {sorted(allowed)}")
         return v.strip().lower()
@@ -221,7 +234,7 @@ def get_key_account_steward(customer_id: int):
         return _config_json(cfg, customer=cust)
 
 
-@router.patch("/key-accounts/{customer_id}")
+@router.patch("/key-accounts/{customer_id}", dependencies=_STEWARD_WRITE)
 def patch_key_account_steward(
     customer_id: int,
     body: KeyAccountPatch,
@@ -264,6 +277,8 @@ def patch_key_account_steward(
                 "overdue_threshold_days",
                 "notes",
                 "feed_profile_json",
+                "replen_min_weeks_of_cover",
+                "replen_target_weeks_of_cover",
             )
         )
         if cfg is None and needs_config:
@@ -281,6 +296,9 @@ def patch_key_account_steward(
                 cfg.overdue_threshold_days = int(data["overdue_threshold_days"])
             if "notes" in data:
                 cfg.notes = data["notes"]
+            for key in ("replen_min_weeks_of_cover", "replen_target_weeks_of_cover"):
+                if key in data:
+                    setattr(cfg, key, data[key])
             if "feed_profile_json" in data:
                 cfg.feed_profile_json = to_jsonable(data["feed_profile_json"]) if data["feed_profile_json"] else None
             session.add(cfg)
@@ -326,7 +344,7 @@ def report_slot_worklist(
         }
 
 
-@router.post("/report-slots/advance")
+@router.post("/report-slots/advance", dependencies=_STEWARD_WRITE)
 def advance_report_slots(
     body: SlotAdvanceBody | None = None,
     x_user_id: str | None = Header(default=None, alias="X-User-Id"),
@@ -340,17 +358,27 @@ def advance_report_slots(
         return result
 
 
+class PlaceholderConfigBootstrapBody(BaseModel):
+    customer_ids: list[int] = Field(min_length=1, max_length=500)
+
+
 @router.post("/p4-bootstrap-configs")
 def p4_bootstrap_configs(
+    body: PlaceholderConfigBootstrapBody,
     _admin: dict = Depends(require_roles(Role.ADMIN)),
 ):
-    """P4 — upsert placeholder customer_report_config rows for the remaining pilot roster.
+    """Upsert placeholder customer_report_config rows for the customers in the request body.
 
-    Admin-only. Idempotent; never touches Takealot (customer_id=20) or any row that
-    already has a richer config (see cst_p4_customer_bootstrap._has_richer_config).
+    Admin-only. Idempotent. Ids that are not a customer of the caller's tenant come back in
+    ``missing_customer`` and are not written; a customer whose config already has richer
+    structure is skipped (see cst_p4_customer_bootstrap._has_richer_config).
     """
     with SessionLocal() as session:
-        result = bootstrap_p4_customer_configs(session)
+        result = bootstrap_p4_customer_configs(
+            session,
+            body.customer_ids,
+            tenant_id=tenant_id_from_user(_admin),
+        )
         session.commit()
         return result
 
@@ -391,8 +419,9 @@ def list_article_aliases(
         ]
 
 
-@router.post("/article-aliases/import")
+@router.post("/article-aliases/import", dependencies=_STEWARD_WRITE)
 async def import_article_aliases(
+    user: Annotated[dict, Depends(get_current_user)],
     file: UploadFile = File(...),
     confirm_unique: bool = Query(
         default=False,
@@ -426,6 +455,7 @@ async def import_article_aliases(
             rows,
             source="scm_upload",
             actor=actor,
+            tenant_id=tenant_id_from_user(user),
         )
         confirm_result = None
         if confirm_unique and summary.proposed_alias_ids:
@@ -440,7 +470,7 @@ async def import_article_aliases(
         return payload
 
 
-@router.post("/article-aliases/confirm-import")
+@router.post("/article-aliases/confirm-import", dependencies=_STEWARD_WRITE)
 def confirm_imported_article_aliases(
     body: AliasImportConfirmBody,
     x_user_id: str | None = Header(default=None, alias="X-User-Id"),
@@ -456,7 +486,7 @@ def confirm_imported_article_aliases(
         return result
 
 
-@router.patch("/article-aliases/{alias_id}")
+@router.patch("/article-aliases/{alias_id}", dependencies=_STEWARD_WRITE)
 def patch_article_alias(
     alias_id: int,
     body: AliasPatchBody,
@@ -514,13 +544,14 @@ def patch_article_alias(
         return _alias_json(row, cust, prod)
 
 
-@router.post("/article-aliases/derive-eras-from-shipping")
+@router.post("/article-aliases/derive-eras-from-shipping", dependencies=_STEWARD_WRITE)
 def derive_eras_from_shipping(
     x_user_id: str | None = Header(default=None, alias="X-User-Id"),
 ):
     """Propose dated eras for SCM multi-model articles using inbound POD clock.
 
-    Re-reads Desktop Articles.xlsx when present; otherwise no-op with empty groups.
+    Re-reads the SCM article workbook at ``CIP_SCM_ARTICLES_WORKBOOK_PATH``. Unset or
+    missing file: HTTP 400, nothing written.
     Never confirms. Never rewrites applied facts.
     """
     from pathlib import Path
@@ -532,7 +563,15 @@ def derive_eras_from_shipping(
     from app.services.imports.cst_article_alias_import import parse_article_alias_workbook
 
     actor = _actor(x_user_id)
-    scm_path = Path(r"C:\Users\warren_eliason\OneDrive - ASUS\Desktop\Articles.xlsx")
+    from app.core.config import get_settings
+
+    configured = (get_settings().cip_scm_articles_workbook_path or "").strip()
+    if not configured:
+        raise HTTPException(
+            status_code=400,
+            detail="SCM article workbook not configured (set CIP_SCM_ARTICLES_WORKBOOK_PATH)",
+        )
+    scm_path = Path(configured)
     if not scm_path.is_file():
         raise HTTPException(status_code=400, detail=f"SCM file not found: {scm_path}")
     rows = parse_article_alias_workbook(scm_path.read_bytes())
@@ -543,7 +582,7 @@ def derive_eras_from_shipping(
         return summary.to_dict()
 
 
-@router.post("/article-aliases/confirm-shipping-derived")
+@router.post("/article-aliases/confirm-shipping-derived", dependencies=_STEWARD_WRITE)
 def confirm_shipping_derived_eras(
     x_user_id: str | None = Header(default=None, alias="X-User-Id"),
 ):
@@ -590,7 +629,7 @@ def confirm_shipping_derived_eras(
         return {"confirmed": confirmed, "failed": failed, "candidates": len(confirmable)}
 
 
-@router.post("/article-aliases/reresolve-job-residuals")
+@router.post("/article-aliases/reresolve-job-residuals", dependencies=_STEWARD_WRITE)
 def reresolve_job_residuals(
     job_id: int = Query(...),
     apply: bool = Query(default=False),
@@ -604,7 +643,7 @@ def reresolve_job_residuals(
     _ = _actor(x_user_id)
     from app.models.import_customer_sellthrough_staging import ImportCustomerSellthroughStagingLine
     from app.models.ingestion import ImportJob
-    from app.services.imports.customer_sell_through import resolve_product_id_for_sellthrough
+    from app.services.imports.customer_sell_through import resolve_line_product
     from app.services.imports.customer_sell_through_apply import apply_customer_sellthrough_staging
     from app.services.imports.distributor_sales_inventory import _load_product_resolution_index
 
@@ -627,25 +666,25 @@ def reresolve_job_residuals(
             ).all()
         )
         newly = 0
+        alias_cache: dict = {}
         for line in lines:
-            payload = line.raw_row_payload if isinstance(line.raw_row_payload, dict) else None
-            pid = resolve_product_id_for_sellthrough(
-                idx,
-                line.raw_product_token,
-                session=session,
-                customer_id=customer_id,
-                article_token=getattr(line, "raw_article_token", None),
-                raw_row_payload=payload,
-                as_of=line.period_start_date,
+            pid, tier, check = resolve_line_product(
+                idx, line, session=session, customer_id=customer_id, alias_cache=alias_cache
             )
+            line.product_identifier_check = check
+            line.product_match_tier = tier
             if pid is not None:
                 line.resolved_product_id = int(pid)
                 line.resolution_status = "resolved"
-                session.add(line)
                 newly += 1
+            session.add(line)
         applied = None
-        if apply and newly:
+        if apply:
+            # Rows mapped in the steward count too (N-0111), not only rows this pass resolved.
+            from app.services.imports.cst_mapping_candidates import mark_steward_mapped_cst_lines_resolved
+
             session.flush()
+            mark_steward_mapped_cst_lines_resolved(session, int(job_id))
             summary = apply_customer_sellthrough_staging(session, int(job_id))
             applied = {"applied": summary.applied, "skipped_unresolved": summary.skipped_unresolved}
         session.commit()
@@ -658,7 +697,7 @@ def reresolve_job_residuals(
         }
 
 
-@router.post("/article-aliases/{alias_id}/confirm")
+@router.post("/article-aliases/{alias_id}/confirm", dependencies=_STEWARD_WRITE)
 def confirm_article_alias(
     alias_id: int,
     x_user_id: str | None = Header(default=None, alias="X-User-Id"),
@@ -675,7 +714,7 @@ def confirm_article_alias(
         return _alias_json(row, cust, prod)
 
 
-@router.post("/article-aliases/{alias_id}/reject")
+@router.post("/article-aliases/{alias_id}/reject", dependencies=_STEWARD_WRITE)
 def reject_article_alias(
     alias_id: int,
     body: AliasRejectBody | None = None,
@@ -696,3 +735,106 @@ def reject_article_alias(
         cust = session.get(DimCustomer, row.customer_id)
         prod = session.get(DimProduct, row.product_id)
         return _alias_json(row, cust, prod)
+
+
+# --- N-0110: customer stock gap ------------------------------------------------------
+
+
+class StockGapSettingsBody(BaseModel):
+    highlight_units: float = Field(gt=0, le=1_000_000)
+
+
+def _stock_gap_payload(rows: list[dict[str, Any]], threshold: float) -> dict:
+    from app.services.channel_intelligence.customer_stock_gap_cause import CAUSE_ORDER
+
+    compared = [r for r in rows if r["status"] == "compared"]
+    highlighted = [r for r in compared if r["highlighted"]]
+    return {
+        "threshold_units": threshold,
+        "counts": {
+            "compared": len(compared),
+            "highlighted": len(highlighted),
+            "first_report": sum(1 for r in rows if r["status"] == "first_report"),
+            # N-0111: weeks with sales but no reported on-hand (bridged), and the reports after unreported
+            # weeks (no sales either; stored as chain_restart).
+            "no_on_hand": sum(1 for r in rows if r["status"] == "no_on_hand"),
+            "chain_restart": sum(1 for r in rows if r["status"] == "chain_restart"),
+            # Highlighted rows by first cause; only "unexplained" is a stock-difference signal.
+            "highlighted_by_cause": {c: sum(1 for r in highlighted if r.get("gap_cause") == c) for c in CAUSE_ORDER},
+        },
+        "rows": rows,
+    }
+
+
+@router.get("/stock-gap")
+def stock_gap(
+    customer_id: int | None = Query(default=None),
+    product_id: int | None = Query(default=None),
+    highlighted_only: bool = Query(default=False),
+    user: dict = Depends(get_current_user),
+):
+    """Reported on-hand beside the expected position, one row per customer, product and report."""
+    from app.services import commercial_tenant_profile
+    from app.services.channel_intelligence.customer_stock_gap import list_stock_positions
+
+    tenant_id = tenant_id_from_user(user)
+    threshold = commercial_tenant_profile.stock_gap_highlight_units(tenant_id)
+    with SessionLocal() as session:
+        rows = list_stock_positions(
+            session,
+            tenant_id=tenant_id,
+            threshold_units=threshold,
+            customer_id=customer_id,
+            product_id=product_id,
+            highlighted_only=highlighted_only,
+        )
+        return _stock_gap_payload(rows, threshold)
+
+
+@router.put("/stock-gap/settings", dependencies=_STEWARD_WRITE)
+def put_stock_gap_settings(
+    body: StockGapSettingsBody,
+    user: dict = Depends(get_current_user),
+):
+    """Set the highlight threshold in absolute units (tenant setting)."""
+    from app.services import commercial_tenant_profile
+    from app.services.platform_audit import record_platform_audit_committed
+
+    tenant_id = tenant_id_from_user(user)
+    try:
+        commercial_tenant_profile.save_tenant_profile_overrides(
+            tenant_id, {"stock_gap_highlight_units": body.highlight_units}
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    record_platform_audit_committed(
+        user,
+        area="settings",
+        action="tenant_profile",
+        target_type="tenant",
+        target_id=tenant_id,
+        detail={"fields": ["stock_gap_highlight_units"], "stock_gap_highlight_units": body.highlight_units},
+    )
+    return {"threshold_units": commercial_tenant_profile.stock_gap_highlight_units(tenant_id)}
+
+
+@router.post("/stock-gap/recompute", dependencies=_STEWARD_WRITE)
+def recompute_stock_gap(
+    customer_id: int | None = Query(default=None),
+    user: dict = Depends(get_current_user),
+):
+    """Recompute expected positions (for example after late proof-of-delivery data)."""
+    from app.services.channel_intelligence.customer_stock_gap import (
+        recompute_all_customer_stock_positions,
+        recompute_customer_stock_positions,
+    )
+
+    tenant_id = tenant_id_from_user(user)
+    with SessionLocal() as session:
+        if customer_id is not None:
+            written = recompute_customer_stock_positions(session, tenant_id=tenant_id, customer_id=customer_id)
+            result = {"customers": 1, "positions": written}
+        else:
+            result = recompute_all_customer_stock_positions(session, tenant_id=tenant_id)
+        session.commit()
+        return result

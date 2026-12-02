@@ -41,9 +41,9 @@ _HEADERS = [
     "Dealer price",
     "Net price",
     "Disti cost",
-    "Calculated DAP (cost ccy)",
-    "Profit / unit",
-    "Profit total",
+    "Calculated DAP, price to distributor (cost ccy)",
+    "Margin vs PM controlled cost / unit",
+    "Margin vs PM controlled cost, total",
     "Customer feedback",
 ]
 
@@ -143,6 +143,9 @@ async def build_customer_lineup_slice_xlsx(
             ws.cell(row=row_idx, column=col, value=val)
         row_idx += 1
 
+    from app.services.export_literal_guard import force_text_cells
+
+    force_text_cells(wb)
     bio = BytesIO()
     wb.save(bio)
 

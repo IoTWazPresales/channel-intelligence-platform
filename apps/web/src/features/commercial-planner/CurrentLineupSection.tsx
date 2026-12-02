@@ -50,6 +50,12 @@ import {
   type ReconCustomerSlice,
   type ReconSummary,
 } from './lineupReconciliationDisplay';
+import {
+  LINE_IDENTIFIER_SALES_MODEL_COL_ID,
+  LINE_IDENTIFIER_SKU_COL_ID,
+} from '@/features/tenant/lineIdentifier';
+import { useLineIdentifierPreference } from '@/features/tenant/useLineIdentifierPreference';
+import { useCaseReconciliations } from './useCaseReconciliations';
 
 function formatHttpErrorDetail(detail: unknown): string {
   if (typeof detail === 'string') return detail;
@@ -206,6 +212,8 @@ type CommercialLineupLine = {
   } | null;
   calc_dap_cost_currency?: number | null;
   calc_profit_total?: number | null;
+  /** N-0080: one profit definition — margin vs PM controlled cost; DAP and landed cost beside it. */
+  profit?: LineupProfitFigures | null;
   rebate_pct_evidence?: number | null;
   dealer_margin_pct_evidence?: number | null;
   distributor_margin_pct_evidence?: number | null;
@@ -262,6 +270,8 @@ const UNIFIED_LINEUP_CALC_DEFAULTS = [
   'calc:net_price',
   'calc:disti_cost',
   'calc:dap',
+  'calc:pm_cost',
+  'calc:landed_cost',
   'calc:profit',
 ] as const;
 
@@ -332,6 +342,46 @@ const CORE_WORKBENCH_LABELS: Record<CoreWorkbenchId, string> = {
   sync: 'Sync preview (plan)',
 };
 
+/**
+ * SKU / sales-model text for one workbench identity column.
+ * Uses the same coalesced sources as the single-slot cell (`product_*` then raw), with no
+ * cross-fallback between the two columns — empty stays empty so the shared formatter can show —.
+ */
+function lineupWorkbenchIdentifierRaw(
+  ln: CommercialLineupLine,
+  which: 'sku' | 'sales_model',
+): string | null {
+  const raw =
+    which === 'sku'
+      ? (ln.product_sku ?? ln.sku_raw)
+      : (ln.product_sales_model_name ?? ln.model_raw);
+  const trimmed = raw?.trim() ?? '';
+  return trimmed ? trimmed : null;
+}
+
+/**
+ * Under `both` the grid col ids are the shared identity pair. The saved layout keeps the one
+ * `sku` slot (the stored preference values are not renamed).
+ */
+function collapseWorkbenchDisplayedColIds(order: string[], preference: string): string[] {
+  if (preference !== 'both') return order;
+  const collapsed: string[] = [];
+  for (const id of order) {
+    const stored =
+      id === LINE_IDENTIFIER_SKU_COL_ID || id === LINE_IDENTIFIER_SALES_MODEL_COL_ID ? 'sku' : id;
+    if (!collapsed.includes(stored)) collapsed.push(stored);
+  }
+  return collapsed;
+}
+
+/** Default layouts omit the `sku` slot. Under `both` that slot is the two identity columns, so the commercial template includes it. */
+function withBothIdentitySlot(ids: string[], preference: string): string[] {
+  if (preference !== 'both' || ids.includes('sku')) return ids;
+  const productIdx = ids.indexOf('product');
+  const insertAt = productIdx >= 0 ? productIdx + 1 : ids.length;
+  return [...ids.slice(0, insertAt), 'sku', ...ids.slice(insertAt)];
+}
+
 function rawHeaderMatchesProcessorAliases(header: string): boolean {
   const n = header.toLowerCase().trim();
   if (!n) return false;
@@ -391,6 +441,8 @@ function mergeWorkbenchAllowedIds(meta: WorkbenchColumnMetadata | undefined, has
     'calc:net_price',
     'calc:disti_cost',
     'calc:dap',
+    'calc:pm_cost',
+    'calc:landed_cost',
     'calc:profit',
   ]);
   if (hasPlan) s.add('sync');
@@ -487,8 +539,10 @@ const CALC_COLUMN_LABELS: Record<string, string> = {
   'calc:dealer_price': 'Dealer price (calc)',
   'calc:net_price': 'Net price (calc)',
   'calc:disti_cost': 'Disti cost (calc)',
-  'calc:dap': 'DAP (calc)',
-  'calc:profit': 'Profit total (calc)',
+  'calc:dap': 'DAP, price to distributor (calc)',
+  'calc:pm_cost': 'PM controlled cost',
+  'calc:landed_cost': 'Landed cost (not in margin)',
+  'calc:profit': 'Margin vs PM controlled cost, total (calc)',
 };
 
 const PCT_EVIDENCE_FIELDS = new Set([
@@ -514,6 +568,27 @@ function formatMoneyWorkbenchValue(value: unknown): string {
   const n = Number(value);
   if (!Number.isFinite(n)) return String(value);
   return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+export type LineupProfitFigures = {
+  cost_basis: string;
+  cost_basis_label: string;
+  currency: string | null;
+  units: number | null;
+  margin_per_unit: number | null;
+  margin_total: number | null;
+  margin_pct: number | null;
+  dap_per_unit: number | null;
+  pm_controlled_cost_per_unit: number | null;
+  landed_cost_per_unit: number | null;
+  flags: string[];
+};
+
+/** PM controlled cost / landed cost per unit from the line's profit block (N-0080). */
+function profitFigure(ln: CommercialLineupLine, key: 'pm_cost' | 'landed_cost'): number | null {
+  const p = ln.profit;
+  if (!p) return null;
+  return key === 'pm_cost' ? p.pm_controlled_cost_per_unit : p.landed_cost_per_unit;
 }
 
 function calcChainOutput(ln: CommercialLineupLine, outputKey: string): number | null {
@@ -1503,16 +1578,16 @@ function SyncPreviewDialog({
             {syncResult.skipped_open_channel_account_missing != null &&
               syncResult.skipped_open_channel_account_missing > 0 && (
                 <Typography variant="body2">
-                  Blocked — reference data missing: controlled dim_customer OPEN_CHANNEL not found (not a normal row
-                  mapping issue). From repo root run pnpm local:db:seed or pnpm docker:seed — never create from upload
-                  tokens: {syncResult.skipped_open_channel_account_missing}
+                  Blocked — the Open Channel account is missing. This is reference data, not a row that failed to
+                  match. From the repo root run pnpm local:db:seed or pnpm docker:seed. Do not create it from the
+                  file: {syncResult.skipped_open_channel_account_missing}
                 </Typography>
               )}
             {syncResult.skipped_missing_distributor != null && syncResult.skipped_missing_distributor > 0 && (
               <Typography variant="body2">
-                Skipped — distributor required for sync (includes unresolved distributor_token rows and missing
-                UNASSIGNED placeholder when distributor was intentionally blank). Map a distributor, use fallback, or
-                seed dim_distributor UNASSIGNED: {syncResult.skipped_missing_distributor}
+                Skipped — a distributor is required. That includes an unmatched distributor name, and a blank
+                distributor when the Unassigned placeholder is missing. Map a distributor, use a fallback, or load
+                the reference data: {syncResult.skipped_missing_distributor}
               </Typography>
             )}
             {syncResult.skipped_missing_quantity != null && syncResult.skipped_missing_quantity > 0 && (
@@ -1608,8 +1683,8 @@ function SyncPreviewDialog({
                 {preview.skipped_open_channel_account_missing != null &&
                   preview.skipped_open_channel_account_missing > 0 && (
                     <Typography variant="body2" color="error">
-                      Blocked — reference data setup: dim_customer OPEN_CHANNEL missing (pnpm local:db:seed or pnpm
-                      docker:seed). Not a row-mapping issue — do not create from file tokens:{' '}
+                      Blocked — the Open Channel account is missing (pnpm local:db:seed or pnpm docker:seed). This is
+                      not a row that failed to match. Do not create it from the file:{' '}
                       {preview.skipped_open_channel_account_missing}
                     </Typography>
                   )}
@@ -1671,6 +1746,7 @@ function CaseLinesDialog({
   caseId: number;
   caseLabel: string;
 }) {
+  const lineIdent = useLineIdentifierPreference();
   const { data, isLoading } = useQuery<CaseLinesResponse>({
     queryKey: ['commercial-lineup-case-lines', caseId],
     queryFn: ({ signal }) =>
@@ -1700,7 +1776,9 @@ function CaseLinesDialog({
                 <TableRow>
                   <TableCell>#</TableCell>
                   <TableCell>Model / product</TableCell>
-                  <TableCell>SKU</TableCell>
+                  {lineIdent.headers.map((h) => (
+                    <TableCell key={h}>{h}</TableCell>
+                  ))}
                   <TableCell>Part #</TableCell>
                   <TableCell>Customer</TableCell>
                   <TableCell>Distributor</TableCell>
@@ -1723,11 +1801,13 @@ function CaseLinesDialog({
                         </Typography>
                       )}
                     </TableCell>
-                    <TableCell>
-                      <Typography variant="body2" fontFamily="monospace">
-                        {ln.product_sku ?? ln.sku_raw ?? '—'}
-                      </Typography>
-                    </TableCell>
+                    {lineIdent.values(ln.product_sku ?? ln.sku_raw, ln.product_sales_model_name ?? ln.model_raw).map((v, i) => (
+                      <TableCell key={lineIdent.headers[i]}>
+                        <Typography variant="body2" fontFamily="monospace">
+                          {v}
+                        </Typography>
+                      </TableCell>
+                    ))}
                     <TableCell>{ln.product_part_number ?? ln.part_number_raw ?? '—'}</TableCell>
                     <TableCell>{lineupCustomerCell(ln)}</TableCell>
                     <TableCell>{lineupDistributorCell(ln)}</TableCell>
@@ -1862,12 +1942,17 @@ type ReconResponse = {
   data_unavailable?: boolean;
 };
 
-function CaseReconciliationInline({ caseId }: { caseId: number }) {
-  const { data, isLoading } = useQuery({
-    queryKey: ['lineup-po-reconciliation', caseId],
-    queryFn: ({ signal }) =>
-      apiGet<ReconResponse>(`/api/v1/commercial-planner/lineup/po-reconciliation?case_id=${caseId}`, { signal }),
-  });
+/** Presentational: the payload comes from ONE batched request for all listed cases (see
+ * ``useCaseReconciliations``), not one request per case. */
+function CaseReconciliationInline({
+  caseId,
+  data,
+  isLoading,
+}: {
+  caseId: number;
+  data: ReconResponse | undefined;
+  isLoading: boolean;
+}) {
 
   if (isLoading) {
     return (
@@ -2556,8 +2641,8 @@ function UploadLineupDialog({
   onCreated: () => void;
 }) {
   const [periodLabel, setPeriodLabel] = useState('');
-  const [currencyCode, setCurrencyCode] = useState('ZAR');
-  const [countryCode, setCountryCode] = useState('ZA');
+  const [currencyCode, setCurrencyCode] = useState('');
+  const [countryCode, setCountryCode] = useState('');
   const [notes, setNotes] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [creating, setCreating] = useState(false);
@@ -2573,10 +2658,10 @@ function UploadLineupDialog({
 
   useEffect(() => {
     if (!open) return;
-    const cc = (planCountryCode ?? '').trim() || 'ZA';
-    const cur = (planCurrencyCode ?? '').trim() || 'USD';
-    setCountryCode(cc.length <= 3 ? cc.toUpperCase() : 'ZA');
-    setCurrencyCode(cur.length >= 3 ? cur.toUpperCase().slice(0, 8) : 'USD');
+    const cc = (planCountryCode ?? '').trim().toUpperCase();
+    const cur = (planCurrencyCode ?? '').trim().toUpperCase();
+    setCountryCode(cc.length > 0 && cc.length <= 3 ? cc : '');
+    setCurrencyCode(cur.length >= 3 ? cur.slice(0, 8) : '');
   }, [open, planCountryCode, planCurrencyCode]);
 
   const handleClose = () => {
@@ -2863,6 +2948,15 @@ export function CurrentLineupSection({
   allowUpload?: boolean;
 }) {
   const qc = useQueryClient();
+  const lineIdent = useLineIdentifierPreference();
+  // Same query as the preference hook so the workbench waits for the real preference before
+  // saving a default column layout (a still-loading profile parses as `sku`).
+  const identProfile = useQuery({
+    queryKey: ['auth', 'tenant-commercial-profile'],
+    queryFn: ({ signal }) =>
+      apiGet<{ line_identifier_preference?: string }>('/api/v1/auth/tenant-commercial-profile', { signal }),
+    staleTime: 60_000,
+  });
   const [expanded, setExpanded] = useState(true);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [viewLinesCase, setViewLinesCase] = useState<CommercialLineupCase | null>(null);
@@ -2993,13 +3087,14 @@ export function CurrentLineupSection({
       setVisibleCols([]);
       return;
     }
-    if (!wbMetaReady) return;
+    if (!wbMetaReady || !identProfile.isFetched) return;
     const allow = mergeWorkbenchAllowedIds(wbMeta, hasWorkbenchPlan);
     const defaults = defaultUnifiedLineupWorkbenchIds(wbMeta, hasWorkbenchPlan);
-    const stored = readInitialWorkbenchVisible(activeCaseId, wbMeta, hasWorkbenchPlan);
-    const chosen = stored.filter((id) => allow.has(id));
+    const stored = readCaseWorkbenchStorage(activeCaseId);
+    let chosen = (stored ?? defaults).filter((id) => allow.has(id));
+    if (!stored) chosen = withBothIdentitySlot(chosen, lineIdent.preference);
     setVisibleCols(chosen.length ? chosen : defaults.filter((id) => allow.has(id)));
-  }, [activeCaseId, wbMetaReady, wbMeta, hasWorkbenchPlan]);
+  }, [activeCaseId, wbMetaReady, wbMeta, hasWorkbenchPlan, identProfile.isFetched, lineIdent.preference]);
 
   useEffect(() => {
     if (activeCaseId == null || !visibleCols.length) return;
@@ -3119,7 +3214,7 @@ export function CurrentLineupSection({
       if (colId === 'sku')
         return (
           <Typography variant="body2" fontFamily="monospace">
-            {ln.product_sku ?? ln.sku_raw ?? '—'}
+            {lineIdent.value(ln.product_sku ?? ln.sku_raw, ln.product_sales_model_name ?? ln.model_raw)}
           </Typography>
         );
       if (colId === 'part') return ln.product_part_number ?? ln.part_number_raw ?? '—';
@@ -3189,6 +3284,11 @@ export function CurrentLineupSection({
         if (key === 'profit') {
           const v = ln.calc_profit_total ?? calcChainOutput(ln, 'calc_profit_total');
           return formatMoneyWorkbenchValue(v);
+        }
+        if (key === 'pm_cost') return formatMoneyWorkbenchValue(profitFigure(ln, 'pm_cost'));
+        if (key === 'landed_cost') {
+          const v = profitFigure(ln, 'landed_cost');
+          return v == null ? 'Not recorded' : formatMoneyWorkbenchValue(v);
         }
         const outputKey =
           key === 'dealer_price'
@@ -3269,7 +3369,7 @@ export function CurrentLineupSection({
       }
       return '—';
     },
-    [activeCaseId, patchLineMutation, showSyncWorkbenchCol],
+    [activeCaseId, patchLineMutation, showSyncWorkbenchCol, lineIdent],
   );
 
   // Primitive value for AG Grid sort/filter (cellRenderer below handles rich display). Mirrors the
@@ -3278,7 +3378,7 @@ export function CurrentLineupSection({
     (ln: CommercialLineupLine, colId: string): string | number | null => {
       if (colId === 'num') return ln.source_row_number ?? ln.id;
       if (colId === 'product') return lineupProductLabel(ln);
-      if (colId === 'sku') return ln.product_sku ?? ln.sku_raw ?? '—';
+      if (colId === 'sku') return lineIdent.value(ln.product_sku ?? ln.sku_raw, ln.product_sales_model_name ?? ln.model_raw);
       if (colId === 'part') return ln.product_part_number ?? ln.part_number_raw ?? '—';
       if (colId === 'cust') return lineupCustomerCell(ln);
       if (colId === 'dist') return lineupDistributorCell(ln);
@@ -3290,6 +3390,7 @@ export function CurrentLineupSection({
         const key = colId.slice(5);
         if (key === 'dap') return ln.calc_dap_cost_currency ?? calcChainOutput(ln, 'calc_dap_cost_currency');
         if (key === 'profit') return ln.calc_profit_total ?? calcChainOutput(ln, 'calc_profit_total');
+        if (key === 'pm_cost' || key === 'landed_cost') return profitFigure(ln, key);
         const outputKey =
           key === 'dealer_price'
             ? 'calc_dealer_price_local'
@@ -3327,14 +3428,31 @@ export function CurrentLineupSection({
       if (colId.startsWith('sync:')) return formatSyncFieldForWorkbench(ln, colId.slice(5));
       return '—';
     },
-    [showSyncWorkbenchCol],
+    [showSyncWorkbenchCol, lineIdent],
   );
 
   const wbCanEdit = activeCase?.commercial_status === 'draft_imported';
 
   const wbColumnDefs = useMemo<ColDef[]>(() => {
-    return visibleColsFiltered.map((colId) => {
-      const headerName = workbenchColumnLabel(colId, wbMeta);
+    return visibleColsFiltered.flatMap((colId): ColDef[] => {
+      // `both` splits the one saved `sku` slot into the shared identity columns. Single modes
+      // stay on the `sku` colId below (welded header + value, including the other-identifier fallback).
+      if (colId === 'sku' && lineIdent.preference === 'both') {
+        const identCols = lineIdent.columns<CommercialLineupLine>(
+          { sku: 'product_sku', salesModel: 'product_sales_model_name' },
+          { minWidth: 120, sortable: true },
+        );
+        return identCols.map((col) => {
+          const which = col.colId === LINE_IDENTIFIER_SKU_COL_ID ? 'sku' : 'sales_model';
+          return {
+            ...col,
+            sortable: true,
+            valueGetter: (p) =>
+              p.data ? lineupWorkbenchIdentifierRaw(p.data as CommercialLineupLine, which) : null,
+          } satisfies ColDef;
+        });
+      }
+      const headerName = colId === 'sku' ? lineIdent.header : workbenchColumnLabel(colId, wbMeta);
       const editableField =
         colId === 'units'
           ? 'quantity_units'
@@ -3344,27 +3462,31 @@ export function CurrentLineupSection({
               ? 'promo_price_evidence_local'
               : null;
       if (wbCanEdit && editableField) {
-        return {
+        return [
+          {
+            colId,
+            headerName,
+            editable: true,
+            type: 'numericColumn',
+            minWidth: 100,
+            valueGetter: (p) =>
+              p.data ? ((p.data as Record<string, unknown>)[editableField] as number | null) ?? null : null,
+            valueFormatter: (p) => (p.value == null || p.value === '' ? '' : String(p.value)),
+          } satisfies ColDef,
+        ];
+      }
+      return [
+        {
           colId,
           headerName,
-          editable: true,
-          type: 'numericColumn',
-          minWidth: 100,
-          valueGetter: (p) =>
-            p.data ? ((p.data as Record<string, unknown>)[editableField] as number | null) ?? null : null,
-          valueFormatter: (p) => (p.value == null || p.value === '' ? '' : String(p.value)),
-        } satisfies ColDef;
-      }
-      return {
-        colId,
-        headerName,
-        minWidth: colId === 'num' ? 72 : 120,
-        valueGetter: (p) => (p.data ? wbCellValue(p.data as CommercialLineupLine, colId) : null),
-        cellRenderer: (p: ICellRendererParams<CommercialLineupLine>) =>
-          p.data ? wbCellContent(p.data, colId, false) : null,
-      } satisfies ColDef;
+          minWidth: colId === 'num' ? 72 : 120,
+          valueGetter: (p) => (p.data ? wbCellValue(p.data as CommercialLineupLine, colId) : null),
+          cellRenderer: (p: ICellRendererParams<CommercialLineupLine>) =>
+            p.data ? wbCellContent(p.data, colId, false) : null,
+        } satisfies ColDef,
+      ];
     });
-  }, [visibleColsFiltered, wbMeta, wbCanEdit, wbCellValue, wbCellContent]);
+  }, [visibleColsFiltered, wbMeta, wbCanEdit, wbCellValue, wbCellContent, lineIdent]);
 
   const onWbCellValueChanged = useCallback(
     (e: CellValueChangedEvent) => {
@@ -3397,7 +3519,8 @@ export function CurrentLineupSection({
       onCellValueChanged: (e) => onWbCellValueChanged(e),
       // Persist user column reordering back into visibleCols (which is saved to localStorage).
       onDragStopped: (e) => {
-        const order = e.api.getAllDisplayedColumns().map((c) => c.getColId());
+        const displayed = e.api.getAllDisplayedColumns().map((c) => c.getColId());
+        const order = collapseWorkbenchDisplayedColIds(displayed, lineIdent.preference);
         if (!order.length) return;
         setVisibleCols((prev) => {
           const displayed = new Set(order);
@@ -3410,7 +3533,7 @@ export function CurrentLineupSection({
         });
       },
     }),
-    [onWbCellValueChanged],
+    [onWbCellValueChanged, lineIdent.preference],
   );
 
   const statusMutation = useMutation({
@@ -3499,6 +3622,13 @@ export function CurrentLineupSection({
       setAssignDistCase(null);
     },
   });
+
+  // One batched reconciliation read for every case that has linked POs (was one request per case).
+  const reconCaseIds = useMemo(
+    () => (cases ?? []).filter((c) => (c.po_count ?? 0) > 0).map((c) => c.id),
+    [cases],
+  );
+  const recon = useCaseReconciliations<ReconResponse>(reconCaseIds);
 
   const count = cases?.length ?? 0;
 
@@ -3602,7 +3732,7 @@ export function CurrentLineupSection({
                 Upload current lineup
               </Button>
             ) : (
-              <Tooltip title="Lineup uploads now run through the unified multi-file importer in the Import Centre.">
+              <Tooltip title="Lineup uploads now run through the unified multi-file importer in the Import Center.">
                 <Button
                   size="small"
                   variant="outlined"
@@ -3610,7 +3740,7 @@ export function CurrentLineupSection({
                   href="/admin/imports"
                   data-testid="upload-current-lineup-link"
                 >
-                  Import lineups in Import Centre
+                  Import lineups in Import Center
                 </Button>
               </Tooltip>
             ))}
@@ -3649,7 +3779,7 @@ export function CurrentLineupSection({
               <Typography variant="body2" color="text.secondary" data-testid="lineup-empty-state">
                 {effectivePlanId != null
                   ? 'No lineup cases for this plan. Toggle “Show all (ignore plan)” to browse every uploaded lineup.'
-                  : 'No lineup cases uploaded yet. Upload lineups in the Import Centre.'}
+                  : 'No lineup cases uploaded yet. Upload lineups in the Import Center.'}
               </Typography>
             ) : (
               <Stack spacing={2} data-testid="lineup-case-groups">
@@ -3858,7 +3988,11 @@ export function CurrentLineupSection({
                     )}
                     {(c.po_count ?? 0) > 0 && (
                       <Box sx={{ flexBasis: '100%' }}>
-                        <CaseReconciliationInline caseId={c.id} />
+                        <CaseReconciliationInline
+                          caseId={c.id}
+                          data={recon.byCaseId?.[String(c.id)]}
+                          isLoading={recon.isLoading}
+                        />
                       </Box>
                     )}
                   </Box>
@@ -3966,7 +4100,10 @@ export function CurrentLineupSection({
                     const q = colSelectorSearch.toLowerCase().trim();
                     const cols = q
                       ? group.cols.filter((id) =>
-                          workbenchColumnLabel(id, wbMeta).toLowerCase().includes(q),
+                          workbenchColumnLabel(id, wbMeta).toLowerCase().includes(q) ||
+                            (id === 'sku' &&
+                              (lineIdent.header.toLowerCase().includes(q) ||
+                                lineIdent.headers.some((h) => h.toLowerCase().includes(q)))),
                         )
                       : group.cols;
                     if (!cols.length) return null;
@@ -4003,7 +4140,7 @@ export function CurrentLineupSection({
                               }
                               label={
                                 <Typography variant="body2" sx={{ fontSize: '0.8rem' }}>
-                                  {workbenchColumnLabel(id, wbMeta)}
+                                  {id === 'sku' ? lineIdent.headers.join(', ') : workbenchColumnLabel(id, wbMeta)}
                                 </Typography>
                               }
                             />
@@ -4018,7 +4155,12 @@ export function CurrentLineupSection({
                 <Button
                   size="small"
                   onClick={() => {
-                    setVisibleCols(defaultUnifiedLineupWorkbenchIds(wbMeta, hasWorkbenchPlan));
+                    setVisibleCols(
+                      withBothIdentitySlot(
+                        defaultUnifiedLineupWorkbenchIds(wbMeta, hasWorkbenchPlan),
+                        lineIdent.preference,
+                      ),
+                    );
                   }}
                   data-testid="lineup-columns-preset-commercial"
                 >

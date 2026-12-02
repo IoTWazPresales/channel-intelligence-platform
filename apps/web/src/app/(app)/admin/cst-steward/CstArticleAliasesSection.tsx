@@ -30,9 +30,9 @@ import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
 import { ModuleDataSection } from '@/components/ModuleDataSection';
 import { ModuleGridToolbar } from '@/components/ModuleGridToolbar';
 import {
-  MasterColumnPickerDialog,
+  ColumnPickerDialog,
   type MasterColumnPickerGroup,
-} from '@/components/masterGrid/MasterColumnPickerDialog';
+} from '@/features/workbench-ui/ColumnPickerDialog';
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
 import { OPS_LIST_GRID_PAGINATION } from '@/features/shell/opsListGridPagination';
 import { apiGet, apiPatch, apiPost, apiPostFormData } from '@/lib/api';
@@ -467,10 +467,11 @@ export function CstArticleAliasesSection() {
     [confirmAlias, openEdit, rejectAlias],
   );
 
+  // No AG Grid `loading` overlay here: ModuleDataSection owns the loading state and
+  // does not mount the grid until rows are ready, so the overlay was unreachable.
   const gridOptions = useMemo(
     () => ({
       getRowId: (p: { data?: AliasRow }) => String(p.data!.id),
-      loading: loadingAliases,
       ...OPS_LIST_GRID_PAGINATION,
       onGridReady,
       onColumnMoved: onColumnStateEvent,
@@ -478,7 +479,7 @@ export function CstArticleAliasesSection() {
       onColumnPinned: onColumnStateEvent,
       onColumnResized: onColumnStateEvent,
     }),
-    [loadingAliases, onGridReady, onColumnStateEvent],
+    [onGridReady, onColumnStateEvent],
   );
 
   const busy =
@@ -649,7 +650,8 @@ export function CstArticleAliasesSection() {
         />
       </ModuleDataSection>
 
-      <MasterColumnPickerDialog
+      <ColumnPickerDialog
+        size="md"
         open={columnsOpen}
         onClose={() => setColumnsOpen(false)}
         title="Article alias columns"

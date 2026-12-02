@@ -21,6 +21,8 @@ from app.models import (  # noqa: F401
     CporCaseEvent,
     CporCaseLine,
     CporClaimEvidenceLine,
+    FxDailyRate,
+    PortCondition,
     CustomerListing,
     DimBudgetOwner,
     DimChannel,
@@ -82,9 +84,13 @@ from app.models import (  # noqa: F401
     StockHealth,
     StockRisk,
     TaskRun,
+    UserCustomerAccount,
     WeeksOfCoverObservation,
     WeeksOfStock,
     ShippingMailerRecipient,
+    SiteCandidate,
+    DcServedAccount,
+    StoreDcTenantConfig,
 )
 
 config = context.config

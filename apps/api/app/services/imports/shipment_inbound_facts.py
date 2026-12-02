@@ -1,19 +1,33 @@
-"""Upsert ``fact_inbound_shipment`` from ``ShipmentEvidenceLine`` (inbound apply truth layer)."""
+"""Upsert ``fact_inbound_shipment`` from shipment evidence (inbound apply truth layer).
+
+D4: each evidence line is read as an ``EvidenceRow``: job scope and steward state from ``shipment_evidence_line``, the
+parsed payload from the line's newest observation. A line with no observation fails the apply loudly.
+"""
 
 from __future__ import annotations
 
+import logging
+import time
 from collections import defaultdict
 from datetime import date
 from typing import Any, Callable
 
-from sqlalchemy import case, delete, func, literal, select
+logger = logging.getLogger(__name__)
+
+from sqlalchemy import case, delete, func, literal, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.models.facts import FactInboundShipment
-from app.models.shipment_evidence import ShipmentEvidenceLine
+from app.services.imports.shipment_evidence_rows import EvidenceRow, MissingEvidencePayload, load_evidence_rows
+from app.models.shipment_water import WATER_FIELDS
 from app.services.imports.shipment_apply_failure import ShipmentApplyRowError
 from app.services.imports.shipment_evidence_line_identity import fact_upsert_key_for_evidence_values
+from app.services.imports.shipment_shipped_fact_identity_twin_merge import (
+    retire_orphaned_open_rows,
+    retire_po_less_twins_written_by_job,
+)
+from app.services.shipment_live_line import live_line
 from app.utils.json_safe import to_jsonable
 
 
@@ -81,13 +95,15 @@ _UPSERT_REFRESH_COLUMNS: tuple[str, ...] = (
     "reference",
     "status",
     "tenant_id",
+    # On the water (20261101_0049): copied from the evidence line, refreshed with it.
+    *WATER_FIELDS,
 )
 
 _UPSERT_CHUNK_SIZE = 500
 _FACT_UPSERT_CONSTRAINT = "uq_fact_inbound_shipment_fact_upsert_key"
 
 
-def _coalesce_shipment_dates(line: ShipmentEvidenceLine) -> date | None:
+def _coalesce_shipment_dates(line: EvidenceRow) -> date | None:
     for d in (
         line.pod_date,
         line.est_pod_date,
@@ -102,11 +118,11 @@ def _coalesce_shipment_dates(line: ShipmentEvidenceLine) -> date | None:
     return None
 
 
-def _derive_inbound_status(line: ShipmentEvidenceLine) -> str:
+def _derive_inbound_status(line: EvidenceRow) -> str:
     return _status_for_pod(line.pod_date)
 
 
-def _row_values_from_evidence(line: ShipmentEvidenceLine, *, tenant_id: str = "default") -> dict[str, Any]:
+def _row_values_from_evidence(line: EvidenceRow, *, tenant_id: str = "default") -> dict[str, Any]:
     eta = _coalesce_shipment_dates(line)
     raw = line.raw_source_row if isinstance(line.raw_source_row, dict) else {}
     base = {
@@ -163,6 +179,7 @@ def _row_values_from_evidence(line: ShipmentEvidenceLine, *, tenant_id: str = "d
         "reference": line.order_no,
         "status": _derive_inbound_status(line),
         "tenant_id": (tenant_id or "default").strip() or "default",
+        **{name: getattr(line, name, None) for name in WATER_FIELDS},
     }
     base["fact_upsert_key"] = fact_upsert_key_for_evidence_values(base)
     return base
@@ -190,10 +207,10 @@ def _merge_shipped_row_into(target: dict[str, Any], incoming: dict[str, Any]) ->
 
 def _dedupe_rows_for_fact_upsert(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Collapse rows sharing ``fact_upsert_key`` within a chunk (shipped sums qty)."""
-    order: list[str] = []
-    by_key: dict[str, dict[str, Any]] = {}
+    order: list[Any] = []
+    by_key: dict[Any, dict[str, Any]] = {}
     for row in rows:
-        key = str(row["fact_upsert_key"])
+        key = (str(row.get("tenant_id") or "default"), str(row["fact_upsert_key"]))
         if key not in by_key:
             by_key[key] = dict(row)
             order.append(key)
@@ -232,7 +249,7 @@ def _upsert_open_order_chunk(db: Session, tbl: Any, rows: list[dict[str, Any]]) 
 
 
 def _upsert_single_evidence_row(
-    db: Session, tbl: Any, line: ShipmentEvidenceLine, *, tenant_id: str = "default"
+    db: Session, tbl: Any, line: EvidenceRow, *, tenant_id: str = "default"
 ) -> None:
     row_values = _row_values_from_evidence(line, tenant_id=tenant_id)
     line_state = (row_values.get("line_state") or "").strip().lower()
@@ -245,7 +262,7 @@ def _upsert_single_evidence_row(
 def _upsert_evidence_chunk(
     db: Session,
     tbl: Any,
-    chunk: list[ShipmentEvidenceLine],
+    chunk: list[EvidenceRow],
     row_values: list[dict[str, Any]],
     *,
     tenant_id: str = "default",
@@ -278,11 +295,13 @@ def _upsert_evidence_chunk(
         ) from chunk_exc
 
 
-def _existing_pod_by_fact_keys(db: Session, keys: list[str]) -> dict[str, date]:
+def _existing_pod_by_fact_keys(db: Session, keys: list[str], tenant_id: str = "default") -> dict[str, date]:
+    """Prior POD per fact key of ONE tenant: a key string is only unique inside a tenant (GOV-008 M5)."""
     if not keys:
         return {}
     rows = db.execute(
         select(FactInboundShipment.fact_upsert_key, FactInboundShipment.pod_date).where(
+            FactInboundShipment.tenant_id == tenant_id,
             FactInboundShipment.fact_upsert_key.in_(keys),
             FactInboundShipment.pod_date.is_not(None),
         )
@@ -306,11 +325,139 @@ def _upsert_shipped_chunk(db: Session, tbl: Any, rows: list[dict[str, Any]]) -> 
     if not rows:
         return
     aggregated = _dedupe_rows_for_fact_upsert(rows)
-    keys = [str(r["fact_upsert_key"]) for r in aggregated]
-    prior_pod = _existing_pod_by_fact_keys(db, keys)
-    _apply_sticky_pod_to_rows(aggregated, prior_pod)
-    db.execute(delete(FactInboundShipment).where(FactInboundShipment.fact_upsert_key.in_(keys)))
+    # The replace is per tenant: tenant B's load of a key that tenant A also holds must never read or delete A's fact
+    # (GOV-008 M5, probe P8). With the 0051 unique constraint (tenant_id, fact_upsert_key) both facts coexist; on a
+    # database still on the old global constraint the insert then fails loudly instead of deleting A's fact.
+    by_tenant: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in aggregated:
+        by_tenant[(str(row.get("tenant_id") or "default").strip() or "default")].append(row)
+    for tenant, tenant_rows in by_tenant.items():
+        keys = [str(r["fact_upsert_key"]) for r in tenant_rows]
+        prior_pod = _existing_pod_by_fact_keys(db, keys, tenant)
+        _apply_sticky_pod_to_rows(tenant_rows, prior_pod)
+        db.execute(
+            delete(FactInboundShipment).where(
+                FactInboundShipment.tenant_id == tenant, FactInboundShipment.fact_upsert_key.in_(keys)
+            )
+        )
     db.execute(pg_insert(tbl).values(aggregated))
+
+
+_GUARD_LOOKUP_BATCH = 2000
+
+
+def _blank(value: Any) -> bool:
+    return value is None or not str(value).strip()
+
+
+def _norm(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
+def _closed_keys_among(db: Session, keys: list[str], tenant_id: str = "default") -> set[str]:
+    """Fact keys (of ``keys``) whose fact, in this tenant, is closed: the book already decided that line is gone."""
+    found: set[str] = set()
+    for i in range(0, len(keys), _GUARD_LOOKUP_BATCH):
+        batch = keys[i : i + _GUARD_LOOKUP_BATCH]
+        found.update(
+            str(k)
+            for k in db.scalars(
+                select(FactInboundShipment.fact_upsert_key).where(
+                    FactInboundShipment.tenant_id == tenant_id,
+                    FactInboundShipment.fact_upsert_key.in_(batch),
+                    ~live_line(FactInboundShipment.line_state),
+                )
+            ).all()
+        )
+    return found
+
+
+def _open_line_identities_under_other_keys(
+    db: Session, tenant_id: str, import_job_id: int, rows: list[dict[str, Any]]
+) -> dict[tuple[str, str, str, str, str], set[str]]:
+    """Open facts of OTHER jobs that carry the same order line as one of ``rows`` under a different key.
+
+    The identity is report type + order + order line + item + operating unit. A row without an order line has no
+    line identity and is never matched (an order + item can hold several lines).
+    """
+    wanted = {
+        (r["report_type"], r["order_no"], r["order_line"], r["item_code"])
+        for r in rows
+        if not (_blank(r.get("order_no")) or _blank(r.get("order_line")) or _blank(r.get("item_code")))
+    }
+    out: dict[tuple[str, str, str, str, str], set[str]] = defaultdict(set)
+    batch_list = list(wanted)
+    for i in range(0, len(batch_list), _GUARD_LOOKUP_BATCH):
+        batch = batch_list[i : i + _GUARD_LOOKUP_BATCH]
+        found = db.execute(
+            select(
+                FactInboundShipment.report_type,
+                FactInboundShipment.order_no,
+                FactInboundShipment.order_line,
+                FactInboundShipment.item_code,
+                FactInboundShipment.operating_unit,
+                FactInboundShipment.fact_upsert_key,
+            ).where(
+                FactInboundShipment.tenant_id == tenant_id,
+                func.lower(func.coalesce(FactInboundShipment.line_state, "")) == "open_order",
+                FactInboundShipment.import_job_id.is_distinct_from(int(import_job_id)),
+                tuple_(
+                    FactInboundShipment.report_type,
+                    FactInboundShipment.order_no,
+                    FactInboundShipment.order_line,
+                    FactInboundShipment.item_code,
+                ).in_(batch),
+            )
+        ).all()
+        for rt, order, oline, item, ou, key in found:
+            out[(str(rt), _norm(order), _norm(oline), _norm(item), _norm(ou))].add(str(key))
+    return out
+
+
+def _apply_closed_and_duplicate_guard(
+    db: Session,
+    *,
+    tenant_id: str,
+    import_job_id: int,
+    lines: list[EvidenceRow],
+    values: list[dict[str, Any]],
+    guard_report_types: frozenset[str],
+    report: dict[str, Any],
+) -> tuple[list[EvidenceRow], list[dict[str, Any]]]:
+    """Drop the rows an undated complete-book file must not write (GOV-008 M2).
+
+    1. A row whose fact key is a closed fact is not written: a closed fact stays closed. Without a report date the
+       file cannot say it is newer than the close.
+    2. An open row whose order line is already open under another key (another job) is not written: both would be open
+       for one line. The fact already open stays; a dated file re-keys it.
+    Both are counted in ``report``; nothing is deleted and no fact is touched.
+    """
+    guarded = [i for i, v in enumerate(values) if v.get("report_type") in guard_report_types and v.get("fact_upsert_key")]
+    closed_keys = _closed_keys_among(db, sorted({str(values[i]["fact_upsert_key"]) for i in guarded}), tenant_id)
+    open_rows = [values[i] for i in guarded if (values[i].get("line_state") or "").strip().lower() != "shipped"]
+    identities = _open_line_identities_under_other_keys(db, tenant_id, import_job_id, open_rows)
+
+    drop: set[int] = set()
+    for i in guarded:
+        v = values[i]
+        key = str(v["fact_upsert_key"])
+        qty = float(v.get("quantity") or 0)
+        if key in closed_keys:
+            drop.add(i)
+            report["already_closed_not_reopened"] += 1
+            report["already_closed_not_reopened_units"] += qty
+            continue
+        if (v.get("line_state") or "").strip().lower() == "shipped":
+            continue
+        ident = (str(v["report_type"]), _norm(v.get("order_no")), _norm(v.get("order_line")), _norm(v.get("item_code")), _norm(v.get("operating_unit")))
+        others = identities.get(ident, set()) - {key}
+        if others and not (_blank(v.get("order_no")) or _blank(v.get("order_line")) or _blank(v.get("item_code"))):
+            drop.add(i)
+            report["already_open_not_duplicated"] += 1
+            report["already_open_not_duplicated_units"] += qty
+    if not drop:
+        return lines, values
+    return [l for i, l in enumerate(lines) if i not in drop], [v for i, v in enumerate(values) if i not in drop]
 
 
 def upsert_inbound_shipment_facts_for_job(
@@ -319,32 +466,83 @@ def upsert_inbound_shipment_facts_for_job(
     *,
     on_progress: Callable[[int, int], None] | None = None,
     chunk_size: int = _UPSERT_CHUNK_SIZE,
+    guard_report_types: frozenset[str] | None = None,
+    report: dict[str, Any] | None = None,
+    skip_scopes: frozenset[tuple[str, str]] | None = None,
 ) -> int:
     """Insert/update ``fact_inbound_shipment`` for every evidence line on the job.
 
     Shipped rows replace by PO-inclusive ``fact_upsert_key`` (invoice lines within PO sum).
     keep per-job ``source_key`` upsert semantics.
+
+    ``guard_report_types`` (an undated complete-book file, GOV-008 M2): rows of these report types never re-open a closed
+    fact and never add a second open fact for a line already open under another key. ``report`` (optional) receives the
+    counts: ``already_closed_not_reopened``, ``already_open_not_duplicated`` (rows) and their ``_units``.
+    The returned number is the evidence rows written, so it excludes the rows the guard left out.
     """
     from app.models.ingestion import ImportJob
 
+    started = time.perf_counter()
     job = db.get(ImportJob, int(import_job_id))
     tid = (getattr(job, "tenant_id", None) or "default").strip() or "default" if job else "default"
-    lines = list(
-        db.scalars(
-            select(ShipmentEvidenceLine)
-            .where(ShipmentEvidenceLine.import_job_id == int(import_job_id))
-            .order_by(ShipmentEvidenceLine.id)
-        ).all()
-    )
-    total = len(lines)
+    lines = load_evidence_rows(db, job_id=int(import_job_id))
+    without_payload = [r.id for r in lines if not r.has_payload]
+    if without_payload:
+        raise MissingEvidencePayload(
+            f"job {int(import_job_id)}: {len(without_payload)} evidence line(s) have no observation "
+            f"(first ids {without_payload[:5]}); re-validate the job before applying"
+        )
     tbl = FactInboundShipment.__table__
     n = 0
-    for start in range(0, total, chunk_size):
-        chunk = lines[start : start + chunk_size]
-        row_values = [_row_values_from_evidence(line, tenant_id=tid) for line in chunk]
-        _upsert_evidence_chunk(db, tbl, chunk, row_values, tenant_id=tid)
-        n += len(chunk)
+    # Rows that share a fact key (invoice lines of one delivery + item + PO) add up inside one chunk, and a later chunk
+    # replaces the key. So lines of one key are never split across chunks: they are kept together, at the place the key
+    # first appears, and a chunk ends only between keys.
+    values = [_row_values_from_evidence(line, tenant_id=tid) for line in lines]
+    if report is None:
+        report = {}
+    for k in ("already_closed_not_reopened", "already_closed_not_reopened_units", "already_open_not_duplicated", "already_open_not_duplicated_units"):
+        report.setdefault(k, 0)
+    if skip_scopes:
+        # Scopes (report type, operating unit) whose own book is newer than this file: this older file writes nothing for them.
+        def _scope(v: dict[str, Any]) -> tuple[str, str]:
+            rt = str(v.get("report_type") or "")
+            return rt, "" if rt == "acza_workbook_bom_not_ready" else str(v.get("operating_unit") or "")
+
+        keep = [i for i, v in enumerate(values) if _scope(v) not in skip_scopes]
+        lines, values = [lines[i] for i in keep], [values[i] for i in keep]
+    if guard_report_types:
+        lines, values = _apply_closed_and_duplicate_guard(
+            db, tenant_id=tid, import_job_id=int(import_job_id), lines=lines, values=values,
+            guard_report_types=guard_report_types, report=report,
+        )
+    total = len(lines)
+    groups: dict[str, list[int]] = {}
+    for i, v in enumerate(values):
+        groups.setdefault(str(v.get("fact_upsert_key") or f"#{i}"), []).append(i)
+    chunks: list[list[int]] = []
+    for idxs in groups.values():
+        if not chunks or len(chunks[-1]) + len(idxs) > chunk_size:
+            chunks.append([])
+        chunks[-1].extend(idxs)
+    for idxs in chunks:
+        _upsert_evidence_chunk(db, tbl, [lines[i] for i in idxs], [values[i] for i in idxs], tenant_id=tid)
+        n += len(idxs)
         if on_progress is not None:
             on_progress(n, total)
     db.flush()
+    orphans = retire_orphaned_open_rows(db, int(import_job_id))
+    if orphans["superseded"] or orphans["disappeared"]:
+        logger.info("shipment_stage job_id=%s orphaned_open_rows_retired=%s", int(import_job_id), orphans)
+    twins = retire_po_less_twins_written_by_job(db, int(import_job_id))
+    if twins["retired"] or twins["quantity_differs"]:
+        logger.info(
+            "shipment_stage job_id=%s po_less_twins_retired=%s repointed=%s quantity_differs=%s",
+            int(import_job_id), twins["retired"], twins["repointed"], twins["quantity_differs"][:20],
+        )
+    logger.info(
+        "shipment_stage job_id=%s stage=%s elapsed_s=%.3f",
+        int(import_job_id),
+        "upsert_inbound_shipment_facts",
+        time.perf_counter() - started,
+    )
     return n

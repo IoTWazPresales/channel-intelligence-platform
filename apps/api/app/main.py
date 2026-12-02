@@ -1,16 +1,22 @@
+import math
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from app.api.v1.router import api_router
+from app.api.v1.router import api_router, public_router
 from app.core.config import get_settings
 from app.core.dev_celery_logging import DEV_CELERY_LOGGER
+from app.core.logging_setup import configure_api_app_logging
 from app.db.session import AsyncSessionLocal
 
 settings = get_settings()
+configure_api_app_logging()
 
 
 @asynccontextmanager
@@ -24,9 +30,11 @@ async def lifespan(app: FastAPI):
         )
     from app.services.mailbox_ingest_runner import spawn_mailbox_ingest_poller
     from app.services.report_schedule_runner import spawn_report_schedule_poller
+    from app.services.cpor.fx_rate_poller import spawn_fx_rate_poller
 
     spawn_report_schedule_poller()
     spawn_mailbox_ingest_poller()
+    spawn_fx_rate_poller()
     if s.cip_shipping_mailer_smtp_check:
         from app.services.shipping_digest.smtp_check import smtp_login_check
 
@@ -37,9 +45,27 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 
 
+def _finite_safe(value: Any) -> Any:
+    """A validation error echoes the rejected input. NaN and Infinity are not JSON: the 422 itself would fail as a 500."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _finite_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite_safe(v) for v in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_with_finite_input(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(_finite_safe(exc.errors()))})
+
+
 @app.middleware("http")
 async def add_no_store_headers(request: Request, call_next):
     response = await call_next(request)
+    if response.headers.get("content-type", "").startswith("text/event-stream"):
+        return response  # the live log stream sets its own no-cache, no-transform
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     response.headers["Pragma"] = "no-cache"
     return response
@@ -53,6 +79,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# public_router (login and invite accept) is mounted first and carries no auth dependency;
+# api_router requires get_current_user on every route (see app/api/v1/router.py).
+app.include_router(public_router, prefix=settings.api_v1_prefix)
 app.include_router(api_router, prefix=settings.api_v1_prefix)
 
 

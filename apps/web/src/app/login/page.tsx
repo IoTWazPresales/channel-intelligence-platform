@@ -4,14 +4,15 @@ import { FormEvent, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
+import Paper from '@mui/material/Paper';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import Alert from '@mui/material/Alert';
 
-import { apiPost, apiUrl, safeDisplayError } from '@/lib/api';
+import { apiGet, apiPost, apiUrl, safeDisplayError } from '@/lib/api';
 import { setAuthToken } from '@/lib/authSession';
-import { AUTH_ME_QUERY_KEY } from '@/features/shell/useCurrentUser';
+import { AUTH_ME_QUERY_KEY, startingPath, type CurrentUser } from '@/features/shell/useCurrentUser';
 import { useQueryClient } from '@tanstack/react-query';
 
 type LoginResponse = {
@@ -23,11 +24,10 @@ type LoginResponse = {
 export default function LoginPage() {
   const router = useRouter();
   const qc = useQueryClient();
-  const [email, setEmail] = useState('admin@local');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
@@ -43,7 +43,16 @@ export default function LoginPage() {
         display_name: res.user.display_name,
         auth_mode: 'session',
       });
-      router.replace('/dashboard');
+      // D-0141: the starting screen comes from /auth/me (job and assigned accounts).
+      let landing = '/brief';
+      try {
+        const me = await apiGet<CurrentUser>('/api/v1/auth/me');
+        qc.setQueryData(AUTH_ME_QUERY_KEY, me);
+        landing = startingPath(me);
+      } catch {
+        /* keep the login payload above and land on Brief */
+      }
+      router.replace(landing);
     } catch (err) {
       setError(safeDisplayError(err));
     } finally {
@@ -59,23 +68,19 @@ export default function LoginPage() {
         display: 'grid',
         placeItems: 'center',
         px: 2,
-        background: 'linear-gradient(160deg, #0f172a 0%, #1e293b 45%, #334155 100%)',
       }}
     >
-      <Box
+      <Paper
         component="form"
         onSubmit={onSubmit}
         sx={{
           width: '100%',
           maxWidth: 420,
           p: 4,
-          borderRadius: 2,
-          bgcolor: 'background.paper',
-          boxShadow: 6,
         }}
       >
         <Stack spacing={2.5}>
-          <Typography variant="h4" component="h1" fontWeight={700}>
+          <Typography variant="h1">
             Channel Intelligence
           </Typography>
           <Typography variant="body2" color="text.secondary">
@@ -110,13 +115,16 @@ export default function LoginPage() {
             {busy ? 'Signing in…' : 'Sign in'}
           </Button>
           <Typography variant="body2" color="text.secondary" data-testid="login-forgot-password">
-            Forgot password? Ask an admin to use <strong>Reset password</strong> on Admin → Users.
+            Forgot password? Ask an admin to send you a new set-password link from Administration → Users.
           </Typography>
-          <Typography variant="caption" color="text.secondary">
-            Dev seed (after IAM migration): admin@local / changeme · API {apiUrl('/api/v1/auth/me')}
-          </Typography>
+          {/* Never print seed credentials on this page: it is the public entry point in session mode. */}
+          {process.env.NODE_ENV !== 'production' ? (
+            <Typography variant="caption" color="text.secondary">
+              API {apiUrl('/api/v1/auth/me')}
+            </Typography>
+          ) : null}
         </Stack>
-      </Box>
+      </Paper>
     </Box>
   );
 }

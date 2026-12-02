@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.dimensions import DimCustomer, DimProduct
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough
 from app.services.channel_ops_derived_stock import VELOCITY_NEAR_ZERO, weeks_of_cover_or_none
 
@@ -55,6 +56,8 @@ def _period_end(period_start: date, period_type: str) -> date:
         if period_start.month == 12:
             return date(period_start.year + 1, 1, 1) - timedelta(days=1)
         return date(period_start.year, period_start.month + 1, 1) - timedelta(days=1)
+    if pt.startswith("da"):
+        return period_start  # N-0110: a day row is that day
     return period_start + timedelta(days=6)
 
 
@@ -137,13 +140,18 @@ def compute_entity_metrics(
 
     anchor = as_of or max(o.period_start for o in obs)
     # Count distinct ISO weeks covered by weekly rows + monthly as ~4 weeks each
+    # N-0111: day rows roll up into Monday-Sunday weeks; each such week counts once.
     observed_weeks = 0
+    day_weeks: set[date] = set()
     for o in obs:
         pt = o.period_type.lower()
         if pt.startswith("month"):
             observed_weeks += 4
+        elif pt.startswith("da"):
+            day_weeks.add(o.period_start - timedelta(days=o.period_start.weekday()))
         else:
             observed_weeks += 1
+    observed_weeks += len(day_weeks)
 
     sum4, n4 = sum_weekly_equiv_in_window(obs, as_of=anchor, window_weeks=4)
     sum13, n13 = sum_weekly_equiv_in_window(obs, as_of=anchor, window_weeks=13)
@@ -253,6 +261,60 @@ def _site_key(site_label: str | None) -> str | None:
     return s or None
 
 
+def _result_rows(result: Any) -> list[Any]:
+    all_fn = getattr(result, "all", None)
+    if callable(all_fn):
+        got = all_fn()
+        if isinstance(got, (list, tuple)):
+            return list(got)
+        return []
+    if isinstance(result, (list, tuple)):
+        return list(result)
+    return []
+
+
+def _attach_display_names(session: Session, items: list[dict[str, Any]]) -> None:
+    """Join dim names for display. Does not change stored CST facts or filter keys."""
+    for it in items:
+        it.setdefault("customer_code", None)
+        it.setdefault("customer_name", None)
+        it.setdefault("product_sku", None)
+        it.setdefault("product_name", None)
+        it.setdefault("sales_model_name", None)
+    if not items:
+        return
+    cids = sorted({int(i["customer_id"]) for i in items})
+    pids = sorted({int(i["product_id"]) for i in items})
+    cust: dict[int, tuple[str, str]] = {}
+    prod: dict[int, tuple[str, str, str | None]] = {}
+    try:
+        for row in _result_rows(
+            session.execute(select(DimCustomer.id, DimCustomer.code, DimCustomer.name).where(DimCustomer.id.in_(cids)))
+        ):
+            cust[int(row.id)] = (str(row.code), str(row.name))
+        for row in _result_rows(
+            session.execute(
+                select(DimProduct.id, DimProduct.sku, DimProduct.name, DimProduct.sales_model_name).where(
+                    DimProduct.id.in_(pids)
+                )
+            )
+        ):
+            prod[int(row.id)] = (
+                str(row.sku),
+                str(row.name),
+                str(row.sales_model_name) if row.sales_model_name else None,
+            )
+    except (TypeError, AttributeError):
+        return
+    for it in items:
+        c = cust.get(int(it["customer_id"]))
+        p = prod.get(int(it["product_id"]))
+        if c:
+            it["customer_code"], it["customer_name"] = c
+        if p:
+            it["product_sku"], it["product_name"], it["sales_model_name"] = p
+
+
 def load_cst_read_model(
     session: Session,
     *,
@@ -265,6 +327,7 @@ def load_cst_read_model(
     min_observed_weeks: int = DEFAULT_MIN_OBSERVED_WEEKS,
     aged_lookback_weeks: int = DEFAULT_AGED_LOOKBACK_WEEKS,
     tenant_id: str = "default",
+    aged_only: bool = False,
 ) -> dict[str, Any]:
     """Aggregate CST facts → per-entity metrics. Compute-on-read; no writes."""
     tid = (tenant_id or "default").strip() or "default"
@@ -288,6 +351,11 @@ def load_cst_read_model(
             "message": "No fact_customer_sellthrough rows for filters",
         }
 
+    # Warren 2026-10-19: every row is measured up to the same day (the latest figures in view), so
+    # a product with nothing since January reads as not selling now, not as "ok" in January.
+    if as_of is None:
+        as_of = max(r.period_start_date for r in rows)
+
     grouped: dict[tuple[int, int, str | None], list[Any]] = defaultdict(list)
     for r in rows:
         key = (int(r.customer_id), int(r.product_id), _site_key(r.site_label))
@@ -307,14 +375,28 @@ def load_cst_read_model(
                 "customer_id": cid,
                 "product_id": pid,
                 "site_label": site,
+                "last_period": max(o.period_start for o in obs).isoformat(),
                 **metrics,
             }
         )
 
-    items.sort(key=lambda x: (x["customer_id"], x["product_id"], x["site_label"] or ""))
+    if aged_only:
+        # Dashboard stock health: only aged / no-movement stock, the most units on hand first.
+        items = [x for x in items if x.get("aged_dead_stock")]
+        items.sort(
+            key=lambda x: (float((x.get("aged_factors") or {}).get("latest_soh") or 0), -x["customer_id"], -x["product_id"]),
+            reverse=True,
+        )
+    else:
+        # Most recently reported first, then the busiest sellers.
+        items.sort(
+            key=lambda x: (x["last_period"], x.get("velocity_4wk") or 0.0, -x["customer_id"], -x["product_id"]),
+            reverse=True,
+        )
     total = len(items)
     start = max(0, (page - 1) * page_size)
     page_items = items[start : start + page_size]
+    _attach_display_names(session, page_items)
 
     return {
         "items": page_items,
@@ -322,6 +404,7 @@ def load_cst_read_model(
         "page": page,
         "page_size": page_size,
         "data_unavailable": False,
+        "as_of": as_of.isoformat(),
         "grain_policy": GRAIN_POLICY,
         "thresholds": {
             "min_observed_weeks": min_observed_weeks,

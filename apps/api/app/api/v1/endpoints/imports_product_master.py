@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
@@ -26,6 +26,8 @@ from app.services.imports.pm_field_catalog import (
     field_definitions_for_api,
     normalize_mapping_decisions,
 )
+from app.services.catalog.product_lines import list_sellable_product_lines
+from app.services.imports.pm_mapping_memory import DEFAULT_COLUMN_GRAIN, tenant_column_grain_sync
 from app.services.imports.pm_staging import pm_staged_row_count_from_metadata
 from app.services.imports.product_master_workflow import (
     STATUS_PM_COMMIT_QUEUED,
@@ -81,6 +83,14 @@ class PMColumnMapping(BaseModel):
 
 class PMMappingBody(BaseModel):
     columns: list[PMColumnMapping]
+    product_line: str | None = None
+
+
+async def _is_sellable_line(db: AsyncSession, line: str) -> bool:
+    """Membership in the sellable set; one forced refresh covers a line a PM commit just added."""
+    if line in (await list_sellable_product_lines(db)).codes:
+        return True
+    return line in (await list_sellable_product_lines(db, force_refresh=True)).codes
 
 
 @router.post("/jobs")
@@ -137,6 +147,7 @@ async def get_product_master_job_state(
     job_id: int,
     db: AsyncSession = Depends(get_db),
     _user: dict = Depends(require_roles(Role.ADMIN)),
+    product_line: str | None = Query(default=None),
 ):
     try:
         job = await db.scalar(
@@ -150,10 +161,17 @@ async def get_product_master_job_state(
             sync_job = sync_db.get(ImportJob, job_id)
             if sync_job and reconcile_stale_pm_validate_sync(sync_db, sync_job):
                 await db.refresh(job)
+            column_grain = tenant_column_grain_sync(sync_db, job.tenant_id)
         headers = job.file_headers or []
         suggestions = None
         if headers and job.source:
-            suggestions = suggest_mapping_decisions(headers, job.source, job.inferred_schema)
+            suggestions = suggest_mapping_decisions(
+                headers,
+                job.source,
+                job.inferred_schema,
+                product_line=product_line,
+                grain=column_grain,
+            )
         md_norm = normalize_mapping_decisions(job.mapping_decisions) if job.mapping_decisions else None
         sev_result = await db.execute(
             select(ImportRowResult.severity, func.count(ImportRowResult.id))
@@ -167,6 +185,7 @@ async def get_product_master_job_state(
         logger.warning("product_master job state DB error job_id=%s", job_id, exc_info=exc)
         raise HTTPException(status_code=503, detail=_DB_UNAVAILABLE_DETAIL) from exc
     progress = build_pm_import_progress(job, sev_counts)
+    staged_meta = job.staged_metadata if isinstance(job.staged_metadata, dict) else {}
     return {
         "id": job.id,
         "stage": job.stage,
@@ -185,6 +204,11 @@ async def get_product_master_job_state(
         "staged_row_count": pm_staged_row_count_from_metadata(job.staged_metadata),
         "inferred_schema": inferred_schema_for_state_payload(job.inferred_schema),
         "progress": progress,
+        "product_lines": [line.code for line in (await list_sellable_product_lines(db)).lines],
+        "product_line": product_line,
+        "column_grain": column_grain,
+        "duplicate_ean_flag": bool(staged_meta.get("duplicate_ean_flag")),
+        "duplicate_ean_count": staged_meta.get("duplicate_ean_count") or 0,
     }
 
 
@@ -199,9 +223,17 @@ async def put_product_master_mapping(
     if not job or job.template_slug != "product_master":
         raise HTTPException(status_code=404, detail="Job not found")
     cols = [c.model_dump(exclude_none=False) for c in body.columns]
+    product_line = (body.product_line or "").strip() or None
     try:
         with SessionLocal() as sync_db:
-            save_mapping_sync(sync_db, job_id, cols)
+            if product_line is not None:
+                grain = tenant_column_grain_sync(sync_db, job.tenant_id)
+                # D-0060 / N-0040: a product-line column set is keyed by a sellable line.
+                if grain == DEFAULT_COLUMN_GRAIN and not await _is_sellable_line(db, product_line):
+                    raise ValueError(
+                        f"Unknown product line {product_line!r}. Pick a product line from the product master."
+                    )
+            save_mapping_sync(sync_db, job_id, cols, product_line=product_line)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     await db.refresh(job)

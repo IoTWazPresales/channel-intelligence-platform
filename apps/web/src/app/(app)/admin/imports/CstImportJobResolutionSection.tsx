@@ -14,7 +14,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { BulkTableSelectionMode } from '@/components/bulkTable/BulkSelectionToolbar';
 import { BulkSelectionToolbar } from '@/components/bulkTable/BulkSelectionToolbar';
@@ -54,6 +54,7 @@ import {
   type CstMappingState,
 } from './cstImportSteward.config';
 import { CST_IMPORT_ENGINE_CONFIG } from './cstImportSteward.engineConfig';
+import { importJobLoadReportQueryKey } from './ImportJobLoadReport';
 import { useCstCandidatesPage } from './useCstCandidatesPage';
 
 export type CstStewardRow = ImportStewardCandidateRowBase & {
@@ -170,17 +171,24 @@ function ConfidenceBandCell({ score }: { score: number | null | undefined }) {
 export function CstImportJobResolutionSection({
   importJobId,
   onInvalidate: onInvalidateProp,
+  initialTab,
+  initialSearch,
+  focusNormalizedKey,
 }: {
   importJobId: number;
   onInvalidate?: () => void;
+  initialTab?: CstEntityTabId;
+  initialSearch?: string;
+  focusNormalizedKey?: string;
 }) {
   const qc = useQueryClient();
-  const [activeTab, setActiveTab] = useState<CstEntityTabId>('product');
+  const startTab = initialTab ?? 'product';
+  const [activeTab, setActiveTab] = useState<CstEntityTabId>(startTab);
   const [activeFilters, setActiveFilters] = useState<StewardCandidateFilterState>(() =>
-    defaultCstFiltersForTab('product')
+    defaultCstFiltersForTab(startTab)
   );
-  const [searchInput, setSearchInput] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [searchInput, setSearchInput] = useState(initialSearch ?? '');
+  const [debouncedSearch, setDebouncedSearch] = useState(initialSearch?.trim() ?? '');
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [bulkMode, setBulkMode] = useState<BulkTableSelectionMode>('normal');
   const [detailCandidate, setDetailCandidate] = useState<CstStewardRow | null>(null);
@@ -190,6 +198,8 @@ export function CstImportJobResolutionSection({
   } | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [planApplySummary, setPlanApplySummary] = useState<StewardPlanApplyFeedback | null>(null);
+  const cstFocusAppliedRef = useRef(false);
+  const cstTabInitRef = useRef(true);
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedSearch(searchInput.trim()), 300);
@@ -202,6 +212,13 @@ export function CstImportJobResolutionSection({
     invalidateCstImportStewardQueries(qc, importJobId);
     onInvalidateProp?.();
   }, [importJobId, onInvalidateProp, qc]);
+
+  /** After a map, ignore or load: refresh the candidates, the plan (no stale Ready count) and the load report. */
+  const refreshAfterSteward = useCallback(() => {
+    onInvalidate();
+    void qc.invalidateQueries({ queryKey: importJobLoadReportQueryKey(importJobId) });
+    void qc.refetchQueries({ queryKey: CST_IMPORT_ENGINE_CONFIG.resolutionSuggestionsQueryKeyPrefix(importJobId) });
+  }, [importJobId, onInvalidate, qc]);
 
   const candidatesPage = useCstCandidatesPage(importJobId, activeTab, statusParam);
 
@@ -218,17 +235,11 @@ export function CstImportJobResolutionSection({
     queryKey: ['imports', 'cst-candidate-counts', importJobId],
     enabled: importJobId > 0,
     queryFn: async ({ signal }) => {
-      const [productAll, productOpen, locationAll, locationOpen] = await Promise.all([
-        apiGet<{ total: number }>(
-          `/api/v1/imports/jobs/${importJobId}/cst-candidates?skip=0&limit=1&entity=product&status=all`,
-          { signal }
-        ),
+      // As the shipment tab counts: a tab counts the tokens still open (mapped and ignored ones drop
+      // out), so the number matches the list under it.
+      const [productOpen, locationOpen] = await Promise.all([
         apiGet<{ total: number }>(
           `/api/v1/imports/jobs/${importJobId}/cst-candidates?skip=0&limit=1&entity=product&status=open`,
-          { signal }
-        ),
-        apiGet<{ total: number }>(
-          `/api/v1/imports/jobs/${importJobId}/cst-candidates?skip=0&limit=1&entity=location&status=all`,
           { signal }
         ),
         apiGet<{ total: number }>(
@@ -237,8 +248,8 @@ export function CstImportJobResolutionSection({
         ),
       ]);
       const counts: CstEntityTabCounts = {
-        product: { total: productAll.total, needsWork: productOpen.total },
-        location: { total: locationAll.total, needsWork: locationOpen.total },
+        product: { total: productOpen.total, needsWork: productOpen.total },
+        location: { total: locationOpen.total, needsWork: locationOpen.total },
       };
       return counts;
     },
@@ -274,10 +285,20 @@ export function CstImportJobResolutionSection({
     [stewardRows, debouncedSearch]
   );
 
+  useEffect(() => {
+    if (cstFocusAppliedRef.current) return;
+    const needle = (focusNormalizedKey || initialSearch || '').trim();
+    if (!needle) return;
+    const row = filteredRows.find((r) => r.normalized_key === needle || r.token === needle);
+    if (!row) return;
+    setDetailCandidate(row);
+    cstFocusAppliedRef.current = true;
+  }, [filteredRows, focusNormalizedKey, initialSearch]);
+
   const plan = useStewardResolutionPlan({
     importJobId,
     candidates: filteredRows,
-    onInvalidate,
+    onInvalidate: refreshAfterSteward,
     setSelectedIds,
     setPlanApplySummary,
     config: CST_IMPORT_ENGINE_CONFIG,
@@ -289,7 +310,7 @@ export function CstImportJobResolutionSection({
     selectedIds,
     setSelectedIds,
     setBulkMode,
-    onInvalidate,
+    onInvalidate: refreshAfterSteward,
     onPlanRefresh: () => plan.refreshSuggestions(),
     onEvictResolvedCandidates: plan.evictResolvedCandidates,
     onShrinkPlanScope: plan.shrinkPlanScope,
@@ -314,13 +335,19 @@ export function CstImportJobResolutionSection({
   };
 
   useEffect(() => {
+    if (cstTabInitRef.current) {
+      cstTabInitRef.current = false;
+      return;
+    }
     setDetailCandidate(null);
     setSelectedIds([]);
     setBulkMode('normal');
-    setSearchInput('');
-    setDebouncedSearch('');
+    if (!initialSearch) {
+      setSearchInput('');
+      setDebouncedSearch('');
+    }
     setActiveFilters(defaultCstFiltersForTab(activeTab));
-  }, [importJobId, activeTab]);
+  }, [importJobId, activeTab, initialSearch]);
 
   useEffect(() => {
     setDetailCandidate(null);
@@ -367,9 +394,9 @@ export function CstImportJobResolutionSection({
         entity_id: args.entityId,
       }),
     onSuccess: () => {
-      setActionMsg('Mapped candidate. Re-run process if staging counts look stale.');
+      setActionMsg('Mapped. Its rows are matched and load when you apply.');
       setActionFeedback(null);
-      onInvalidate();
+      refreshAfterSteward();
     },
     onError: (e) => setActionFeedback({ message: safeDisplayError(e), severity: 'error' }),
   });
@@ -380,7 +407,7 @@ export function CstImportJobResolutionSection({
     onSuccess: () => {
       setActionMsg('Ignored candidate.');
       setActionFeedback(null);
-      onInvalidate();
+      refreshAfterSteward();
     },
     onError: (e) => setActionFeedback({ message: safeDisplayError(e), severity: 'error' }),
   });

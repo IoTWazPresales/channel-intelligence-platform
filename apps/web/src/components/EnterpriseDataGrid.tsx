@@ -2,13 +2,15 @@
 
 import { getAgGridMuiCssVariables } from '@cip/ui';
 import { AllCommunityModule, ModuleRegistry } from 'ag-grid-community';
-import type { ColDef, GridOptions } from 'ag-grid-community';
+import type { CellKeyDownEvent, ColDef, GridOptions, RowClickedEvent } from 'ag-grid-community';
 import { AgGridReact } from 'ag-grid-react';
 import { Box } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { usePathname } from 'next/navigation';
 import type { CSSProperties, ForwardedRef, ReactElement } from 'react';
 import { forwardRef, useMemo } from 'react';
+
+import { gridDensityCssVars, gridRowMetrics } from '@/theme/gridDensity';
 
 import 'ag-grid-community/styles/ag-grid.css';
 import 'ag-grid-community/styles/ag-theme-material.css';
@@ -20,10 +22,12 @@ type Props<T> = {
   columnDefs: ColDef<T>[];
   height?: number | string;
   gridOptions?: GridOptions<T>;
+  /** Client filter across loaded rows. Server-filtered grids should omit this. */
+  quickFilterText?: string;
 };
 
 function EnterpriseDataGridInner<T>(
-  { rowData, columnDefs, height = 480, gridOptions }: Props<T>,
+  { rowData, columnDefs, height = 480, gridOptions, quickFilterText }: Props<T>,
   ref: ForwardedRef<AgGridReact<T>>
 ) {
   const pathname = usePathname();
@@ -38,8 +42,13 @@ function EnterpriseDataGridInner<T>(
     for (const [k, v] of Object.entries(agVars)) {
       out[k] = typeof v === 'number' ? String(v) : v;
     }
+    // Row/header heights come from the one source in `@/theme/gridDensity`; setting them here means
+    // the CSS variables and the AgGridReact props below are always the same numbers.
+    Object.assign(out, gridDensityCssVars(theme.density));
     return out as CSSProperties;
-  }, [agVars]);
+  }, [agVars, theme.density]);
+
+  const { rowHeight, headerHeight } = gridRowMetrics(theme.density);
 
   const defaultColDef = useMemo<ColDef>(
     () => ({
@@ -47,9 +56,17 @@ function EnterpriseDataGridInner<T>(
       filter: true,
       resizable: true,
       floatingFilter: false,
+      tooltipValueGetter: (p) => {
+        const v = p.valueFormatted ?? p.value;
+        if (v == null || v === '') return undefined;
+        return String(v);
+      },
     }),
     []
   );
+
+  const { rowSelection, onRowClicked, onCellKeyDown, ...restGridOptions } = gridOptions ?? {};
+  const clickableRows = typeof onRowClicked === 'function';
 
   const shellSx = useMemo(
     () => ({
@@ -73,13 +90,19 @@ function EnterpriseDataGridInner<T>(
           },
         '& .ag-row': {
           backgroundColor: `${theme.palette.background.paper} !important`,
+          cursor: clickableRows ? 'pointer' : 'default',
         },
         '& .ag-cell': {
           display: 'flex',
           alignItems: 'center',
+          overflow: 'hidden',
+          minWidth: 0,
         },
-        '& .ag-cell-value': {
-          width: '100%',
+        '& .ag-cell-wrapper, & .ag-cell-value': {
+          minWidth: 0,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
         },
         '& .ag-row-odd': {
           backgroundColor: `${isDark ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.025)'} !important`,
@@ -89,11 +112,10 @@ function EnterpriseDataGridInner<T>(
         },
       },
     }),
-    [agVars, theme, height, isDark]
+    [agVars, theme, height, isDark, clickableRows]
   );
 
   const gridClass = isDark ? 'ag-theme-material-dark' : 'ag-theme-material';
-  const { rowSelection, ...restGridOptions } = gridOptions ?? {};
   const agGridInstanceKey = `${pathname ?? '_'}_${rowSelection ? 'bulk-select' : 'normal'}`;
 
   return (
@@ -105,10 +127,23 @@ function EnterpriseDataGridInner<T>(
         columnDefs={columnDefs}
         defaultColDef={defaultColDef}
         animateRows
-        headerHeight={theme.density === 'compact' ? 36 : 42}
-        rowHeight={theme.density === 'compact' ? 34 : 42}
+        headerHeight={headerHeight}
+        rowHeight={rowHeight}
         {...restGridOptions}
+        enableCellTextSelection
+        ensureDomOrder
+        onRowClicked={onRowClicked}
+        onCellKeyDown={(event: CellKeyDownEvent<T>) => {
+          onCellKeyDown?.(event);
+          if (!clickableRows || event.data == null) return;
+          const native = event.event;
+          const key = native && 'key' in native ? native.key : undefined;
+          if (key !== 'Enter' && key !== ' ') return;
+          native?.preventDefault();
+          onRowClicked?.({ ...event, type: 'rowClicked', event: native } as RowClickedEvent<T>);
+        }}
         rowSelection={rowSelection}
+        quickFilterText={quickFilterText}
         theme="legacy"
       />
     </Box>

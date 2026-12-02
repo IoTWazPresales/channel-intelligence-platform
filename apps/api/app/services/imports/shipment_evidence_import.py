@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import re
+import time
 from collections import defaultdict
+from collections.abc import Mapping
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
@@ -28,6 +31,7 @@ from app.core.config import get_settings
 from app.models.import_distributor_si import ImportEntityMappingCandidate
 from app.models.ingestion import ImportJob, ImportRowResult, RawFileMetadata, SourceDefinition
 from app.models.shipment_evidence import ShipmentEvidenceLine
+from app.models.shipment_water import WATER_FIELDS
 from app.services.imports.distributor_sales_inventory import (
     DSIResolutionCache,
     ProductResolutionIndex,
@@ -60,9 +64,11 @@ from app.services.imports.shipment_evidence_source_keys import (
     ShipmentEvidenceSourceKeyError,
     stable_source_key_for_row,
 )
+from app.services.imports.shipment_evidence_rows import PAYLOAD_COLUMNS, EvidenceRow, load_evidence_rows
 from app.services.imports.shipment_evidence_report_detect import (
     LINE_OPEN_ORDER,
     LINE_SHIPPED,
+    REPORT_ACZA_BOM,
     REPORT_ACZA_SHIPPED,
     REPORT_ACZA_UNSHIP,
     REPORT_UNKNOWN,
@@ -74,6 +80,8 @@ from app.services.imports.shipment_evidence_report_detect import (
 from app.services.imports.shipment_evidence_text_normalize import normalize_shipment_cell_value
 from app.storage.local import get_storage_backend
 from app.utils.json_safe import to_jsonable
+
+logger = logging.getLogger(__name__)
 
 # Excel 9999-12-31 serial; above this is not a representable calendar date in Excel date space.
 _EXCEL_MAX_DATE_SERIAL = 2958465
@@ -163,8 +171,16 @@ def _tabular_cell_scalar(v: Any) -> Any:
     return v
 
 
-def _extract_common(row: pd.Series, header_by_canonical: dict[str, str] | None = None) -> dict[str, Any]:
-    """Extract canonical shipment fields. When ``header_by_canonical`` is set (canonical -> file header), use it first."""
+def _extract_common(
+    row: pd.Series,
+    header_by_canonical: dict[str, str] | None = None,
+    voyage_pattern: Any = None,
+) -> dict[str, Any]:
+    """Extract canonical shipment fields. When ``header_by_canonical`` is set (canonical -> file header), use it first.
+
+    ``voyage_pattern`` is the tenant's Shipping Method pattern (compiled once per job by the caller); None reads
+    the default. The voyage fields come only through the mapping (``by_canon``): their header aliases live in the
+    mapping layer, not here."""
 
     def by_canon(canon: str) -> Any:
         if header_by_canonical:
@@ -190,13 +206,13 @@ def _extract_common(row: pd.Series, header_by_canonical: dict[str, str] | None =
         bill_to_stored = normalize_shipment_cell_value(bill)
     ship = by_canon("ship_to_raw") or col("Ship To", "ship to")
     ou = by_canon("operating_unit") or col("Operating Unit", "OU NAME", "ou name")
-    return {
+    extracted = {
         "operating_unit": normalize_shipment_cell_value(ou),
         "bill_to_raw": bill_to_stored,
         "ship_to_raw": normalize_shipment_cell_value(ship),
         "order_no": normalize_shipment_cell_value(
             by_canon("order_no")
-            or col("Order No.", "Order No", "order no.", "order no", "ORDER NO", "Order number")
+            or col("Order No.", "Order No", "order no.", "order no", "ORDER NO", "Order number", "SO#", "SO #", "SO No.", "SO No")
         ),
         "customer_po": normalize_shipment_cell_value(
             by_canon("customer_po")
@@ -208,6 +224,7 @@ def _extract_common(row: pd.Series, header_by_canonical: dict[str, str] | None =
                 "PO No",
                 "PO No.",
                 "PO Number",
+                "PO",
             )
         ),
         "order_line": normalize_shipment_cell_value(by_canon("order_line") or col("Order Line", "order line")),
@@ -217,7 +234,9 @@ def _extract_common(row: pd.Series, header_by_canonical: dict[str, str] | None =
         ),
         "invoice_line": normalize_shipment_cell_value(by_canon("invoice_line") or col("Invoice Line")),
         "item_code": normalize_shipment_cell_value(by_canon("item_code") or col("Item")),
-        "sales_model_name": normalize_shipment_cell_value(by_canon("sales_model_name") or col("Sales Model Name")),
+        "sales_model_name": normalize_shipment_cell_value(
+            by_canon("sales_model_name") or col("Sales Model Name", "Model Name")
+        ),
         "customer_item": normalize_shipment_cell_value(by_canon("customer_item") or col("Customer Item")),
         "ean_code": _ean_upc_str(
             _normalized_identifier_cell(by_canon("ean_code") or col("EAN Code"))
@@ -228,7 +247,7 @@ def _extract_common(row: pd.Series, header_by_canonical: dict[str, str] | None =
         "mpor_item_no": normalize_shipment_cell_value(by_canon("mpor_item_no") or col("MPOR Item No.")),
         "quantity": by_canon("quantity")
         if by_canon("quantity") is not None
-        else _tabular_cell_scalar(row.get("Qty") if "Qty" in row.index else row.get("Qty ")),
+        else _quantity_cell(row),
         "unit_price": by_canon("unit_price")
         if by_canon("unit_price") is not None
         else _tabular_cell_scalar(row.get("Unit Price") if "Unit Price" in row.index else None),
@@ -270,7 +289,67 @@ def _extract_common(row: pd.Series, header_by_canonical: dict[str, str] | None =
                 "CUSTOMER REMARKS",
             )
         ),
+        "shipway": normalize_shipment_cell_value(by_canon("shipway") or col("Shipway", "Ship Way")),
+        "ret_aut_quote_no": normalize_shipment_cell_value(
+            by_canon("ret_aut_quote_no") or _ret_aut_quote_cell(row)
+        ),
     }
+    if not extracted["order_no"] and extracted["ret_aut_quote_no"]:
+        # SO# is usually blank on BOM not ready. The RET/AUT/QUOTE number is the line identity.
+        extracted["order_no"] = extracted["ret_aut_quote_no"]
+    from app.services.imports.shipment_voyage import voyage_fields
+
+    extracted.update(
+        voyage_fields(
+            {**{name: by_canon(name) for name in WATER_FIELDS}, "shipway": extracted["shipway"]},
+            parse_date=_parse_date,
+            pattern=voyage_pattern,
+        )
+    )
+    return extracted
+
+
+def _quantity_cell(row: pd.Series) -> Any:
+    for name in ("Qty", "Qty ", "QTY", "QTY "):
+        if name in row.index:
+            return _tabular_cell_scalar(row.get(name))
+    return None
+
+
+def _ret_aut_quote_cell(row: pd.Series) -> Any:
+    from app.services.imports.shipment_field_mapping import is_ret_aut_quote_header
+
+    for name in row.index:
+        if is_ret_aut_quote_header(str(name)):
+            return _tabular_cell_scalar(row.get(name))
+    return None
+
+
+def _po_item_key(customer_po: str | None, item_code: str | None) -> tuple[str, str] | None:
+    """Customer PO + item, compared trimmed and case-folded. Blank either side is not a pair."""
+    po = (customer_po or "").strip().lower()
+    item = (item_code or "").strip().lower()
+    if not po or not item:
+        return None
+    return po, item
+
+
+def _unship_po_item_keys(
+    frames: list[tuple[str | None, pd.DataFrame, str, str]],
+    header_by_canonical: dict[str, str] | None,
+) -> set[tuple[str, str]]:
+    """Customer PO + item already on the Unship sheet of this report."""
+    keys: set[tuple[str, str]] = set()
+    for _sheet_name, frame, report_type, _line_state in frames:
+        if report_type != REPORT_ACZA_UNSHIP or frame is None or len(frame) == 0:
+            continue
+        for _, row in frame.iterrows():
+            series = row if isinstance(row, pd.Series) else pd.Series(row, index=frame.columns)
+            extracted = _extract_common(series, header_by_canonical)
+            key = _po_item_key(extracted.get("customer_po"), extracted.get("item_code"))
+            if key is not None:
+                keys.add(key)
+    return keys
 
 
 def _decimal_or_none(v: Any) -> Decimal | None:
@@ -386,7 +465,46 @@ def resolve_distributor_for_evidence(
     return None, "unresolved", bill_to or ship_to
 
 
-def _rebuild_shipment_distributor_candidates(db: Session, job: ImportJob) -> None:
+def _reuse_earlier_distributor_alias_decisions(db: Session, import_job_id: int) -> int:
+    """Apply a distributor alias already stored by an earlier steward map."""
+    from app.services.imports.shipment_evidence_steward_ops import (
+        ShipmentStewardOpError,
+        _apply_map_shipment_distributor_without_commit,
+    )
+
+    rows = list(
+        db.scalars(
+            select(ImportEntityMappingCandidate).where(
+                ImportEntityMappingCandidate.import_job_id == int(import_job_id),
+                ImportEntityMappingCandidate.entity_type == SHIPMENT_DISTRIBUTOR_ENTITY,
+                ImportEntityMappingCandidate.status == "needs_review",
+            )
+        ).all()
+    )
+    reused = 0
+    for cand in rows:
+        ctx = cand.context if isinstance(cand.context, dict) else {}
+        if (str(ctx.get("suggested_action") or "")).strip() != "map_distributor":
+            continue
+        if cand.match_reason != "approved_distributor_source_token_alias":
+            continue
+        if cand.suggested_entity_id is None:
+            continue
+        try:
+            _apply_map_shipment_distributor_without_commit(
+                db,
+                cand,
+                distributor_id=int(cand.suggested_entity_id),
+                raw_token=None,
+            )
+        except ShipmentStewardOpError:
+            continue
+        reused += 1
+    logger.info("%s earlier decisions reused", reused)
+    return reused
+
+
+def _rebuild_shipment_distributor_candidates(db: Session, job: ImportJob) -> int:
     """Replace ``shipment_distributor`` candidates for this job from unresolved evidence lines."""
     jid = int(job.id)
     sid = int(job.source_id) if job.source_id else None
@@ -399,7 +517,7 @@ def _rebuild_shipment_distributor_candidates(db: Session, job: ImportJob) -> Non
     )
     db.flush()
 
-    lines = list(db.scalars(select(ShipmentEvidenceLine).where(ShipmentEvidenceLine.import_job_id == jid)).all())
+    lines = [r for r in load_evidence_rows(db, job_id=jid) if r.has_payload]
     buckets: dict[str, dict[str, Any]] = {}
 
     for line in lines:
@@ -458,6 +576,7 @@ def _rebuild_shipment_distributor_candidates(db: Session, job: ImportJob) -> Non
         db.add(cand)
     db.flush()
     enrich_shipment_distributor_candidates(db, import_job_id=jid, source_definition_id=sid)
+    return _reuse_earlier_distributor_alias_decisions(db, jid)
 
 
 def _shipment_customer_candidate_bucket_key(nr: CustomerTokenNamingResult) -> tuple[str, str | None]:
@@ -559,7 +678,51 @@ def _distributor_suggested_display_names_for_job(db: Session, import_job_id: int
     return frozenset(out)
 
 
-def _rebuild_shipment_customer_candidates(db: Session, job: ImportJob) -> None:
+def _reuse_earlier_customer_alias_decisions(db: Session, import_job_id: int) -> int:
+    """Apply approved customer aliases already stored by an earlier steward map.
+
+    Special-category rows are included: the alias is the earlier decision, so the
+    noise/internal-note guard does not block it. Returns how many candidates were reused.
+    """
+    from app.services.imports.shipment_evidence_steward_ops import (
+        ShipmentStewardOpError,
+        _apply_map_shipment_customer_without_commit,
+    )
+
+    rows = list(
+        db.scalars(
+            select(ImportEntityMappingCandidate).where(
+                ImportEntityMappingCandidate.import_job_id == int(import_job_id),
+                ImportEntityMappingCandidate.entity_type == SHIPMENT_CUSTOMER_ENTITY,
+                ImportEntityMappingCandidate.status == "needs_review",
+            )
+        ).all()
+    )
+    reused = 0
+    for cand in rows:
+        ctx = cand.context if isinstance(cand.context, dict) else {}
+        if (str(ctx.get("suggested_action") or "")).strip() != "map_customer":
+            continue
+        if cand.match_reason != "approved_customer_source_token_alias":
+            continue
+        if cand.suggested_entity_id is None:
+            continue
+        try:
+            _apply_map_shipment_customer_without_commit(
+                db,
+                cand,
+                customer_id=int(cand.suggested_entity_id),
+                raw_token=None,
+                bypass_partner_text_guards=True,
+            )
+        except ShipmentStewardOpError:
+            continue
+        reused += 1
+    logger.info("%s earlier decisions reused", reused)
+    return reused
+
+
+def _rebuild_shipment_customer_candidates(db: Session, job: ImportJob) -> int:
     """Replace ``shipment_customer_token`` candidates from lines with a customer token that are not steward-resolved."""
     jid = int(job.id)
     sid = int(job.source_id) if job.source_id else None
@@ -572,8 +735,8 @@ def _rebuild_shipment_customer_candidates(db: Session, job: ImportJob) -> None:
     )
     db.flush()
 
-    lines = list(db.scalars(select(ShipmentEvidenceLine).where(ShipmentEvidenceLine.import_job_id == jid)).all())
-    line_refs: list[tuple[ShipmentEvidenceLine, str]] = []
+    lines = [r for r in load_evidence_rows(db, job_id=jid) if r.has_payload]
+    line_refs: list[tuple[EvidenceRow, str]] = []
     for line in lines:
         if (line.customer_resolution_status or "").strip() == "resolved":
             continue
@@ -587,7 +750,7 @@ def _rebuild_shipment_customer_candidates(db: Session, job: ImportJob) -> None:
 
     if not line_refs:
         db.flush()
-        return
+        return 0
 
     distinct_raws = sorted({r for _, r in line_refs})
     stat_prefixes, prefix_job_meta = detect_statistical_prefixes(distinct_raws)
@@ -598,6 +761,18 @@ def _rebuild_shipment_customer_candidates(db: Session, job: ImportJob) -> None:
         naming_by_raw[r] = suggest_customer_token_name(
             r, statistical_prefixes_longest_first=stat_prefixes, source_def=source_def
         )
+
+    cleared_tokens: set[str] = set()
+    if source_def is not None and isinstance(source_def.column_mapping_memory, dict):
+        raw_cleared = source_def.column_mapping_memory.get("cleared_customer_tokens")
+        if isinstance(raw_cleared, list):
+            cleared_tokens = {str(item) for item in raw_cleared if str(item).strip()}
+    if cleared_tokens:
+        from dataclasses import replace
+
+        for raw, nr in list(naming_by_raw.items()):
+            if _norm_key(raw) in cleared_tokens and nr.special_category:
+                naming_by_raw[raw] = replace(nr, special_category=None, needs_name_review=False)
 
     # Group by post-layer outcome: non-noise merges on normalised suggested_name so
     # ``grouped_candidate_normalized_key`` cannot collide across buckets.
@@ -712,21 +887,34 @@ def _rebuild_shipment_customer_candidates(db: Session, job: ImportJob) -> None:
         db.add(cand)
     db.flush()
     enrich_shipment_customer_token_candidates(db, import_job_id=jid, source_definition_id=sid)
+    return _reuse_earlier_customer_alias_decisions(db, jid)
 
 
 # Multi-row upsert batch size. ~41 columns/row keeps params well under Postgres' 65535 limit
 # (1000 × 41 ≈ 41k) while cutting round-trips ~5× vs small batches against a remote DB.
 _SHIPMENT_UPSERT_CHUNK = 1000
 
-_SHIPMENT_LINE_DATE_COLS = (
-    "ship_confirm_date",
-    "schedule_ship_date",
-    "promise_date",
-    "exwork_date",
-    "erd_date",
-    "est_pod_date",
-    "pod_date",
+_SHIPMENT_LINE_DATE_COLS = ("crad_date",)
+
+# Columns the loader writes on the line (D4): job scope and steward state. Everything else in the parsed row is payload
+# and goes to the observation only.
+_SHIPMENT_LINE_COLUMNS = (
+    "import_job_id",
+    "source_key",
+    "source_sheet",
+    "source_row_number",
     "crad_date",
+    "customer_resolution_status",
+    "customer_id",
+    "resolved_customer_id",
+    "resolved_distributor_id",
+    "product_id",
+    "product_resolution_status",
+    "product_resolution_token",
+    "product_resolution_detail",
+    "distributor_id",
+    "distributor_resolution_status",
+    "distributor_resolution_token",
 )
 
 
@@ -737,45 +925,16 @@ def _is_psycopg_data_error(exc: BaseException) -> bool:
 
 
 def _shipment_line_conflict_set(ex: Any) -> dict[str, Any]:
-    """ON CONFLICT DO UPDATE assignments (source-derived columns only).
+    """ON CONFLICT DO UPDATE assignments: the job scope the row came from, and ``crad_date``.
 
-    ``id``, ``created_at`` and all product/distributor/customer resolution columns on the
-    existing row are intentionally preserved; post-loop ``_resolve_unresolved_shipment_lines_for_job``
-    fills unresolved ids. Shared by the single-row and bulk upsert paths.
+    D4: the line carries no payload. ``id``, ``created_at`` and every resolution column on the existing row are
+    intentionally preserved; post-loop ``_resolve_unresolved_shipment_lines_for_job`` fills unresolved ids. The payload of
+    this pass is written to the observation. Shared by the single-row and bulk upsert paths.
     """
     return {
         "source_sheet": ex.source_sheet,
         "source_row_number": ex.source_row_number,
-        "report_type": ex.report_type,
-        "line_state": ex.line_state,
-        "raw_source_row": ex.raw_source_row,
-        "operating_unit": ex.operating_unit,
-        "bill_to_raw": ex.bill_to_raw,
-        "ship_to_raw": ex.ship_to_raw,
-        "order_no": ex.order_no,
-        "customer_po": ex.customer_po,
-        "order_line": ex.order_line,
-        "delivery_no": ex.delivery_no,
-        "invoice_line": ex.invoice_line,
-        "item_code": ex.item_code,
-        "sales_model_name": ex.sales_model_name,
-        "customer_item": ex.customer_item,
-        "ean_code": ex.ean_code,
-        "upc_code": ex.upc_code,
-        "mpor_item_no": ex.mpor_item_no,
-        "quantity": ex.quantity,
-        "unit_price": ex.unit_price,
-        "amount": ex.amount,
-        "currency_code": ex.currency_code,
-        "ship_confirm_date": ex.ship_confirm_date,
-        "schedule_ship_date": ex.schedule_ship_date,
-        "promise_date": ex.promise_date,
-        "exwork_date": ex.exwork_date,
-        "erd_date": ex.erd_date,
-        "est_pod_date": ex.est_pod_date,
-        "pod_date": ex.pod_date,
         "crad_date": ex.crad_date,
-        "customer_dealer_token": ex.customer_dealer_token,
         "updated_at": func.now(),
     }
 
@@ -801,12 +960,12 @@ def _shipment_evidence_line_bulk_upsert_statement(rows: list[dict[str, Any]]):
 def _execute_shipment_line_upsert(db: Session, values: dict[str, Any]) -> None:
     """Insert or update one line keyed by (import_job_id, source_key).
 
-    On conflict, refreshes source-derived columns only; ``id``, ``created_at``, and all
+    On conflict, refreshes the job scope and ``crad_date`` only; ``id``, ``created_at``, and all
     product/distributor/customer resolution columns on the existing row are left unchanged (see
     post-loop ``_resolve_unresolved_shipment_lines_for_job`` for unresolved ids).
 
-    If PostgreSQL rejects a bound date (e.g. year > 9999 from Excel artifacts), clears
-    date columns and retries once inside a savepoint so the outer import transaction survives.
+    If PostgreSQL rejects the bound ``crad_date``, clears it and retries once inside a savepoint
+    so the outer import transaction survives.
     """
     stmt = _shipment_evidence_line_upsert_statement(values)
     try:
@@ -870,19 +1029,24 @@ def _resolve_unresolved_shipment_lines_for_job(
     idx: ProductResolutionIndex,
     source_id: int | None,
     res_cache: "DSIResolutionCache | None" = None,
+    staged: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> None:
-    """Re-run product and/or distributor resolution only where the corresponding id is still null."""
+    """Re-run product and/or distributor resolution only where the corresponding id is still null.
+
+    The payload (item codes, dates, bill-to/ship-to) is the validate pass's ``staged`` row, else the line's observation.
+    """
     ai_enabled = bool(get_settings().ai_assist_enabled)
     jid = int(job.id)
-    lines = list(
-        db.scalars(
-            select(ShipmentEvidenceLine).where(
-                ShipmentEvidenceLine.import_job_id == jid,
-                or_(ShipmentEvidenceLine.product_id.is_(None), ShipmentEvidenceLine.distributor_id.is_(None)),
-            )
-        ).all()
+    lines = load_evidence_rows(
+        db,
+        job_id=jid,
+        where=(or_(ShipmentEvidenceLine.product_id.is_(None), ShipmentEvidenceLine.distributor_id.is_(None)),),
+        staged=staged,
     )
     for line in lines:
+        if not line.has_payload:
+            logger.warning("shipment resolve: line %s has no payload (no observation); skipped", line.id)
+            continue
         if line.product_id is None:
             evidence_date = coalesce_shipment_evidence_date(
                 pod_date=line.pod_date,
@@ -926,7 +1090,7 @@ def _resolve_unresolved_shipment_lines_for_job(
             line.product_resolution_status = pstatus
             line.product_resolution_token = ptoken
             line.product_resolution_detail = pdetail
-            db.add(line)
+            db.add(line.line)
         if line.distributor_id is None:
             did, dstatus, dtoken = resolve_distributor_for_evidence(
                 db,
@@ -960,11 +1124,11 @@ def _resolve_unresolved_shipment_lines_for_job(
             line.distributor_resolution_token = dtoken
             if did is not None:
                 line.resolved_distributor_id = int(did)
-            db.add(line)
+            db.add(line.line)
     db.flush()
     from app.services.imports.shipment_resolved_entities import populate_resolved_entities_for_job
 
-    populate_resolved_entities_for_job(db, job, res_cache=res_cache)
+    populate_resolved_entities_for_job(db, job, res_cache=res_cache, staged=staged)
 
 
 def _openpyxl_sheet_to_dataframe(ws: Any) -> pd.DataFrame:
@@ -981,6 +1145,53 @@ def _openpyxl_sheet_to_dataframe(ws: Any) -> pd.DataFrame:
     if not data_rows:
         return pd.DataFrame(columns=header)
     return pd.DataFrame(list(data_rows), columns=header, dtype=object)
+
+
+_PREFERRED_SHEET_KEYS = frozenset({"shipped", "unship", "unshipped"})
+# D-0025 / D-0046: "BOM Not Ready" stays selectable in the picker but must start unticked.
+_DEFAULT_EXCLUDED_SHEET_KEYS = frozenset({"bom not ready"})
+
+
+def default_selected_sheets(sheet_names: list[str]) -> list[str]:
+    """Sheets to import before the operator confirms. Shipped and Unship start on; BOM Not Ready does not.
+
+    A workbook with none of the preferred names keeps every sheet except default-excluded ones
+    (BOM Not Ready). If that would leave nothing, keep every sheet so a one-tab file is not dropped.
+    An operator who ticks BOM Not Ready (or has it remembered) still gets it via selected_sheets.
+    """
+    started = time.perf_counter()
+    preferred = [name for name in sheet_names if name.strip().lower() in _PREFERRED_SHEET_KEYS]
+    if preferred:
+        chosen = preferred
+    else:
+        kept = [name for name in sheet_names if name.strip().lower() not in _DEFAULT_EXCLUDED_SHEET_KEYS]
+        chosen = kept if kept else list(sheet_names)
+    _log_shipment_stage(0, "default_selected_sheets", started)
+    return chosen
+
+
+def workbook_sheet_names(file_name: str, raw_bytes: bytes) -> list[str]:
+    started = time.perf_counter()
+    lower = (file_name or "").lower()
+    if not lower.endswith((".xlsx", ".xlsm")):
+        _log_shipment_stage(0, "workbook_sheet_names", started)
+        return []
+    wb = load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+    try:
+        names = list(wb.sheetnames)
+    finally:
+        wb.close()
+    _log_shipment_stage(0, "workbook_sheet_names", started)
+    return names
+
+
+def selected_sheets_for_job(job: ImportJob) -> set[str] | None:
+    started = time.perf_counter()
+    meta = job.staged_metadata if isinstance(job.staged_metadata, dict) else {}
+    raw = meta.get("selected_sheets")
+    chosen = {str(name) for name in raw} if isinstance(raw, list) else None
+    _log_shipment_stage(int(job.id), "selected_sheets_for_job", started)
+    return chosen
 
 
 def _load_frames_for_job(job: ImportJob, _df_passed: pd.DataFrame, raw_bytes: bytes) -> list[tuple[str | None, pd.DataFrame, str, str]]:
@@ -1002,8 +1213,11 @@ def _load_frames_for_job(job: ImportJob, _df_passed: pd.DataFrame, raw_bytes: by
 
     if lower.endswith((".xlsx", ".xlsm")):
         wb = load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        chosen = selected_sheets_for_job(job)
         try:
             for sheet in wb.sheetnames:
+                if chosen is not None and sheet not in chosen:
+                    continue
                 ws = wb[sheet]
                 sdf = _openpyxl_sheet_to_dataframe(ws)
                 cols = _norm_cols(list(sdf.columns))
@@ -1040,6 +1254,15 @@ def _src_to_canonical_rev(src_to_canon: dict[str, Any] | None) -> dict[str, str]
     return rev or None
 
 
+def _log_shipment_stage(job_id: int, stage: str, started: float) -> None:
+    logger.info(
+        "shipment_stage job_id=%s stage=%s elapsed_s=%.3f",
+        int(job_id),
+        stage,
+        time.perf_counter() - started,
+    )
+
+
 def process_shipment_evidence_import(
     db: Session,
     job: ImportJob,
@@ -1047,7 +1270,7 @@ def process_shipment_evidence_import(
     mapping: dict[str, str],
     on_progress: Any = None,
 ) -> int:
-    """Parse file(s), write ``ShipmentEvidenceLine`` rows. Returns blocking error count."""
+    """Parse file(s): line rows (job scope + steward state) and one observation per line (payload). Returns blocking error count."""
     effective_src_to_canon: dict[str, Any] = dict(job.field_mapping or mapping or {})
     header_by_canonical = _src_to_canonical_rev(effective_src_to_canon)
     raw_meta = db.scalars(select(RawFileMetadata).where(RawFileMetadata.job_id == job.id)).first()
@@ -1065,13 +1288,17 @@ def process_shipment_evidence_import(
 
     storage = get_storage_backend()
     raw_bytes = storage.read(raw_meta.storage_key)
+    stage_started = time.perf_counter()
     frames = _load_frames_for_job(job, df, raw_bytes)
+    _log_shipment_stage(int(job.id), "load_frames", stage_started)
 
+    stage_started = time.perf_counter()
     idx = _load_product_resolution_index(db)
     source_id = int(job.source_id) if job.source_id else None
     # Pre-load distributor master + approved aliases once so per-row resolution is in-memory
     # (replaces a full dim_distributor table scan per row — the dominant validate cost).
     res_cache = _build_distributor_resolution_cache(db, source_id)
+    _log_shipment_stage(int(job.id), "load_resolution_indexes", stage_started)
     ai_enabled = bool(get_settings().ai_assist_enabled)
 
     total_rows = 0
@@ -1081,6 +1308,9 @@ def process_shipment_evidence_import(
 
     line_buffer: list[dict[str, Any]] = []
     seen_source_keys: set[str] = set()
+    # The parsed payload of this pass by source_key (last occurrence wins, like the line upsert). It is written once, to the
+    # observation; the line only carries the job scope and the steward state.
+    staged_payloads: dict[str, dict[str, Any]] = {}
 
     def _flush_buffer() -> None:
         if line_buffer:
@@ -1111,7 +1341,18 @@ def process_shipment_evidence_import(
     blocking = 0
     global_row = 0
     unknown_reports = 0
+    from app.services.imports.shipment_open_book import line_state_for_shipped_sheet
+    from app.services.imports.shipment_report_date import report_date_for_job
 
+    book_report_date = report_date_for_job(job)
+    unship_pairs = _unship_po_item_keys(frames, header_by_canonical)
+    from app.services.imports.shipment_voyage import tenant_shipping_method_pattern
+
+    voyage_pattern = tenant_shipping_method_pattern(str(getattr(job, "tenant_id", None) or "default"))
+
+    product_resolve_s = 0.0
+    distributor_resolve_s = 0.0
+    stage_started = time.perf_counter()
     for sheet_name, frame, report_type, line_state in frames:
         if frame is None or len(frame) == 0:
             continue
@@ -1124,7 +1365,12 @@ def process_shipment_evidence_import(
             try:
                 series = row if isinstance(row, pd.Series) else pd.Series(row, index=frame.columns)
                 raw_payload = _row_dict(series)
-                ex = _extract_common(series, header_by_canonical)
+                ex = _extract_common(series, header_by_canonical, voyage_pattern)
+                if report_type == REPORT_ACZA_BOM and _po_item_key(ex.get("customer_po"), ex.get("item_code")) in unship_pairs:
+                    # The Unship sheet of this report already carries the line. Count it once.
+                    continue
+                if ex.get("shipway"):
+                    raw_payload["shipway"] = ex["shipway"]
                 source_key = stable_source_key_for_row(report_type=report_type, sheet_name=sheet_name, ex=ex)
 
                 evidence_date = coalesce_shipment_evidence_date(
@@ -1136,6 +1382,7 @@ def process_shipment_evidence_import(
                     erd_date=ex["erd_date"],
                     exwork_date=ex["exwork_date"],
                 )
+                t0 = time.perf_counter()
                 pid, pstatus, ptoken, pdetail = resolve_product_for_evidence(
                     idx,
                     item_code=ex["item_code"],
@@ -1144,6 +1391,8 @@ def process_shipment_evidence_import(
                     sales_model_name=ex["sales_model_name"],
                     evidence_date=evidence_date,
                 )
+                product_resolve_s += time.perf_counter() - t0
+                t0 = time.perf_counter()
                 did, dstatus, dtoken = resolve_distributor_for_evidence(
                     db,
                     source_id,
@@ -1151,6 +1400,7 @@ def process_shipment_evidence_import(
                     ship_to=ex["ship_to_raw"],
                     res_cache=res_cache,
                 )
+                distributor_resolve_s += time.perf_counter() - t0
 
                 if ai_enabled and pid is None and pstatus in ("no_match", "ambiguous", "inactive_only", "no_identifier"):
                     from app.services.imports.ai_resolver_wiring import (
@@ -1204,13 +1454,18 @@ def process_shipment_evidence_import(
                         )
 
                 q_dec = _decimal_or_none(ex["quantity"])
+                stored_line_state = line_state_for_shipped_sheet(
+                    line_state,
+                    ship_confirm_date=ex["ship_confirm_date"],
+                    report_date=book_report_date,
+                )
                 row_values: dict[str, Any] = {
                     "import_job_id": int(job.id),
                     "source_key": source_key,
                     "source_sheet": sheet_name,
                     "source_row_number": pos,
                     "report_type": report_type,
-                    "line_state": line_state,
+                    "line_state": stored_line_state,
                     "raw_source_row": raw_payload,
                     "operating_unit": ex["operating_unit"],
                     "bill_to_raw": ex["bill_to_raw"],
@@ -1239,6 +1494,7 @@ def process_shipment_evidence_import(
                     "pod_date": ex["pod_date"],
                     "crad_date": ex["crad_date"],
                     "customer_dealer_token": ex["customer_dealer_token"],
+                    **{name: ex[name] for name in WATER_FIELDS},
                     "customer_resolution_status": None,
                     "customer_id": None,
                     "resolved_customer_id": None,
@@ -1251,7 +1507,8 @@ def process_shipment_evidence_import(
                     "distributor_resolution_status": dstatus,
                     "distributor_resolution_token": dtoken,
                 }
-                line_buffer.append(row_values)
+                staged_payloads[source_key] = {col: row_values[col] for col in PAYLOAD_COLUMNS}
+                line_buffer.append({col: row_values[col] for col in _SHIPMENT_LINE_COLUMNS})
             except ShipmentEvidenceSourceKeyError as exc:
                 blocking += 1
                 db.add(
@@ -1283,11 +1540,28 @@ def process_shipment_evidence_import(
                     on_progress("writing_shipment_lines", "Writing shipment evidence", global_row, total_rows)
 
     _flush_buffer()
+    _log_shipment_stage(int(job.id), "parse_and_stage_rows", stage_started)
+    logger.info(
+        "shipment_stage job_id=%s stage=%s elapsed_s=%.3f",
+        int(job.id),
+        "resolve_product",
+        product_resolve_s,
+    )
+    logger.info(
+        "shipment_stage job_id=%s stage=%s elapsed_s=%.3f",
+        int(job.id),
+        "resolve_distributor",
+        distributor_resolve_s,
+    )
     if on_progress is not None:
         on_progress("writing_shipment_lines", "Writing shipment evidence", global_row, total_rows)
 
     db.flush()
-    _resolve_unresolved_shipment_lines_for_job(db, job, idx, source_id, res_cache=res_cache)
+    stage_started = time.perf_counter()
+    _resolve_unresolved_shipment_lines_for_job(
+        db, job, idx, source_id, res_cache=res_cache, staged=staged_payloads
+    )
+    _log_shipment_stage(int(job.id), "resolve_unresolved_lines", stage_started)
 
     if unknown_reports == len(frames) and global_row == 0:
         blocking += 1
@@ -1307,12 +1581,20 @@ def process_shipment_evidence_import(
     db.flush()
     from app.services.imports.shipment_purchase_order_materialize import materialize_purchase_orders_for_shipment_job
 
-    materialize_purchase_orders_for_shipment_job(db, int(job.id))
+    stage_started = time.perf_counter()
+    materialize_purchase_orders_for_shipment_job(db, int(job.id), staged=staged_payloads)
+    _log_shipment_stage(int(job.id), "materialize_purchase_orders", stage_started)
     from app.services.imports.shipment_evidence_observations import sync_job_observations_after_validate
 
-    sync_job_observations_after_validate(db, job)
-    _rebuild_shipment_distributor_candidates(db, job)
-    _rebuild_shipment_customer_candidates(db, job)
+    stage_started = time.perf_counter()
+    sync_job_observations_after_validate(db, job, staged=staged_payloads)
+    _log_shipment_stage(int(job.id), "sync_observations", stage_started)
+    stage_started = time.perf_counter()
+    dist_reused = _rebuild_shipment_distributor_candidates(db, job)
+    _log_shipment_stage(int(job.id), "rebuild_distributor_candidates", stage_started)
+    stage_started = time.perf_counter()
+    earlier_reused = dist_reused + _rebuild_shipment_customer_candidates(db, job)
+    _log_shipment_stage(int(job.id), "rebuild_customer_candidates", stage_started)
 
     meta = dict(job.staged_metadata or {})
     if not str(meta.get("import_purpose") or "").strip():
@@ -1330,6 +1612,7 @@ def process_shipment_evidence_import(
         "lines": global_row,
         "blocking": blocking,
         "sheets": len(frames),
+        "earlier_decisions_reused": earlier_reused,
     }
     db.add(
         ImportRowResult(

@@ -20,6 +20,8 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
+from app.services.imports.tenant_mapping_scope import effective_tenant_id, tenant_scope_predicate
+
 from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
 from app.models.facts import FactInventoryDistributor, FactReturns, FactSalesSellout
 from app.services.imports.dsi_fact_source_keys import (
@@ -147,23 +149,38 @@ def _customer_candidate_identity_norm(customer_dealer_raw: str | None, dealer_gr
     return "__blank__"
 
 
-# Channel / marketplace hints for steward review (generic; not region-specific).
+# Channel words for steward review. A retailer, distributor, or marketplace
+# name is not spelled here. listing_site.site_key values are added at runtime.
 STRATEGIC_CHANNEL_HINT_SUBSTRINGS = (
-    "amazon",
-    "takealot",
-    "makro",
-    "massmart",
-    "game ",
-    " game",
-    "incredible connection",
-    "walmart",
-    "ebay",
-    "alibaba",
-    "shopify",
     "marketplace",
     "etail",
     "e-tail",
 )
+
+
+def strategic_channel_hint_substrings(db: Session | None = None) -> tuple[str, ...]:
+    """Static channel words plus site keys already stored on listing_site.
+
+    Site keys are loaded once per session. A key that exists only as data still
+    hints; this tuple does not name it.
+    """
+    if db is None:
+        return STRATEGIC_CHANNEL_HINT_SUBSTRINGS
+    cached = db.info.get("_strategic_channel_site_keys")
+    if not isinstance(cached, tuple):
+        from app.models.listing_site import ListingSite
+
+        cached = tuple(
+            dict.fromkeys(
+                str(key).strip().lower()
+                for key in db.scalars(select(ListingSite.site_key)).all()
+                if isinstance(key, str) and key.strip()
+            )
+        )
+        db.info["_strategic_channel_site_keys"] = cached
+    if not cached:
+        return STRATEGIC_CHANNEL_HINT_SUBSTRINGS
+    return tuple(dict.fromkeys((*STRATEGIC_CHANNEL_HINT_SUBSTRINGS, *cached)))
 
 
 def _norm_key(s: str | None) -> str:
@@ -567,11 +584,11 @@ class ProductResolutionIndex:
     steward_alias_by_key: dict[str, int]
 
 
-def _load_product_resolution_index(db: Session) -> ProductResolutionIndex:
+def _load_product_resolution_index(db: Session, *, tenant_id: str | None = None) -> ProductResolutionIndex:
     """Load Product Master identity fields + ProductAlias (cached, narrow SELECT — no specs_json)."""
     from app.services.imports.product_resolution_index_cache import get_product_resolution_index
 
-    return get_product_resolution_index(db)
+    return get_product_resolution_index(db, tenant_id=tenant_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -733,10 +750,12 @@ def _build_resolution_cache(
     db: Session,
     source_def_id: int | None,
     *,
+    tenant_id: str | None = None,
     on_sub_phase: Any = None,
 ) -> "DSIResolutionCache":
     """Load all DSI entity-resolution reference tables in one pass before the row loop."""
     _ = source_def_id  # alias rows are filtered per-token at resolve time
+    tid = effective_tenant_id(tenant_id)
 
     from app.services.merge_redirect import (
         build_redirect_map,
@@ -747,7 +766,7 @@ def _build_resolution_cache(
     if on_sub_phase is not None:
         on_sub_phase("distributors")
     all_distributors = _dsi_session_read_with_transient_retry(
-        db, lambda: list(db.scalars(select(DimDistributor)).all())
+        db, lambda: list(db.scalars(select(DimDistributor).where(DimDistributor.tenant_id == tid)).all())
     )
     distributor_redirect = build_redirect_map(
         (int(d.id), merged_into_distributor_id(d)) for d in all_distributors
@@ -760,7 +779,10 @@ def _build_resolution_cache(
         db,
         lambda: list(
             db.scalars(
-                select(DistributorSourceTokenAlias).where(DistributorSourceTokenAlias.status == "approved")
+                select(DistributorSourceTokenAlias).where(
+                    DistributorSourceTokenAlias.status == "approved",
+                    tenant_scope_predicate(DistributorSourceTokenAlias, tid),
+                )
             ).all()
         ),
     )
@@ -769,7 +791,7 @@ def _build_resolution_cache(
     if on_sub_phase is not None:
         on_sub_phase("customers")
     all_customers_orm = _dsi_session_read_with_transient_retry(
-        db, lambda: list(db.scalars(select(DimCustomer)).all())
+        db, lambda: list(db.scalars(select(DimCustomer).where(DimCustomer.tenant_id == tid)).all())
     )
     customer_redirect = build_redirect_map(
         (int(c.id), merged_into_customer_id(c)) for c in all_customers_orm
@@ -782,20 +804,20 @@ def _build_resolution_cache(
     customer_name_to_ids: dict[str, list[int]] = {}
     customer_sim_name_to_ids: dict[str, list[int]] = {}
     for c in customer_rows:
-        tid = int(customer_redirect.get(int(c.id), int(c.id)))
+        resolved_customer_id = int(customer_redirect.get(int(c.id), int(c.id)))
         ck = (c.code or "").strip().lower()
         if ck:
-            customer_code_to_id[ck] = tid
+            customer_code_to_id[ck] = resolved_customer_id
         nk = (c.name or "").strip().lower()
         if nk:
             bucket = customer_name_to_ids.setdefault(nk, [])
-            if tid not in bucket:
-                bucket.append(tid)
+            if resolved_customer_id not in bucket:
+                bucket.append(resolved_customer_id)
         sk = normalize_customer_name_for_similarity(c.name)
         if sk:
             sbucket = customer_sim_name_to_ids.setdefault(sk, [])
-            if tid not in sbucket:
-                sbucket.append(tid)
+            if resolved_customer_id not in sbucket:
+                sbucket.append(resolved_customer_id)
 
     if on_sub_phase is not None:
         on_sub_phase("customer_aliases")
@@ -803,7 +825,10 @@ def _build_resolution_cache(
         db,
         lambda: list(
             db.scalars(
-                select(CustomerSourceTokenAlias).where(CustomerSourceTokenAlias.status == "approved")
+                select(CustomerSourceTokenAlias).where(
+                    CustomerSourceTokenAlias.status == "approved",
+                    tenant_scope_predicate(CustomerSourceTokenAlias, tid),
+                )
             ).all()
         ),
     )
@@ -835,7 +860,9 @@ def _build_resolution_cache(
     )
 
 
-def _build_distributor_resolution_cache(db: Session, source_def_id: int | None = None) -> "DSIResolutionCache":
+def _build_distributor_resolution_cache(
+    db: Session, source_def_id: int | None = None, *, tenant_id: str | None = None
+) -> "DSIResolutionCache":
     """Distributor-only resolution cache — loads ``dim_distributor`` + approved aliases only.
 
     Shipment evidence import resolves products via an in-memory index and defers customer
@@ -843,7 +870,8 @@ def _build_distributor_resolution_cache(db: Session, source_def_id: int | None =
     Loading only distributors keeps the one-time pre-load cheap.
     """
     _ = source_def_id  # alias rows are filtered per-token at resolve time
-    all_distributors = list(db.scalars(select(DimDistributor)).all())
+    tid = effective_tenant_id(tenant_id)
+    all_distributors = list(db.scalars(select(DimDistributor).where(DimDistributor.tenant_id == tid)).all())
     from app.services.merge_redirect import build_redirect_map, merged_into_distributor_id
 
     distributor_redirect = build_redirect_map(
@@ -851,7 +879,10 @@ def _build_distributor_resolution_cache(db: Session, source_def_id: int | None =
     )
     dist_aliases_orm = list(
         db.scalars(
-            select(DistributorSourceTokenAlias).where(DistributorSourceTokenAlias.status == "approved")
+            select(DistributorSourceTokenAlias).where(
+                DistributorSourceTokenAlias.status == "approved",
+                tenant_scope_predicate(DistributorSourceTokenAlias, tid),
+            )
         ).all()
     )
     return DSIResolutionCache(
@@ -1113,12 +1144,15 @@ def _resolve_product(
     return None, "unresolved_product", None, None
 
 
-def _alias_distributor_id(db: Session, source_id: int | None, normalized_token: str) -> int | None:
+def _alias_distributor_id(
+    db: Session, source_id: int | None, normalized_token: str, *, tenant_id: str | None = None
+) -> int | None:
     if not normalized_token:
         return None
     q = select(DistributorSourceTokenAlias.distributor_id).where(
         DistributorSourceTokenAlias.normalized_token == normalized_token,
         DistributorSourceTokenAlias.status == "approved",
+        tenant_scope_predicate(DistributorSourceTokenAlias, tenant_id),
     )
     if source_id is not None:
         q = q.where(
@@ -1281,12 +1315,21 @@ def _alias_customer_id(
     distributor_id: int | None,
     normalized_customer: str,
     dealer_group: str | None,
+    *,
+    canonical_key: str | None = None,
+    tenant_id: str | None = None,
 ) -> int | None:
+    """Approved alias for a customer token.
+
+    Validate matches aliases on ``customer_source_token_alias_key`` (so ``(PTY)`` and ``PTY`` are the same
+    token). The steward writes aliases under that key, so this lookup must accept it as well as the plain
+    normalised key, or apply's re-check un-resolves customers that validate resolved (job 1670: 3,638 lines).
+    """
     if not normalized_customer:
         return None
-    q = select(CustomerSourceTokenAlias.customer_id).where(
-        CustomerSourceTokenAlias.normalized_token == normalized_customer,
+    q = select(CustomerSourceTokenAlias.customer_id, CustomerSourceTokenAlias.normalized_token).where(
         CustomerSourceTokenAlias.status == "approved",
+        tenant_scope_predicate(CustomerSourceTokenAlias, tenant_id),
     )
     if source_id is not None:
         q = q.where(
@@ -1302,7 +1345,16 @@ def _alias_customer_id(
                 CustomerSourceTokenAlias.distributor_id == distributor_id,
             )
         )
-    rows = list(dict.fromkeys(int(x) for x in db.scalars(q).all()))
+    # Same match as validate's cache (``DSIResolutionCache``): the stored token and the incoming name are
+    # compared on ``customer_source_token_alias_key``, so '( PTY)', '(PTY)' and 'PTY' are one token.
+    wanted = canonical_key or customer_source_token_alias_key(normalized_customer)
+    rows = list(
+        dict.fromkeys(
+            int(cid)
+            for cid, tok in db.execute(q).all()
+            if tok == normalized_customer or (wanted and customer_source_token_alias_key(tok) == wanted)
+        )
+    )
     if not rows:
         return None
     from app.services.merge_redirect import follow_customer_merge_redirect_sync
@@ -1327,6 +1379,7 @@ def _resolve_customer(
     dealer_group_raw: str | None,
     channel_raw: str | None,
     open_flag_raw: Any,
+    tenant_id: str | None = None,
 ) -> tuple[int | None, list[str]]:
     """Returns (customer_id, diagnostic_codes)."""
     _ = channel_raw  # reserved; open-channel auto-assign uses explicit evidence column only
@@ -1339,7 +1392,15 @@ def _resolve_customer(
 
     alias_id: int | None = None
     if not _customer_token_is_placeholder(nt, customer_raw):
-        alias_id = _alias_customer_id(db, source_id, distributor_id, nt, dg)
+        alias_id = _alias_customer_id(
+            db,
+            source_id,
+            distributor_id,
+            nt,
+            dg,
+            canonical_key=customer_source_token_alias_key(customer_raw) or None,
+            tenant_id=tenant_id,
+        )
         if alias_id is not None:
             diagnostics.append("customer_resolved_alias")
             return alias_id, diagnostics
@@ -1838,12 +1899,28 @@ def process_distributor_sales_inventory(
     from app.services.imports.dsi_workbook import (
         DSI_SHEET_META_KEY,
         build_combined_dsi_dataframe,
+        describe_header_read,
         flatten_dsi_field_mapping,
         is_nested_dsi_field_mapping,
         iter_dsi_dataframes_for_job,
         job_has_multi_file_mapping,
+        no_header_row_message,
         persist_dsi_workbook_on_job,
     )
+
+    # A load that reads nothing must say why in plain words, before any mapping complaint.
+    no_header = no_header_row_message(job)
+    if no_header:
+        db.add(
+            ImportRowResult(
+                job_id=job.id,
+                row_number=0,
+                severity="error",
+                code="dsi_no_header_row",
+                message=no_header,
+            )
+        )
+        return 1
 
     # Nested multi-file / multi-sheet mappings are dict-of-dicts; flatten before required-target checks.
     flat_for_gates = flatten_dsi_field_mapping(mapping)
@@ -1879,7 +1956,10 @@ def process_distributor_sales_inventory(
                 row_number=0,
                 severity="error",
                 code="missing_product_identifier_mapping",
-                message="Required column mapping missing: product identifier (SKU / part number / model / product code).",
+                message=(
+                    "Required column mapping missing: product identifier (SKU / part number / model / product code). "
+                    + describe_header_read(job)
+                ).strip(),
             )
         )
         return 1
@@ -1939,7 +2019,10 @@ def process_distributor_sales_inventory(
                     row_number=0,
                     severity="error",
                     code="dsi_no_mapped_sheets",
-                    message="No mapped DSI sheets to process. Map at least one sheet with product and date/quantity columns.",
+                    message=(
+                        "No mapped DSI sheets to process. Map at least one sheet with product and date/quantity "
+                        "columns. " + describe_header_read(job)
+                    ).strip(),
                 )
             )
             return 1
@@ -1953,6 +2036,21 @@ def process_distributor_sales_inventory(
                     message=f"Sheet {skip['sheet_name']!r} skipped: {skip['reason']}",
                 )
             )
+
+    if df is None or df.empty:
+        db.add(
+            ImportRowResult(
+                job_id=job.id,
+                row_number=0,
+                severity="error",
+                code="dsi_no_data_rows",
+                message=(
+                    "No data rows were read from the file. " + describe_header_read(job)
+                    + " If that is not the row with the column names, change \"Headers found on row\"."
+                ).strip(),
+            )
+        )
+        return 1
 
     # Stamp distributor_token from confirmed per-file identity (banner) — single- and multi-file.
     df = apply_file_distributor_stamps_to_dataframe(job, df)
@@ -2001,6 +2099,12 @@ def process_distributor_sales_inventory(
                 preserved["match_reason"] = str(existing.match_reason)
         if preserved:
             preserved_candidate_steward[(existing.entity_type, existing.normalized_key)] = preserved
+
+    steward_ignored_customer_keys = frozenset(
+        str(nk).strip().lower()
+        for (et, nk), pv in preserved_candidate_steward.items()
+        if et == "customer_dealer_token" and pv.get("status") == "ignored" and str(nk).strip()
+    )
 
     db.execute(delete(ImportDistributorSiStagingLine).where(ImportDistributorSiStagingLine.import_job_id == job.id))
     db.execute(delete(ImportEntityMappingCandidate).where(ImportEntityMappingCandidate.import_job_id == job.id))
@@ -2059,7 +2163,9 @@ def process_distributor_sales_inventory(
     # End wipe transaction before long-running cache preloads (Supabase idle-in-tx safety).
     _upfront_progress("prepared")
 
-    prod_idx = _dsi_session_read_with_transient_retry(db, lambda: _load_product_resolution_index(db))
+    prod_idx = _dsi_session_read_with_transient_retry(
+        db, lambda: _load_product_resolution_index(db, tenant_id=job.tenant_id)
+    )
     _upfront_progress("product_index")
 
     # --- Pre-load shipment corroboration cache (2 batch queries vs N×6 per-row) ---
@@ -2105,7 +2211,9 @@ def process_distributor_sales_inventory(
     _upfront_progress("product_shipment_window_index")
 
     # Pre-load distributor + customer master data (eliminates 4–6 per-row DB round-trips)
-    res_cache = _build_resolution_cache(db, source_def_id, on_sub_phase=_upfront_progress)
+    res_cache = _build_resolution_cache(
+        db, source_def_id, tenant_id=job.tenant_id, on_sub_phase=_upfront_progress
+    )
     # Commit the alias/open-channel read transaction left open by the cache build before the
     # CPU-bound primary-distributor scan + intelligence reads, so the connection is not held
     # "idle in transaction" across that window (Supabase pooler idle-in-tx safety).
@@ -2215,6 +2323,7 @@ def process_distributor_sales_inventory(
         compute_dsi_hard_row_with_product_auto_exclude,
         compute_dsi_sellout_block_with_customer_auto_exclude,
         IGNORE_REASON_MASTER_DATA_ALIAS_SCOPE_CONFLICT,
+        IGNORE_REASON_CUSTOMER_EXCLUDED,
         IGNORE_REASON_NO_CUSTOMER,
         is_dsi_data_quality_block_diag,
         new_product_running_change_stats_bucket,
@@ -2651,6 +2760,7 @@ def process_distributor_sales_inventory(
             dealer_group_raw=dg_raw,
             channel_raw=ch_raw,
             diag=diag,
+            steward_ignored_customer_keys=steward_ignored_customer_keys,
         )
         sellout_blocked_no_tx = bool(
             qty_f is not None and qty_f != 0 and tx_date is None
@@ -2757,7 +2867,7 @@ def process_distributor_sales_inventory(
             sev, res_status = product_auto_exclude_terminal_status()
             if customer_auto_exclude_reason == IGNORE_REASON_MASTER_DATA_ALIAS_SCOPE_CONFLICT:
                 master_merge_excluded_rows += 1
-            elif customer_auto_exclude_reason == IGNORE_REASON_NO_CUSTOMER:
+            elif customer_auto_exclude_reason in (IGNORE_REASON_NO_CUSTOMER, IGNORE_REASON_CUSTOMER_EXCLUDED):
                 auto_excluded_rows += 1
         elif product_auto_exclude_reason:
             sev, res_status = product_auto_exclude_terminal_status()
@@ -2957,7 +3067,7 @@ def process_distributor_sales_inventory(
                         int(a.get("shipment_cust_corr_best") or 0), int(cc.get("match_count") or 0)
                     )
             chv = (ch_raw or "").strip().lower()
-            if chv and any(h in chv for h in STRATEGIC_CHANNEL_HINT_SUBSTRINGS):
+            if chv and any(h in chv for h in strategic_channel_hint_substrings(db)):
                 a["strategic_channel_hint"] = True
 
             if reg_raw:
@@ -3253,6 +3363,8 @@ def process_distributor_sales_inventory(
                         pass
             elif is_dsi_mapping_candidate_terminal_status(pres_st):
                 cand_status = pres_st
+                if pres_st == "ignored" and etype == "customer_dealer_token":
+                    ctx.setdefault("steward_ignore_reason_code", IGNORE_REASON_CUSTOMER_EXCLUDED)
                 if pres.get("suggested_entity_id") is not None:
                     try:
                         suggested_entity_id = int(pres["suggested_entity_id"])
@@ -3410,13 +3522,29 @@ def _append_shipment_corroboration_signals_dsi(
         diag.append(SHIP_CORR_JSON_PREFIX + json.dumps(to_jsonable(cc))[:900])
 
 
+def _refresh_ignored_customer_keys(db: Session, job: ImportJob) -> frozenset[str]:
+    from app.services.imports.dsi_product_running_change import load_steward_ignored_customer_keys
+
+    return load_steward_ignored_customer_keys(db, int(job.id))
+
+
 def refresh_dsi_staging_line_resolution(
     db: Session,
     job: ImportJob,
     line: ImportDistributorSiStagingLine,
     prod_idx: ProductResolutionIndex,
+    *,
+    corr_cache: Any = None,
+    steward_ignored_customer_keys: frozenset[str] | None = None,
+    memo: dict[str, dict] | None = None,
+    res_cache: Any = None,
 ) -> None:
-    """Recompute resolution fields from persisted staging row (canonical JSON + raw tokens)."""
+    """Recompute resolution fields from persisted staging row (canonical JSON + raw tokens).
+
+    A whole-job pass should hand in ``corr_cache``, ``steward_ignored_customer_keys`` and ``memo`` built once by
+    ``build_refresh_context``; without them each row runs its own shipment-evidence, candidate, distributor,
+    product and customer queries (the apply of a 36k-line job then takes hours).
+    """
     source = job.source
     source_def_id = source.id if source else None
     historical_relaxed = dsi_historical_product_eligibility_relaxed_from_import_job(job)
@@ -3454,19 +3582,35 @@ def refresh_dsi_staging_line_resolution(
 
     diag: list[str] = []
 
-    rdid, derr = _resolve_distributor(db, dist_raw, source_def_id)
+    dist_key = _norm_key(dist_raw) if dist_raw else ""
+    if memo is not None and dist_key in memo["dist"]:
+        rdid, derr = memo["dist"][dist_key]
+    else:
+        if res_cache is not None:
+            rdid, derr = _resolve_distributor_from_cache(dist_raw, source_def_id, res_cache)
+        else:
+            rdid, derr = _resolve_distributor(db, dist_raw, source_def_id)
+        if memo is not None:
+            memo["dist"][dist_key] = (rdid, derr)
     if derr:
         diag.append(derr)
 
     evidence_date = tx_date or snap_date
-    rpid, perr, presolve_tag, pev = _resolve_product(
-        prod_raw,
-        prod_idx,
-        evidence_date,
-        relax_inactive_dim_product_for_historical_dsi=historical_relaxed,
-        db=db,
-        distributor_id=rdid,
-    )
+    prod_key = (_norm_key(prod_raw) if prod_raw else "", evidence_date.isoformat() if evidence_date else None, rdid)
+    if memo is not None and prod_key[0] and prod_key in memo["prod"]:
+        rpid, perr, presolve_tag, pev = memo["prod"][prod_key]
+    else:
+        rpid, perr, presolve_tag, pev = _resolve_product(
+            prod_raw,
+            prod_idx,
+            evidence_date,
+            relax_inactive_dim_product_for_historical_dsi=historical_relaxed,
+            db=db,
+            distributor_id=rdid,
+            corr_cache=corr_cache,
+        )
+        if memo is not None and prod_key[0]:
+            memo["prod"][prod_key] = (rpid, perr, presolve_tag, pev)
     if perr:
         diag.append(perr)
     elif presolve_tag:
@@ -3485,31 +3629,74 @@ def refresh_dsi_staging_line_resolution(
         cust_res_raw, cust_res_notes = effective_dsi_customer_primary_for_resolution(cust_raw, dg_raw)
 
     if sellout_attempt:
-        rcustomer_id, cd = _resolve_customer(
-            db,
-            source_id=source_def_id,
-            distributor_id=rdistributor_id,
-            customer_raw=cust_res_raw,
-            dealer_group_raw=dg_raw,
-            channel_raw=ch_raw,
-            open_flag_raw=open_raw,
+        cust_key = (
+            rdistributor_id,
+            _norm_key(cust_res_raw or ""),
+            _norm_key(dg_raw or ""),
+            _norm_key(ch_raw or ""),
+            str(open_raw),
         )
-        cust_diag = list(cd)
-        diag.extend(cust_diag)
-        if rcustomer_id is None and cust_res_raw:
-            from app.services.imports.source_token_alias_conflicts import (
-                customer_alias_conflict_reason_from_db,
-            )
+        if memo is not None and cust_key in memo["cust"]:
+            rcustomer_id, cust_diag_memo, alias_conflict_memo = memo["cust"][cust_key]
+            cust_diag = list(cust_diag_memo)
+            diag.extend(cust_diag)
+            if alias_conflict_memo:
+                cust_diag.append(alias_conflict_memo)
+                diag.append(alias_conflict_memo)
+        else:
+            if res_cache is not None:
+                rcustomer_id, cd = _resolve_customer_from_cache(
+                    source_id=source_def_id,
+                    distributor_id=rdistributor_id,
+                    customer_raw=cust_res_raw,
+                    dealer_group_raw=dg_raw,
+                    channel_raw=ch_raw,
+                    open_flag_raw=open_raw,
+                    res_cache=res_cache,
+                )
+            else:
+                rcustomer_id, cd = _resolve_customer(
+                    db,
+                    source_id=source_def_id,
+                    distributor_id=rdistributor_id,
+                    customer_raw=cust_res_raw,
+                    dealer_group_raw=dg_raw,
+                    channel_raw=ch_raw,
+                    open_flag_raw=open_raw,
+                    tenant_id=job.tenant_id,
+                )
+            cust_diag = list(cd)
+            diag.extend(cust_diag)
+            cust_alias_conflict = None
+            if rcustomer_id is None and cust_res_raw:
+                if res_cache is not None:
+                    from app.services.imports.source_token_alias_conflicts import (
+                        customer_alias_conflict_reason_from_cache,
+                    )
 
-            cust_alias_conflict = customer_alias_conflict_reason_from_db(
-                db,
-                source_definition_id=source_def_id,
-                distributor_id=rdistributor_id,
-                raw_or_normalized_token=cust_res_raw,
-            )
-            if cust_alias_conflict:
-                cust_diag.append(cust_alias_conflict)
-                diag.append(cust_alias_conflict)
+                    cust_alias_conflict = customer_alias_conflict_reason_from_cache(
+                        res_cache,
+                        source_definition_id=source_def_id,
+                        distributor_id=rdistributor_id,
+                        normalized_token=customer_source_token_alias_key(cust_res_raw) or "",
+                    )
+                else:
+                    from app.services.imports.source_token_alias_conflicts import (
+                        customer_alias_conflict_reason_from_db,
+                    )
+
+                    cust_alias_conflict = customer_alias_conflict_reason_from_db(
+                        db,
+                        source_definition_id=source_def_id,
+                        distributor_id=rdistributor_id,
+                        raw_or_normalized_token=cust_res_raw,
+                    )
+                if cust_alias_conflict:
+                    cust_diag.append(cust_alias_conflict)
+                    diag.append(cust_alias_conflict)
+            if memo is not None:
+                # cust_diag already holds the alias-conflict code when there is one (as the first path expects).
+                memo["cust"][cust_key] = (rcustomer_id, list(cd), cust_alias_conflict)
         diag.extend(cust_res_notes)
 
     from app.services.imports.dsi_product_running_change import (
@@ -3536,6 +3723,11 @@ def refresh_dsi_staging_line_resolution(
         dealer_group_raw=dg_raw,
         channel_raw=ch_raw,
         diag=diag,
+        steward_ignored_customer_keys=(
+            steward_ignored_customer_keys
+            if steward_ignored_customer_keys is not None
+            else _refresh_ignored_customer_keys(db, job)
+        ),
     )
     sellout_blocked_no_tx = bool(qty_sold is not None and qty_sold != 0 and tx_date is None)
     inv_ready = bool(inv_attempt and snap_date is not None and soh is not None)
@@ -3628,6 +3820,7 @@ def refresh_dsi_staging_line_resolution(
         cust_raw=cust_raw,
         dg_raw=dg_raw,
         rcustomer_id=rcustomer_id,
+        cache=corr_cache,
     )
 
     line.resolved_distributor_id = rdistributor_id
@@ -3641,10 +3834,36 @@ def refresh_dsi_staging_line_resolution(
     db.add(line)
 
 
+def build_refresh_context(
+    db: Session, job: ImportJob, lines: list[ImportDistributorSiStagingLine]
+) -> dict[str, Any]:
+    """Per-pass lookups for refreshing many staging lines: shipment-evidence cache + ignored customers.
+
+    Loaded once so a 36k-line apply does not run a shipment-evidence count per row.
+    """
+    from app.services.imports.dsi_shipment_corroboration import ShipmentCorroborationCache
+
+    months: set[str] = set()
+    for ln in lines:
+        d = ln.transaction_date or ln.snapshot_date
+        if d is not None:
+            months.add(d.strftime("%Y-%m"))
+    return {
+        "corr_cache": ShipmentCorroborationCache.load(db, months),
+        "steward_ignored_customer_keys": _refresh_ignored_customer_keys(db, job),
+        "memo": {"dist": {}, "prod": {}, "cust": {}},
+        # The same in-memory resolution cache validate uses, so the re-check cannot disagree with validate
+        # about distributors, customers or aliases.
+        "res_cache": _build_resolution_cache(
+            db, job.source.id if job.source else None, tenant_id=job.tenant_id
+        ),
+    }
+
+
 def refresh_dsi_staging_lines_for_job(db: Session, job: ImportJob) -> None:
     """Re-resolve every DSI staging line for a job (after steward-side mapping changes)."""
 
-    prod_idx = _load_product_resolution_index(db)
+    prod_idx = _load_product_resolution_index(db, tenant_id=job.tenant_id)
     lines = list(
         db.scalars(
             select(ImportDistributorSiStagingLine)
@@ -3652,8 +3871,9 @@ def refresh_dsi_staging_lines_for_job(db: Session, job: ImportJob) -> None:
             .order_by(ImportDistributorSiStagingLine.source_row_number)
         ).all()
     )
+    ctx = build_refresh_context(db, job, lines)
     for line in lines:
-        refresh_dsi_staging_line_resolution(db, job, line, prod_idx)
+        refresh_dsi_staging_line_resolution(db, job, line, prod_idx, **ctx)
 
 
 def _invoice_no_for_staging_line(line: ImportDistributorSiStagingLine) -> str:
@@ -3663,8 +3883,57 @@ def _invoice_no_for_staging_line(line: ImportDistributorSiStagingLine) -> str:
     return normalize_dsi_invoice_no(mapped.get("invoice_no"))
 
 
-def upsert_dsi_facts_for_staging_job(db: Session, job: ImportJob) -> tuple[int, int, int, list[str]]:
-    """Apply sell-out / returns / inventory fact upserts for staging lines (import_mode apply)."""
+def _dsi_sale_target(line: ImportDistributorSiStagingLine) -> tuple[str, str, dict[str, Any]] | None:
+    """The fact a staged line writes a sale or return to: ``(table, source_key, figures)``, or None."""
+    from app.services.imports.dsi_line_supersede import RETURNS, SELLOUT
+
+    qty = float(line.quantity_sold) if line.quantity_sold is not None else None
+    if not (line.resolved_distributor_id and line.resolved_product_id and line.resolved_customer_id):
+        return None
+    if line.transaction_date is None or qty is None or qty == 0:
+        return None
+    key = dict(
+        distributor_id=int(line.resolved_distributor_id),
+        customer_id=int(line.resolved_customer_id),
+        product_id=int(line.resolved_product_id),
+        transaction_date=line.transaction_date,
+        invoice_no=_invoice_no_for_staging_line(line),
+    )
+    if qty > 0:
+        eff = line.computed_revenue_amount
+        if eff is None and line.reported_revenue_amount is not None:
+            eff = line.reported_revenue_amount
+        if eff is None:
+            eff = 0.0
+        return (
+            SELLOUT,
+            dsi_sellout_source_key(**key),
+            {
+                "units": qty,
+                "revenue": float(eff),
+                "unit_sellout_price_ex_tax_amount": line.unit_sellout_price_ex_tax_amount,
+                "reported_revenue_amount": line.reported_revenue_amount,
+                "computed_revenue_amount": line.computed_revenue_amount,
+                "currency_code": line.currency_code,
+            },
+        )
+    unit_px = line.unit_sellout_price_ex_tax_amount
+    if unit_px is None and line.reported_revenue_amount is not None:
+        unit_px = abs(float(line.reported_revenue_amount) / qty)
+    return RETURNS, dsi_return_source_key(**key), {"return_quantity": abs(qty), "unit_price": unit_px}
+
+
+def upsert_dsi_facts_for_staging_job(
+    db: Session,
+    job: ImportJob,
+    *,
+    on_progress: Any = None,
+) -> tuple[int, int, int, list[str]]:
+    """Apply sell-out / returns / inventory fact upserts for staging lines (import_mode apply).
+
+    ``on_progress(phase, label, current, total)`` gets real line counts (every 500 lines) for the
+    Background tasks screen; the log gets a line with the counts every 5,000 lines.
+    """
     errors: list[str] = []
     sell_tbl = FactSalesSellout.__table__
     ret_tbl = FactReturns.__table__
@@ -3675,10 +3944,60 @@ def upsert_dsi_facts_for_staging_job(db: Session, job: ImportJob) -> tuple[int, 
         .where(ImportDistributorSiStagingLine.import_job_id == job.id)
         .order_by(ImportDistributorSiStagingLine.source_row_number)
     ).all()
+    # N-0113: a line whose sale or stock date is after the upload day is not loaded; it stays
+    # pending and the load report counts it as dated after the upload date.
+    from app.services.imports.upload_date_rule import dated_after, upload_day
+
+    uploaded_on = upload_day(job)
+    lines = [
+        ln
+        for ln in lines
+        if not (dated_after(ln.transaction_date, uploaded_on) or dated_after(ln.snapshot_date, uploaded_on))
+    ]
     applied_sell = 0
     applied_inv = 0
     applied_ret = 0
+    # N-0111 (D-0110): a reload of the same invoice line keeps the figures it replaces.
+    # N-0111 (D-0091): lines of this load that repeat a key are summed, or counted once when identical.
+    from app.services.imports.dsi_line_supersede import (
+        DUPLICATE,
+        LEAD,
+        RETURNS,
+        SELLOUT,
+        LineSupersede,
+        RepeatedLines,
+    )
+
+    keeper = LineSupersede(db, job_id=int(job.id), tenant_id=tid)
+    repeats = RepeatedLines()
+    pre_keys: dict[str, list[str]] = {SELLOUT: [], RETURNS: []}
     for line in lines:
+        target = _dsi_sale_target(line)
+        if target is None:
+            continue
+        table, sk, figures = target
+        pre_keys[table].append(sk)
+        repeats.add(table, sk, line, figures)
+    for table, keys in pre_keys.items():
+        keeper.prefetch(table, keys)
+    total_lines = len(lines)
+    for line_no, line in enumerate(lines, start=1):
+        if line_no % 500 == 0 or line_no == total_lines:
+            if on_progress is not None:
+                try:
+                    on_progress("writing_facts", "Writing sales, returns and stock", line_no, total_lines)
+                except Exception:
+                    pass
+        if line_no % 5000 == 0:
+            logger.info(
+                "DSI apply fact write job_id=%s %d / %d lines (sell-out=%d returns=%d inventory=%d so far)",
+                job.id,
+                line_no,
+                total_lines,
+                applied_sell,
+                applied_ret,
+                applied_inv,
+            )
         parts: list[str] = []
         qs = line.quantity_sold
         qty_f = float(qs) if qs is not None else None
@@ -3709,50 +4028,60 @@ def upsert_dsi_facts_for_staging_job(db: Session, job: ImportJob) -> tuple[int, 
                     transaction_date=tx,
                     invoice_no=inv_no,
                 )
-                stmt = (
-                    pg_insert(sell_tbl)
-                    .values(
-                        source_key=sk,
-                        staging_line_id=int(line.id),
-                        product_id=prod_id,
-                        customer_id=cust_id,
-                        distributor_id=dist_id,
-                        channel_id=None,
-                        period_start=tx,
-                        transaction_date=tx,
-                        invoice_no=inv_no,
-                        units=qty_f,
-                        revenue=float(eff),
-                        unit_sellout_price_ex_tax_amount=line.unit_sellout_price_ex_tax_amount,
-                        reported_revenue_amount=line.reported_revenue_amount,
-                        computed_revenue_amount=line.computed_revenue_amount,
-                        currency_code=line.currency_code,
-                        source_import_job_id=job.id,
-                        tenant_id=tid,
+                role = repeats.role(line.id)
+                if role != LEAD:
+                    # D-0091: the key is written once, from its first line.
+                    line.fact_sellout_row_id = repeats.fact_id(SELLOUT, sk)
+                    parts.append("duplicate" if role == DUPLICATE else "sellout")
+                else:
+                    figures = repeats.figures(SELLOUT, sk, {})
+                    keeper.before_write(SELLOUT, sk, figures, line_id=int(line.id))
+                    stmt = (
+                        pg_insert(sell_tbl)
+                        .values(
+                            source_key=sk,
+                            staging_line_id=int(line.id),
+                            product_id=prod_id,
+                            customer_id=cust_id,
+                            distributor_id=dist_id,
+                            channel_id=None,
+                            period_start=tx,
+                            transaction_date=tx,
+                            invoice_no=inv_no,
+                            units=figures["units"],
+                            revenue=figures["revenue"],
+                            unit_sellout_price_ex_tax_amount=figures["unit_sellout_price_ex_tax_amount"],
+                            reported_revenue_amount=figures["reported_revenue_amount"],
+                            computed_revenue_amount=figures["computed_revenue_amount"],
+                            currency_code=figures["currency_code"],
+                            source_import_job_id=job.id,
+                            tenant_id=tid,
+                        )
+                        .on_conflict_do_update(
+                            constraint="uq_fact_sales_sellout_source_key",
+                            set_={
+                                "staging_line_id": text("EXCLUDED.staging_line_id"),
+                                "units": text("EXCLUDED.units"),
+                                "revenue": text("EXCLUDED.revenue"),
+                                "unit_sellout_price_ex_tax_amount": text(
+                                    "EXCLUDED.unit_sellout_price_ex_tax_amount"
+                                ),
+                                "reported_revenue_amount": text("EXCLUDED.reported_revenue_amount"),
+                                "computed_revenue_amount": text("EXCLUDED.computed_revenue_amount"),
+                                "currency_code": text("EXCLUDED.currency_code"),
+                                "source_import_job_id": text("EXCLUDED.source_import_job_id"),
+                                "tenant_id": text("EXCLUDED.tenant_id"),
+                                "updated_at": text("now()"),
+                            },
+                        )
+                        .returning(sell_tbl.c.id)
                     )
-                    .on_conflict_do_update(
-                        constraint="uq_fact_sales_sellout_source_key",
-                        set_={
-                            "staging_line_id": text("EXCLUDED.staging_line_id"),
-                            "units": text("EXCLUDED.units"),
-                            "revenue": text("EXCLUDED.revenue"),
-                            "unit_sellout_price_ex_tax_amount": text(
-                                "EXCLUDED.unit_sellout_price_ex_tax_amount"
-                            ),
-                            "reported_revenue_amount": text("EXCLUDED.reported_revenue_amount"),
-                            "computed_revenue_amount": text("EXCLUDED.computed_revenue_amount"),
-                            "currency_code": text("EXCLUDED.currency_code"),
-                            "source_import_job_id": text("EXCLUDED.source_import_job_id"),
-                            "tenant_id": text("EXCLUDED.tenant_id"),
-                            "updated_at": text("now()"),
-                        },
-                    )
-                    .returning(sell_tbl.c.id)
-                )
-                rid = db.execute(stmt).scalar_one()
-                line.fact_sellout_row_id = int(rid) if rid is not None else None
-                applied_sell += 1
-                parts.append("sellout")
+                    rid = db.execute(stmt).scalar_one()
+                    keeper.after_write(SELLOUT, sk, figures, fact_id=rid, line_id=int(line.id))
+                    repeats.set_fact_id(SELLOUT, sk, int(rid) if rid is not None else None)
+                    line.fact_sellout_row_id = int(rid) if rid is not None else None
+                    applied_sell += 1
+                    parts.append("sellout")
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"sellout row {line.source_row_number}: {exc}")
 
@@ -3778,33 +4107,43 @@ def upsert_dsi_facts_for_staging_job(db: Session, job: ImportJob) -> tuple[int, 
                     transaction_date=tx,
                     invoice_no=inv_no,
                 )
-                ret_stmt = (
-                    pg_insert(ret_tbl)
-                    .values(
-                        source_key=sk,
-                        staging_line_id=int(line.id),
-                        distributor_id=dist_id,
-                        product_id=prod_id,
-                        customer_id=cust_id,
-                        transaction_date=tx,
-                        invoice_no=inv_no,
-                        return_quantity=abs(qty_f),
-                        unit_price=unit_px,
-                        import_job_id=job.id,
+                role = repeats.role(line.id)
+                if role != LEAD:
+                    parts.append("duplicate" if role == DUPLICATE else "return")
+                else:
+                    ret_figures = repeats.figures(RETURNS, sk, {})
+                    keeper.before_write(RETURNS, sk, ret_figures, line_id=int(line.id))
+                    ret_stmt = (
+                        pg_insert(ret_tbl)
+                        .values(
+                            source_key=sk,
+                            staging_line_id=int(line.id),
+                            distributor_id=dist_id,
+                            product_id=prod_id,
+                            customer_id=cust_id,
+                            transaction_date=tx,
+                            invoice_no=inv_no,
+                            return_quantity=ret_figures["return_quantity"],
+                            unit_price=ret_figures["unit_price"],
+                            import_job_id=job.id,
+                        )
+                        .on_conflict_do_update(
+                            constraint="uq_fact_returns_source_key",
+                            set_={
+                                "return_quantity": text("EXCLUDED.return_quantity"),
+                                "unit_price": text("EXCLUDED.unit_price"),
+                                # N-0111: the stored row names the line and load that last set it.
+                                "staging_line_id": text("EXCLUDED.staging_line_id"),
+                                "import_job_id": text("EXCLUDED.import_job_id"),
+                                "updated_at": text("now()"),
+                            },
+                        )
+                        .returning(ret_tbl.c.id)
                     )
-                    .on_conflict_do_update(
-                        constraint="uq_fact_returns_source_key",
-                        set_={
-                            "return_quantity": text("EXCLUDED.return_quantity"),
-                            "unit_price": text("EXCLUDED.unit_price"),
-                            "updated_at": text("now()"),
-                        },
-                    )
-                    .returning(ret_tbl.c.id)
-                )
-                db.execute(ret_stmt).scalar_one()
-                applied_ret += 1
-                parts.append("return")
+                    ret_id = db.execute(ret_stmt).scalar_one()
+                    keeper.after_write(RETURNS, sk, ret_figures, fact_id=ret_id, line_id=int(line.id))
+                    applied_ret += 1
+                    parts.append("return")
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"return row {line.source_row_number}: {exc}")
 
@@ -3863,6 +4202,11 @@ def upsert_dsi_facts_for_staging_job(db: Session, job: ImportJob) -> tuple[int, 
             "sellout_rows": applied_sell,
             "return_rows": applied_ret,
             "inventory_rows": applied_inv,
+            # N-0111: stored invoice lines whose figures this load replaced (kept, not overwritten).
+            "superseded_lines": keeper.recorded,
+            # N-0111 (D-0091): repeated lines of this load that differed (summed) or were identical (counted once).
+            "summed_lines": repeats.summed_lines,
+            "duplicate_lines": repeats.duplicate_lines,
             "apply_errors": errors[:50],
         }
     )

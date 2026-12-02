@@ -10,10 +10,19 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.v1.endpoints.cpor_cases import _actor
-from app.core.security import get_current_user
+from app.core.security import Role, get_current_user, require_roles
 from app.db.session_sync import SessionLocal
 from app.models.cpor_payment import CporPaymentEvidence, CporPaymentMappingProfile
 from app.models.ingestion import ImportJob
+from app.services.cpor.payment_evidence.overlay_read import (
+    build_payment_evidence_overlay,
+    cn_closed_date_from_raw,
+    cn_status_from_raw,
+    deduction_no_from_raw,
+    exact_case_code,
+    latest_comment_from_raw,
+    lookup_payment_evidence_by_exact_code,
+)
 from app.services.cpor.payment_evidence.pipeline import (
     apply_cpor_payment_evidence_job,
     ensure_default_payment_profile,
@@ -28,6 +37,9 @@ from app.services.cpor.payment_evidence.resolve import (
 from app.services.steward_audit import record_steward_audit_sync
 
 router = APIRouter()
+# N-0038 (BACKLOG-136): payment-evidence steward resolve / apply is data-steward work —
+# steward, planner or admin. GETs remain authentication-only (reads).
+_require_cpor_steward = require_roles(Role.STEWARD, Role.PLANNER, Role.ADMIN)
 TEMPLATE_SLUG = "cpor_payment_evidence"
 
 
@@ -88,6 +100,24 @@ def list_profiles(
     }
 
 
+@router.get("/payment-evidence/overlay")
+def payment_evidence_overlay(
+    code: Annotated[str | None, Query(max_length=64)] = None,
+    _user: Annotated[dict, Depends(get_current_user)] = None,
+    db: Session = Depends(_sync_db),
+) -> dict[str, Any]:
+    """Applied-evidence overlay: exact Case ID match + pending Latest Comment. Read-only."""
+    out = build_payment_evidence_overlay(db)
+    exact = exact_case_code(code)
+    if exact is not None:
+        focus = lookup_payment_evidence_by_exact_code(db, exact)
+        out["focus_code"] = focus["code"]
+        out["focus_rows"] = focus["rows"]
+        out["focus_match_count"] = focus["match_count"]
+        out["focus_minted"] = False
+    return out
+
+
 @router.get("/payment-evidence/jobs/{job_id}/summary")
 def job_summary(
     job_id: int,
@@ -122,7 +152,7 @@ def candidates(
 def map_token(
     job_id: int,
     body: MapTokenBody,
-    _user: Annotated[dict, Depends(get_current_user)] = None,
+    _user: Annotated[dict, Depends(_require_cpor_steward)] = None,
     db: Session = Depends(_sync_db),
 ) -> dict[str, Any]:
     _job_or_404(db, job_id)
@@ -152,7 +182,7 @@ def map_token(
 def mark_shell(
     job_id: int,
     body: ShellCaseBody,
-    _user: Annotated[dict, Depends(get_current_user)] = None,
+    _user: Annotated[dict, Depends(_require_cpor_steward)] = None,
     db: Session = Depends(_sync_db),
 ) -> dict[str, Any]:
     _job_or_404(db, job_id)
@@ -175,7 +205,7 @@ def mark_shell(
 @router.post("/payment-evidence/jobs/{job_id}/re-resolve")
 def re_resolve(
     job_id: int,
-    _user: Annotated[dict, Depends(get_current_user)] = None,
+    _user: Annotated[dict, Depends(_require_cpor_steward)] = None,
     db: Session = Depends(_sync_db),
 ) -> dict[str, Any]:
     _job_or_404(db, job_id)
@@ -187,7 +217,7 @@ def re_resolve(
 def apply_job(
     job_id: int,
     body: ApplyBody,
-    _user: Annotated[dict, Depends(get_current_user)] = None,
+    _user: Annotated[dict, Depends(_require_cpor_steward)] = None,
     db: Session = Depends(_sync_db),
 ) -> dict[str, Any]:
     if not body.confirm:
@@ -253,6 +283,10 @@ def list_case_payment_evidence(
             "distributor_token": r.distributor_token,
             "description": r.description,
             "case_id": r.case_id,
+            "latest_comment": latest_comment_from_raw(r.raw_source_row),
+            "deduction_no": deduction_no_from_raw(r.raw_source_row),
+            "cn_status": cn_status_from_raw(r.raw_source_row),
+            "cn_closed_date": cn_closed_date_from_raw(r.raw_source_row),
         }
 
     return {"case_id": case_id, "items": [_row(r) for r in rows], "total": len(rows)}

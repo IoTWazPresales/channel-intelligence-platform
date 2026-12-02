@@ -39,6 +39,9 @@ test-results/
 blob-report/
 
 # Alembic (optional local)
+# Local disposable Postgres data dir used for alembic smoke
+# (created at runtime; never commit).
+apps/api/.cip-alembic-smoke-pg/
 # Turbo / pnpm
 .turbo/
 
@@ -60,6 +63,8 @@ queryex
 *.xlsx
 *.xls
 *.csv
+# Offline place list shipped with the store matcher. Not an import upload.
+!apps/api/app/services/store_dc/data/za_populated_places.csv
 
 # Local agent diagnostics (underscore-prefixed scripts and scratch JSON under apps/api)
 apps/api/scripts/_*
@@ -70,3 +75,16 @@ apps/api/_*.json
 
 # Claude-in-browser catch-up snapshot (regenerated each run; not Cursor context)
 docs/memory/CLAUDE_CATCHUP.md
+# Celery beat schedule state (N-0073). The always-on supervisor writes it outside the repo via
+# CIP_CELERY_BEAT_SCHEDULE; a manual beat run writes it under apps/api. The three files already
+# tracked in apps/api stay tracked until someone runs git rm --cached on them.
+celerybeat-schedule*
+
+# Local agent and EIF runtime churn on the operator PC (never commit; added 2026-11-09)
+/.eif/runtime/hook-launcher/
+/.eif/runtime-events.jsonl
+/.worktrees/
+/_pr55_audit_scratch/
+/_pr56_audit_scratch/
+/_pr57_audit_scratch/
+/_pr57_audit_scratch_r2/

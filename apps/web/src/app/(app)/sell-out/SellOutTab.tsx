@@ -7,17 +7,20 @@ import {
   Chip,
   Paper,
   Stack,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableRow,
   TextField,
   Typography,
 } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
+import type { ColDef } from 'ag-grid-community';
 import { useMemo, useState } from 'react';
 
+import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
+import { ModuleDataSection } from '@/components/ModuleDataSection';
+import { useLineIdentifierPreference } from '@/features/tenant/useLineIdentifierPreference';
+import { FactColumnPicker, FactColumnsButton } from '@/features/workbench-ui/FactColumnPicker';
+import { factGridLayout, useFactGridChrome } from '@/features/workbench-ui/gridFind';
+import { ScopeBar } from '@/features/workbench-ui/controls';
+import { useFactColumns } from '@/features/workbench-ui/useFactColumns';
 import { apiGet } from '@/lib/api';
 
 import { depthAtLeast, type IntelDepth } from './intelDepth';
@@ -34,10 +37,12 @@ type SelloutSummary = {
 type SelloutLine = {
   id: number;
   product_sku: string | null;
+  product_sales_model_name: string | null;
   product_name: string | null;
   customer_code: string | null;
   customer_name: string | null;
   distributor_code: string | null;
+  distributor_name: string | null;
   period_start: string;
   units: number;
   revenue: number;
@@ -47,9 +52,12 @@ type SelloutLine = {
 type ChannelSelloutLine = {
   date: string;
   distributor_name: string | null;
+  distributor_code?: string | null;
   customer_name: string | null;
+  customer_code?: string | null;
   product_name: string | null;
   sku: string | null;
+  sales_model_name: string | null;
   units: number;
   unit_price: number | null;
   revenue: number;
@@ -61,14 +69,33 @@ type ChannelLinesResponse = { total: number; page: number; page_size: number; it
 
 type DistHit = { id: number; distributor_code: string; distributor_name: string };
 type CustHit = { id: number; customer_code: string; customer_name: string };
-type ZeroProduct = { product_id: number; sku: string; name: string };
+type ZeroProduct = { product_id: number; sku: string; sales_model_name: string | null; name: string };
+
+const LINE_IDENTITY = { sku: 'sku', salesModel: 'sales_model_name' } as const;
+const LINE_IDENTITY_PREFIXED = { sku: 'product_sku', salesModel: 'product_sales_model_name' } as const;
+const FACT_LINE_IDENTITY_COL: Partial<ColDef<SelloutLine>> = { minWidth: 110 };
+const CHANNEL_LINE_IDENTITY_COL: Partial<ColDef<ChannelSelloutLine>> = { minWidth: 110 };
+const ZERO_LINE_IDENTITY_COL: Partial<ColDef<ZeroProduct>> = { minWidth: 120 };
 
 export function SellOutTab({ depth }: { depth: IntelDepth }) {
+  const lineId = useLineIdentifierPreference();
+  const factColumns = useFactColumns<SelloutLine>('sellout.commercial-lines', {
+    lineIdentifier: LINE_IDENTITY_PREFIXED,
+    lineIdentifierColDef: FACT_LINE_IDENTITY_COL,
+  });
+  const channelColumns = useFactColumns<ChannelSelloutLine>('channel-ops.sell-out', {
+    lineIdentifier: LINE_IDENTITY,
+    lineIdentifierColDef: CHANNEL_LINE_IDENTITY_COL,
+  });
   const [smartPreset, setSmartPreset] = useState<SmartPresetId>('');
   const [distributorPick, setDistributorPick] = useState<DistHit | null>(null);
   const [customerPick, setCustomerPick] = useState<CustHit | null>(null);
-  const [search, setSearch] = useState('');
   const useChannelApi = depthAtLeast(depth, 'operational');
+  const gridChrome = useFactGridChrome(useChannelApi ? 'channel-ops.sell-out' : 'sellout.commercial-lines', {
+    label: 'Search SKU / product / customer',
+    findDisabled: smartPreset === 'zero_sellout_products',
+    layout: factGridLayout(useChannelApi ? channelColumns : factColumns),
+  });
 
   const { data: summary } = useQuery({
     queryKey: ['sellout-commercial-summary'],
@@ -98,13 +125,19 @@ export function SellOutTab({ depth }: { depth: IntelDepth }) {
         smartPreset,
         distributorPick?.id ?? null,
         customerPick?.id ?? null,
-        search,
+        gridChrome.query,
         periodFrom,
       ] as const,
-    [useChannelApi, smartPreset, distributorPick?.id, customerPick?.id, search, periodFrom]
+    [useChannelApi, smartPreset, distributorPick?.id, customerPick?.id, gridChrome.query, periodFrom]
   );
 
-  const { data: lines, isLoading: linesLoading, isError: linesError, error: linesErr } = useQuery({
+  const {
+    data: lines,
+    isLoading: linesLoading,
+    isError: linesError,
+    error: linesErr,
+    refetch: refetchLines,
+  } = useQuery({
     queryKey: linesQueryKey,
     queryFn: async ({ signal }) => {
       if (useChannelApi) {
@@ -125,7 +158,7 @@ export function SellOutTab({ depth }: { depth: IntelDepth }) {
       params.set('limit', '50');
       if (distributorPick != null) params.set('distributor_id', String(distributorPick.id));
       if (customerPick != null) params.set('customer_id', String(customerPick.id));
-      if (search.trim()) params.set('product_search', search.trim());
+      if (gridChrome.query.trim() && !useChannelApi) params.set('product_search', gridChrome.query.trim());
       if (periodFrom) params.set('period_from', periodFrom);
       if (smartPreset && smartPreset !== 'zero_sellout_products' && smartPreset !== 'slowest_movers') {
         if (smartPreset === 'fastest_movers') params.set('smart_view', 'fastest_movers');
@@ -148,17 +181,97 @@ export function SellOutTab({ depth }: { depth: IntelDepth }) {
     enabled: smartPreset === 'zero_sellout_products',
   });
 
+  const operational = depthAtLeast(depth, 'operational');
+  const zeroCols = useMemo<ColDef<ZeroProduct>[]>(
+    () => [
+      ...lineId.columns<ZeroProduct>(LINE_IDENTITY, ZERO_LINE_IDENTITY_COL),
+      { field: 'name', headerName: 'Name', flex: 1, minWidth: 180 },
+    ],
+    [lineId],
+  );
+  const channelCols = useMemo<ColDef<ChannelSelloutLine>[]>(() => {
+    const cols: ColDef<ChannelSelloutLine>[] = [
+      { field: 'date', headerName: 'Date', minWidth: 110 },
+      ...channelColumns.identityColDefs,
+      { field: 'customer_name', headerName: 'Customer', flex: 1, minWidth: 140 },
+      { field: 'distributor_name', headerName: 'Distributor', minWidth: 140, valueFormatter: (p) => p.value ?? '—' },
+      {
+        field: 'units',
+        headerName: 'Units',
+        type: 'numericColumn',
+        minWidth: 90,
+        valueFormatter: (p) => Number(p.value ?? 0).toLocaleString(),
+      },
+      {
+        field: 'revenue',
+        headerName: 'Revenue',
+        type: 'numericColumn',
+        minWidth: 110,
+        valueFormatter: (p) => Number(p.value ?? 0).toLocaleString(),
+      },
+    ];
+    if (operational) {
+      cols.push(
+        {
+          field: 'prior_period_units',
+          headerName: 'Prior period qty',
+          type: 'numericColumn',
+          minWidth: 130,
+          valueFormatter: (p) => (p.value != null ? Number(p.value).toLocaleString() : '—'),
+        },
+        {
+          headerName: 'Change %',
+          type: 'numericColumn',
+          minWidth: 100,
+          valueGetter: (p) => {
+            const cur = p.data?.units;
+            const prior = p.data?.prior_period_units;
+            if (cur == null || prior == null || prior <= 0) return null;
+            return ((cur - prior) / prior) * 100;
+          },
+          valueFormatter: (p) => (p.value != null ? `${Number(p.value).toFixed(1)}%` : '—'),
+        },
+      );
+    }
+    return [...cols, ...channelColumns.optionalColDefs];
+  }, [operational, channelColumns.identityColDefs, channelColumns.optionalColDefs]);
+  const factCols = useMemo<ColDef<SelloutLine>[]>(
+    () => [
+      { field: 'period_start', headerName: 'Period', minWidth: 110 },
+      ...factColumns.identityColDefs,
+      // Names only (D7): customer and distributor codes are optional columns in the picker's Reference group.
+      { field: 'customer_name', headerName: 'Customer', flex: 1, minWidth: 160, valueFormatter: (p) => p.value ?? '—' },
+      { field: 'distributor_name', headerName: 'Distributor', minWidth: 140, valueFormatter: (p) => p.value ?? '—' },
+      {
+        field: 'units',
+        headerName: 'Units',
+        type: 'numericColumn',
+        minWidth: 90,
+        valueFormatter: (p) => Number(p.value ?? 0).toLocaleString(),
+      },
+      {
+        field: 'revenue',
+        headerName: 'Revenue',
+        type: 'numericColumn',
+        minWidth: 110,
+        valueFormatter: (p) => Number(p.value ?? 0).toLocaleString(),
+      },
+      ...factColumns.optionalColDefs,
+    ],
+    [factColumns.identityColDefs, factColumns.optionalColDefs],
+  );
+
   return (
     <>
       <Alert severity="info" sx={{ mb: 2 }}>
-        Commercial view over <strong>fact_sales_sellout</strong> (populated when DSI import jobs are applied). Use{' '}
-        <strong>Admin → Imports</strong> for distributor sales &amp; inventory loads.
+        Distributor sell-out appears here after a distributor sales and inventory import is applied. Load those
+        files in <strong>Data & Stewardship → Import Center</strong>.
       </Alert>
 
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ mb: 2 }} flexWrap="wrap" useFlexGap>
         <Paper variant="outlined" sx={{ p: 2, flex: '1 1 200px' }}>
           <Typography variant="overline" color="text.secondary">
-            Fact rows
+            Sell-out rows
           </Typography>
           <Typography variant="h5">{summary?.total_rows ?? '—'}</Typography>
         </Paper>
@@ -210,14 +323,6 @@ export function SellOutTab({ depth }: { depth: IntelDepth }) {
       </Stack>
 
       <Stack direction={{ xs: 'column', lg: 'row' }} spacing={2} sx={{ mb: 2 }} flexWrap="wrap" useFlexGap>
-        <TextField
-          size="small"
-          label="Search SKU / product / customer"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          sx={{ minWidth: 260, flex: 1 }}
-          disabled={smartPreset === 'zero_sellout_products' || useChannelApi}
-        />
         <Autocomplete
           sx={{ minWidth: 280, flex: 1 }}
           size="small"
@@ -250,127 +355,87 @@ export function SellOutTab({ depth }: { depth: IntelDepth }) {
             <Typography variant="subtitle2" gutterBottom>
               Active products with no sell-out in the last 365 days
             </Typography>
-            {zeroLoading ? (
-              <Typography variant="body2">Loading…</Typography>
-            ) : (zeroProducts?.items ?? []).length === 0 ? (
-              <Typography variant="body2" color="text.secondary">
-                No zero-sell-out products in lookback window.
-              </Typography>
-            ) : (
-              <Table size="small">
-                <TableHead>
-                  <TableRow>
-                    <TableCell>SKU</TableCell>
-                    <TableCell>Name</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {(zeroProducts?.items ?? []).map((p) => (
-                    <TableRow key={p.product_id}>
-                      <TableCell>{p.sku}</TableCell>
-                      <TableCell>{p.name}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
+            <ModuleDataSection
+              isLoading={zeroLoading}
+              isEmpty={(zeroProducts?.items ?? []).length === 0}
+              empty={{
+                title: 'No zero-sell-out products',
+                description: 'Every active product has at least one sell-out row in the lookback window.',
+              }}
+            >
+              <EnterpriseDataGrid rowData={zeroProducts?.items ?? []} columnDefs={zeroCols} height={360} />
+            </ModuleDataSection>
           </Box>
         </Paper>
       ) : (
         <Paper variant="outlined">
           <Box sx={{ p: 2 }}>
-            {linesError && (
-              <Alert severity="error" sx={{ mb: 1 }}>
-                {(linesErr as Error)?.message ?? 'Failed to load sell-out lines.'}
-              </Alert>
-            )}
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
               {lines != null
                 ? `${lines.total.toLocaleString()} matching rows · showing ${lines.items.length}`
                 : null}
             </Typography>
-            {linesLoading ? (
-              <Typography variant="body2">Loading…</Typography>
-            ) : (lines?.items ?? []).length === 0 ? (
-              <Typography variant="body2" color="text.secondary">
-                No sell-out rows match the current filters.
-              </Typography>
-            ) : lines?.channel ? (
-              <Table size="small">
-                <TableHead>
-                  <TableRow>
-                    <TableCell>Date</TableCell>
-                    <TableCell>SKU</TableCell>
-                    <TableCell>Customer</TableCell>
-                    <TableCell>Distributor</TableCell>
-                    <TableCell align="right">Units</TableCell>
-                    <TableCell align="right">Revenue</TableCell>
-                    {depthAtLeast(depth, 'operational') && (
-                      <>
-                        <TableCell align="right">Prior period qty</TableCell>
-                        <TableCell align="right">Change %</TableCell>
-                      </>
+            <ModuleDataSection
+              isLoading={linesLoading}
+              isError={Boolean(linesError)}
+              error={linesError ? new Error((linesErr as Error)?.message ?? 'Failed to load sell-out lines.') : null}
+              onRetry={() => void refetchLines()}
+              toolbar={
+                <ScopeBar
+                  chips={[]}
+                  savedViews={gridChrome.viewNames}
+                  savedView={gridChrome.active}
+                  onSavedView={gridChrome.selectView}
+                  filters={gridChrome.filters}
+                  trailing={
+                    <>
+                    {gridChrome.trailing}
+                    {useChannelApi ? (
+                      <FactColumnsButton
+                        gridId="channel-ops.sell-out"
+                        onClick={channelColumns.openPicker}
+                        count={channelColumns.optionalFields.length}
+                      />
+                    ) : (
+                      <FactColumnsButton
+                        gridId="sellout.commercial-lines"
+                        onClick={factColumns.openPicker}
+                        count={factColumns.optionalFields.length}
+                      />
                     )}
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {(lines.items as ChannelSelloutLine[]).map((r, i) => {
-                    const chg =
-                      r.prior_period_units != null && r.prior_period_units > 0
-                        ? ((r.units - r.prior_period_units) / r.prior_period_units) * 100
-                        : null;
-                    return (
-                      <TableRow key={`${r.date}-${r.sku}-${i}`}>
-                        <TableCell>{r.date}</TableCell>
-                        <TableCell>{r.sku}</TableCell>
-                        <TableCell>{r.customer_name}</TableCell>
-                        <TableCell>{r.distributor_name ?? '—'}</TableCell>
-                        <TableCell align="right">{r.units.toLocaleString()}</TableCell>
-                        <TableCell align="right">{r.revenue.toLocaleString()}</TableCell>
-                        {depthAtLeast(depth, 'operational') && (
-                          <>
-                            <TableCell align="right">
-                              {r.prior_period_units != null ? r.prior_period_units.toLocaleString() : '—'}
-                            </TableCell>
-                            <TableCell align="right">{chg != null ? `${chg.toFixed(1)}%` : '—'}</TableCell>
-                          </>
-                        )}
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            ) : (
-              <Table size="small">
-                <TableHead>
-                  <TableRow>
-                    <TableCell>Period</TableCell>
-                    <TableCell>SKU</TableCell>
-                    <TableCell>Customer</TableCell>
-                    <TableCell>Distributor</TableCell>
-                    <TableCell align="right">Units</TableCell>
-                    <TableCell align="right">Revenue</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {(lines?.items as SelloutLine[]).map((r) => (
-                    <TableRow key={r.id}>
-                      <TableCell>{r.period_start}</TableCell>
-                      <TableCell>{r.product_sku}</TableCell>
-                      <TableCell>
-                        {r.customer_name} ({r.customer_code})
-                      </TableCell>
-                      <TableCell>{r.distributor_code ?? '—'}</TableCell>
-                      <TableCell align="right">{r.units.toLocaleString()}</TableCell>
-                      <TableCell align="right">{r.revenue.toLocaleString()}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
+                    </>
+                  }
+                />
+              }
+              isEmpty={(lines?.items ?? []).length === 0}
+              empty={{
+                title: 'No sell-out rows match',
+                description: 'Adjust the filters above, or import distributor sell-out via the Import Center.',
+                primary: { label: 'Import Center', href: '/admin/imports?template=distributor_inventory' },
+              }}
+            >
+              {lines?.channel ? (
+                <EnterpriseDataGrid
+                  ref={gridChrome.gridRef}
+                  quickFilterText={gridChrome.query}
+                  rowData={lines.items as ChannelSelloutLine[]}
+                  columnDefs={channelCols}
+                  height={420}
+                />
+              ) : (
+                <EnterpriseDataGrid
+                  ref={gridChrome.gridRef}
+                  rowData={(lines?.items ?? []) as SelloutLine[]}
+                  columnDefs={factCols}
+                  height={420}
+                />
+              )}
+            </ModuleDataSection>
           </Box>
         </Paper>
       )}
+      <FactColumnPicker {...factColumns.pickerProps} />
+      <FactColumnPicker {...channelColumns.pickerProps} />
     </>
   );
 }

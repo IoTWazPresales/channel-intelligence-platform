@@ -14,6 +14,7 @@ vi.mock('@/components/EnterpriseDataGrid', () => ({
 
 vi.mock('@tanstack/react-query', () => ({
   keepPreviousData: Symbol('keepPreviousData'),
+  useQueryClient: () => ({ setQueryData: vi.fn() }),
   useQuery: () => ({
     isLoading: false,
     isFetching: false,
@@ -81,7 +82,8 @@ describe('PlanVsExecutedView', () => {
   it('renders headline KPIs, category tabs, value-rank note when no value coverage, and scope notes', () => {
     render(<PlanVsExecutedView />);
     expect(screen.getByText(/Fill rate \(headline\)/)).toBeTruthy();
-    expect(screen.getByText('46.0%')).toBeTruthy();
+    // The headline tile; the fill-rate chart's hidden data table lists the same 46.0% in a cell (N-0114).
+    expect(screen.getByText('46.0%', { selector: 'span' })).toBeTruthy();
     expect(screen.getByText('Pipeline (inbound)')).toBeTruthy();
     expect(screen.getByText('1 plan lines inbound · 3 cold')).toBeTruthy();
     expect(screen.getByText(/What this view answers/)).toBeTruthy();
@@ -89,6 +91,9 @@ describe('PlanVsExecutedView', () => {
     expect(screen.getByTestId('exception-category-tabs')).toBeTruthy();
     expect(screen.getByTestId('product-group-by')).toBeTruthy();
     expect(screen.getByTestId('pve-total-shipped-in-scope')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'About this figure' })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText('Over-plan intake')).toBeTruthy();
+    expect(screen.queryByText('Deal-stock landing')).toBeNull();
     expect(screen.getByText('70')).toBeTruthy();
     expect(screen.getByText(/62 in-plan · 5 unplanned/)).toBeTruthy();
     expect(screen.getByRole('button', { name: /Rank: value/i })).toHaveProperty('disabled', true);

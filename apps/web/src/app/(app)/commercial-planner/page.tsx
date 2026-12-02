@@ -32,21 +32,29 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { CellValueChangedEvent, ColDef, GridOptions, ICellRendererParams } from 'ag-grid-community';
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useState, type InputHTMLAttributes } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { Suspense, useCallback, useEffect, useMemo, useState, type InputHTMLAttributes } from 'react';
 
 import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
 import { ModuleDataSection } from '@/components/ModuleDataSection';
 import { ModuleGridToolbar } from '@/components/ModuleGridToolbar';
-import { PageHeader } from '@/components/PageHeader';
-import { navPageChrome } from '@/features/shell/navPageChrome';
+import { PlanningChrome } from '@/features/planning/PlanningChrome';
+import { useLineIdentifierPreference } from '@/features/tenant/useLineIdentifierPreference';
 import { AddProductSetDialog } from '@/features/commercial-planner/AddProductSetDialog';
 import { IntelligentAddDialog } from '@/features/commercial-planner/IntelligentAddDialog';
-import { ColumnSelectorModal, type ColumnMetadata } from '@/features/commercial-planner/ColumnSelectorModal';
+import { ColumnPickerDialog, type ColumnMetadata } from '@/features/workbench-ui/ColumnPickerDialog';
 import { CommercialDataMap } from '@/features/commercial-planner/CommercialDataMap';
 import { CurrentLineupSection } from '@/features/commercial-planner/CurrentLineupSection';
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
 import { LineEconomicsWaterfall } from '@/features/commercial-planner/LineEconomicsWaterfall';
 import { PlannerDefaultsMaintenance } from '@/features/commercial-planner/PlannerDefaultsMaintenance';
+import {
+  filterPlanLinesBySlice,
+  planCoveringPeriod,
+  sliceChipLabel,
+  summarizeSliceLines,
+} from '@/features/commercial-planner/plannerSlice';
+import { parseLineupSlice } from '@/features/lineup/lineupViews';
 import {
   economicsBlockingTooltip,
   FALLBACK_ECONOMICS_CCY,
@@ -232,6 +240,7 @@ type LineupCoverageLine = {
   source_row_number: number;
   product_id: number | null;
   product_sku: string | null;
+  product_sales_model_name?: string | null;
   product_name: string | null;
   part_number_raw: string | null;
   model_raw: string | null;
@@ -279,6 +288,7 @@ type LineupEvidenceFields = {
 type LineupProductGap = {
   product_id: number;
   product_sku: string;
+  product_sales_model_name?: string | null;
   product_name: string;
   has_sku_assumption: boolean;
   lineup_evidence: LineupEvidenceFields;
@@ -452,7 +462,7 @@ const OPTIONAL_COLUMN_LABELS: Record<OptionalGridColField, string> = {
   calc_sell_in_price_local: 'Estimated OEM/channel sell-in (plan currency / unit)',
   calc_distributor_net_local: 'Estimated distributor net (plan currency / unit)',
   calc_oem_sell_in_amount: 'OEM/channel sell-in (economics output amount / unit)',
-  calc_internal_gp_amount: 'Internal GP (economics output currency, total, after reserves)',
+  calc_internal_gp_amount: 'Margin vs PM controlled cost (economics output currency, total, after reserves)',
   calc_distributor_net_amount: 'Distributor net (economics output amount / unit)',
   calc_campaign_support_reserve_amount: 'Campaign support reserve (economics output currency)',
   calc_non_campaign_reserve_amount: 'Non-campaign reserve (economics output currency)',
@@ -615,7 +625,22 @@ function lineEntitySummary(line: PlanLine | undefined): string {
 }
 
 export default function CommercialPlannerPage() {
+  // useSearchParams (the ?customer=&period= slice) needs a Suspense boundary in the app router.
+  return (
+    <Suspense fallback={null}>
+      <CommercialPlannerPageInner />
+    </Suspense>
+  );
+}
+
+function CommercialPlannerPageInner() {
   const qc = useQueryClient();
+  const lineIdent = useLineIdentifierPreference();
+  const searchParams = useSearchParams();
+  const customerParam = searchParams?.get('customer') ?? null;
+  const periodParam = searchParams?.get('period') ?? null;
+  /** Final wave (b): `?customer=&period=` opens one customer/period slice of the plan lines and economics. */
+  const slice = useMemo(() => parseLineupSlice(customerParam, periodParam), [customerParam, periodParam]);
   const [tab, setTab] = useState(0);
   const [selectedPlanId, setSelectedPlanId] = useState<number | null>(null);
   const [addPlanOpen, setAddPlanOpen] = useState(false);
@@ -833,7 +858,13 @@ export default function CommercialPlannerPage() {
     setCoverageFilter('');
   }, [lineupJobId]);
 
-  const activePlanId = selectedPlanId ?? plans?.[0]?.id ?? null;
+  // A period is tied to the plan whose date window covers it. With a slice and no covering plan the
+  // workbench shows nothing (and says so) rather than another plan's lines.
+  const slicePlan = useMemo(
+    () => (slice && plans ? planCoveringPeriod(plans, slice.periodStart) : null),
+    [slice, plans],
+  );
+  const activePlanId = selectedPlanId ?? (slice ? (slicePlan?.id ?? null) : (plans?.[0]?.id ?? null));
   const activePlan = useMemo(() => plans?.find((p) => p.id === activePlanId) ?? null, [plans, activePlanId]);
   const openPlanSettings = useCallback(() => {
     if (!activePlan) return;
@@ -855,17 +886,37 @@ export default function CommercialPlannerPage() {
   }, [activePlan]);
   const planCcyIso = useMemo(() => (activePlan?.currency_code ?? '').trim(), [activePlan?.currency_code]);
   const planCurrencyLabel = planCcyIso || 'Plan currency not set';
-  const { data: lines, isPending: linesPending } = useQuery({
+  const {
+    data: planLines,
+    isPending: linesPending,
+    isError: linesIsError,
+    error: linesError,
+    refetch: refetchLines,
+  } = useQuery({
     queryKey: ['commercial-plan-lines', activePlanId],
     queryFn: ({ signal }) => apiGet<PlanLine[]>(`/api/v1/commercial-planner/plans/${activePlanId}/lines`, { signal }),
     enabled: tab === 0 && activePlanId != null,
   });
-  const linesLoadingOverlay = tab === 0 && activePlanId != null && linesPending;
-  const { data: summary } = useQuery({
+  // isPending (not isLoading) so the enabled:false phase before a plan is picked does not
+  // read as loading. Gated on activePlanId so "no plan selected" falls through to the empty state.
+  const linesLoading = tab === 0 && activePlanId != null && linesPending;
+  // The slice is a view of the same plan lines (same rows, same stored economics), never a copy.
+  const lines = useMemo(
+    () => (planLines === undefined ? undefined : filterPlanLinesBySlice(planLines, slice)),
+    [planLines, slice],
+  );
+  const { data: planSummary } = useQuery({
     queryKey: ['commercial-plan-summary', activePlanId],
     queryFn: ({ signal }) => apiGet<Summary>(`/api/v1/commercial-planner/plans/${activePlanId}/summary`, { signal }),
     enabled: tab === 0 && activePlanId != null,
   });
+  // /summary adds up the whole plan and cannot be scoped to a customer, so a slice adds up its own
+  // lines' stored results here; the plan-wide figure is used when there is no slice.
+  const summary = useMemo<Summary | undefined>(
+    () => (slice && lines ? summarizeSliceLines(lines) : planSummary),
+    [slice, lines, planSummary],
+  );
+  const sliceChip = slice ? sliceChipLabel(slice, planLines ?? []) : null;
   const { data: suggestions } = useQuery({
     queryKey: ['commercial-plan-suggestions', activePlanId],
     queryFn: ({ signal }) => apiGet<SuggestionBundle[]>(`/api/v1/commercial-planner/plans/${activePlanId}/suggestions`, { signal }),
@@ -916,6 +967,11 @@ export default function CommercialPlannerPage() {
   });
 
   const lineById = useMemo(() => new Map((lines ?? []).map((l) => [l.id, l])), [lines]);
+  // Suggestions are plan-wide; a slice shows only those for its own visible lines.
+  const visibleSuggestions = useMemo(
+    () => (suggestions ?? []).filter((b) => !slice || lineById.has(b.line_id)),
+    [suggestions, slice, lineById],
+  );
 
   const firstLineEconCcy = useMemo(() => {
     const hit = (lines ?? []).find((l) => (l.economics_calc_currency_code ?? '').trim());
@@ -929,11 +985,12 @@ export default function CommercialPlannerPage() {
 
   const lineupDupKeySet = useMemo(() => {
     const s = new Set<string>();
-    for (const l of lines ?? []) {
+    // Duplicate checks look at the whole plan, not just the slice on screen.
+    for (const l of planLines ?? []) {
       s.add(`${l.customer_id}|${l.distributor_id}|${l.product_id}`);
     }
     return s;
-  }, [lines]);
+  }, [planLines]);
 
   const lineupFilteredRows = useMemo(() => {
     let r = lineupModalLines ?? [];
@@ -1297,16 +1354,21 @@ export default function CommercialPlannerPage() {
           return bits.length ? bits.join(' — ') : `#${d.distributor_id}`;
         },
       },
-      {
-        colId: 'product_sku_display',
-        headerName: 'SKU',
-        minWidth: 100,
-        valueGetter: (p) => {
-          const d = p.data;
-          if (!d) return '';
-          return d.product_sku?.trim() ? d.product_sku : `#${d.product_id}`;
-        },
-      },
+      ...(lineIdent.preference === 'both'
+        ? lineIdent.columns<PlanLine>({ sku: 'product_sku', salesModel: 'product_sales_model_name' }, { minWidth: 100 })
+        : [
+            {
+              colId: 'product_sku_display',
+              headerName: lineIdent.header,
+              minWidth: 100,
+              valueGetter: (p) => {
+                const d = p.data;
+                if (!d) return '';
+                const label = lineIdent.value(d.product_sku, d.product_sales_model_name);
+                return label !== '—' ? label : `#${d.product_id}`;
+              },
+            } satisfies ColDef<PlanLine>,
+          ]),
       {
         colId: 'product_part_number_display',
         headerName: 'Part #',
@@ -1577,7 +1639,7 @@ export default function CommercialPlannerPage() {
       },
       {
         field: 'calc_internal_gp_amount',
-        headerName: `Internal GP (${economicsSummaryCcy}, total)`,
+        headerName: `Margin vs PM controlled cost (${economicsSummaryCcy}, total)`,
         minWidth: 190,
         hide: !optionalVisible.calc_internal_gp_amount,
         tooltipValueGetter: (p) => economicsBlockingTooltip(p.data ?? undefined),
@@ -1677,20 +1739,19 @@ export default function CommercialPlannerPage() {
           ) : null,
       },
     ],
-    [deleteLine, openEditLine, optionalSpecKeyVisible, optionalVisible, planCurrencyLabel, economicsSummaryCcy]
+    [deleteLine, openEditLine, optionalSpecKeyVisible, optionalVisible, planCurrencyLabel, economicsSummaryCcy, lineIdent]
   );
 
   const lineGrid: GridOptions<PlanLine> = useMemo(
     () => ({
       singleClickEdit: true,
-      loading: linesLoadingOverlay,
       enableBrowserTooltips: true,
       onCellValueChanged: (e) => void onLineCell(e),
       onRowClicked: (e) => {
         if (e.data) setSelectedLineId((prev) => (prev === e.data!.id ? null : e.data!.id));
       },
     }),
-    [onLineCell, linesLoadingOverlay]
+    [onLineCell]
   );
 
   // ── Line detail panel (shown in right column when a line row is clicked) ─────
@@ -1707,7 +1768,7 @@ export default function CommercialPlannerPage() {
 
       {/* Product / entity identity */}
       <Typography variant="body2" fontWeight={600} sx={{ mb: 0.25 }}>
-        {selectedLine.product_sku ?? '—'}
+        {lineIdent.value(selectedLine.product_sku, selectedLine.product_sales_model_name)}
         {selectedLine.product_name ? ` — ${selectedLine.product_name}` : ''}
       </Typography>
       <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.25 }}>
@@ -1975,6 +2036,54 @@ export default function CommercialPlannerPage() {
     <>
       {/* ─── Single dominant grid Paper ─────────────────────────────────────── */}
       <Paper sx={{ p: 2, mb: 2 }}>
+        {/* Final wave (b): customer/period slice of the master line-up's plan lines and economics */}
+        {slice && sliceChip ? (
+          <Stack spacing={0.75} sx={{ mb: 1.5 }} data-testid="planner-slice-banner">
+            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+              <Chip size="small" color="primary" label={sliceChip} data-testid="planner-slice-chip" />
+              {activePlan ? (
+                <Typography variant="body2" color="text.secondary">
+                  Plan: {activePlan.plan_name} ({activePlan.period_start} – {activePlan.period_end ?? 'open-ended'})
+                </Typography>
+              ) : null}
+              <Button
+                size="small"
+                component={Link}
+                href="/commercial-planner"
+                // Keep the slice's plan when clearing the customer filter (otherwise the default is plans[0]).
+                onClick={() => {
+                  if (activePlanId != null) setSelectedPlanId(activePlanId);
+                }}
+                data-testid="planner-slice-clear"
+              >
+                All customers
+              </Button>
+              <Button
+                size="small"
+                component={Link}
+                href={`/lineup/cases?customer=${slice.customerId}&period=${encodeURIComponent(slice.periodStart)}`}
+                data-testid="planner-slice-back-to-lineup"
+              >
+                Back to line-up
+              </Button>
+            </Stack>
+            {slicePlan == null && selectedPlanId == null && plans ? (
+              <Alert severity="warning" data-testid="planner-slice-no-plan">
+                No plan&apos;s date window covers {slice.periodStart}. Pick a plan below or create one for this period;
+                nothing is shown from other plans until you do.
+              </Alert>
+            ) : null}
+            {selectedPlanId != null && slicePlan != null && selectedPlanId !== slicePlan.id ? (
+              <Alert severity="info" data-testid="planner-slice-plan-overridden">
+                You picked a plan other than the one covering {slice.periodStart} ({slicePlan.plan_name}).
+              </Alert>
+            ) : null}
+            <Typography variant="caption" color="text.secondary">
+              This is a view of the plan&apos;s lines for this customer. Lines, economics and totals are the stored
+              results, not a separate calculation; Recalculate still runs on the whole plan.
+            </Typography>
+          </Stack>
+        ) : null}
         {/* Plan selector + action bar */}
         <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1.5 }} flexWrap="wrap" useFlexGap>
           {isLoading ? (
@@ -2193,8 +2302,8 @@ export default function CommercialPlannerPage() {
                   before economics can calculate.
                 </Typography>
                 <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>
-                  Add SKU controlled cost assumptions in Planner defaults. These assumptions feed Commercial Planner
-                  economics and are not populated from DAP.
+                  Add SKU controlled cost assumptions in Planner defaults. These assumptions feed Plans & line economics
+                  and are not populated from DAP.
                 </Typography>
                 <Button size="small" variant="outlined" onClick={() => setTab(1)} data-testid="readiness-open-planner-defaults-sku">
                   Open Planner defaults (SKU assumptions)
@@ -2317,7 +2426,48 @@ export default function CommercialPlannerPage() {
         )}
         <Stack direction="row" spacing={2} alignItems="stretch">
           <Box sx={{ flex: 1, minWidth: 0 }}>
-            <EnterpriseDataGrid rowData={lines ?? []} columnDefs={lineCols} gridOptions={lineGrid} height={480} />
+            <ModuleDataSection
+              isLoading={linesLoading}
+              isError={linesIsError}
+              error={
+                linesIsError
+                  ? new Error(String((linesError as Error)?.message ?? 'Failed to load plan lines'))
+                  : null
+              }
+              onRetry={() => void refetchLines()}
+              isEmpty={(lines?.length ?? 0) === 0}
+              empty={
+                activePlanId == null
+                  ? {
+                      title: 'No plan selected',
+                      description:
+                        'Pick a plan above to see its lines, or create a new plan to start building one.',
+                      primary: { label: 'New plan', onClick: () => setAddPlanOpen(true) },
+                    }
+                  : {
+                      title: slice ? 'No plan lines for this customer' : 'No lines in this plan',
+                      description: slice
+                        ? 'This plan has no lines for the customer in this slice. Use All customers to see the whole plan.'
+                        : 'Add a line by hand, or pull rows in from a lineup case, then press Recalculate to compute economics.',
+                      primary: { label: 'Add line', onClick: () => setAddLineOpen(true) },
+                      secondary: {
+                        label: 'Add from lineup',
+                        onClick: () => {
+                          setLineupBatchSummary(null);
+                          setLineupSelectedIds([]);
+                          setLineupModalFilter('');
+                          setLineupResolvedOnly(false);
+                          setLineupUnresolvedCustOnly(false);
+                          setLineupWarningsOnly(false);
+                          setAddFromLineupOpen(true);
+                        },
+                      },
+                    }
+              }
+              loadingLabel="Loading plan lines…"
+            >
+              <EnterpriseDataGrid rowData={lines ?? []} columnDefs={lineCols} gridOptions={lineGrid} height={480} />
+            </ModuleDataSection>
           </Box>
           {selectedLine && (
             <Box sx={{ flex: '0 0 420px', width: 420, minWidth: 320 }}>{lineDetailPanel}</Box>
@@ -2345,7 +2495,7 @@ export default function CommercialPlannerPage() {
             {economicsComplete ? (
               <>
                 <Typography variant="body2">
-                  <strong>Estimated internal GP ({economicsSummaryCcy}, total, after reserves):</strong>{' '}
+                  <strong>Margin vs PM controlled cost ({economicsSummaryCcy}, total, after reserves):</strong>{' '}
                   {summary?.total_internal_gp_amount ?? 0}
                 </Typography>
                 <Typography variant="body2">
@@ -2375,9 +2525,11 @@ export default function CommercialPlannerPage() {
             )}
           </Stack>
               <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }} data-testid="plan-summary-currency-note">
-                Plan / customer-facing currency: <strong>{planCurrencyLabel}</strong>. Summary reserve and internal GP totals
-                above use <strong>{economicsSummaryCcy}</strong> from the plan summary API (first line’s economics currency
-                when present). If lines mix output currencies, treat totals as indicative until a multi-currency aggregation
+                Plan / customer-facing currency: <strong>{planCurrencyLabel}</strong>. Summary reserve and margin totals
+                above use <strong>{economicsSummaryCcy}</strong>{' '}
+                {slice
+                  ? 'and add up this customer’s lines only (first line’s economics currency).'
+                  : 'from the plan summary API (first line’s economics currency when present).'} If lines mix output currencies, treat totals as indicative until a multi-currency aggregation
                 rule exists.
               </Typography>
             </>
@@ -2408,7 +2560,7 @@ export default function CommercialPlannerPage() {
                 context.
               </Typography>
               <Stack spacing={1}>
-                {(suggestions ?? []).flatMap((bundle) => {
+                {visibleSuggestions.flatMap((bundle) => {
                   const ln = lineById.get(bundle.line_id);
                   const label = lineEntitySummary(ln) || `Line #${bundle.line_id}`;
                   const isLineupBased = bundle._meta?.data_sources.lineup === true;
@@ -2490,7 +2642,7 @@ export default function CommercialPlannerPage() {
                       );
                     });
                 })}
-                {!suggestions?.length ? (
+                {!visibleSuggestions.length ? (
                   <Typography color="text.secondary">No suggestions available yet.</Typography>
                 ) : null}
               </Stack>
@@ -3063,7 +3215,9 @@ export default function CommercialPlannerPage() {
                     </TableCell>
                     <TableCell>Row</TableCell>
                     <TableCell>Model / product</TableCell>
-                    <TableCell>SKU</TableCell>
+                    {lineIdent.headers.map((h) => (
+                      <TableCell key={h}>{h}</TableCell>
+                    ))}
                     <TableCell>Part #</TableCell>
                     <TableCell>Customer</TableCell>
                     <TableCell>Distributor</TableCell>
@@ -3089,11 +3243,13 @@ export default function CommercialPlannerPage() {
                       </TableCell>
                       <TableCell>{row.source_row_number}</TableCell>
                       <TableCell>{coverageLineupProductLabel(row)}</TableCell>
-                      <TableCell>
-                        <Typography variant="body2" fontFamily="monospace" component="span">
-                          {row.product_sku ?? '—'}
-                        </Typography>
-                      </TableCell>
+                      {lineIdent.values(row.product_sku, row.product_sales_model_name ?? row.model_raw).map((v, i) => (
+                        <TableCell key={lineIdent.headers[i]}>
+                          <Typography variant="body2" fontFamily="monospace" component="span">
+                            {v}
+                          </Typography>
+                        </TableCell>
+                      ))}
                       <TableCell>{row.part_number_raw?.trim() || '—'}</TableCell>
                       <TableCell>{coverageLineupCustomerCell(row)}</TableCell>
                       <TableCell>{coverageLineupDistributorCell(row)}</TableCell>
@@ -3317,7 +3473,9 @@ export default function CommercialPlannerPage() {
                   <Table size="small" sx={{ minWidth: 700 }}>
                     <TableHead>
                       <TableRow>
-                        <TableCell>SKU</TableCell>
+                        {lineIdent.headers.map((h) => (
+                          <TableCell key={h}>{h}</TableCell>
+                        ))}
                         <TableCell>Product</TableCell>
                         <TableCell>SKU assumption</TableCell>
                         <TableCell align="right">DAP evidence (src/local)</TableCell>
@@ -3329,7 +3487,9 @@ export default function CommercialPlannerPage() {
                     <TableBody>
                       {(productGaps ?? []).map((pg) => (
                         <TableRow key={pg.product_id}>
-                          <TableCell>{pg.product_sku}</TableCell>
+                          {lineIdent.values(pg.product_sku, pg.product_sales_model_name).map((v, i) => (
+                            <TableCell key={lineIdent.headers[i]}>{v}</TableCell>
+                          ))}
                           <TableCell>{pg.product_name}</TableCell>
                           <TableCell>
                             <Chip
@@ -3395,7 +3555,9 @@ export default function CommercialPlannerPage() {
                 <TableHead>
                   <TableRow>
                     <TableCell>Row</TableCell>
-                    <TableCell>Product SKU</TableCell>
+                    {lineIdent.headers.map((h) => (
+                      <TableCell key={h}>{h}</TableCell>
+                    ))}
                     <TableCell>Model</TableCell>
                     <TableCell>Part #</TableCell>
                     <TableCell>Base unit</TableCell>
@@ -3416,7 +3578,9 @@ export default function CommercialPlannerPage() {
                   {filteredCoverageLines.map((ln) => (
                     <TableRow key={ln.id}>
                       <TableCell>{ln.source_row_number}</TableCell>
-                      <TableCell>{ln.product_sku ?? '—'}</TableCell>
+                      {lineIdent.values(ln.product_sku, ln.product_sales_model_name ?? ln.model_raw).map((v, i) => (
+                        <TableCell key={lineIdent.headers[i]}>{v}</TableCell>
+                      ))}
                       <TableCell>{ln.model_raw ?? '—'}</TableCell>
                       <TableCell>{ln.part_number_raw ?? '—'}</TableCell>
                       <TableCell>{ln.base_unit_raw ?? '—'}</TableCell>
@@ -3461,8 +3625,7 @@ export default function CommercialPlannerPage() {
   );
 
   return (
-    <>
-      <PageHeader {...navPageChrome('/commercial-planner')} />
+    <PlanningChrome>
       <Box sx={{ mb: 2 }} data-testid="commercial-planner-workflow-guide">
         <Button
           size="small"
@@ -3488,10 +3651,10 @@ export default function CommercialPlannerPage() {
                   changing defaults, click <strong>Recalculate</strong> so stored line calcs match.
                 </li>
                 <li>
-                  <strong>Plan vs Executed</strong> — Read-only intelligence on whether the channel shipped what
+                  <strong>Execution vs plan</strong> — Read-only intelligence on whether the channel shipped what
                   lineups planned: fill rate, exceptions, and trends.{' '}
-                  <Link href="/plan-vs-executed">Open Plan vs Executed</Link> (operational PO linking stays in PO
-                  Management).
+                  <Link href="/stock?lens=execution">Open Execution vs plan</Link> (operational PO linking stays in PO
+                  coverage).
                 </li>
                 <li>
                   <strong>Assisted suggestions</strong> — Optional hints from history and forecasts. <strong>Apply</strong> writes the
@@ -3551,7 +3714,8 @@ export default function CommercialPlannerPage() {
       </div>
 
       {/* Column selector modal (replaces Popover) */}
-      <ColumnSelectorModal
+      <ColumnPickerDialog
+        size="wide"
         open={columnSelectorOpen}
         onClose={() => setColumnSelectorOpen(false)}
         lines={lines ?? []}
@@ -3629,7 +3793,7 @@ export default function CommercialPlannerPage() {
           void qc.invalidateQueries({ queryKey: ['commercial-plan-summary', activePlanId] });
         }}
         activePlanId={activePlanId}
-        existingLines={lines ?? []}
+        existingLines={planLines ?? []}
       />
       <IntelligentAddDialog
         open={intelligentAddOpen}
@@ -3641,9 +3805,9 @@ export default function CommercialPlannerPage() {
           void qc.invalidateQueries({ queryKey: ['commercial-plan-suggestions', activePlanId] });
         }}
         existingLineKeys={
-          new Set((lines ?? []).map((l) => `${l.customer_id}|${l.distributor_id}|${l.product_id}`))
+          new Set((planLines ?? []).map((l) => `${l.customer_id}|${l.distributor_id}|${l.product_id}`))
         }
       />
-    </>
+    </PlanningChrome>
   );
 }

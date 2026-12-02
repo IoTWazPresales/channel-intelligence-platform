@@ -25,6 +25,8 @@ class QueryRequest:
     filters: dict[str, Any] = field(default_factory=dict)
     tenant_id: str = "default"
     period_grain: str | None = None
+    # Import-triggered delivery recomputes. Handlers that share a read must honor this.
+    skip_cache: bool = False
 
 
 @dataclass

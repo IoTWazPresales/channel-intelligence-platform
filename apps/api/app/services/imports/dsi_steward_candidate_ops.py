@@ -20,6 +20,7 @@ from app.models.import_distributor_si import (
 from app.models.mapping import ProductAlias
 from app.services.imports.distributor_sales_inventory import _norm_key
 from app.services.imports.dsi_product_steward import raw_product_token_for_dsi_candidate, validate_dsi_product_resolve
+from app.services.imports.tenant_mapping_scope import effective_tenant_id, tenant_scope_predicate
 from app.services.imports.provisional_entity_identity import (
     find_existing_provisional_customer_by_canonical_name_async,
     find_existing_provisional_distributor_by_canonical_name_async,
@@ -187,8 +188,14 @@ async def preview_resolve_dsi_product(
         )
     except ValueError as exc:
         return {"ok": False, "skip_reason": "validation", "detail": str(exc)}
+    alias_tid = effective_tenant_id(getattr(prod, "tenant_id", None))
     existing = (
-        await db.execute(select(ProductAlias).where(func.lower(ProductAlias.alias_value) == raw_val.lower()))
+        await db.execute(
+            select(ProductAlias).where(
+                func.lower(ProductAlias.alias_value) == raw_val.lower(),
+                tenant_scope_predicate(ProductAlias, alias_tid),
+            )
+        )
     ).scalars().first()
     would_create_alias = existing is None
     conflict = False
@@ -242,8 +249,14 @@ async def execute_resolve_dsi_product(
     )
     raw_val = raw.strip()[:256]
     nt = _norm_key(raw)
+    alias_tid = effective_tenant_id(getattr(prod, "tenant_id", None))
     existing = (
-        await db.execute(select(ProductAlias).where(func.lower(ProductAlias.alias_value) == raw_val.lower()))
+        await db.execute(
+            select(ProductAlias).where(
+                func.lower(ProductAlias.alias_value) == raw_val.lower(),
+                tenant_scope_predicate(ProductAlias, alias_tid),
+            )
+        )
     ).scalars().first()
     alias_row: ProductAlias
     if existing is not None:
@@ -255,6 +268,7 @@ async def execute_resolve_dsi_product(
         alias_row = existing
     else:
         alias_row = ProductAlias(
+            tenant_id=alias_tid,
             product_id=int(product_id),
             alias_value=raw_val,
             alias_kind="source_import_token",
@@ -453,11 +467,16 @@ async def preview_ignore_dsi_candidate(
     from app.services.imports.dsi_product_running_change import (
         DSI_IGNORE_REASON_CODES,
         build_steward_ignore_remap_context,
+        infer_dsi_customer_ignore_reason_code,
         infer_dsi_ignore_reason_code,
     )
 
     ctx = cand.context if isinstance(cand.context, dict) else {}
-    inferred = infer_dsi_ignore_reason_code(ctx) if cand.entity_type == "product_identifier" else None
+    inferred = None
+    if cand.entity_type == "product_identifier":
+        inferred = infer_dsi_ignore_reason_code(ctx)
+    elif cand.entity_type == "customer_dealer_token":
+        inferred = infer_dsi_customer_ignore_reason_code(cand.normalized_key, ctx)
     rc = (reason_code or inferred or "").strip() or None
     if rc is not None and rc not in DSI_IGNORE_REASON_CODES:
         return {
@@ -485,6 +504,7 @@ async def execute_ignore_dsi_candidate(
     from app.services.imports.dsi_product_running_change import (
         build_product_resolution_quality,
         build_steward_ignore_remap_context,
+        infer_dsi_customer_ignore_reason_code,
         infer_dsi_ignore_reason_code,
     )
 
@@ -493,6 +513,8 @@ async def execute_ignore_dsi_candidate(
     if notes:
         ctx["steward_ignore_notes"] = notes[:2000]
     rc = (reason_code or pv.get("reason_code") or infer_dsi_ignore_reason_code(ctx) or "").strip() or None
+    if rc is None and cand.entity_type == "customer_dealer_token":
+        rc = infer_dsi_customer_ignore_reason_code(cand.normalized_key, ctx)
     if rc:
         ctx["steward_ignore_reason_code"] = rc
     remap = build_steward_ignore_remap_context(ctx)
@@ -527,6 +549,17 @@ async def execute_ignore_dsi_candidate(
                 rc,
             )
             sync_db.commit()
+    if cand.entity_type == "customer_dealer_token" and rc:
+        from app.db.session_sync import SessionLocal
+        from app.services.imports.dsi_product_running_change import (
+            batch_demote_steward_ignored_customer_staging_lines,
+        )
+
+        nk = str(cand.normalized_key or "").strip().lower()
+        if nk:
+            with SessionLocal() as sync_db:
+                batch_demote_steward_ignored_customer_staging_lines(sync_db, int(cand.import_job_id), {nk: rc})
+                sync_db.commit()
     return {
         "ok": True,
         "candidate_id": cand.id,

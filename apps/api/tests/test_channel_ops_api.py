@@ -238,3 +238,29 @@ async def test_movements_returns_400_when_distributor_id_missing() -> None:
     with pytest.raises(HTTPException) as exc:
         await co.channel_ops_movements(db, distributor_id=None)
     assert exc.value.status_code == 400
+
+
+def test_lab_woc_bucket_and_cover_status_match_design_lab() -> None:
+    assert co._lab_woc_bucket(None) is None
+    assert co._lab_woc_bucket(0.4) == "<1w"
+    assert co._lab_woc_bucket(1.5) == "1–2w"
+    assert co._lab_woc_bucket(3) == "2–4w"
+    assert co._lab_woc_bucket(5) == "4–6w"
+    assert co._lab_woc_bucket(7) == "6–8w"
+    assert co._lab_woc_bucket(8) == "8w+"
+    assert co._cover_pair_status(1.9) == "breach"
+    assert co._cover_pair_status(2) == "watch"
+    assert co._cover_pair_status(8) == "ok"
+    assert co._cover_pair_status(8.1) == "excess"
+    assert co._cover_pair_status(None) is None
+
+
+def test_week_monday_normalizes_sast_date_trunc_timestamptz() -> None:
+    """date_trunc('week') in Africa/Johannesburg is Monday 00:00 SAST = Sunday 22:00 UTC."""
+    from datetime import datetime, timezone
+
+    wk = datetime(2026, 6, 7, 22, 0, tzinfo=timezone.utc)
+    assert co._week_monday(wk) == date(2026, 6, 8)
+    assert co._week_monday(date(2026, 6, 8)) == date(2026, 6, 8)
+    assert co._week_monday(date(2026, 6, 12)) == date(2026, 6, 8)
+    assert co._week_monday(None) is None

@@ -6,6 +6,7 @@ whole-case attribution when a BU filter is applied.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import defaultdict
 from datetime import date
@@ -22,12 +23,14 @@ from app.services.commercial_planner.lineup_period_canonical import (
     quarter_from_period_start,
     quarter_key_from_period_start,
 )
-from app.services.commercial_planner.lineup_po_reconciliation import UNITS_FLAGS, reconcile_case
+from app.services.commercial_planner.lineup_po_reconciliation import UNITS_FLAGS, reconcile_cases
 from app.services.commercial_planner.po_management import (
     canonical_product_line_code,
     coverage,
     product_row_matches_group_line,
 )
+from app.services.customer_reporting import reporting_customer_ids_select
+from app.services.grid_fields import customer_labels
 from app.services.imports.shipment_evidence_read import (
     apply_active_evidence_filter,
     shipment_evidence_read_model,
@@ -47,8 +50,12 @@ _BUCKET_EXECUTED = ("matched", "short", "over")
 _BUCKET_OFF_PLAN = ("unplanned", "amended")
 _BUCKET_PENDING = ("unshipped",)
 
-# A1-07 — minimum in-plan lines before a BU/PM bias bucket is displayed.
+# A1-07 — minimum in-plan lines before a product-line bias bucket is displayed
+# when the rows carry no quarter (legacy grain). With quarters, display waits
+# for closed quarters instead.
 VOLUME_BIAS_MIN_LINES = 3
+BIAS_SHOW_CLOSED_QUARTERS = 6
+BIAS_APPLY_CLOSED_QUARTERS = 8
 
 
 def scorecard_tie_out_fields(scorecard: dict[str, Any]) -> dict[str, Any]:
@@ -512,42 +519,105 @@ def _quarter_key_from_date(d: date | None) -> str | None:
     return quarter_key_from_period_start(d)
 
 
+def shift_quarter(year: int, quarter: int, delta: int) -> tuple[int, int]:
+    idx = year * 4 + (quarter - 1) + delta
+    return idx // 4, (idx % 4) + 1
+
+
+def quarter_is_closed(year: int, quarter: int, *, today: date | None = None) -> bool:
+    """A quarter is closed one quarter after it ends (the start of the quarter two ahead)."""
+    today = today or date.today()
+    close_year, close_quarter = shift_quarter(year, quarter, 2)
+    close_on = date(close_year, 3 * (close_quarter - 1) + 1, 1)
+    return today >= close_on
+
+
+def _bias_product_line(row: dict[str, Any]) -> str:
+    product_line = str(row.get("product_line") or "").strip()
+    if product_line:
+        return product_line
+    label = str(row.get("business_unit_label") or "").strip()
+    return label or "(unassigned)"
+
+
+def _scored_shipped_units(row: dict[str, Any]) -> tuple[float, bool]:
+    """Late shipments score in the ship quarter: they do not fill the plan quarter."""
+    shipped = float(row.get("shipped_units") or 0)
+    plan_ord = row.get("plan_quarter_ordinal")
+    ship_ord = row.get("ship_quarter_ordinal")
+    late = plan_ord is not None and ship_ord is not None and int(ship_ord) > int(plan_ord)
+    if late:
+        return 0.0, True
+    return shipped, False
+
+
 def compute_volume_bias(
     rows: list[dict[str, Any]],
     *,
     min_lines: int = VOLUME_BIAS_MIN_LINES,
+    today: date | None = None,
 ) -> dict[str, Any]:
-    """A1-07 — mean signed (shipped − planned) / planned by BU (and PM per tenant profile).
+    """Mean signed (scored shipped − planned) / planned by product line.
 
-    Excludes planned = 0. Direction is the finding. When
-    ``pm_attribution_mode=business_line`` (Q-009), PM buckets mirror business-line / BU.
+    Excludes planned = 0. A late shipment (ship quarter after plan quarter) scores
+    as unfilled on the plan quarter. When rows carry a year and quarter, a product
+    line is shown only after 6 closed quarters and may change a buy plan only after 8.
+    When they do not, the legacy minimum line count applies and the bias does not
+    change a buy plan. PM buckets follow the product line when the tenant profile
+    says business_line.
     """
     from app.services import commercial_tenant_profile as tenant_profile
 
     excluded_zero_plan = sum(1 for r in rows if float(r.get("planned_units") or 0) <= 0)
     in_plan = [r for r in rows if float(r.get("planned_units") or 0) > 0]
 
-    by_bu: dict[str, list[float]] = defaultdict(list)
+    by_line: dict[str, list[float]] = defaultdict(list)
+    periods: dict[str, set[tuple[int, int]]] = defaultdict(set)
+    late_lines: dict[str, int] = defaultdict(int)
     for r in in_plan:
-        p = float(r["planned_units"])
-        s = float(r.get("shipped_units") or 0)
-        bu = (r.get("business_unit_label") or r.get("product_line") or "(unassigned)").strip() or "(unassigned)"
-        by_bu[bu].append((s - p) / p)
+        planned = float(r["planned_units"])
+        scored, late = _scored_shipped_units(r)
+        product_line = _bias_product_line(r)
+        by_line[product_line].append((scored - planned) / planned)
+        if late:
+            late_lines[product_line] += 1
+        year, quarter = r.get("year"), r.get("quarter")
+        if year is not None and quarter is not None:
+            periods[product_line].add((int(year), int(quarter)))
 
     bu_out: list[dict[str, Any]] = []
     suppressed = 0
-    for bu, biases in sorted(by_bu.items(), key=lambda kv: -abs(sum(kv[1]) / len(kv[1])) if kv[1] else 0):
+    for product_line, biases in sorted(
+        by_line.items(), key=lambda kv: -abs(sum(kv[1]) / len(kv[1])) if kv[1] else 0
+    ):
         n = len(biases)
-        if n < min_lines:
+        period_set = periods[product_line]
+        closed_quarters = (
+            sum(1 for year, quarter in period_set if quarter_is_closed(year, quarter, today=today))
+            if period_set
+            else None
+        )
+        if closed_quarters is None:
+            if n < min_lines:
+                suppressed += 1
+                continue
+            applies_to_buy_plan = False
+        elif closed_quarters < BIAS_SHOW_CLOSED_QUARTERS:
             suppressed += 1
             continue
+        else:
+            applies_to_buy_plan = closed_quarters >= BIAS_APPLY_CLOSED_QUARTERS
         mean_bias = sum(biases) / n
         bu_out.append(
             {
-                "bu": bu,
+                "bu": product_line,
+                "product_line": product_line,
                 "line_count": n,
+                "closed_quarters": closed_quarters,
+                "late_lines_not_filling_plan_quarter": late_lines[product_line],
                 "mean_signed_bias": mean_bias,
                 "direction": "over" if mean_bias > 0 else ("under" if mean_bias < 0 else "flat"),
+                "applies_to_buy_plan": applies_to_buy_plan,
             }
         )
 
@@ -564,8 +634,7 @@ def compute_volume_bias(
         ]
         pm_attribution = "business_line"
         pm_reason = (
-            "Tenant profile pm_attribution_mode=business_line; "
-            "PM buckets = business line (e.g. NB/NR/NV/NX) — same grain as by_bu."
+            "Bias follows the product line. Shown after 6 closed quarters; it may change a buy plan after 8."
         )
     elif mode == "person_field":
         by_pm = []
@@ -587,8 +656,21 @@ def compute_volume_bias(
         "by_pm": by_pm,
         "pm_attribution": pm_attribution,
         "pm_attribution_reason": pm_reason,
-        "formula": "mean((shipped - planned) / planned) on in-plan lines; planned=0 excluded",
+        "formula": "mean((scored shipped - planned) / planned) by product line; late shipment scores in the ship quarter; show after 6 closed quarters; buy plan after 8",
     }
+
+
+def buy_plan_bias_factors(volume_bias: dict[str, Any]) -> dict[str, float]:
+    """Bias a buy plan may apply. Display-only lines (under 8 closed quarters) are omitted."""
+    factors: dict[str, float] = {}
+    for item in volume_bias.get("by_bu") or []:
+        if not item.get("applies_to_buy_plan"):
+            continue
+        bu = item.get("bu")
+        if bu is None:
+            continue
+        factors[str(bu)] = float(item.get("mean_signed_bias") or 0)
+    return factors
 
 
 def compute_slip_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -622,12 +704,10 @@ def compute_slip_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-async def attach_ship_quarters(db: AsyncSession, rows: list[dict[str, Any]]) -> None:
-    """Mutate rows with first ship date / quarter (ship date, not POD) for slip."""
-    case_ids = sorted({int(r["case_id"]) for r in rows if r.get("case_id") is not None})
-    if not case_ids:
-        return
-
+async def _ship_dates_for_cases(
+    db: AsyncSession, case_ids: list[int]
+) -> dict[tuple[int, int], date]:
+    """Earliest ship date per case and product. Used when reconcile did not capture one."""
     links = (
         await db.execute(
             select(CommercialLineupCasePo.case_id, CommercialLineupCasePo.purchase_order_id).where(
@@ -635,44 +715,59 @@ async def attach_ship_quarters(db: AsyncSession, rows: list[dict[str, Any]]) -> 
             )
         )
     ).all()
-    pos_by_case: dict[int, list[int]] = defaultdict(list)
-    all_po_ids: set[int] = set()
-    for case_id, po_id in links:
-        pos_by_case[int(case_id)].append(int(po_id))
-        all_po_ids.add(int(po_id))
-
-    # (case_id, product_id) -> earliest ship date
-    ship_date_by_case_product: dict[tuple[int, int], date] = {}
-    if all_po_ids:
-        ship_anchor = func.coalesce(EV.ship_confirm_date, EV.schedule_ship_date)
-        ship_rows = (
-            await db.execute(
-                apply_active_evidence_filter(
-                    select(
-                        CommercialLineupCasePo.case_id,
-                        EV.product_id,
-                        func.min(ship_anchor),
-                    )
-                    .join(
-                        CommercialLineupCasePo,
-                        CommercialLineupCasePo.purchase_order_id == EV.purchase_order_id,
-                    )
-                    .where(
-                        CommercialLineupCasePo.case_id.in_(case_ids),
-                        EV.purchase_order_id.in_(list(all_po_ids)),
-                        EV.product_id.isnot(None),
-                        EV.line_state == LINE_SHIPPED,
-                        ship_anchor.isnot(None),
-                    )
-                    .group_by(CommercialLineupCasePo.case_id, EV.product_id),
-                    model=EV,
+    all_po_ids = {int(po_id) for _case_id, po_id in links}
+    found: dict[tuple[int, int], date] = {}
+    if not all_po_ids:
+        return found
+    ship_anchor = func.coalesce(EV.ship_confirm_date, EV.schedule_ship_date)
+    ship_rows = (
+        await db.execute(
+            apply_active_evidence_filter(
+                select(
+                    CommercialLineupCasePo.case_id,
+                    EV.product_id,
+                    func.min(ship_anchor),
                 )
+                .join(
+                    CommercialLineupCasePo,
+                    CommercialLineupCasePo.purchase_order_id == EV.purchase_order_id,
+                )
+                .where(
+                    CommercialLineupCasePo.case_id.in_(case_ids),
+                    EV.purchase_order_id.in_(list(all_po_ids)),
+                    EV.product_id.isnot(None),
+                    EV.line_state == LINE_SHIPPED,
+                    ship_anchor.isnot(None),
+                )
+                .group_by(CommercialLineupCasePo.case_id, EV.product_id),
+                model=EV,
             )
-        ).all()
-        for case_id, product_id, first_ship in ship_rows:
-            if case_id is None or product_id is None or first_ship is None:
-                continue
-            ship_date_by_case_product[(int(case_id), int(product_id))] = first_ship
+        )
+    ).all()
+    for case_id, product_id, first_ship in ship_rows:
+        if case_id is None or product_id is None or first_ship is None:
+            continue
+        found[(int(case_id), int(product_id))] = first_ship
+    return found
+
+
+async def attach_ship_quarters(db: AsyncSession, rows: list[dict[str, Any]]) -> None:
+    """Mutate rows with first ship date / quarter (ship date, not POD) for slip."""
+    prefetched = bool(rows) and all("_ship_date_prefetched" in r for r in rows)
+    ship_date_by_case_product: dict[tuple[int, int], date] = {}
+    if prefetched:
+        for r in rows:
+            raw = r.pop("_prefetched_ship_date", None)
+            r.pop("_ship_date_prefetched", None)
+            case_id = r.get("case_id")
+            product_id = r.get("product_id")
+            if raw is not None and case_id is not None and product_id is not None:
+                ship_date_by_case_product[(int(case_id), int(product_id))] = raw
+    else:
+        case_ids = sorted({int(r["case_id"]) for r in rows if r.get("case_id") is not None})
+        if not case_ids:
+            return
+        ship_date_by_case_product = await _ship_dates_for_cases(db, case_ids)
 
     for r in rows:
         case_id = r.get("case_id")
@@ -730,30 +825,74 @@ async def _linked_cases(db: AsyncSession) -> list[CommercialLineupCase]:
     return list(rows)
 
 
+UNATTRIBUTED_LABEL = "Unattributed"
+
+
+def apply_reporting_only(rows: list[dict[str, Any]], reporting_ids: set[int]) -> list[dict[str, Any]]:
+    """Keep execution rows of reporting customers, plus the rows that have no customer.
+
+    Rows of a customer that is not reporting are dropped (the shared definition in
+    ``customer_reporting``). Rows with NO customer are not dropped and not mixed into a
+    customer: they are kept as they are, labelled ``Unattributed``, so the screen shows them as
+    ONE separate line.
+    """
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        cid = row.get("customer_id")
+        if cid is None:
+            kept.append({**row, "customer_label": UNATTRIBUTED_LABEL})
+        elif int(cid) in reporting_ids:
+            kept.append(row)
+    return kept
+
+
 async def collect_execution_rows(
     db: AsyncSession,
     *,
     period_from: str | None = None,
     period_to: str | None = None,
     product_line: str | None = None,
+    reporting_only: bool = False,
+    include_ship_dates: bool = False,
 ) -> list[dict[str, Any]]:
-    """Union reconcile_case product rows for linked cases in the period range."""
+    """Union reconcile_case product rows for linked cases in the period range.
+
+    Every in-range case is reconciled in ONE batched call (``reconcile_cases``), not one
+    multi-query reconciliation per case.
+
+    ``reporting_only`` (opt-in, default off) keeps only the rows of reporting customers
+    (``customer_reporting``: reports expected and not merged away) plus the customer-less rows as
+    one ``Unattributed`` line (see ``apply_reporting_only``).
+    """
     fy, fq, ty, tq = _parse_period_bounds(period_from, period_to)
     out: list[dict[str, Any]] = []
 
+    in_range: list[tuple[Any, int, int]] = []
     for case in await _linked_cases(db):
         if case.inferred_period_start is None:
             continue
         year, quarter = quarter_from_period_start(case.inferred_period_start)
         if not _period_in_range(year, quarter, from_year=fy, from_quarter=fq, to_year=ty, to_quarter=tq):
             continue
+        in_range.append((case, year, quarter))
+    if not in_range:
+        return out
+    try:
+        known_ship_dates: dict[tuple[int, int], Any] | None = {} if include_ship_dates else None
+        recon_by_case = await reconcile_cases(
+            db,
+            [int(case.id) for case, _y, _q in in_range],
+            ship_dates_out=known_ship_dates,
+        )
+    except Exception:
+        logger.exception("plan_vs_executed reconcile_cases failed")
+        recon_by_case = {}
+        known_ship_dates = None
+
+    for case, year, quarter in in_range:
         quarter_label = quarter_key_from_period_start(case.inferred_period_start)
-        try:
-            recon = await reconcile_case(db, int(case.id))
-        except Exception:
-            logger.exception("plan_vs_executed reconcile_case failed case_id=%s", case.id)
-            continue
-        if recon.get("data_unavailable"):
+        recon = recon_by_case.get(int(case.id))
+        if recon is None or recon.get("data_unavailable"):
             continue
 
         label_by_customer = {cs.get("customer_id"): cs.get("label") for cs in (recon.get("customers") or [])}
@@ -764,16 +903,26 @@ async def collect_execution_rows(
         for row in products:
             if float(row.get("planned_units") or 0) == 0 and float(row.get("shipped_units") or 0) == 0:
                 continue
-            out.append(
-                _enrich_execution_row(
-                    row,
-                    case_id=int(case.id),
-                    year=year,
-                    quarter=quarter,
-                    quarter_label=quarter_label,
-                    customer_labels=label_by_customer,
-                )
+            enriched = _enrich_execution_row(
+                row,
+                case_id=int(case.id),
+                year=year,
+                quarter=quarter,
+                quarter_label=quarter_label,
+                customer_labels=label_by_customer,
             )
+            if known_ship_dates is not None:
+                product_id = row.get("product_id")
+                enriched["_ship_date_prefetched"] = True
+                enriched["_prefetched_ship_date"] = (
+                    known_ship_dates.get((int(case.id), int(product_id)))
+                    if product_id is not None
+                    else None
+                )
+            out.append(enriched)
+    if reporting_only:
+        reporting_ids = {int(c) for c in (await db.execute(reporting_customer_ids_select())).scalars().all()}
+        out = apply_reporting_only(out, reporting_ids)
     await _attach_product_catalog_fields(db, out)
     return out
 
@@ -1008,26 +1157,22 @@ async def _load_duplicate_ingestion_samples(db: AsyncSession) -> list[dict[str, 
             result = check_lineup_duplicate_ingestion(sync_db, sample_limit=500)
             return list(result.samples or [])
 
-    import asyncio
-
     return await asyncio.to_thread(_run)
 
 
 async def _compute_trend(
-    db: AsyncSession,
+    rows: list[dict[str, Any]],
     *,
-    product_line: str | None,
     period_slots: list[tuple[int, int, str]],
 ) -> list[dict[str, Any]]:
-    """Per-quarter scorecard series across the selected period range."""
+    """Per-quarter scorecard series across the selected period range.
+
+    ``rows`` are the execution rows already collected for the whole range (same period bounds and
+    product-line filter), so each quarter is a partition of them; nothing is re-reconciled.
+    """
     trend: list[dict[str, Any]] = []
     for year, quarter, label in period_slots:
-        q_rows = await collect_execution_rows(
-            db,
-            period_from=label,
-            period_to=label,
-            product_line=product_line,
-        )
+        q_rows = [r for r in rows if r.get("year") == year and r.get("quarter") == quarter]
         sc = compute_scorecard_from_execution_rows(q_rows)
         trend.append(
             {
@@ -1048,6 +1193,43 @@ async def _compute_trend(
     return trend
 
 
+def pve_drill_row_dict(
+    r: dict[str, Any],
+    display: dict[str, Any],
+    customers: dict[int, tuple[str, str]],
+) -> dict[str, Any]:
+    """One drill row (grid ``pve.drill``). ``customer_label`` is the customer name; the code is its own key."""
+    val = r.get("value") or {}
+    cust_id = r.get("customer_id")
+    code = customers.get(int(cust_id), (None, None))[0] if cust_id is not None else None
+    return {
+        "case_id": r.get("case_id"),
+        "period_label": r.get("quarter_label"),
+        "business_unit_label": r.get("business_unit_label"),
+        "customer_id": cust_id,
+        "customer_label": r.get("customer_label"),
+        "customer_code": code,
+        "product_id": r.get("product_id"),
+        "product_name": r.get("product_name"),
+        "product_sku": r.get("product_sku"),
+        "product_description": r.get("product_description"),
+        "product_marketing_name": r.get("product_marketing_name"),
+        "product_sales_model": r.get("product_sales_model"),
+        "entity_primary": display["entity_primary"],
+        "entity_secondary": display.get("entity_secondary"),
+        "label_fallback": display.get("label_fallback"),
+        "planned_units": r.get("planned_units"),
+        "shipped_units": r.get("shipped_units"),
+        "pipeline_units": r.get("pipeline_units") or 0,
+        "units_flag": r.get("units_flag"),
+        "awaiting_po": r.get("awaiting_po"),
+        "planned_value_plan": val.get("planned_value_plan"),
+        "shipped_value_plan": val.get("shipped_value_plan"),
+        "shipped_value_cost": val.get("shipped_value_cost"),
+        "value": val,
+    }
+
+
 async def plan_vs_executed_read_model(
     db: AsyncSession,
     *,
@@ -1060,6 +1242,45 @@ async def plan_vs_executed_read_model(
     drill_product_id: int | None = None,
     drill_sales_model: str | None = None,
     drill_bu: str | None = None,
+    reporting_only: bool = False,
+) -> dict[str, Any]:
+    # The duplicate-ingestion audit is independent of the period / rows (it reads its own sync
+    # session in a worker thread), so it overlaps with the reconciliation instead of following it.
+    dup_task = asyncio.ensure_future(_load_duplicate_ingestion_samples(db))
+    try:
+        return await _plan_vs_executed_read_model(
+            db,
+            dup_task=dup_task,
+            period_from=period_from,
+            period_to=period_to,
+            product_line=product_line,
+            rank_by=rank_by,
+            product_group_by=product_group_by,
+            drill_customer_id=drill_customer_id,
+            drill_product_id=drill_product_id,
+            drill_sales_model=drill_sales_model,
+            drill_bu=drill_bu,
+            reporting_only=reporting_only,
+        )
+    finally:
+        if not dup_task.done():
+            dup_task.cancel()
+
+
+async def _plan_vs_executed_read_model(
+    db: AsyncSession,
+    *,
+    dup_task: asyncio.Future[list[dict[str, Any]]],
+    period_from: str | None = None,
+    period_to: str | None = None,
+    product_line: str | None = None,
+    rank_by: RankBy = "units",
+    product_group_by: ProductGroupBy = "description",
+    drill_customer_id: int | None = None,
+    drill_product_id: int | None = None,
+    drill_sales_model: str | None = None,
+    drill_bu: str | None = None,
+    reporting_only: bool = False,
 ) -> dict[str, Any]:
     try:
         cov = await coverage(db)
@@ -1079,27 +1300,30 @@ async def plan_vs_executed_read_model(
             period_from=effective_from,
             period_to=effective_to,
             product_line=bu_filter,
+            reporting_only=reporting_only,
+            include_ship_dates=True,
         )
     except Exception:
         logger.exception("plan_vs_executed collect failed")
         return {"data_unavailable": True}
 
     scorecard = compute_scorecard_from_execution_rows(rows)
-    await attach_ship_quarters(db, rows)
-    volume_bias = compute_volume_bias(rows)
-    slip = compute_slip_summary(rows)
-    exceptions = _aggregate_exceptions(rows, rank_by=rank_by, product_group_by=product_group_by)
-
+    # Per product line, for the governed query's [period, bu] grain (Warren 2026-10-20).
+    by_line: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        by_line[_bias_product_line(r)].append(r)
+    scorecard_by_bu = {pl: compute_scorecard_from_execution_rows(group) for pl, group in sorted(by_line.items())}
+    # Trend is a partition of the rows already collected (no second collection/reconciliation pass).
     period_slots = _period_slots_in_range(
         all_periods,
         period_from=effective_from,
         period_to=effective_to,
     )
-    trend = await _compute_trend(
-        db,
-        product_line=bu_filter,
-        period_slots=period_slots,
-    )
+    trend = await _compute_trend(rows, period_slots=period_slots)
+    await attach_ship_quarters(db, rows)
+    volume_bias = compute_volume_bias(rows)
+    slip = compute_slip_summary(rows)
+    exceptions = _aggregate_exceptions(rows, rank_by=rank_by, product_group_by=product_group_by)
 
     drill_rows_source = list(rows)
     if drill_customer_id is not None:
@@ -1114,37 +1338,16 @@ async def plan_vs_executed_read_model(
             if ((r.get("product_sales_model") or "").strip().lower() or "unspecified sales model") == norm
         ]
 
-    drill_rows = []
-    for r in drill_rows_source:
-        val = r.get("value") or {}
-        display = resolve_product_display(r, product_group_by)
-        drill_rows.append(
-            {
-                "case_id": r.get("case_id"),
-                "period_label": r.get("quarter_label"),
-                "business_unit_label": r.get("business_unit_label"),
-                "customer_id": r.get("customer_id"),
-                "customer_label": r.get("customer_label"),
-                "product_id": r.get("product_id"),
-                "product_name": r.get("product_name"),
-                "product_sku": r.get("product_sku"),
-                "product_description": r.get("product_description"),
-                "product_marketing_name": r.get("product_marketing_name"),
-                "product_sales_model": r.get("product_sales_model"),
-                "entity_primary": display["entity_primary"],
-                "entity_secondary": display.get("entity_secondary"),
-                "label_fallback": display.get("label_fallback"),
-                "planned_units": r.get("planned_units"),
-                "shipped_units": r.get("shipped_units"),
-                "pipeline_units": r.get("pipeline_units") or 0,
-                "units_flag": r.get("units_flag"),
-                "awaiting_po": r.get("awaiting_po"),
-                "planned_value_plan": val.get("planned_value_plan"),
-                "shipped_value_plan": val.get("shipped_value_plan"),
-                "shipped_value_cost": val.get("shipped_value_cost"),
-                "value": val,
-            }
-        )
+    # Customer codes for the drill grid's Reference column: one batched query (N-0034).
+    try:
+        drill_customers = await customer_labels(db, (r.get("customer_id") for r in drill_rows_source))
+    except Exception:
+        logger.exception("plan_vs_executed drill customer codes failed")
+        drill_customers = {}
+    drill_rows = [
+        pve_drill_row_dict(r, resolve_product_display(r, product_group_by), drill_customers)
+        for r in drill_rows_source
+    ]
 
     drill_context: dict[str, Any] = {
         "customer_id": drill_customer_id,
@@ -1168,7 +1371,7 @@ async def plan_vs_executed_read_model(
             "label_fallback": drill_rows[0].get("label_fallback"),
         }
 
-    dup_clusters = await _load_duplicate_ingestion_samples(db)
+    dup_clusters = await dup_task
     backlog_066 = _affected_duplicate_ingestion_labels(rows, dup_clusters)
 
     return {
@@ -1183,6 +1386,7 @@ async def plan_vs_executed_read_model(
         "drill": drill_context,
         "available_periods": all_periods,
         "scorecard": scorecard,
+        "scorecard_by_bu": scorecard_by_bu,
         "volume_bias": volume_bias,
         "slip": slip,
         "exceptions": exceptions,

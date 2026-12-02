@@ -27,6 +27,8 @@ from app.models.commercial_planner import (
 )
 from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
 from app.models.ingestion import ImportJob, ImportTemplate, SourceDefinition
+from app.services.catalog.product_lines import sellable_line_codes
+from app.services.commercial_tenant_profile import vat_rate_for_data
 from app.services.commercial_planner.lineup_commercial_month_split import (
     HALF_YEAR_SPLIT_REQUIRES_MONTH_COLUMNS,
     HalfYearSplitRequiresMonthColumnsError,
@@ -41,6 +43,16 @@ from app.services.commercial_planner.lineup_pricing_resolution import (
     LineupTradeTermDefaults,
     resolve_lineup_pricing,
     sanitize_pct_evidence,
+)
+from app.services.commercial_planner.lineup_case_supersession import (
+    decide_replacement_supersession,
+    soft_supersede_lineup_case,
+)
+from app.services.lineup.new_customer_proposal import reporting_customer_ids
+from app.services.lineup.reporting_gate import (
+    cap_refused_rows,
+    refusal_warning,
+    split_rows_by_reporting,
 )
 
 _PCT_EVIDENCE_FIELDS = (
@@ -80,6 +92,10 @@ class ParseResult:
     unresolved_products: int
     line_count: int
     warnings: list[str] = field(default_factory=list)
+    # Rows for customers that are not reporting (reports expected off): refused, never written.
+    # ``refused_rows`` is capped for size; ``refused_count`` is exact.
+    refused_count: int = 0
+    refused_rows: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -94,6 +110,8 @@ class LineupParsePreview:
     warnings: list[str]
     can_apply: bool
     rows: list[dict[str, Any]] = field(default_factory=list)
+    # Rows an apply would refuse because their customer is not reporting.
+    refused_not_reporting_rows: int = 0
 
 
 def _safe_float(val: Any) -> float | None:
@@ -171,10 +189,13 @@ def _resolve_pricing_for_row_dict(
     sku_assumptions: dict[int, CommercialSkuAssumption],
     customer_terms: dict[int, CommercialCustomerTerm],
     distributor_terms: dict[int, CommercialDistributorTerm],
+    fallback_vat_rate_pct: float | None = None,
 ) -> tuple[float | None, float | None, dict[str, Any] | None, list[str]]:
     """Run the backwards SRP -> DAP calculator for one parsed row.
 
-    Uses file evidence first, then trade-term / sku-assumption fallbacks. Returns
+    Uses file evidence first, then trade-term / sku-assumption fallbacks. VAT with neither a file
+    nor a SKU rate takes ``fallback_vat_rate_pct`` (the case country's rate, or the tenant rate
+    when the case names no country); with none of these the row is not priced. Returns
     (calc_dap_cost_currency, calc_profit_total, pricing_chain_json, pricing_flags).
     No-op (all None) when there is no SRP to price from.
     """
@@ -194,7 +215,11 @@ def _resolve_pricing_for_row_dict(
         dealer_margin_pct=float(cust_term.customer_margin_pct) if cust_term else None,
         rebate_pct=float(cust_term.customer_rebate_pct) if cust_term else None,
         distributor_margin_pct=float(dist_term.distributor_margin_pct) if dist_term else None,
-        vat_rate_pct=float(assumption.vat_rate_pct) if assumption else None,
+        vat_rate_pct=(
+            float(assumption.vat_rate_pct)
+            if assumption is not None and assumption.vat_rate_pct is not None
+            else fallback_vat_rate_pct
+        ),
         roe_local_per_cost_currency=(
             float(assumption.fx_plan_currency_per_cost_currency) if assumption else None
         ),
@@ -452,6 +477,17 @@ async def preview_current_lineup_file(
             row_limit=sample_limit,
         )
     )
+    refused_n = 0
+    if any(r.get("customer_id") is not None for r in rows):
+        _kept, refused = split_rows_by_reporting(rows, await reporting_customer_ids(db))
+        refused_n = len(refused)
+        refused_numbers = {r["source_row_number"] for r in refused}
+        for r in rows:
+            if r.get("source_row_number") in refused_numbers:
+                codes = list(r.get("diagnostic_codes") or [])
+                r["diagnostic_codes"] = [*codes, "customer_not_reporting"]
+        if refused_n:
+            warnings.append(refusal_warning(refused_n))
     return LineupParsePreview(
         total_rows=total_rows,
         resolved_products=resolved_products,
@@ -461,6 +497,7 @@ async def preview_current_lineup_file(
         warnings=warnings,
         can_apply=total_rows > 0 and resolved_products > 0,
         rows=rows,
+        refused_not_reporting_rows=refused_n,
     )
 
 
@@ -616,6 +653,23 @@ async def parse_current_lineup_file(
         else:
             row_dicts = [attach_month_split_json_to_row_dict(rd) for rd in row_dicts]
 
+        # One reporting-only rule (Warren 2026-11-19): rows for a customer that is not reporting are
+        # refused and reported back, never written and never dropped silently. A row with no
+        # resolved customer keeps its existing handling.
+        refused_all: list[dict[str, Any]] = []
+        if any(rd.get("customer_id") is not None for rd in row_dicts):
+            reporting_ids = await reporting_customer_ids(db)
+            row_dicts, refused_all = split_rows_by_reporting(row_dicts, reporting_ids)
+        if refused_all:
+            warnings.append(refusal_warning(len(refused_all)))
+            meta = dict(job.staged_metadata) if isinstance(job.staged_metadata, dict) else {}
+            meta["lineup_refused_rows"] = {
+                "count": len(refused_all),
+                "reason": refused_all[0]["reason"],
+                "rows": cap_refused_rows(refused_all),
+            }
+            job.staged_metadata = meta
+
         # Idempotent re-parse for draft cases: replace lines only (never touches case_po).
         if getattr(case, "commercial_status", None) == "draft_imported":
             await db.execute(
@@ -633,6 +687,8 @@ async def parse_current_lineup_file(
         distributor_terms = {
             t.distributor_id: t for t in (await db.execute(select(CommercialDistributorTerm))).scalars().all()
         }
+        # Lineup cases carry no tenant id; the planner reads the default tenant profile.
+        case_vat_rate_pct = vat_rate_for_data("default", getattr(case, "country_code", None))
 
         lines_to_add: list[CommercialLineupLine] = []
         for rd in row_dicts:
@@ -642,6 +698,7 @@ async def parse_current_lineup_file(
                 sku_assumptions=sku_assumptions,
                 customer_terms=customer_terms,
                 distributor_terms=distributor_terms,
+                fallback_vat_rate_pct=case_vat_rate_pct,
             )
             for flag in pricing_flags:
                 if flag not in diag:
@@ -681,7 +738,8 @@ async def parse_current_lineup_file(
 
         if isinstance(slice_source_rows, list) and slice_source_rows:
             expected = len(slice_source_rows)
-            actual = len(lines_to_add)
+            # Refused rows are accounted for, not lost.
+            actual = len(lines_to_add) + len(refused_all)
             if actual != expected:
                 raise ValueError(
                     f"lineup slice row count mismatch: slice_source_rows={expected} persisted_lines={actual}"
@@ -721,6 +779,7 @@ async def parse_current_lineup_file(
                 filename=filename,
                 total_rows=len(lines_to_add),
                 resolved_product_lines=resolved_plines,
+                line_codes=await sellable_line_codes(db),
             )
             if inferred_line:
                 case.product_line = inferred_line
@@ -765,6 +824,7 @@ async def parse_current_lineup_file(
                 sheet_name=effective_sheet,
                 folder_path=effective_folder,
                 manual_business_unit=parse_opts.get("business_unit"),
+                tenant_bu_codes=await sellable_line_codes(db),
             )
             if bu_report.business_unit:
                 case.business_unit = bu_report.business_unit
@@ -775,6 +835,41 @@ async def parse_current_lineup_file(
                     warnings.append(flag)
             meta = dict(job.staged_metadata) if isinstance(job.staged_metadata, dict) else {}
             meta["lineup_bu_resolution"] = bu_report.to_dict()
+            job.staged_metadata = meta
+
+        # An import that replaces an existing case (bulk backfill) retires it here, in the same
+        # transaction as the lines, and only when this parse kept at least one row. A replacement
+        # whose rows were all refused (or that is empty) leaves the existing case and its PO
+        # links untouched, and says why (PR #122 round 1, B1).
+        replaces_raw = parse_opts.get("replaces_case_id")
+        if replaces_raw is not None:
+            replaces_id = int(replaces_raw)
+            decision = decide_replacement_supersession(
+                eligible_line_count=len(lines_to_add), refused_count=len(refused_all)
+            )
+            superseded = bool(decision["supersede"])
+            reason = decision["reason"]
+            if superseded:
+                try:
+                    await db.run_sync(
+                        lambda s: soft_supersede_lineup_case(
+                            s, loser_case_id=replaces_id, winner_case_id=int(case_id)
+                        )
+                    )
+                except ValueError:
+                    superseded, reason = False, "existing_case_not_found"
+            if not superseded:
+                warnings.append(
+                    f"existing case #{replaces_id} was kept: {reason} "
+                    f"({len(refused_all)} row(s) refused, {len(lines_to_add)} kept)"
+                )
+            meta = dict(job.staged_metadata) if isinstance(job.staged_metadata, dict) else {}
+            meta["lineup_replacement"] = {
+                "existing_case_id": replaces_id,
+                "superseded": superseded,
+                "reason": reason,
+                "refused_count": len(refused_all),
+            }
             job.staged_metadata = meta
 
         job.status = "completed"
@@ -793,6 +888,8 @@ async def parse_current_lineup_file(
             unresolved_products=unresolved_products,
             line_count=len(lines_to_add),
             warnings=warnings,
+            refused_count=len(refused_all),
+            refused_rows=cap_refused_rows(refused_all),
         )
 
     except Exception as exc:

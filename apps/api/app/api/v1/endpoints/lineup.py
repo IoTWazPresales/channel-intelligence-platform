@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
@@ -10,8 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_db
+from app.core.security import get_current_user
 from app.models.dimensions import DimChannel, DimCustomer, DimProduct
 from app.models.lineup import FactLineupPlanItem, LineupPlanItemEvent
+from app.services.commercial_tenant_profile import profit_reservation_margins
 from app.services.lineup.audit import record_lineup_approval_event
 from app.models.commercial_planner import CommercialSkuAssumption
 from app.services.lineup.bias_correction import volume_bias_by_bu
@@ -27,8 +30,23 @@ from app.services.lineup.net_requirement import (
     build_net_requirement_rows,
 )
 from app.services.lineup.profit_reservation import compute_profit_with_reservation
+from app.services.lineup.reporting_gate import (
+    customer_is_reporting,
+    not_reporting_detail,
+    reporting_plan_items_clause,
+)
 
 router = APIRouter()
+
+
+async def _refuse_if_not_reporting(db: AsyncSession, customer_id: int | None) -> None:
+    """Line-up WRITES act on reporting customers only (same definition the reads use).
+
+    A write for a non-reporting customer is refused with the shared reason and message; the
+    rows stay untouched.
+    """
+    if not await customer_is_reporting(db, customer_id):
+        raise HTTPException(status_code=409, detail=not_reporting_detail())
 
 
 class BudgetPositionBody(BaseModel):
@@ -69,9 +87,26 @@ class ClearConfirmBody(BaseModel):
 _LINEUP_APPROVAL_STATUSES = frozenset({"draft", "pending_approval", "submitted", "approved", "rejected"})
 
 
+_LINEUP_PENDING_STATUSES = frozenset({"draft", "pending_approval", "submitted"})
+
+
+class LineupGroupApprovalBody(BaseModel):
+    """Final wave (b): approve or reject one customer's line-up for one period."""
+
+    customer_id: int
+    period_start: date
+    approval_status: Literal["approved", "rejected"]
+    only_pending: bool = Field(
+        default=True,
+        description="Only change items still awaiting approval; decided items stay as they are.",
+    )
+    notes: str | None = None
+
+
 class LineupItemPatch(BaseModel):
     approval_status: str | None = None
     notes: str | None = None
+    planned_volume_units: float | None = Field(default=None, ge=0)
 
 
 class LineupBulkRow(BaseModel):
@@ -115,12 +150,21 @@ async def list_lineup_items(
     period_start: date | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
 ):
-    stmt = select(FactLineupPlanItem).options(
-        selectinload(FactLineupPlanItem.customer),
-        selectinload(FactLineupPlanItem.channel),
-        selectinload(FactLineupPlanItem.product),
-        selectinload(FactLineupPlanItem.predecessor_product),
-        selectinload(FactLineupPlanItem.successor_product),
+    """Line-up plan rows of reporting customers only (reports expected, not merged away).
+
+    Every Planning screen total and pending count comes from this list, so the restriction lives
+    here; rows of non-reporting customers are never listed or counted.
+    """
+    stmt = (
+        select(FactLineupPlanItem)
+        .options(
+            selectinload(FactLineupPlanItem.customer),
+            selectinload(FactLineupPlanItem.channel),
+            selectinload(FactLineupPlanItem.product),
+            selectinload(FactLineupPlanItem.predecessor_product),
+            selectinload(FactLineupPlanItem.successor_product),
+        )
+        .where(reporting_plan_items_clause())
     )
     if customer_id is not None:
         stmt = stmt.where(FactLineupPlanItem.customer_id == customer_id)
@@ -138,9 +182,19 @@ async def list_lineup_items(
         prod: DimProduct | None = r.product
         pred: DimProduct | None = r.predecessor_product
         succ: DimProduct | None = r.successor_product
+        # The line's BU is the linked product's product_line, never a SKU prefix or channel.
+        product_line = (prod.product_line or "").strip() or None if prod else None
+        business_unit_reason = None
+        if product_line is None:
+            business_unit_reason = (
+                "Product Master product line is empty"
+                if prod
+                else "Product is not linked to Product Master"
+            )
         out.append(
             {
                 "id": r.id,
+                "customer_id": int(r.customer_id),
                 "customer_code": cust.code if cust else None,
                 "customer_name": cust.name if cust else None,
                 "channel_code": ch.code if ch else None,
@@ -148,7 +202,10 @@ async def list_lineup_items(
                 "period_label": r.period_label,
                 "product_id": int(r.product_id),
                 "sku": prod.sku if prod else None,
+                "sales_model_name": prod.sales_model_name if prod else None,
                 "product_name": prod.name if prod else None,
+                "product_line": product_line,
+                "business_unit_reason": business_unit_reason,
                 "predecessor_sku": pred.sku if pred else None,
                 "successor_sku": succ.sku if succ else None,
                 "current_range_summary": r.current_range_summary,
@@ -207,17 +264,96 @@ async def bulk_import_lineup_items(body: LineupBulkBody, db: AsyncSession = Depe
     return out
 
 
+@router.post("/items/group-approval")
+async def group_approve_lineup_items(
+    body: LineupGroupApprovalBody,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    """Approve or reject a customer's line-up for a period in one step (Final wave b).
+
+    Each item changes exactly as ``PATCH /items/{id}`` would: the budget ledger reserve is
+    applied or reversed and one approval event is written per item. All or nothing: one
+    transaction.
+
+    The items are locked (``FOR UPDATE``) and read fresh, and their status is checked after
+    the lock is held, so two concurrent approvals (or an approval racing ``PATCH /items/{id}``,
+    which takes the same lock) cannot both write a ledger reserve for one item. The actor is
+    the authenticated user, never the client's ``X-User-Id`` header.
+    """
+    from app.services.budget_ledger import apply_lineup_approval
+
+    actor = str(user["id"])
+    await _refuse_if_not_reporting(db, body.customer_id)
+    res = await db.execute(
+        select(FactLineupPlanItem)
+        .where(
+            FactLineupPlanItem.customer_id == body.customer_id,
+            FactLineupPlanItem.period_start == body.period_start,
+        )
+        .order_by(FactLineupPlanItem.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    rows = list(res.scalars().all())
+    if not rows:
+        raise HTTPException(status_code=404, detail="No line-up items for this customer and period")
+    new_status = body.approval_status
+    notes = (body.notes or "").strip() or None
+    changed: list[int] = []
+    for row in rows:
+        old = row.approval_status
+        if old == new_status or (body.only_pending and old not in _LINEUP_PENDING_STATUSES):
+            continue
+        row.approval_status = new_status
+        await db.flush()
+        item_id = int(row.id)
+        await db.run_sync(
+            lambda sync, iid=item_id, prev=old: apply_lineup_approval(
+                sync,
+                sync.get(FactLineupPlanItem, iid),
+                prev,
+                new_status,
+                actor=actor,
+            )
+        )
+        await record_lineup_approval_event(
+            db,
+            lineup_item_id=item_id,
+            old_status=old,
+            new_status=new_status,
+            notes=notes,
+            actor=actor,
+        )
+        changed.append(item_id)
+    await db.commit()
+    return {
+        "customer_id": body.customer_id,
+        "period_start": body.period_start.isoformat(),
+        "approval_status": new_status,
+        "changed": len(changed),
+        "changed_ids": changed,
+        "unchanged": len(rows) - len(changed),
+    }
+
+
 @router.patch("/items/{item_id}")
 async def patch_lineup_item(
     item_id: int,
     body: LineupItemPatch,
     db: AsyncSession = Depends(get_db),
-    x_user_id: str | None = Header(default=None, alias="X-User-Id"),
+    user: dict = Depends(get_current_user),
 ):
-    """Update approval workflow fields; logs an audit row when approval_status changes."""
-    row = await db.get(FactLineupPlanItem, item_id)
+    """Update approval workflow fields; logs an audit row when approval_status changes.
+
+    The actor is the authenticated user, never the client's ``X-User-Id`` header.
+    """
+    actor = str(user["id"])
+    # Row lock: serializes with group approval so one item cannot get two ledger reserves.
+    row = await db.get(FactLineupPlanItem, item_id, with_for_update=True)
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
+    await _refuse_if_not_reporting(db, row.customer_id)
     data = body.model_dump(exclude_unset=True)
     old_approval = row.approval_status
     approval_changed = False
@@ -233,17 +369,33 @@ async def patch_lineup_item(
         row.approval_status = st
     if "notes" in data:
         row.notes = (data["notes"] or "").strip() or None
+    if "planned_volume_units" in data and data["planned_volume_units"] is not None:
+        row.planned_volume_units = float(data["planned_volume_units"])
     if not data:
         raise HTTPException(status_code=400, detail="No fields to update")
     if approval_changed:
         note_snap = data["notes"] if "notes" in data else None
+        await db.flush()
+        from app.services.budget_ledger import apply_lineup_approval
+
+        item_id = int(row.id)
+        new_status = row.approval_status
+        await db.run_sync(
+            lambda sync: apply_lineup_approval(
+                sync,
+                sync.get(FactLineupPlanItem, item_id),
+                old_approval,
+                new_status,
+                actor=actor,
+            )
+        )
         await record_lineup_approval_event(
             db,
             lineup_item_id=row.id,
             old_status=old_approval,
             new_status=row.approval_status,
             notes=note_snap,
-            actor=x_user_id,
+            actor=actor,
         )
     await db.commit()
     await db.refresh(row)
@@ -251,6 +403,7 @@ async def patch_lineup_item(
         "id": row.id,
         "approval_status": row.approval_status,
         "notes": row.notes,
+        "planned_volume_units": float(row.planned_volume_units),
     }
 
 
@@ -259,6 +412,7 @@ async def delete_lineup_item(item_id: int, db: AsyncSession = Depends(get_db)):
     row = await db.get(FactLineupPlanItem, item_id)
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
+    await _refuse_if_not_reporting(db, row.customer_id)
     try:
         await db.delete(row)
         await db.commit()
@@ -270,10 +424,11 @@ async def delete_lineup_item(item_id: int, db: AsyncSession = Depends(get_db)):
 
 @router.post("/items/clear-all", status_code=200)
 async def clear_lineup_items(body: ClearConfirmBody, db: AsyncSession = Depends(get_db)):
+    """Delete the line-up rows of reporting customers only; rows of other customers are kept."""
     if not body.confirm:
         raise HTTPException(status_code=400, detail="Set confirm to true")
     try:
-        res = await db.execute(delete(FactLineupPlanItem))
+        res = await db.execute(delete(FactLineupPlanItem).where(reporting_plan_items_clause()))
         await db.commit()
     except IntegrityError:
         await db.rollback()
@@ -300,7 +455,7 @@ async def get_lineup_net_requirement(
     limit: int = Query(default=200, ge=1, le=2000),
     db: AsyncSession = Depends(get_db),
 ):
-    """B2 — net requirement at distributor × product (stock subtract at that grain).
+    """B2 - net requirement at distributor × product (stock subtract at that grain).
 
     Customer shares are allocation hints only. Optional A1 bias correction (B2-02).
     """
@@ -348,7 +503,7 @@ async def post_lineup_builder_economics(
     body: BuilderEconomicsBody,
     db: AsyncSession = Depends(get_db),
 ):
-    """B2-02 — profit + embedded reservation + 50/50 treatments for a net-requirement qty.
+    """B2-02 - profit + embedded reservation + 50/50 treatments for a net-requirement qty.
 
     Q-002 interim: reservation derived from SKU ``reserve_total_pct`` (not explicit column).
     """
@@ -362,11 +517,15 @@ async def post_lineup_builder_economics(
     if sku is None:
         raise HTTPException(
             status_code=404,
-            detail="No commercial_sku_assumption for product — set PM bottom / reserve first",
+            detail="No commercial_sku_assumption for product - set PM bottom / reserve first",
         )
     srp = body.target_srp_local
     if srp is None or srp <= 0:
         raise HTTPException(status_code=400, detail="target_srp_local required (> 0)")
+    # Lineup rows carry no tenant id; the lineup builder reads the default tenant profile.
+    margins = profit_reservation_margins("default")
+    if margins is None:
+        raise HTTPException(status_code=400, detail="profit_reservation_margins_not_configured")
     return compute_profit_with_reservation(
         net_requirement_units=body.net_requirement_units,
         target_srp_local=float(srp),
@@ -374,6 +533,9 @@ async def post_lineup_builder_economics(
         controlled_cost_amount=float(sku.controlled_cost_amount),
         reserve_total_pct=float(sku.reserve_total_pct),
         promo_reserve_split_pct=float(sku.promo_reserve_split_pct),
+        customer_margin_pct=margins["customer_margin_pct"],
+        customer_rebate_pct=margins["customer_rebate_pct"],
+        distributor_margin_pct=margins["distributor_margin_pct"],
         vat_rate_pct=float(sku.vat_rate_pct),
         fx_plan_currency_per_cost_currency=float(sku.fx_plan_currency_per_cost_currency),
         normal_price_share=body.normal_price_share,
@@ -385,7 +547,7 @@ async def get_lineup_budget_position(
     period_label: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
 ):
-    """B2-02 — dual-track budget position (money + support-%); no hard enforce."""
+    """B2-02 - dual-track budget position (money + support-%); no hard enforce."""
     return await build_budget_position(db, period_label=period_label)
 
 
@@ -394,7 +556,7 @@ async def post_lineup_budget_position(
     body: BudgetPositionBody,
     db: AsyncSession = Depends(get_db),
 ):
-    """B2-02 — budget position with caller-supplied planned reservations."""
+    """B2-02 - budget position with caller-supplied planned reservations."""
     return await build_budget_position(
         db,
         planned_reservations=body.planned_reservations,
@@ -411,7 +573,7 @@ async def export_lineup_net_requirement_csv(
     limit: int = Query(default=500, ge=1, le=2000),
     db: AsyncSession = Depends(get_db),
 ):
-    """B2 — CSV export skeleton of net-requirement (tenant-format on-ramp)."""
+    """B2 - CSV export skeleton of net-requirement (tenant-format on-ramp)."""
     product_bu: dict[int, str] = {}
     for pid, pl, bu in (
         await db.execute(select(DimProduct.id, DimProduct.product_line, DimProduct.business_unit))
@@ -452,7 +614,7 @@ async def export_lineup_net_requirement_xlsx(
     limit: int = Query(default=500, ge=1, le=2000),
     db: AsyncSession = Depends(get_db),
 ):
-    """B2-3 — tenant workbook on-ramp (NetRequirement + DraftLineup sheets; titles from tenant profile)."""
+    """B2-3 - tenant workbook on-ramp (NetRequirement + DraftLineup sheets; titles from tenant profile)."""
     data = await build_tenant_workbook_export(
         db,
         period_start=period_start,
@@ -475,13 +637,13 @@ async def get_half_year_periods(
     year: int = Query(..., ge=2020, le=2100),
     half: int = Query(..., ge=1, le=2),
 ):
-    """B2-03 — 1H → Q1+Q2 (uniform_half) period starts."""
+    """B2-03 - 1H → Q1+Q2 (uniform_half) period starts."""
     slots = half_year_period_starts(year, half)
     return {
         "year": year,
         "half": half,
         "periods": [{"period_start": d.isoformat(), "period_label": lbl} for d, lbl in slots],
-        "rule": "uniform_half — steward override later",
+        "rule": "uniform_half - steward override later",
     }
 
 
@@ -490,7 +652,7 @@ async def post_apply_net_requirement(
     body: ApplyNetRequirementBody,
     db: AsyncSession = Depends(get_db),
 ):
-    """B2-03 — write customer-allocated net requirement into draft lineup items."""
+    """B2-03 - write customer-allocated net requirement into draft lineup items."""
     if not body.confirm:
         raise HTTPException(status_code=400, detail="Set confirm to true")
     try:

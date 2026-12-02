@@ -1,0 +1,4 @@
+{"ts":"2026-11-30T17:30:34Z","kind":"programme.event","event":"node.add","seq":2942}
+{"ts":"2026-11-30T17:31:14Z","kind":"programme.event","event":"node.lease.acquire","seq":2943}
+{"ts":"2026-11-30T17:31:52Z","kind":"programme.event","event":"node.lease.acquire","seq":2944}
+{"ts":"2026-11-30T17:32:29Z","kind":"programme.event","event":"node.lease.heartbeat","seq":2945}

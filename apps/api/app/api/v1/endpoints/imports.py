@@ -38,12 +38,15 @@ from app.services.imports.import_dispatch import enqueue_import_worker_task
 from app.services.imports.shipment_field_mapping import (
     infer_shipment_import_job_sync,
     merge_shipment_mapping_memory,
+    remember_selected_sheets,
     sanitize_shipment_field_mapping,
     shipment_mapping_gate_errors,
     shipment_mapping_state_dict,
 )
 from app.models.historical_lineup import HistoricalLineupImportHeader, HistoricalLineupImportLine
 from app.models.ingestion import ImportJob, ImportRowResult, ImportTemplate, RawFileMetadata, SourceDefinition
+from app.services.imports.steward_queue import DEFAULT_ITEM_LIMIT, MAX_ITEM_LIMIT, steward_failure_queue
+from app.services.imports.stewardship_summary import stewardship_summary
 from app.storage.local import get_storage_backend
 from app.services.imports.import_background_slots import (
     SLOT_CST_BULK,
@@ -53,7 +56,13 @@ from app.services.imports.import_background_slots import (
     set_task_slot_on_job,
 )
 from app.services.imports.import_job_background_metadata import ACTIVE_CELERY_STATES, read_main_celery_state
-from app.services.imports.import_job_bulk_delete import bulk_delete_import_jobs, normalize_job_ids, preview_import_job_bulk_delete
+from app.services.imports.import_job_bulk_delete import (
+    MAX_JOBS,
+    bulk_delete_import_jobs,
+    normalize_job_ids,
+    preview_import_job_bulk_delete,
+)
+from app.services.imports.import_job_archive import preview_import_job_archive, set_import_jobs_archived
 from app.services.imports.db_transient_retry import is_readonly_db_error
 from app.services.imports.template_definitions import product_master_sample_csv
 from app.utils.json_safe import to_jsonable
@@ -61,6 +70,33 @@ from app.worker.celery_app import celery_app
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# N-0086 role gates (reads stay sign-in only; the router already requires sign-in).
+# Steward writes: resolve / map / ignore candidates, bulk steward actions, resolution plans and the
+# DSI / CST / shipment pipeline steps. Admin always passes require_roles.
+_STEWARD_WRITE = [Depends(require_roles(Role.ADMIN, Role.STEWARD))]
+# Upload / process / cancel / retry: viewers never; planners only on the job templates they own
+# (checked per job by require_import_template_role); stewards and admins on every template.
+_IMPORT_RUNNER = [Depends(require_roles(Role.ADMIN, Role.STEWARD, Role.PLANNER))]
+# CPOR uploads only stage rows; every CPOR write after that is gated again on the CPOR routers (N-0038).
+PLANNER_UPLOAD_TEMPLATES = frozenset({"cpor_historical_cases", "cpor_payment_evidence"})
+# Lineup jobs are created by the commercial-planner routes; planners may cancel or retry them.
+PLANNER_RUN_TEMPLATES = PLANNER_UPLOAD_TEMPLATES | frozenset(
+    {"current_lineup", "unified_lineup", "bulk_lineup_backfill"}
+)
+_IMPORT_STEWARD_ROLES = frozenset({Role.ADMIN, Role.STEWARD})
+
+
+def require_import_template_role(
+    user: dict | None, template_slug: str | None, planner_templates: frozenset[str]
+) -> None:
+    """403 unless the user is steward/admin, or a planner acting on a template they own."""
+    role = (user or {}).get("role")
+    if role in _IMPORT_STEWARD_ROLES:
+        return
+    if role == Role.PLANNER and (template_slug or "").strip() in planner_templates:
+        return
+    raise HTTPException(status_code=403, detail="Insufficient role")
 
 
 async def _async_import_job_with_source(db: AsyncSession, job_id: int) -> ImportJob | None:
@@ -116,6 +152,28 @@ def _enqueue_import_pipeline_job(job_id: int, *, log_label: str, in_process_thre
         in_process_thread_name=in_process_thread_name,
         sync_work=process_import_job_sync,
     )
+
+
+def _maybe_autostart_shipment_validate(job: ImportJob) -> None:
+    """Start validation when the saved mapping covers these headers and sheets are already chosen."""
+    meta = job.staged_metadata if isinstance(job.staged_metadata, dict) else {}
+    if not meta.get("shipment_mapping_auto"):
+        return
+    available = meta.get("available_sheets") if isinstance(meta.get("available_sheets"), list) else []
+    if not meta.get("sheet_selection_confirmed") and len(available) > 1:
+        return
+    claim_import_pipeline_dispatch(int(job.id), import_mode="validate")
+    dispatched, task_id = _enqueue_import_pipeline_job(
+        int(job.id),
+        log_label="Shipment validate",
+        in_process_thread_name=f"shipment-validate-{job.id}",
+    )
+    if dispatched and task_id:
+        with SessionLocal() as meta_db:
+            j_meta = meta_db.get(ImportJob, int(job.id))
+            if j_meta is not None:
+                set_task_slot_on_job(j_meta, SLOT_MAIN, task_id=task_id)
+                meta_db.commit()
 
 
 from app.services.imports.import_pipeline_dispatch_claim import (
@@ -220,12 +278,46 @@ def _persist_pipeline_celery_task_id(job_id: int, task_id: str | None) -> None:
         meta_db.commit()
 
 
+# Generic wizard must not store a file for these. Dedicated lineup flows keep their own slugs.
+STUB_IMPORT_REDIRECTS: dict[str, dict[str, str]] = {
+    "customer_channel_mapping": {
+        "message": "Customer and channel mapping is not an import. Set the channel on the customer master.",
+        "href": "/admin/customers",
+    },
+    "customer_inventory_sales": {
+        "message": "Customer stock and sales files use the retailer sell-through import.",
+        "href": "/admin/imports?template=customer_sell_through",
+    },
+    "pricing_support": {
+        "message": "List and net prices are recorded on Recorded prices. This import does not apply them.",
+        "href": "/pricing",
+    },
+    "lineup_plan": {
+        "message": "Lineup files use the lineup import on Import Center, not this template.",
+        "href": "/admin/imports?unified=1",
+    },
+    "promotion_plan": {
+        "message": "Promotion plans are promotion cases. This template does not apply.",
+        "href": "/commercial-planner/cpor-cases",
+    },
+    "cpor_claim_evidence": {
+        "message": "Claim evidence is uploaded on the case settlement desk.",
+        "href": "/commercial-planner/cpor-cases",
+    },
+}
+
+
 class ImportJobBulkIdsBody(BaseModel):
     job_ids: list[int] = Field(default_factory=list, max_length=200)
 
 
 class ImportJobBulkDeleteConfirmBody(ImportJobBulkIdsBody):
     delete_semantic_artifacts: bool = False
+
+
+class ImportJobBulkArchiveBody(ImportJobBulkIdsBody):
+    # True archives, False unarchives (N-0113).
+    archive: bool = True
 
 
 def _template_to_api(t: ImportTemplate) -> dict[str, Any]:
@@ -310,7 +402,11 @@ async def list_sources(
         select(SourceDefinition)
         .options(joinedload(SourceDefinition.import_template))
         .join(ImportTemplate, SourceDefinition.import_template_id == ImportTemplate.id)
-        .where(SourceDefinition.is_active.is_(True), ImportTemplate.enabled.is_(True))
+        .where(
+            SourceDefinition.is_active.is_(True),
+            SourceDefinition.is_hidden.is_(False),
+            ImportTemplate.enabled.is_(True),
+        )
     )
     if not admin:
         stmt = stmt.where(ImportTemplate.hidden.is_(False), ImportTemplate.admin_only.is_(False))
@@ -367,21 +463,31 @@ async def list_jobs(
         stmt = stmt.where(*filters)
 
     rows = (await db.execute(stmt)).all()
-    items = [
-        {
-            "id": r.id,
-            "source_id": r.source_id,
-            "template_slug": r.template_slug,
-            "import_mode": r.import_mode,
-            "status": r.status,
-            "stage": r.stage,
-            "file_name": r.file_name,
-            "error_summary": r.error_summary,
-            "archived_at": r.archived_at,
-            "created_at": r.created_at,
-        }
-        for r in rows
-    ]
+    # N-0111 repair (D-0108): a sell-through or distributor job with rows not loaded says so.
+    from app.services.imports.import_load_report import display_status, load_reports_async
+
+    reports = await load_reports_async(db, [(r.id, r.template_slug) for r in rows])
+    items = []
+    for r in rows:
+        rep = reports.get(int(r.id))
+        items.append(
+            {
+                "id": r.id,
+                "source_id": r.source_id,
+                "template_slug": r.template_slug,
+                "import_mode": r.import_mode,
+                "status": r.status,
+                "display_status": display_status(r.status, rep),
+                "rows_read": rep["rows_read"] if rep else None,
+                "rows_loaded": rep["rows_loaded"] if rep else None,
+                "rows_not_loaded": (rep["rows_not_loaded"] + rep["rows_partly_loaded"]) if rep else None,
+                "stage": r.stage,
+                "file_name": r.file_name,
+                "error_summary": r.error_summary,
+                "archived_at": r.archived_at,
+                "created_at": r.created_at,
+            }
+        )
     return {
         "items": items,
         "total": total,
@@ -391,19 +497,63 @@ async def list_jobs(
     }
 
 
+@router.get("/stewardship-summary")
+async def get_stewardship_summary(
+    db: AsyncSession = Depends(get_db),
+    user: dict | None = Depends(get_optional_current_user),
+):
+    """Headline grains for Data & Stewardship. Read-only; prints database identity in the payload."""
+    return await stewardship_summary(db, user)
+
+
+@router.get("/steward-queue")
+async def get_steward_failure_queue(
+    entity_type: str | None = None,
+    limit: int = DEFAULT_ITEM_LIMIT,
+    include_remembered: bool = False,
+    db: AsyncSession = Depends(get_db),
+    user: dict | None = Depends(get_optional_current_user),
+):
+    """Cross-job needs_review candidates grouped by entity_type. Read-only; no resolver."""
+    if limit < 1 or limit > MAX_ITEM_LIMIT:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "invalid_limit", "message": f"limit must be 1..{MAX_ITEM_LIMIT}"},
+        )
+    return await steward_failure_queue(
+        db,
+        user,
+        entity_type=entity_type,
+        limit=limit,
+        include_remembered=include_remembered,
+    )
+
+
 @router.post("/jobs/bulk-delete-preview")
 async def post_import_jobs_bulk_delete_preview(
     body: ImportJobBulkIdsBody,
     _user: dict = Depends(require_roles(Role.ADMIN)),
 ):
-    """Return artifact counts for selected import jobs (admin maintenance; preview before delete)."""
+    """What deleting these jobs removes, restores and recomputes, per job (admin; writes nothing).
+
+    N-0112: the preview runs the delete and rolls it back, so its counts are the delete's counts.
+    Up to 200 job ids per call, from the grid selection or typed in by id.
+    """
     if not normalize_job_ids(body.job_ids):
         raise HTTPException(
             status_code=400,
             detail={"error": "no_valid_job_ids", "message": "Provide at least one valid import job id."},
         )
+    if len({j for j in body.job_ids if isinstance(j, int) and j > 0}) > MAX_JOBS:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "too_many_job_ids", "message": f"Preview up to {MAX_JOBS} jobs at a time."},
+        )
     with SessionLocal() as db:
-        return preview_import_job_bulk_delete(db, body.job_ids)
+        try:
+            return preview_import_job_bulk_delete(db, body.job_ids)
+        finally:
+            db.rollback()
 
 
 @router.post("/jobs/bulk-delete-confirm")
@@ -411,11 +561,20 @@ async def post_import_jobs_bulk_delete_confirm(
     body: ImportJobBulkDeleteConfirmBody,
     _user: dict = Depends(require_roles(Role.ADMIN)),
 ):
-    """Transactionally delete import jobs and directly linked ingestion artifacts (admin only)."""
+    """Delete import jobs, the data they loaded and their linked artifacts, all or nothing (admin only).
+
+    N-0112: figures the jobs replaced come back; learned aliases stay unless
+    ``delete_semantic_artifacts``; a ``platform_audit_event`` records the counts.
+    """
     if not normalize_job_ids(body.job_ids):
         raise HTTPException(
             status_code=400,
             detail={"error": "no_valid_job_ids", "message": "Provide at least one valid import job id."},
+        )
+    if len({j for j in body.job_ids if isinstance(j, int) and j > 0}) > MAX_JOBS:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "too_many_job_ids", "message": f"Delete up to {MAX_JOBS} jobs at a time."},
         )
     with SessionLocal() as db:
         try:
@@ -423,7 +582,9 @@ async def post_import_jobs_bulk_delete_confirm(
                 db,
                 body.job_ids,
                 delete_semantic_artifacts=body.delete_semantic_artifacts,
+                user=_user,
             )
+            out.pop("data", None)
             db.commit()
         except OperationalError as exc:
             db.rollback()
@@ -451,23 +612,89 @@ async def post_import_jobs_bulk_delete_confirm(
                         "message": "One or more job ids no longer exist; refresh the list and try again.",
                     },
                 )
-            if code == "semantic_artifacts_present":
-                raise HTTPException(
-                    status_code=422,
-                    detail={
-                        "error": code,
-                        "message": (
-                            "Steward aliases linked to these jobs still exist. "
-                            "Preview counts are in the risky section; either remove aliases elsewhere first, "
-                            "or confirm with delete_semantic_artifacts=true."
-                        ),
-                    },
-                )
             raise HTTPException(status_code=400, detail={"error": code}) from exc
+        except Exception:
+            db.rollback()
+            raise
     return out
 
 
-@router.post("/jobs")
+def _check_archive_ids(job_ids: list[int]) -> None:
+    if not normalize_job_ids(job_ids):
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "no_valid_job_ids", "message": "Provide at least one valid import job id."},
+        )
+    if len({j for j in job_ids if isinstance(j, int) and j > 0}) > MAX_JOBS:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "too_many_job_ids", "message": f"Up to {MAX_JOBS} jobs at a time."},
+        )
+
+
+@router.post("/jobs/bulk-archive-preview")
+async def post_import_jobs_bulk_archive_preview(
+    body: ImportJobBulkArchiveBody,
+    _user: dict = Depends(require_roles(Role.ADMIN)),
+):
+    """Each job with its status and whether archiving (or unarchiving) changes it (admin; writes nothing)."""
+    _check_archive_ids(body.job_ids)
+    with SessionLocal() as db:
+        try:
+            return preview_import_job_archive(db, body.job_ids, archive=body.archive)
+        finally:
+            db.rollback()
+
+
+@router.post("/jobs/bulk-archive-confirm")
+async def post_import_jobs_bulk_archive_confirm(
+    body: ImportJobBulkArchiveBody,
+    _user: dict = Depends(require_roles(Role.ADMIN)),
+):
+    """Archive (``archive: true``) or unarchive import jobs by id (admin only). Only ``archived_at``
+    changes; a ``platform_audit_event`` records the ids (N-0113)."""
+    _check_archive_ids(body.job_ids)
+    with SessionLocal() as db:
+        try:
+            out = set_import_jobs_archived(db, body.job_ids, archive=body.archive, user=_user)
+            db.commit()
+        except ValueError as exc:
+            db.rollback()
+            code = str(exc)
+            if code == "not_all_jobs_found":
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "error": code,
+                        "message": "One or more job ids do not exist; remove them and preview again.",
+                    },
+                )
+            raise HTTPException(status_code=400, detail={"error": code}) from exc
+        except Exception:
+            db.rollback()
+            raise
+    return out
+
+
+def _truthy_form(value: str | None) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _confirmed_year_form(value: str | None) -> int | None:
+    """N-0111: the year the uploader confirmed for week numbers without a year (2000-2099)."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        year = int(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="cst_confirmed_year must be a year such as 2024") from exc
+    if not 2000 <= year <= 2099:
+        raise HTTPException(status_code=400, detail="cst_confirmed_year must be between 2000 and 2099")
+    return year
+
+
+@router.post("/jobs", dependencies=_IMPORT_RUNNER)
 async def create_job(
     source_id: int = Form(...),
     file: UploadFile = File(...),
@@ -491,6 +718,20 @@ async def create_job(
     tpl = source.import_template
     if not tpl or not tpl.enabled:
         raise HTTPException(status_code=400, detail="Source has no active import template")
+    redirect = STUB_IMPORT_REDIRECTS.get(tpl.slug)
+    if redirect is not None:
+        raise HTTPException(status_code=409, detail=redirect)
+    if tpl.slug == CST_TEMPLATE_SLUG:
+        # N-0111 (Warren 2026-10-16): a sell-through upload picks a reporting customer, not a source.
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Customer sell-through is uploaded for a reporting customer, not a source. "
+                "Use Upload sell-through files on Import Center (POST /api/v1/imports/cst/batch-jobs).",
+                "href": "/admin/imports?template=customer_sell_through",
+            },
+        )
+    require_import_template_role(user, tpl.slug, PLANNER_UPLOAD_TEMPLATES)
 
     mode = (import_mode or "").strip().lower()
     if not mode:
@@ -572,11 +813,13 @@ async def create_job(
         with SessionLocal() as sync_db:
             infer_shipment_import_job_sync(sync_db, job.id)
         await db.refresh(job)
+        _maybe_autostart_shipment_validate(job)
+        await db.refresh(job)
 
     return {"id": job.id, "status": job.status, "stage": job.stage, "template_slug": job.template_slug, "import_mode": job.import_mode}
 
 
-@router.post("/jobs/{job_id}/dsi-file-exclusions")
+@router.post("/jobs/{job_id}/dsi-file-exclusions", dependencies=_STEWARD_WRITE)
 async def set_dsi_file_exclusions(
     job_id: int,
     body: dict[str, Any] = Body(...),
@@ -610,7 +853,7 @@ async def set_dsi_file_exclusions(
         }
 
 
-@router.post("/jobs/{job_id}/dsi-file-distributors")
+@router.post("/jobs/{job_id}/dsi-file-distributors", dependencies=_STEWARD_WRITE)
 async def post_dsi_file_distributors(
     job_id: int,
     body: dict[str, Any] = Body(...),
@@ -658,7 +901,7 @@ async def post_dsi_file_distributors(
         }
 
 
-@router.post("/jobs/{job_id}/dsi-file-snapshot-periods")
+@router.post("/jobs/{job_id}/dsi-file-snapshot-periods", dependencies=_STEWARD_WRITE)
 async def post_dsi_file_snapshot_periods(
     job_id: int,
     body: dict[str, Any] = Body(...),
@@ -703,6 +946,35 @@ async def post_dsi_file_snapshot_periods(
         }
 
 
+@router.post("/jobs/{job_id}/dsi-header-row", dependencies=_STEWARD_WRITE)
+async def post_dsi_header_row(
+    job_id: int,
+    body: dict[str, Any] = Body(...),
+):
+    """Say which row holds the column names (1-based, as shown in the sheet); re-read that file."""
+    from app.services.imports.dsi_mapping_workflow import set_dsi_header_row_sync
+
+    try:
+        header_row = int(body.get("header_row"))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="header_row must be a row number (1 or more)") from exc
+    filename = body.get("filename")
+    sheet_key = body.get("sheet_key")
+    with SessionLocal() as sync_db:
+        try:
+            job = set_dsi_header_row_sync(
+                sync_db,
+                job_id,
+                filename=filename if isinstance(filename, str) else None,
+                sheet_key=sheet_key if isinstance(sheet_key, str) else None,
+                header_row_number=header_row,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        sync_db.refresh(job)
+        return dsi_mapping_state_dict(job)
+
+
 @router.get("/dsi/coverage")
 async def get_dsi_coverage(
     source_id: int | None = Query(None),
@@ -715,7 +987,7 @@ async def get_dsi_coverage(
         return compute_dsi_coverage(sync_db, source_id=source_id, weeks=weeks)
 
 
-@router.post("/dsi/batch-propose")
+@router.post("/dsi/batch-propose", dependencies=_STEWARD_WRITE)
 async def dsi_batch_propose(
     files: list[UploadFile] = File(...),
 ):
@@ -745,7 +1017,7 @@ async def dsi_batch_propose(
     }
 
 
-@router.post("/dsi/batch-jobs")
+@router.post("/dsi/batch-jobs", dependencies=_STEWARD_WRITE)
 async def dsi_batch_create_jobs(
     source_id: int = Form(...),
     dsi_workflow_mode: str = Form(default="auto"),
@@ -841,14 +1113,72 @@ async def dsi_batch_create_jobs(
     }
 
 
-@router.post("/cst/batch-propose")
+@router.get("/cst/reporting-customers")
+def cst_reporting_customers(user: dict = Depends(get_current_user)):
+    """Customers ticked as reporting customers - the only ones a sell-through upload can be for."""
+    from app.services.imports.cst_layouts import list_reporting_customers
+
+    with SessionLocal() as sync_db:
+        return list_reporting_customers(sync_db)
+
+
+@router.get("/cst/layouts")
+def cst_list_layouts(
+    customer_id: int = Query(...),
+    include_hidden: bool = Query(default=False),
+    user: dict = Depends(get_current_user),
+):
+    """A customer's saved column layouts."""
+    from app.services.imports.cst_layouts import layout_to_dict, list_layouts
+
+    with SessionLocal() as sync_db:
+        return [layout_to_dict(lay) for lay in list_layouts(sync_db, customer_id, include_hidden=include_hidden)]
+
+
+class CstLayoutPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=240)
+    is_hidden: bool | None = None
+
+
+@router.patch("/cst/layouts/{layout_id}", dependencies=_STEWARD_WRITE)
+def cst_patch_layout(layout_id: int, body: CstLayoutPatch):
+    """Rename a saved layout, or hide / bring back it (soft; nothing is deleted)."""
+    from app.models.customer_sellthrough_layout import CustomerSellthroughLayout
+    from app.services.imports.cst_layouts import layout_to_dict
+
+    with SessionLocal() as sync_db:
+        lay = sync_db.get(CustomerSellthroughLayout, int(layout_id))
+        if lay is None:
+            raise HTTPException(status_code=404, detail="Layout not found")
+        if body.name is not None:
+            clash = sync_db.scalar(
+                select(CustomerSellthroughLayout.id).where(
+                    CustomerSellthroughLayout.customer_id == lay.customer_id,
+                    CustomerSellthroughLayout.id != lay.id,
+                    func.lower(CustomerSellthroughLayout.name) == body.name.strip().lower(),
+                )
+            )
+            if clash is not None:
+                raise HTTPException(status_code=409, detail="This customer already has a layout with that name")
+            lay.name = body.name.strip()
+        if body.is_hidden is not None:
+            lay.is_hidden = bool(body.is_hidden)
+        sync_db.add(lay)
+        sync_db.commit()
+        sync_db.refresh(lay)
+        return layout_to_dict(lay)
+
+
+@router.post("/cst/batch-propose", dependencies=_STEWARD_WRITE)
 async def cst_batch_propose(
     files: list[UploadFile] = File(...),
+    customer_id: int | None = Form(default=None),
 ):
-    """Preview CST batch groups (no DB writes).
+    """Preview a CST upload (no DB writes).
 
-    All CST-capable files form one ``cst_capable`` group. Unmappable files are listed
-    separately and will not become jobs.
+    With ``customer_id`` (the upload picks a reporting customer): ``files`` lists, for each file, its
+    columns and either the customer's saved layout that matches them or the mapping the parser would
+    detect, for the column-mapping step. Without it: the former capability grouping.
     """
     from app.services.imports.cst_batch import (
         CST_CAPABLE_GROUP_SIGNATURE,
@@ -864,110 +1194,123 @@ async def cst_batch_propose(
         payload.append((f.filename or "upload", raw))
     groups = propose_cst_batch_groups(payload)
     job_groups = [g for g in groups if g.signature == CST_CAPABLE_GROUP_SIGNATURE]
-    return {
+    out: dict[str, Any] = {
         "group_count": len(job_groups),
         "file_count": len(payload),
         "groups": batch_groups_preview_to_dict(groups),
     }
-
-
-@router.post("/cst/batch-jobs")
-async def cst_batch_create_jobs(
-    source_id: int = Form(...),
-    files: list[UploadFile] = File(...),
-    db: AsyncSession = Depends(get_db),
-):
-    """Create CST import jobs from a multi-file upload.
-
-    All CST-capable files become **one** job (per-file period + one steward pass).
-    Unmappable files return an error outcome and are not attached to a job.
-    """
-    from app.services.imports.cst_batch import (
-        CST_CAPABLE_GROUP_SIGNATURE,
-        CST_TEMPLATE_SLUG,
-        batch_groups_preview_to_dict,
-        create_cst_batch_job_sync,
-        propose_cst_batch_groups,
-    )
-
-    source = await db.scalar(
-        select(SourceDefinition)
-        .options(joinedload(SourceDefinition.import_template))
-        .where(SourceDefinition.id == source_id)
-    )
-    if not source or not source.is_active:
-        raise HTTPException(status_code=400, detail="Unknown or inactive source_id")
-    tpl = source.import_template
-    if not tpl or tpl.slug != CST_TEMPLATE_SLUG:
-        raise HTTPException(
-            status_code=400, detail="CST batch upload requires a customer_sell_through source"
+    if customer_id is not None:
+        from app.services.imports.cst_layouts import (
+            inspect_files_for_customer,
+            is_reporting_customer,
+            mapping_targets,
         )
+        from app.services.merge_redirect import follow_customer_merge_redirect_sync
+
+        with SessionLocal() as sync_db:
+            cid = follow_customer_merge_redirect_sync(sync_db, int(customer_id)) or int(customer_id)
+            if not is_reporting_customer(sync_db, cid):
+                raise HTTPException(status_code=400, detail="This customer is not ticked as a reporting customer")
+            out["customer_id"] = cid
+            out["files"] = inspect_files_for_customer(sync_db, cid, payload)
+        out["targets"] = mapping_targets()
+    return out
+
+
+class CstConfirmYearBody(BaseModel):
+    year: int = Field(ge=2000, le=2099)
+
+
+@router.post("/jobs/{job_id}/cst-confirm-year", dependencies=_STEWARD_WRITE)
+def cst_confirm_year(job_id: int, body: CstConfirmYearBody):
+    """N-0111: confirm the year of week numbers that carry none, then parse the job again.
+
+    The job's files load with that year; until it is confirmed nothing from them applies.
+    """
+    from app.services.imports.cst_batch import CST_TEMPLATE_SLUG
+
+    with SessionLocal() as sync_db:
+        job = sync_db.get(ImportJob, int(job_id))
+        if job is None:
+            raise HTTPException(status_code=404, detail="Import job not found")
+        if job.template_slug != CST_TEMPLATE_SLUG:
+            raise HTTPException(status_code=400, detail="Only customer sell-through jobs take a confirmed year")
+        sm = dict(job.staged_metadata or {}) if isinstance(job.staged_metadata, dict) else {}
+        sm["cst_confirmed_year"] = int(body.year)
+        job.staged_metadata = to_jsonable(sm)
+        sync_db.add(job)
+        sync_db.commit()
+        process_import_job_sync(sync_db, int(job_id))
+        sync_db.commit()
+        job = sync_db.get(ImportJob, int(job_id))
+        meta = job.staged_metadata if job is not None and isinstance(job.staged_metadata, dict) else {}
+        return {
+            "id": int(job_id),
+            "status": job.status if job else None,
+            "stage": job.stage if job else None,
+            "cst_confirmed_year": meta.get("cst_confirmed_year"),
+            "cst_file_periods": meta.get("cst_file_periods"),
+        }
+
+
+@router.post("/cst/batch-jobs", dependencies=_STEWARD_WRITE)
+async def cst_batch_create_jobs(
+    customer_id: int = Form(...),
+    files: list[UploadFile] = File(...),
+    layouts: str = Form(default=""),
+    cst_sales_only: str = Form(default=""),
+    cst_stock_only: str = Form(default=""),
+    cst_confirmed_year: str = Form(default=""),
+    import_mode: str = Form(default="validate"),
+):
+    """Upload sell-through files for one reporting customer (N-0111, Warren 2026-10-16).
+
+    Each file takes the customer's saved layout that matches its headers. A file with no match must
+    come with a layout from the column-mapping step in ``layouts`` (JSON list of ``signature``,
+    ``name``, ``field_mapping``); it is saved for the customer before the job is made. Files that share
+    a report structure become **one** job (per-file period, one steward pass). A file that cannot be
+    placed returns an error outcome and is not attached to a job.
+    N-0111: ``cst_stock_only`` loads on-hand without units; ``cst_confirmed_year`` is the year of
+    week numbers that carry none (nothing with such numbers loads without it).
+    """
+    confirmed_year = _confirmed_year_form(cst_confirmed_year)
+    from app.services.imports.cst_layouts import create_customer_upload_jobs
 
     if not files:
         raise HTTPException(status_code=400, detail="At least one file is required")
+    new_layouts: list[dict[str, Any]] = []
+    if layouts.strip():
+        try:
+            parsed = json.loads(layouts)
+        except json.JSONDecodeError:
+            raise HTTPException(status_code=400, detail="layouts must be valid JSON")
+        if not isinstance(parsed, list):
+            raise HTTPException(status_code=400, detail="layouts must be a JSON list")
+        new_layouts = [x for x in parsed if isinstance(x, dict)]
 
     payload: list[tuple[str, bytes]] = []
     for f in files:
         raw = await f.read()
         payload.append((f.filename or "upload", raw))
 
-    groups = propose_cst_batch_groups(payload)
-    name_to_bytes = dict(payload)
-    created: list[dict[str, Any]] = []
     with SessionLocal() as sync_db:
-        for group in groups:
-            group_payload = [
-                (p.filename, name_to_bytes[p.filename])
-                for p in group.files
-                if p.filename in name_to_bytes
-            ]
-            if not group_payload:
-                continue
-            if group.signature != CST_CAPABLE_GROUP_SIGNATURE or any(p.unmappable for p in group.files):
-                created.append(
-                    {
-                        "signature": group.signature,
-                        "outcome": "error",
-                        "error": "One or more files could not be mapped (no CST-like columns)",
-                        "filenames": [p.filename for p in group.files],
-                    }
-                )
-                continue
-            try:
-                job = create_cst_batch_job_sync(
-                    sync_db,
-                    source_id=source_id,
-                    filenames_and_bytes=group_payload,
-                    import_mode="validate",
-                )
-                created.append(
-                    {
-                        "signature": group.signature,
-                        "outcome": "created",
-                        "import_job_id": job.id,
-                        "stage": job.stage,
-                        "filenames": [p.filename for p in group.files],
-                        "file_count": len(group_payload),
-                        "cst_file_periods": (job.staged_metadata or {}).get("cst_file_periods")
-                        if isinstance(job.staged_metadata, dict)
-                        else None,
-                    }
-                )
-            except Exception as exc:
-                created.append(
-                    {
-                        "signature": group.signature,
-                        "outcome": "error",
-                        "error": str(exc),
-                        "filenames": [p.filename for p in group.files],
-                    }
-                )
-
-    job_groups = [g for g in groups if g.signature == CST_CAPABLE_GROUP_SIGNATURE]
+        try:
+            outcomes = create_customer_upload_jobs(
+                sync_db,
+                customer_id=customer_id,
+                filenames_and_bytes=payload,
+                new_layouts=new_layouts,
+                sales_only=_truthy_form(cst_sales_only),
+                stock_only=_truthy_form(cst_stock_only),
+                confirmed_year=confirmed_year,
+                # The import mode picked in the wizard: apply loads matched rows as the file is read.
+                import_mode="apply" if (import_mode or "").strip().lower() == "apply" else "validate",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
     return {
-        "group_count": len(job_groups),
-        "groups_preview": batch_groups_preview_to_dict(groups),
-        "jobs": created,
+        "group_count": sum(1 for o in outcomes if o.get("outcome") == "created"),
+        "jobs": outcomes,
     }
 
 
@@ -1044,14 +1387,49 @@ async def list_lineup_lines(job_id: int, db: AsyncSession = Depends(get_db)):
     return result
 
 
-@router.get("/jobs/{job_id}")
-async def get_job(job_id: int, db: AsyncSession = Depends(get_db)):
+@router.get("/jobs/{job_id}/load-report")
+async def get_job_load_report(job_id: int, db: AsyncSession = Depends(get_db)):
+    """Rows read, loaded and not loaded, with the reason per category (N-0111 repair, D-0108)."""
+    from app.services.imports.import_load_report import display_status, load_reports_async
+
     job = await db.get(ImportJob, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    report = (await load_reports_async(db, [(job.id, job.template_slug)])).get(int(job.id))
+    return {"job_id": job.id, "status": job.status, "display_status": display_status(job.status, report),
+            "report": report}
+
+
+async def _open_book_notice(db, job):
+    """Import Center flag when a complete open book did not close earlier orders."""
+    if (job.template_slug or "") != "inbound_shipments":
+        return None
+
+    def _read(sync_db):
+        from app.models.ingestion import ImportJob as SyncImportJob
+        from app.services.imports.shipment_open_book import open_book_close_notice
+
+        sync_job = sync_db.get(SyncImportJob, int(job.id))
+        if sync_job is None:
+            return None
+        return open_book_close_notice(sync_db, sync_job)
+
+    return await db.run_sync(_read)
+
+
+@router.get("/jobs/{job_id}")
+async def get_job(job_id: int, db: AsyncSession = Depends(get_db)):
+    from app.services.imports.import_load_report import display_status, load_reports_async
+
+    job = await db.get(ImportJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    report = (await load_reports_async(db, [(job.id, job.template_slug)])).get(int(job.id))
     return {
         "id": job.id,
         "status": job.status,
+        "display_status": display_status(job.status, report),
+        "load_report": report,
         "stage": job.stage,
         "file_name": job.file_name,
         "error_summary": job.error_summary,
@@ -1062,6 +1440,7 @@ async def get_job(job_id: int, db: AsyncSession = Depends(get_db)):
         "import_mode": job.import_mode,
         "archived_at": job.archived_at,
         "staged_metadata": job.staged_metadata,
+        "open_book_notice": await _open_book_notice(db, job),
     }
 
 
@@ -1253,8 +1632,12 @@ async def list_background_tasks(
     return await list_import_background_tasks_for_ui(limit=limit)
 
 
-@router.post("/jobs/{job_id}/cancel")
-async def post_cancel_import_job(job_id: int, db: AsyncSession = Depends(get_db)):
+@router.post("/jobs/{job_id}/cancel", dependencies=_IMPORT_RUNNER)
+async def post_cancel_import_job(
+    job_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
     """Revoke Celery work, clear task metadata, mark job failed (works for stale queued refs too)."""
     import asyncio
 
@@ -1263,6 +1646,7 @@ async def post_cancel_import_job(job_id: int, db: AsyncSession = Depends(get_db)
     job = await db.get(ImportJob, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    require_import_template_role(user, job.template_slug, PLANNER_RUN_TEMPLATES)
 
     def _cancel() -> dict[str, Any]:
         with SessionLocal() as session:
@@ -1276,8 +1660,12 @@ async def post_cancel_import_job(job_id: int, db: AsyncSession = Depends(get_db)
         raise
 
 
-@router.post("/jobs/{job_id}/retry")
-async def post_retry_import_job(job_id: int, db: AsyncSession = Depends(get_db)):
+@router.post("/jobs/{job_id}/retry", dependencies=_IMPORT_RUNNER)
+async def post_retry_import_job(
+    job_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
     """Re-enqueue ``imports.process_job`` for a failed job (same pattern as validate/revalidate)."""
     import asyncio
 
@@ -1286,6 +1674,7 @@ async def post_retry_import_job(job_id: int, db: AsyncSession = Depends(get_db))
     job = await db.get(ImportJob, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    require_import_template_role(user, job.template_slug, PLANNER_RUN_TEMPLATES)
     if str(job.status or "").strip() != "failed":
         raise HTTPException(
             status_code=409,
@@ -1339,7 +1728,46 @@ async def get_shipment_mapping_state(job_id: int, db: AsyncSession = Depends(get
     return shipment_mapping_state_dict(job)
 
 
-@router.put("/jobs/{job_id}/shipment-field-mapping")
+@router.post("/jobs/{job_id}/shipment-sheets", dependencies=_STEWARD_WRITE)
+async def post_shipment_sheets(job_id: int, body: dict[str, Any] = Body(...), db: AsyncSession = Depends(get_db)):
+    """Operator picks workbook sheets. Mapping is rebuilt from that set only."""
+    job = await db.get(ImportJob, job_id)
+    if not job or job.template_slug != "inbound_shipments":
+        raise HTTPException(status_code=404, detail="Job not found")
+    sheets = body.get("sheets")
+    if not isinstance(sheets, list) or not all(isinstance(name, str) and name.strip() for name in sheets):
+        raise HTTPException(status_code=400, detail="sheets must be a non-empty list of sheet names")
+    meta = dict(job.staged_metadata or {})
+    available = [str(name) for name in meta.get("available_sheets") or []]
+    chosen = [name.strip() for name in sheets]
+    if available:
+        unknown = [name for name in chosen if name not in available]
+        if unknown:
+            raise HTTPException(status_code=400, detail=f"Unknown sheet: {unknown[0]}")
+    meta["selected_sheets"] = chosen
+    meta["sheet_selection_confirmed"] = True
+    job.staged_metadata = meta
+    await db.commit()
+    if job.source_id is not None:
+        with SessionLocal() as sync_db:
+            remember_selected_sheets(
+                sync_db,
+                source_id=int(job.source_id),
+                tenant_id=str(job.tenant_id),
+                sheet_names=chosen,
+                available_sheets=available or None,
+            )
+            sync_db.commit()
+    with SessionLocal() as sync_db:
+        infer_shipment_import_job_sync(sync_db, job_id)
+        sync_db.commit()
+    await db.refresh(job)
+    _maybe_autostart_shipment_validate(job)
+    await db.refresh(job)
+    return shipment_mapping_state_dict(job)
+
+
+@router.put("/jobs/{job_id}/shipment-field-mapping", dependencies=_STEWARD_WRITE)
 async def put_shipment_field_mapping(job_id: int, body: dict[str, Any] = Body(...), db: AsyncSession = Depends(get_db)):
     job = await db.get(ImportJob, job_id)
     if not job or job.template_slug != "inbound_shipments":
@@ -1358,12 +1786,17 @@ async def put_shipment_field_mapping(job_id: int, body: dict[str, Any] = Body(..
     await db.refresh(job)
     if job.source_id is not None:
         with SessionLocal() as sync_db:
-            merge_shipment_mapping_memory(sync_db, source_id=int(job.source_id), field_mapping=cleaned)
+            merge_shipment_mapping_memory(
+                sync_db,
+                source_id=int(job.source_id),
+                tenant_id=str(job.tenant_id),
+                field_mapping=cleaned,
+            )
             sync_db.commit()
     return shipment_mapping_state_dict(job)
 
 
-@router.post("/jobs/{job_id}/shipment-validate")
+@router.post("/jobs/{job_id}/shipment-validate", dependencies=_STEWARD_WRITE)
 async def post_shipment_validate(job_id: int, db: AsyncSession = Depends(get_db)):
     job = await db.get(ImportJob, job_id)
     if not job or job.template_slug != "inbound_shipments":
@@ -1453,7 +1886,7 @@ async def get_dsi_mapping_state(job_id: int, db: AsyncSession = Depends(get_db))
     return dsi_mapping_state_dict(job)
 
 
-@router.put("/jobs/{job_id}/dsi-field-mapping")
+@router.put("/jobs/{job_id}/dsi-field-mapping", dependencies=_STEWARD_WRITE)
 async def put_dsi_field_mapping(job_id: int, body: dict[str, Any] = Body(...), db: AsyncSession = Depends(get_db)):
     job = await _async_import_job_with_source(db, job_id)
     if not job or job.template_slug != "distributor_inventory":
@@ -1480,7 +1913,12 @@ async def put_dsi_field_mapping(job_id: int, body: dict[str, Any] = Body(...), d
         if job.source_id is not None and nested_clean:
             with SessionLocal() as sync_db:
                 first = next(iter(nested_clean.values()))
-                merge_dsi_mapping_memory(sync_db, source_id=job.source_id, field_mapping=first)
+                merge_dsi_mapping_memory(
+                    sync_db,
+                    source_id=job.source_id,
+                    tenant_id=str(job.tenant_id),
+                    field_mapping=first,
+                )
                 sync_db.commit()
     else:
         headers = list(job.file_headers or [])
@@ -1495,7 +1933,12 @@ async def put_dsi_field_mapping(job_id: int, body: dict[str, Any] = Body(...), d
         job.field_mapping = cleaned
         if job.source_id is not None:
             with SessionLocal() as sync_db:
-                merge_dsi_mapping_memory(sync_db, source_id=job.source_id, field_mapping=cleaned)
+                merge_dsi_mapping_memory(
+                    sync_db,
+                    source_id=job.source_id,
+                    tenant_id=str(job.tenant_id),
+                    field_mapping=cleaned,
+                )
                 sync_db.commit()
     await db.commit()
     job = await _async_import_job_with_source(db, job_id)
@@ -1504,7 +1947,7 @@ async def put_dsi_field_mapping(job_id: int, body: dict[str, Any] = Body(...), d
     return dsi_mapping_state_dict(job)
 
 
-@router.post("/jobs/{job_id}/dsi-validate")
+@router.post("/jobs/{job_id}/dsi-validate", dependencies=_STEWARD_WRITE)
 async def post_dsi_validate(job_id: int, db: AsyncSession = Depends(get_db)):
     job = await db.get(ImportJob, job_id)
     if not job or job.template_slug != "distributor_inventory":
@@ -1576,7 +2019,7 @@ async def post_dsi_validate(job_id: int, db: AsyncSession = Depends(get_db)):
     return dsi_mapping_state_dict(job2) if job2 else {}
 
 
-@router.post("/jobs/{job_id}/dsi-apply")
+@router.post("/jobs/{job_id}/dsi-apply", dependencies=_STEWARD_WRITE)
 async def post_dsi_apply(
     job_id: int,
     confirm_destructive: str = Form(default=""),
@@ -1668,9 +2111,18 @@ async def post_dsi_apply(
     return dsi_mapping_state_dict(job2) if job2 else {}
 
 
-@router.post("/jobs/{job_id}/process")
-async def process_job(job_id: int):
+@router.post("/jobs/{job_id}/process", dependencies=_IMPORT_RUNNER)
+async def process_job(
+    job_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
     import asyncio
+
+    job = await db.get(ImportJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    require_import_template_role(user, job.template_slug, PLANNER_UPLOAD_TEMPLATES)
 
     def _work() -> tuple[bool, str | None]:
         claim_import_pipeline_dispatch(job_id)
@@ -1713,7 +2165,7 @@ class CstResolveCandidateBody(BaseModel):
     entity_id: int = Field(..., ge=1)
 
 
-@router.post("/jobs/{job_id}/cst-candidates/{candidate_id}/resolve", status_code=200)
+@router.post("/jobs/{job_id}/cst-candidates/{candidate_id}/resolve", status_code=200, dependencies=_STEWARD_WRITE)
 async def resolve_cst_candidate(
     job_id: int,
     candidate_id: int,
@@ -1741,7 +2193,66 @@ async def resolve_cst_candidate(
     return result
 
 
-@router.post("/jobs/{job_id}/cst-candidates/{candidate_id}/ignore", status_code=200)
+@router.post("/jobs/{job_id}/cst-load", status_code=200, dependencies=_STEWARD_WRITE)
+def cst_load_matched_rows(job_id: int, user: dict = Depends(get_current_user)) -> dict[str, Any]:
+    """The sell-through wizard's Apply step (N-0111), dispatched as shipment / DSI apply are.
+
+    Marks the job running, hands ``imports.cst_apply`` to the worker and returns ``{async, task_id}``
+    at once (no long write in the request). The worker loads every matched row not loaded yet
+    (steward-mapped rows included) and moves the job to ``loaded``. A job already loaded can be
+    applied again: only rows matched since are written.
+    """
+    from app.services.imports.cst_apply_sync import run_cst_apply_sync
+    from app.services.imports.import_dispatch import enqueue_import_worker_task
+    from app.services.imports.import_job_background_metadata import persist_pipeline_queued_at
+
+    with SessionLocal() as sync_db:
+        job = _get_cst_job_sync(sync_db, job_id)
+        if (job.status or "").strip().lower() == "running":
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "job_running", "message": "This import is already running. Wait for it to finish."},
+            )
+        if (job.stage or "").strip() not in ("validated", "loaded"):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "error": "invalid_job_stage",
+                    "message": f"Job must be validated to apply; current stage is {job.stage!r}.",
+                },
+            )
+        job.status = "running"
+        persist_pipeline_queued_at(sync_db, job)
+        sync_db.commit()
+
+    dispatched, task_id = enqueue_import_worker_task(
+        job_id,
+        task_name="imports.cst_apply",
+        log_label="CST apply",
+        in_process_thread_name=f"cst-apply-{job_id}",
+        sync_work=run_cst_apply_sync,
+    )
+    if dispatched and task_id:
+        with SessionLocal() as meta_db:
+            j_meta = meta_db.get(ImportJob, job_id)
+            if j_meta is not None:
+                set_task_slot_on_job(j_meta, SLOT_MAIN, task_id=task_id)
+                meta_db.commit()
+    record_steward_audit_sync(
+        user, action="cst_apply", importer="cst", import_job_id=job_id, payload={"task_id": task_id}
+    )
+    with SessionLocal() as sync_db:
+        j = sync_db.get(ImportJob, job_id)
+        return {
+            "async": bool(dispatched),
+            "task_id": task_id,
+            "import_job_id": job_id,
+            "status": j.status if j else None,
+            "stage": j.stage if j else None,
+        }
+
+
+@router.post("/jobs/{job_id}/cst-candidates/{candidate_id}/ignore", status_code=200, dependencies=_STEWARD_WRITE)
 async def ignore_cst_candidate(
     job_id: int,
     candidate_id: int,
@@ -1774,7 +2285,7 @@ class CstStewardBulkBody(BaseModel):
     audit_note: str | None = None
 
 
-@router.post("/jobs/{job_id}/cst-steward-bulk-preview", status_code=200)
+@router.post("/jobs/{job_id}/cst-steward-bulk-preview", status_code=200, dependencies=_STEWARD_WRITE)
 def cst_steward_bulk_preview(job_id: int, body: CstStewardBulkBody) -> dict[str, Any]:
     from app.services.imports.cst_steward_bulk import preview_cst_steward_bulk
 
@@ -1792,7 +2303,7 @@ def cst_steward_bulk_preview(job_id: int, body: CstStewardBulkBody) -> dict[str,
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
-@router.post("/jobs/{job_id}/cst-steward-bulk-apply", status_code=200)
+@router.post("/jobs/{job_id}/cst-steward-bulk-apply", status_code=200, dependencies=_STEWARD_WRITE)
 def cst_steward_bulk_apply(
     job_id: int,
     body: CstStewardBulkBody,
@@ -1833,7 +2344,7 @@ def cst_steward_bulk_apply(
     return result
 
 
-@router.post("/jobs/{job_id}/cst-steward-bulk-ignore/apply-async", status_code=202)
+@router.post("/jobs/{job_id}/cst-steward-bulk-ignore/apply-async", status_code=202, dependencies=_STEWARD_WRITE)
 def cst_steward_bulk_ignore_apply_async(
     job_id: int,
     body: CstStewardBulkBody,
@@ -1876,7 +2387,11 @@ def cst_steward_bulk_ignore_apply_async(
     return {"import_job_id": job_id, "task_id": task_id, "async_poll": async_poll, "async": True}
 
 
-@router.post("/jobs/{job_id}/cst-steward-bulk-provisional-customers/apply-async", status_code=400)
+@router.post(
+    "/jobs/{job_id}/cst-steward-bulk-provisional-customers/apply-async",
+    status_code=400,
+    dependencies=_STEWARD_WRITE,
+)
 def cst_steward_bulk_provisional_not_supported(job_id: int) -> dict[str, Any]:
     raise HTTPException(
         status_code=400,
@@ -2011,7 +2526,7 @@ class CstResolutionPlanApplyBody(BaseModel):
     candidate_ids: list[int] = Field(min_length=1)
 
 
-@router.post("/jobs/{job_id}/cst-resolution-plan", status_code=200)
+@router.post("/jobs/{job_id}/cst-resolution-plan", status_code=200, dependencies=_STEWARD_WRITE)
 def cst_resolution_plan_generate(job_id: int, body: CstResolutionPlanGenerateBody) -> dict[str, Any]:
     """Synchronous CST resolution-plan generation — small jobs / tests."""
     from app.services.imports.cst_resolution_plan import build_cst_resolution_plan_sync
@@ -2024,7 +2539,7 @@ def cst_resolution_plan_generate(job_id: int, body: CstResolutionPlanGenerateBod
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/jobs/{job_id}/cst-resolution-plan/compute-async", status_code=202)
+@router.post("/jobs/{job_id}/cst-resolution-plan/compute-async", status_code=202, dependencies=_STEWARD_WRITE)
 def cst_resolution_plan_compute_async(
     job_id: int,
     body: CstResolutionPlanGenerateBody,
@@ -2053,7 +2568,7 @@ def cst_resolution_plan_compute_async(
     return {"import_job_id": job_id, "task_id": task_id, "async_poll": async_poll, "async": True}
 
 
-@router.post("/jobs/{job_id}/cst-resolution-plan/apply-async", status_code=202)
+@router.post("/jobs/{job_id}/cst-resolution-plan/apply-async", status_code=202, dependencies=_STEWARD_WRITE)
 def cst_resolution_plan_apply_async(
     job_id: int,
     body: CstResolutionPlanApplyBody,

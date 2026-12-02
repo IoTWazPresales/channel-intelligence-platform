@@ -10,6 +10,11 @@ import { gridDeleteColumn } from '@/components/gridDeleteColumn';
 import { ModuleDataSection } from '@/components/ModuleDataSection';
 import { ModuleGridToolbar } from '@/components/ModuleGridToolbar';
 import { PageHeader } from '@/components/PageHeader';
+import { navPageChrome } from '@/features/shell/navPageChrome';
+import { FactColumnPicker, FactColumnsButton } from '@/features/workbench-ui/FactColumnPicker';
+import { ScopeBar } from '@/features/workbench-ui/controls';
+import { factGridLayout, useFactGridChrome } from '@/features/workbench-ui/gridFind';
+import { useFactColumns } from '@/features/workbench-ui/useFactColumns';
 import { apiDelete, apiGet, apiPost, HttpConflictError } from '@/lib/api';
 import { toQueryError } from '@/lib/queryError';
 import { useUiStore } from '@/stores/uiStore';
@@ -17,6 +22,7 @@ import { useUiStore } from '@/stores/uiStore';
 type Row = {
   id: number;
   sku: string | null;
+  sales_model_name: string | null;
   recommended_qty: number;
   window_start: string;
   window_end: string;
@@ -24,9 +30,13 @@ type Row = {
   risk_if_not_ordered: string | null;
 };
 
+const LINE_IDENTITY = { sku: 'sku', salesModel: 'sales_model_name' } as const;
+const PINNED_LEFT: Partial<ColDef<Row>> = { pinned: 'left' };
+
 export default function BuyPlansPage() {
   const qc = useQueryClient();
   const openDrawer = useUiStore((s) => s.openDrawer);
+  const factColumns = useFactColumns<Row>('buy-plans', { lineIdentifier: LINE_IDENTITY, lineIdentifierColDef: PINNED_LEFT });
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['buy-plans'],
     queryFn: ({ signal }) => apiGet<Row[]>('/api/v1/buy-plans', { signal }),
@@ -81,7 +91,7 @@ export default function BuyPlansPage() {
   const colDefs: ColDef<Row>[] = useMemo(() => {
     const busyDel = delRow.isPending || clearAll.isPending;
     return [
-      { field: 'sku', headerName: 'SKU', pinned: 'left' },
+      ...factColumns.identityColDefs,
       { field: 'recommended_qty', headerName: 'Buy qty', type: 'numericColumn' },
       { field: 'window_start', headerName: 'Window start' },
       { field: 'window_end', headerName: 'Window end' },
@@ -94,16 +104,21 @@ export default function BuyPlansPage() {
           if (e.data) openDrawer('Buy rationale', e.data.rationale);
         },
       },
+      ...factColumns.optionalColDefs,
       gridDeleteColumn<Row>((id) => void delRow.mutate(id), { busy: busyDel }),
     ];
-  }, [delRow, delRow.isPending, clearAll.isPending]);
+  }, [delRow, delRow.isPending, clearAll.isPending, factColumns.identityColDefs, factColumns.optionalColDefs]);
 
   const rows = data ?? [];
+  const gridChrome = useFactGridChrome('buy-plans', {
+    exportDisabled: rows.length === 0,
+    layout: factGridLayout(factColumns),
+  });
   const busy = delRow.isPending || clearAll.isPending;
 
   return (
     <>
-      <PageHeader crumbs={[{ label: 'Buy plans' }]} title="Procurement recommendations" />
+      <PageHeader {...navPageChrome('/lineup')} />
       {(delRow.isError || clearAll.isError) && (
         <Alert
           severity="warning"
@@ -153,11 +168,29 @@ export default function BuyPlansPage() {
           empty={{
             title: 'No buy plans yet',
             description:
-              'The planning engine writes recommendations when underlying facts exist. Add inventory and forecast rows (or use Data imports), then refresh.',
-            primary: { label: 'Inventory', href: '/inventory' },
+              'The planning engine writes recommendations when underlying facts exist. Add inventory and forecast rows (or use Import Center), then refresh.',
+            primary: { label: 'Cover', href: '/stock?lens=cover' },
             secondary: { label: 'Forecast', href: '/forecasts' },
           }}
           toolbar={
+            <>
+            <ScopeBar
+              chips={[]}
+              savedViews={gridChrome.viewNames}
+              savedView={gridChrome.active}
+              onSavedView={gridChrome.selectView}
+              filters={gridChrome.filters}
+              trailing={
+                <>
+                <FactColumnsButton
+                  gridId="buy-plans"
+                  onClick={factColumns.openPicker}
+                  count={factColumns.optionalFields.length}
+                />
+                {gridChrome.trailing}
+                </>
+              }
+            />
             <ModuleGridToolbar
               onRefresh={() => qc.invalidateQueries({ queryKey: ['buy-plans'] })}
               onClearAll={() => {
@@ -167,11 +200,13 @@ export default function BuyPlansPage() {
               importsHref="/admin/imports"
               busy={busy}
             />
+            </>
           }
         >
-          <EnterpriseDataGrid rowData={rows} columnDefs={colDefs} />
+          <EnterpriseDataGrid ref={gridChrome.gridRef} quickFilterText={gridChrome.query} rowData={rows} columnDefs={colDefs} />
         </ModuleDataSection>
       </Paper>
+      <FactColumnPicker {...factColumns.pickerProps} />
     </>
   );
 }
