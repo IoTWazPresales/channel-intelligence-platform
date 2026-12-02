@@ -53,6 +53,7 @@ _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _ALLOWED_PORTS = frozenset({None, 80, 443})
 
 REFUSED_ROBOTS = "robots"
+REFUSED_ROBOTS_REDIRECT = "robots_after_redirect"
 REFUSED_PRIVATE = "private_address"
 REFUSED_BAD_URL = "bad_url"
 REFUSED_REDIRECTS = "too_many_redirects"
@@ -254,7 +255,11 @@ class PoliteGetter:
             if gate.stopped is not None:
                 return Fetched(int(gate.refused_status or 0), "", current, refused=gate.stopped)
             if not rules.allowed(current):
-                return Fetched(0, "", current, refused=REFUSED_ROBOTS)
+                # After a redirect the page asked for was allowed; the site sent the check to a
+                # URL its robots.txt disallows. Nothing is fetched there, and the cause says so.
+                return Fetched(
+                    0, "", current, refused=REFUSED_ROBOTS_REDIRECT if hops else REFUSED_ROBOTS
+                )
             status, body, location = self._send(gate, current)
             if gate.stopped is not None:
                 return Fetched(status, "", current, refused=gate.stopped)

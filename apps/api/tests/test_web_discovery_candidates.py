@@ -9,7 +9,7 @@ import json
 
 from app.services import tenant_settings as ts
 from app.services.listing_capture.web_discovery import candidates as cand
-from app.services.listing_capture.web_discovery.polite import Fetched
+from app.services.listing_capture.web_discovery.polite import REFUSED_ROBOTS_REDIRECT, Fetched
 from app.services.listing_capture.web_discovery.scoring import (
     OUTCOME_DROPPED,
     OUTCOME_MONITORED,
@@ -496,3 +496,24 @@ def test_items_already_dropped_are_not_fetched() -> None:
     )
     cand.load_homepages([item], getter)
     assert getter.calls == []
+
+
+def test_a_robots_refusal_after_a_redirect_says_the_home_page_was_not_refused() -> None:
+    getter = FakeGetter(
+        {
+            "https://shop.example.test/": Fetched(
+                0,
+                "",
+                "https://www.shop.example.test/diverted?id=1",
+                refused=REFUSED_ROBOTS_REDIRECT,
+            )
+        }
+    )
+    (loaded,) = cand.load_homepages([cand.Candidate(host="shop.example.test")], getter)
+    assert loaded.outcome_hint == OUTCOME_DROPPED
+    assert loaded.robots == "allowed"
+    assert "redirected the check to www.shop.example.test/diverted" in loaded.drop_reason
+    assert "home page itself was not refused" in loaded.drop_reason
+    assert loaded.extra["redirect_refusal"]["path"] == "/diverted"
+    assert "id=1" not in loaded.drop_reason
+

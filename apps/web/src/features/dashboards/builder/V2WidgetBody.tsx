@@ -415,7 +415,9 @@ export function V2WidgetBody(props: V2WidgetBodyProps) {
         label={firstLabel}
         value={formatChartValue(totalNum, unit, 'full')}
         severity={tp ? (tp.status === 'on_track' ? 'good' : tp.status === 'at_risk' ? 'warn' : 'bad') : undefined}
-        target={tp && target ? targetLine(tp, target, fmtTarget) + ' · ' + TARGET_STATUS_LABEL[tp.status] + (target.period ? ' · ' + target.period.from + ' to ' + target.period.to : '') : undefined}
+        presentation="tile"
+        statusLabel={tp ? TARGET_STATUS_LABEL[tp.status] : undefined}
+        target={tp && target ? targetLine(tp, target, fmtTarget) + (target.period ? ' · ' + target.period.from + ' to ' + target.period.to : '') : undefined}
         progress={tp?.attainment != null ? { value: tp.attainment, label: firstLabel + ': ' + Math.round(tp.attainment * 100) + '% of target' } : undefined}
         delta={
           kpi?.compare

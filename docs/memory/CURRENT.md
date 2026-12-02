@@ -1,10 +1,23 @@
 # CURRENT state
 
-**Last updated:** 2026-12-01 SAST.
-**Branch:** `feat/integrate-20261103`.
-**Ledger on this branch:** committed ledger remains `7b03c38c` (events 2964–2980) and `a9ed28c8` (close-off views and run log). Working tree, not committed: programme snapshot revision 2991 (events 2986–2991). `git add` of `.eif` paths was refused `CONTROL_PLANE_PROTECTED`.
-**Live checkout:** `a985f3aaa668da06766e19df1279152b6cf688df`. Web BUILD_ID `ZbLRwknU5c3swqYwwNNdK` (was `kIF7P8KGc65lis50EOqeF`). This supply warm-up change is not deployed. The 1 Dec suite repair is not deployed. Code tip on origin is `4772fcd777faf88af49c1040266b8d5758897804`. No promote to `main`.
-**Database:** live `cip` was not migrated. `20261127_0067` was not applied to live `cip` or `cip_test`. No margins write. `main` was not promoted. 30 Nov backup is a custom-format dump, 3381013490 bytes, 2026 table-of-contents entries. The path is not recorded here.
+**Last updated:** 2026-12-02 SAST (main deploy).
+**Branch:** `main`.
+**Ledger:** historical 1 Dec notes below; no EIF fingerprints replayed or ledger mutations in this deploy.
+**Live checkout:** `33cfa93906197c542332dfa624dc6fac2741ea86`, matching fetched `origin/main`. Web BUILD_ID `IoVB0NAE-m_w4v-XyAEAw`. Local main fast-forwarded; no new commit or push.
+**Database:** code head and live `cip` both `20261127_0067`; database identity and `alembic current` verified before and after deploy with the API Python 3.12 venv. No migration, wipe, reseed or margins write in this run. `.tmp/backups/cip_20261201_163725_pre_0067.dump` left untouched. `cip_test` not checked.
+
+## Design and Discovery parity (2 Dec 2026, branch `fix/design-discovery-parity-20261202`)
+
+Price-matrix column picker, dashboard and target tiles, 172px rail, target-builder form and trend-chart strokes to the dashboard-v2 references; Discovery scoring and redirect-refusal fixes with no per-customer logic. Local commit and deploy of this branch for Warren to check; not pushed, not merged. Migration head unchanged (`20261127_0067`). Read `docs/handoffs/2026-12-02/PARITY-HANDOFF.md` for what was done, what was verified and what is not (live Discovery on the named customers is Warren's check).
+
+## Deploy 2 Dec 2026
+
+- Account recovery (2 Dec): at Warren's request, reset existing user 3 through the canonical admin password handler, revoked prior sessions and recorded its audit event. Credential login returned 200 for the expected account; verification session logged out (200). Temporary credential not stored in project files. No role or tenant change.
+- `scripts/cip-deploy.ps1 -Execute -SkipPull`: **OK**, exit 0, record `%LOCALAPPDATA%/CIP/deploys/deploy-20261202-124150.json`. Windows local stack; no Docker.
+- First attempt built successfully but failed waiting for an exited supervisor. Started the normal hidden supervisor with `cip-supervisor-stop.ps1 -Restart`, then retried the normal deploy successfully.
+- API, worker and web restarted healthy. API `/health/ready` 200; fresh worker heartbeat and diagnostic ping replied. Local `/login` 200 at 12:40:50 and 12:41:50 SAST; all component launch counts unchanged.
+- Public unauthenticated GET `https://cip-public.cursorclaudemcp.workers.dev/login`: initially **HTTP 500**, with supervisor reporting outbound TCP 7844 blocked. Retry on 2 Dec at 12:56 SAST returned **HTTP 200**; fresh supervisor heartbeat reports API, worker, web and tunnel healthy. No redeploy or configuration change on this retry. The supervisor's cached `public_login` was still 500; the direct GET is the fresh observation.
+- Next: monitor tunnel availability; the earlier network block is not reproduced by the latest direct GET. Historical deployment/migration claims below describe their dated sessions.
 
 ## Ledger through seq 2980 (1 Dec 2026)
 

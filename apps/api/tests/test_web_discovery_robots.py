@@ -10,6 +10,7 @@ from app.services.listing_capture.web_discovery.polite import (
     REFUSED_PRIVATE,
     REFUSED_REDIRECTS,
     REFUSED_ROBOTS,
+    REFUSED_ROBOTS_REDIRECT,
     is_public_address,
 )
 from tests.web_discovery_support import FakeWeb, fixture_text, make_getter
@@ -177,7 +178,8 @@ def test_redirects_are_followed_and_each_hop_is_checked() -> None:
     ok = getter.get(f"{HOST}/old", gate_key="host:w")
     assert ok.status == 200 and ok.body == "the page" and ok.final_url == f"{HOST}/new"
     denied = getter.get(f"{HOST}/go", gate_key="host:w")
-    assert denied.refused == REFUSED_ROBOTS and f"{HOST}/blocked" not in web.calls
+    assert denied.refused == REFUSED_ROBOTS_REDIRECT and f"{HOST}/blocked" not in web.calls
+    assert denied.final_url == f"{HOST}/blocked"
 
 
 def test_a_redirect_to_another_host_uses_that_hosts_robots_and_gate() -> None:
@@ -190,7 +192,7 @@ def test_a_redirect_to_another_host_uses_that_hosts_robots_and_gate() -> None:
     )
     getter = make_getter(web)
     out = getter.get(f"{HOST}/a", gate_key="host:w")
-    assert out.refused == REFUSED_ROBOTS and "https://other.example.test/x" not in web.calls
+    assert out.refused == REFUSED_ROBOTS_REDIRECT and "https://other.example.test/x" not in web.calls
     assert "host:other.example.test" in getter._gates
 
 

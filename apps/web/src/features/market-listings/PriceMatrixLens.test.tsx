@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
+import { AUTH_ME_QUERY_KEY } from '@/features/shell/useCurrentUser';
 
 import { PriceMatrixLens, productLabel } from './PriceMatrixLens';
 
@@ -13,31 +14,22 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/listing-capture',
 }));
 
-vi.mock('./ListingCustomerScopePicker', () => ({
-  ListingCustomerScopePicker: () => <div data-testid="mock-customer-picker" />,
-}));
-
-vi.mock('./listingCustomerScope', () => ({
-  useListingCustomerScope: () => ({
-    hydrated: true,
-    selectedIds: [1, 2],
-    labels: new Map([
-      [1, 'Customer A'],
-      [2, 'Customer B'],
-    ]),
-    reportingCustomers: [],
-    reportingLoading: false,
-    toggleCustomer: vi.fn(),
-    setCustomers: vi.fn(),
-    resetToReporting: vi.fn(),
-  }),
-}));
-
 const DAY = 86_400_000;
 const payload = vi.hoisted(() => ({ value: null as unknown }));
+const viewer = { id: 'viewer-a', tenant_id: 'tenant-a', role: 'viewer' };
 
 vi.mock('@/lib/api', () => ({
-  apiGet: vi.fn(async () => payload.value),
+  apiGet: vi.fn(async (url: string) => {
+    if (url === '/api/v1/auth/me') return viewer;
+    if (url.startsWith('/api/v1/customers?')) {
+      return { items: [
+        { id: 1, customer_name: 'Customer A', customer_code: 'A' },
+        { id: 2, customer_name: 'Customer B', customer_code: 'B' },
+      ] };
+    }
+    return payload.value;
+  }),
+  apiPut: vi.fn(async () => undefined),
 }));
 
 function matrixPayload() {
@@ -91,15 +83,35 @@ function matrixPayload() {
 
 function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return renderWithProviders(
-    <QueryClientProvider client={client}>
-      <PriceMatrixLens />
-    </QueryClientProvider>,
-  );
+  client.setQueryData(AUTH_ME_QUERY_KEY, viewer);
+  return {
+    client,
+    ...renderWithProviders(
+      <QueryClientProvider client={client}>
+        <PriceMatrixLens />
+      </QueryClientProvider>,
+    ),
+  };
+}
+
+function headers() {
+  const table = screen.getByTestId('price-matrix-table');
+  return Array.from(table.querySelectorAll('.ag-header-cell-text')).map((element) => element.textContent);
+}
+
+function openColumns() {
+  fireEvent.click(screen.getByTestId('fact-columns-button-price-matrix'));
+  return screen.findByTestId('fact-column-picker-price-matrix');
+}
+
+function columnToggle(id: string) {
+  return within(screen.getByTestId(`master-column-toggle-${id}`)).getByRole('checkbox');
 }
 
 describe('PriceMatrixLens', () => {
   beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
     payload.value = matrixPayload();
   });
 
@@ -109,7 +121,7 @@ describe('PriceMatrixLens', () => {
     expect(table.querySelector('.ag-root-wrapper')).not.toBeNull();
     await waitFor(() => expect(screen.getByTestId('price-matrix-product-10')).toBeInTheDocument());
     expect(within(screen.getByTestId('price-matrix-product-10')).getByText('MODEL-X1')).toBeInTheDocument();
-    expect(screen.getByText('Customer A')).toBeInTheDocument();
+    expect(within(table).getByText('Customer A')).toBeInTheDocument();
     expect(screen.getByTestId('price-matrix-age-10-1')).toHaveTextContent('3 days ago');
     expect(screen.getByTestId('price-matrix-age-10-2')).toHaveTextContent('20 days ago');
     expect(screen.getByText('Out of stock')).toBeInTheDocument();
@@ -226,8 +238,7 @@ describe('PriceMatrixLens', () => {
     payload.value = { ...base, customers: [{ id: 3, name: 'Customer C' }, ...base.customers] };
     mount();
     await waitFor(() => expect(screen.getByText('Customer C')).toBeInTheDocument());
-    const headers = Array.from(document.querySelectorAll('.ag-header-cell-text')).map((e) => e.textContent);
-    expect(headers).toEqual(['Product', 'Sales model', 'SRP', 'Customer A', 'Customer B', 'Customer C']);
+    expect(headers()).toEqual(['Product', 'Sales model', 'SRP', 'Customer A', 'Customer B', 'Customer C']);
   });
 
   it('sorts SRP by the amount, so 900 comes before 1,200', async () => {
@@ -252,20 +263,96 @@ describe('PriceMatrixLens', () => {
     });
   });
 
-  it('adds a sales model column and a column for each spec present on the products', async () => {
+  it('puts prices first and lets the viewer show specs or hide any default column', async () => {
     const base = matrixPayload();
     payload.value = {
       ...base,
       products: [{ ...base.products[0], sales_model_name: 'MODEL-X1', specs: { ram: '16 GB', cpu: 'i7' } }],
     };
-    mount();
-    await waitFor(() => expect(screen.getByTestId('price-matrix-sales-model-10')).toHaveTextContent('MODEL-X1'));
-    expect(screen.getByTestId('price-matrix-spec-cpu-10')).toHaveTextContent('i7');
-    expect(screen.getByTestId('price-matrix-spec-ram-10')).toHaveTextContent('16 GB');
-    const headers = Array.from(document.querySelectorAll('.ag-header-cell-text')).map((e) => e.textContent);
-    expect(headers).toEqual(['Product', 'Sales model', 'SRP', 'cpu', 'ram', 'Customer A', 'Customer B']);
+    const page = mount();
+    expect(await screen.findByTestId('price-matrix-sales-model-10')).toHaveTextContent('MODEL-X1');
+    expect(headers()).toEqual(['Product', 'Sales model', 'SRP', 'Customer A', 'Customer B']);
     expect(document.querySelector('.ag-floating-filter')).not.toBeNull();
     expect(screen.getByTestId('grid-find-price-matrix')).toBeInTheDocument();
+
+    const picker = await openColumns();
+    expect(columnToggle('product')).toBeChecked();
+    expect(columnToggle('sales_model_name')).toBeChecked();
+    expect(columnToggle('srp')).toBeChecked();
+    expect(columnToggle('customer-1')).toBeChecked();
+    expect(columnToggle('spec:cpu')).not.toBeChecked();
+    fireEvent.click(columnToggle('product'));
+    fireEvent.click(columnToggle('customer-1'));
+    fireEvent.click(columnToggle('spec:cpu'));
+    fireEvent.click(within(picker).getByRole('button', { name: 'Done' }));
+    expect(await screen.findByTestId('price-matrix-spec-cpu-10')).toHaveTextContent('i7');
+    expect(headers()).toEqual(['Sales model', 'SRP', 'Customer B', 'cpu']);
+    expect(screen.queryByTestId('price-matrix-spec-ram-10')).not.toBeInTheDocument();
+
+    page.unmount();
+    mount();
+    await screen.findByTestId('price-matrix-spec-cpu-10');
+    expect(headers()).toEqual(['Sales model', 'SRP', 'Customer B', 'cpu']);
+
+    await openColumns();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset all' }));
+    await waitFor(() => expect(headers()).toEqual(['Product', 'Sales model', 'SRP', 'Customer A', 'Customer B']));
+  });
+
+  it('retains a hidden customer and visible spec as picker scope changes', async () => {
+    const base = matrixPayload();
+    payload.value = { ...base, products: [{ ...base.products[0], specs: { cpu: 'i7' } }] };
+    mount();
+    await screen.findByTestId('price-matrix-product-10');
+    const picker = await openColumns();
+    fireEvent.click(columnToggle('customer-2'));
+    fireEvent.click(columnToggle('spec:cpu'));
+    fireEvent.click(within(picker).getByRole('button', { name: 'Done' }));
+    expect(await screen.findByTestId('price-matrix-spec-cpu-10')).toHaveTextContent('i7');
+
+    payload.value = { ...base, customers: [base.customers[0]], cells: [base.cells[0]] };
+    fireEvent.click(within(screen.getByTestId('price-matrix-customers-chip-2')).getByTestId('CancelIcon'));
+    await waitFor(() => expect(headers()).toEqual(['Product', 'Sales model', 'SRP', 'Customer A']));
+    const reduced = await openColumns();
+    expect(screen.queryByTestId('master-column-toggle-customer-2')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('master-column-toggle-spec:cpu')).not.toBeInTheDocument();
+    fireEvent.click(columnToggle('srp'));
+    fireEvent.click(within(reduced).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Reporting default' }));
+    await screen.findByTestId('price-matrix-spec-cpu-10');
+    expect(headers()).toEqual(['Product', 'Sales model', 'Customer A', 'cpu']);
+  });
+
+  it('restores a named view and keeps the layout and views isolated by tenant and viewer', async () => {
+    const page = mount();
+    await screen.findByTestId('price-matrix-product-10');
+    const picker = await openColumns();
+    fireEvent.click(columnToggle('customer-2'));
+    fireEvent.click(within(picker).getByRole('button', { name: 'Done' }));
+    fireEvent.click(screen.getByTestId('grid-save-view-price-matrix'));
+    const saveDialog = await screen.findByRole('dialog', { name: 'Save view' });
+    fireEvent.change(within(saveDialog).getByRole('textbox', { name: 'Name' }), { target: { value: 'Account A only' } });
+    fireEvent.click(within(saveDialog).getByRole('button', { name: 'Save' }));
+    await screen.findByRole('button', { name: 'Account A only' });
+
+    const edit = await openColumns();
+    fireEvent.click(columnToggle('customer-2'));
+    fireEvent.click(within(edit).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(headers()).toContain('Customer B'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Account A only' }));
+    await waitFor(() => expect(headers()).not.toContain('Customer B'));
+
+    for (const otherViewer of [{ ...viewer, id: 'viewer-b' }, { ...viewer, tenant_id: 'tenant-b' }]) {
+      act(() => page.client.setQueryData(AUTH_ME_QUERY_KEY, otherViewer));
+      await waitFor(() => expect(headers()).toContain('Customer B'));
+      expect(screen.queryByRole('button', { name: 'Account A only' })).not.toBeInTheDocument();
+    }
+
+    act(() => page.client.setQueryData(AUTH_ME_QUERY_KEY, viewer));
+    await screen.findByRole('button', { name: 'Account A only' });
+    expect(headers()).not.toContain('Customer B');
   });
 
   it('labels a product by sales model name first', () => {

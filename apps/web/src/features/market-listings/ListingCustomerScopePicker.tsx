@@ -10,15 +10,15 @@ import {
   customersListUrl,
   type ListingCustomerPick,
   searchCustomers,
-  useListingCustomerScope,
+  type useListingCustomerScope,
 } from './listingCustomerScope';
 
 type Props = {
+  scope: ReturnType<typeof useListingCustomerScope>;
   testIdPrefix?: string;
 };
 
-export function ListingCustomerScopePicker({ testIdPrefix = 'listing-customer-scope' }: Props) {
-  const scope = useListingCustomerScope();
+export function ListingCustomerScopePicker({ scope, testIdPrefix = 'listing-customer-scope' }: Props) {
   const [options, setOptions] = useState<ListingCustomerPick[]>([]);
   const [input, setInput] = useState('');
   const hydrateQ = useQuery({

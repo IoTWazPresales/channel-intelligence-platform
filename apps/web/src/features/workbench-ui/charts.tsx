@@ -1356,7 +1356,7 @@ export function TrendChart({
               : undefined
           }
         >
-          <CartesianGrid stroke={c.grid} vertical={false} strokeDasharray="2 4" />
+          <CartesianGrid stroke={c.grid} vertical={false} />
           {categoryHorizontal ? (
             <XAxis type="number" tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={fmt.tick} axisLine={false} tickLine={false} />
           ) : categoryAxis ? (
@@ -1400,7 +1400,8 @@ export function TrendChart({
               y={reference.value}
               yAxisId={hasRight ? 'left' : 0}
               stroke={c.warning}
-              strokeDasharray="4 3"
+              strokeDasharray="5 5"
+              strokeWidth={1.5}
               ifOverflow="extendDomain"
               label={{ value: reference.label, position: 'insideTopRight', fill: c.warning, fontSize: 11 }}
               data-testid="chart-target-line"
@@ -1433,7 +1434,7 @@ export function TrendChart({
                 stroke={colorOf(s, i)}
                 fill={colorOf(s, i)}
                 fillOpacity={stack ? 0.25 : 0.12}
-                strokeWidth={2}
+                strokeWidth={3}
                 dot={false}
                 stackId={stack && !hasRight ? 'area' : undefined}
                 strokeDasharray={s.dash}
@@ -1449,7 +1450,8 @@ export function TrendChart({
                 name={s.label}
                 type="monotone"
                 stroke={colorOf(s, i)}
-                strokeWidth={2}
+                strokeWidth={3}
+                strokeLinecap="round"
                 strokeDasharray={s.dash}
                 dot={
                   s.key === labelled

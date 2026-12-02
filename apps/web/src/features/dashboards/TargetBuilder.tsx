@@ -3,6 +3,7 @@
 import {
   Alert,
   Box,
+  Paper,
   Button,
   Dialog,
   DialogActions,
@@ -32,6 +33,7 @@ import { isPickableGoverned, isRatio, measureUnit, modelOf } from './builder/cat
 import { compareModeLabel, compareWindow, kpiDelta } from './builder/dates';
 import { periodRows } from './builder/shape';
 import { targetLine, targetProgress, TARGET_STATUS_LABEL } from './builder/targets';
+import { targetFieldSx } from './targetFieldSx';
 import type { CompareMode } from './builder/types';
 import { useDashboardList } from './dashboardList';
 import { AT_RISK_PERCENTS, prepareTarget, type TargetDraft } from './targetDraft';
@@ -66,7 +68,13 @@ function emptyDraft(): TargetDraft {
 function SectionHead({ n, title }: { n: string; title: string }) {
   return (
     <Stack direction="row" spacing={1} alignItems="center">
-      <Typography variant="caption" color="primary" sx={{ fontWeight: 700 }}>{n}</Typography>
+      <Box
+        component="span"
+        aria-hidden
+        sx={{ display: 'grid', placeItems: 'center', width: 23, height: 23, border: 1, borderColor: 'divider', borderRadius: '7px', color: 'primary.main', fontSize: 10, fontWeight: 700 }}
+      >
+        {n}
+      </Box>
       <Typography variant="panelTitle" component="h2">{title}</Typography>
     </Stack>
   );
@@ -230,10 +238,11 @@ export function TargetBuilder() {
   return (
     <Stack spacing={2} data-testid="target-builder">
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems="flex-start">
-        <Box sx={{ flex: 1, minWidth: 0, width: '100%' }}>
+        <Paper elevation={0} sx={{ flex: 1, minWidth: 0, width: '100%', p: 2.5 }} data-testid="target-form-panel">
           <Stack spacing={2} component="form" onSubmit={(event) => { event.preventDefault(); if (prepared.ok && dashboard) save.mutate(); }}>
             <SectionHead n="01" title="Choose what to measure" />
             <TextField
+                sx={targetFieldSx}
               label="Tile title"
               value={draft.title}
               onChange={(event) => setDraft({ ...draft, title: event.target.value })}
@@ -243,6 +252,7 @@ export function TargetBuilder() {
             />
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
               <TextField
+                sx={targetFieldSx}
                 select
                 label="Measure"
                 value={draft.measureId}
@@ -257,6 +267,7 @@ export function TargetBuilder() {
                 ))}
               </TextField>
               <TextField
+                sx={targetFieldSx}
                 select
                 label="Account scope"
                 value={filterOn ? 'assigned' : 'permitted'}
@@ -275,6 +286,7 @@ export function TargetBuilder() {
             <SectionHead n="02" title="Set a target and period" />
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
               <TextField
+                sx={targetFieldSx}
                 select
                 label="A good result is"
                 value={draft.direction}
@@ -286,6 +298,7 @@ export function TargetBuilder() {
                 <MenuItem value="at_most">At most the target</MenuItem>
               </TextField>
               <TextField
+                sx={targetFieldSx}
                 label="Target value"
                 type="number"
                 value={draft.value}
@@ -299,6 +312,7 @@ export function TargetBuilder() {
             </Stack>
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
               <TextField
+                sx={targetFieldSx}
                 label="Period starts"
                 type="date"
                 value={draft.from}
@@ -309,6 +323,7 @@ export function TargetBuilder() {
                 data-testid="target-from"
               />
               <TextField
+                sx={targetFieldSx}
                 label="Period ends"
                 type="date"
                 value={draft.to}
@@ -321,6 +336,7 @@ export function TargetBuilder() {
             </Stack>
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
               <TextField
+                sx={targetFieldSx}
                 select
                 label="Compare actual with"
                 value={draft.compare}
@@ -333,6 +349,7 @@ export function TargetBuilder() {
                 ))}
               </TextField>
               <TextField
+                sx={targetFieldSx}
                 select
                 label="At-risk margin"
                 value={String(draft.marginPercent)}
@@ -375,7 +392,7 @@ export function TargetBuilder() {
               </Button>
             </Stack>
           </Stack>
-        </Box>
+        </Paper>
 
         <Stack spacing={2} sx={{ width: { xs: '100%', md: 360 }, flexShrink: 0 }} data-testid="target-preview-column">
           <SectionHead n="03" title="Check the tile" />
@@ -384,13 +401,14 @@ export function TargetBuilder() {
             <Typography variant="caption" color="text.secondary">Updates as you edit</Typography>
           </Stack>
           <HeadlineFigure
-            lead
+            presentation="target"
+            statusLabel={progress ? TARGET_STATUS_LABEL[progress.status] : undefined}
             label={draft.title.trim() || 'Your target'}
             value={formatChartValue(actual, chartUnit, 'full')}
             severity={progress?.status === 'on_track' ? 'good' : progress?.status === 'at_risk' ? 'warn' : progress?.status === 'behind' ? 'bad' : 'neutral'}
             state={figureState}
             stateNote={figureNote}
-            target={progress && prepared.ok ? `${targetLine(progress, prepared.definition.display!.target!, (n) => formatChartValue(n, chartUnit, 'full'))} · ${TARGET_STATUS_LABEL[progress.status]}` : undefined}
+            target={progress && prepared.ok ? targetLine(progress, prepared.definition.display!.target!, (n) => formatChartValue(n, chartUnit, 'full')) : undefined}
             progress={progress?.attainment != null ? { value: progress.attainment, label: `${Math.round(progress.attainment * 100)}% of target` } : undefined}
             delta={delta ? { ...delta, goodWhen: draft.direction === 'at_most' ? 'down' : 'up', period: compareModeLabel(draft.compare) } : undefined}
             sparkline={sparkValues.length > 1 ? { values: sparkValues, label: 'Actual across the period' } : undefined}

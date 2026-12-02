@@ -20,16 +20,13 @@ import { NAV_STORAGE_GROUP_EXPANDED, railNavGroups, type NavGroup } from '@/feat
 import { activeNavGroup } from '@/features/shell/navPageChrome';
 
 /**
- * The mock-up sidebar is 172px, but its headings are two short words ("Workspace", "Explore"). The real group
- * headings at the mock-up's own eyebrow type (10px / 700 / 1.4px / uppercase) measure up to 154.2px
- * ("PROMOTIONS & FUNDING"), more than the 144px content box a 172px rail leaves, before any chevron or count.
- * Measured (Playwright, 26 Nov): 240px is the exact minimum at which every heading fits on one line beside its count and
- * chevron (0px spare on "PROMOTIONS & FUNDING"); 244px keeps 4px for font substitution at that measured count.
- * A three-digit count is wider than that count. RAIL_COUNT sizes the chip, gap and chevron so "999" still leaves
- * at least 4px (see CapabilityRail.test.ts). The label ellipsizes if a wider font would push the count out.
+ * The rail is the mock-up's 172px (`docs/design/dashboard-v2/index.html` `.shell` grid). A group heading wider than
+ * the 144px content box ("PROMOTIONS & FUNDING" is 154.2px at the eyebrow type, Playwright 26 Nov) wraps onto a second
+ * line beside its count and chevron instead of widening the rail or being cut off, so no heading is ever truncated.
+ * The count chip and chevron keep their own slots (RAIL_COUNT) and stay on the first line.
  * Everything else in the rail is the mock-up's own geometry (NAV_MOCK).
  */
-export const RAIL_WIDTH = 244;
+export const RAIL_WIDTH = 172;
 
 /**
  * Heading-row slots for the count chip. Not tenant config: fixed so a three-digit count stays inside RAIL_WIDTH.
@@ -256,7 +253,7 @@ export function CapabilityRail({
                   zIndex: 2,
                   bgcolor: 'background.elevated',
                   display: 'flex',
-                  alignItems: 'center',
+                  alignItems: 'flex-start',
                   gap: `${RAIL_COUNT.rowGapPx}px`,
                   minWidth: 0,
                   overflow: 'hidden',
@@ -274,9 +271,8 @@ export function CapabilityRail({
                   sx={{
                     flex: 1,
                     minWidth: 0,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
+                    overflowWrap: 'anywhere',
+                    whiteSpace: 'normal',
                     color: 'inherit',
                     fontSize: NAV_MOCK.eyebrow.fontSize,
                     fontWeight: NAV_MOCK.eyebrow.fontWeight,

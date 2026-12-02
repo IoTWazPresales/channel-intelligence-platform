@@ -3,7 +3,7 @@
 import { Box, Link, Stack, Tooltip, Typography } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { useQuery } from '@tanstack/react-query';
-import type { ColDef, GridOptions, ICellRendererParams } from 'ag-grid-community';
+import type { GridOptions, ICellRendererParams } from 'ag-grid-community';
 import { useMemo } from 'react';
 
 import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
@@ -11,16 +11,19 @@ import { ModuleDataSection } from '@/components/ModuleDataSection';
 import { attentionAge } from '@/features/overview/homeDashboard';
 import { paginatedGridHeight } from '@/features/plan-vs-executed/gridPagination';
 import { OPS_LIST_GRID_PAGINATION, OPS_LIST_PAGE_SIZE } from '@/features/shell/opsListGridPagination';
+import { useCurrentUser } from '@/features/shell/useCurrentUser';
 import { SALES_MODEL_HEADER } from '@/features/tenant/lineIdentifier';
+import { FactColumnPicker, FactColumnsButton } from '@/features/workbench-ui/FactColumnPicker';
 import { useFactGridChrome } from '@/features/workbench-ui/gridFind';
 import { Panel } from '@/features/workbench-ui/Panel';
-import { StatusChip } from '@/features/workbench-ui/controls';
+import { ScopeBar, StatusChip } from '@/features/workbench-ui/controls';
 import { apiGet } from '@/lib/api';
 import { formatMonthYear } from '@/lib/formatMonthYear';
 import { gridRowMetrics, gridThreeLineRowHeight } from '@/theme/gridDensity';
 
 import { ListingCustomerScopePicker } from './ListingCustomerScopePicker';
 import { useListingCustomerScope } from './listingCustomerScope';
+import { usePriceMatrixColumns, type PriceMatrixColumn } from './usePriceMatrixColumns';
 
 type MatrixCustomer = { id: number; name: string; code?: string | null };
 type SrpFields = {
@@ -194,17 +197,20 @@ function PriceCell({ cell }: { cell: MatrixCell | undefined }) {
   );
 }
 
-function matrixQueryKey(customerIds: number[]) {
-  return ['listing-capture', 'price-matrix', customerIds.join(',')] as const;
+export function PriceMatrixLens() {
+  const { data: user } = useCurrentUser();
+  const viewerScope = user?.tenant_id != null && user.id != null
+    ? `${encodeURIComponent(user.tenant_id)}:${encodeURIComponent(user.id)}`
+    : null;
+  return <PriceMatrixWorkspace key={viewerScope} viewerScope={viewerScope} />;
 }
 
-export function PriceMatrixLens() {
+function PriceMatrixWorkspace({ viewerScope }: { viewerScope: string | null }) {
   const theme = useTheme();
-  const chrome = useFactGridChrome('price-matrix');
   const scope = useListingCustomerScope();
   const enabled = scope.hydrated && scope.selectedIds.length > 0;
   const matrix = useQuery({
-    queryKey: matrixQueryKey(scope.selectedIds),
+    queryKey: ['listing-capture', 'price-matrix', scope.selectedIds.join(','), viewerScope],
     queryFn: ({ signal }) => {
       const params = new URLSearchParams();
       for (const id of scope.selectedIds) params.append('customer_id', String(id));
@@ -213,6 +219,7 @@ export function PriceMatrixLens() {
     enabled,
     staleTime: 30_000,
   });
+  const matrixLoading = enabled && matrix.isLoading;
 
   /** Every scoped customer keeps a column; customers with more monitored listings come first (stable). */
   const customers = useMemo(() => {
@@ -243,7 +250,7 @@ export function PriceMatrixLens() {
     return [...keys].sort((a, b) => a.localeCompare(b));
   }, [matrix.data]);
 
-  const columnDefs = useMemo<ColDef<MatrixRow>[]>(
+  const columnDefs = useMemo<PriceMatrixColumn<MatrixRow>[]>(
     () => [
       {
         colId: 'product',
@@ -299,21 +306,7 @@ export function PriceMatrixLens() {
             </Typography>
           ) : null,
       },
-      ...specKeys.map<ColDef<MatrixRow>>((key) => ({
-        colId: `spec:${key}`,
-        headerName: key,
-        minWidth: 120,
-        filter: 'agTextColumnFilter',
-        floatingFilter: true,
-        valueGetter: (p) => p.data?.product.specs?.[key] ?? '',
-        getQuickFilterText: (p) => p.data?.product.specs?.[key] ?? '',
-        cellRenderer: (p: ICellRendererParams<MatrixRow>) => (
-          <Typography variant="body2" noWrap data-testid={`price-matrix-spec-${key}-${p.data?.product.id ?? ''}`}>
-            {p.data?.product.specs?.[key] || '—'}
-          </Typography>
-        ),
-      })),
-      ...customers.map<ColDef<MatrixRow>>((c) => ({
+      ...customers.map<PriceMatrixColumn<MatrixRow>>((c) => ({
         colId: `customer-${c.id}`,
         headerName: c.name,
         minWidth: 240,
@@ -335,10 +328,29 @@ export function PriceMatrixLens() {
         },
         cellRenderer: (p: ICellRendererParams<MatrixRow>) => <PriceCell cell={p.data?.cells[c.id]} />,
       })),
+      ...specKeys.map<PriceMatrixColumn<MatrixRow>>((key) => ({
+        colId: `spec:${key}`,
+        headerName: key,
+        hide: true,
+        minWidth: 120,
+        filter: 'agTextColumnFilter',
+        floatingFilter: true,
+        valueGetter: (p) => p.data?.product.specs?.[key] ?? '',
+        getQuickFilterText: (p) => p.data?.product.specs?.[key] ?? '',
+        cellRenderer: (p: ICellRendererParams<MatrixRow>) => (
+          <Typography variant="body2" noWrap data-testid={`price-matrix-spec-${key}-${p.data?.product.id ?? ''}`}>
+            {p.data?.product.specs?.[key] || '—'}
+          </Typography>
+        ),
+      })),
     ],
     [customers, specKeys],
   );
 
+  const unavailable = matrix.isError || Boolean(matrix.data?.data_unavailable);
+  const gridReady = !matrixLoading && !unavailable && rows.length > 0;
+  const columns = usePriceMatrixColumns(columnDefs, viewerScope, gridReady, matrixLoading);
+  const chrome = useFactGridChrome('price-matrix', { viewerScope, findDisabled: !gridReady, exportDisabled: !gridReady });
   const metrics = gridRowMetrics(theme.density);
   // A priced cell stacks three text lines (price, age, SRP and its source); the shared row fits two.
   const rowHeight = gridThreeLineRowHeight(theme.density);
@@ -346,15 +358,16 @@ export function PriceMatrixLens() {
   const gridOptions = useMemo<GridOptions<MatrixRow>>(
     () => ({
       ...OPS_LIST_GRID_PAGINATION,
+      ...columns.gridEvents,
+      suppressDragLeaveHidesColumns: true,
       rowHeight,
       // The floating-filter row is a second header; AG Grid sizes it to the header height.
       floatingFiltersHeight: headerHeight,
       getRowId: (p) => String(p.data.product.id),
     }),
-    [headerHeight, rowHeight],
+    [columns.gridEvents, headerHeight, rowHeight],
   );
 
-  const unavailable = matrix.isError || Boolean(matrix.data?.data_unavailable);
   const productCount = matrix.data?.summary?.product_count ?? rows.length;
 
   return (
@@ -368,13 +381,30 @@ export function PriceMatrixLens() {
         }
         flush
       >
-        <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center" sx={{ px: 2, pb: 1.5 }}>
-          <ListingCustomerScopePicker testIdPrefix="price-matrix-customers" />
-          {chrome.filters}
-          {chrome.trailing}
+        <Stack spacing={1} sx={{ px: 2, pb: 1.5 }}>
+          <ListingCustomerScopePicker scope={scope} testIdPrefix="price-matrix-customers" />
+          <ScopeBar
+            chips={[]}
+            savedViews={gridReady && chrome.viewNames.length > 1 ? chrome.viewNames : undefined}
+            savedView={chrome.active}
+            onSavedView={chrome.selectView}
+            filters={chrome.filters}
+            trailing={(
+              <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
+                <FactColumnsButton gridId="price-matrix" count={columns.visibleSpecCount} onClick={columns.openPicker} />
+                {chrome.trailing}
+              </Stack>
+            )}
+          />
         </Stack>
+        <FactColumnPicker
+          {...columns.pickerProps}
+          title="Price comparison columns"
+          description="Choose the columns to show. Drag a column header to change its position."
+          factGroupLabel="Prices and specifications"
+        />
         <ModuleDataSection
-          isLoading={enabled && matrix.isLoading}
+          isLoading={matrixLoading}
           isError={unavailable}
           error={unavailable ? new Error('The price comparison could not be loaded. Nothing here is zero because of this; try again.') : null}
           onRetry={() => void matrix.refetch()}
@@ -391,7 +421,7 @@ export function PriceMatrixLens() {
               ref={chrome.gridRef}
               quickFilterText={chrome.query}
               rowData={rows}
-              columnDefs={columnDefs}
+              columnDefs={columns.columnDefs}
               height={paginatedGridHeight(Math.max(1, Math.min(rows.length, OPS_LIST_PAGE_SIZE)), {
                 rowHeight,
                 headerHeight: headerHeight * 2,

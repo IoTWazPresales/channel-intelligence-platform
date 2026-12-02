@@ -17,7 +17,7 @@ describe('fundingLensFromPath', () => {
 });
 
 describe('production rail', () => {
-  it('uses the measured 244px rail, not the 172px lab shell', () => {
-    expect(RAIL_WIDTH).toBe(244);
+  it('uses the mock-up 172px rail', () => {
+    expect(RAIL_WIDTH).toBe(172);
   });
 });

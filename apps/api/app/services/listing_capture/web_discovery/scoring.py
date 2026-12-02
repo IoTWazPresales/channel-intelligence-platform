@@ -56,6 +56,7 @@ HOW_LOCALE = "page_locale"
 # spaces surround it, so "e-shop" stays one word.
 _TITLE_SPLIT = re.compile(r"\s*[|:·]\s*|\s+[–—-]\s+")
 _NON_ALNUM = re.compile(r"[^a-z0-9]")
+_WORDS = re.compile(r"[a-z0-9]+")
 
 
 # No suffix downloads or disk cache: use the package's bundled PSL snapshot.
@@ -115,10 +116,29 @@ def domain_key(host: str, endings: list[str]) -> str:
     return parts.domain.replace("-", "")
 
 
+def leading_keys(name: str | None) -> list[str]:
+    """Keys for the leading whole words of a multi-word name, shortest first.
+
+    "Alpha Beta Gamma" gives ``alpha`` and ``alphabeta``. The full name is not included (that is
+    ``customer_keys``), and a single-word name has none. Whole words only: no substring or
+    similarity score.
+    """
+    words = _WORDS.findall((name or "").lower())
+    out: list[str] = []
+    for count in range(1, len(words)):
+        key = "".join(words[:count])
+        if key and key not in out:
+            out.append(key)
+    return out
+
+
 def name_match(host: str, name: str | None, endings: list[str]) -> dict[str, Any]:
     keys = customer_keys(name)
     dk = domain_key(host, endings)
-    return {"exact": bool(dk) and dk in keys, "customer_keys": keys, "domain_key": dk}
+    exact = bool(dk) and dk in keys
+    # Weaker than exact: the domain is the start of the name. Review queue only, never auto-saved.
+    leading = bool(dk) and not exact and dk in leading_keys(name)
+    return {"exact": exact, "leading": leading, "customer_keys": keys, "domain_key": dk}
 
 
 def country_match(
@@ -151,12 +171,15 @@ def _segment_keys(text: str | None) -> set[str]:
     return set(customer_keys(text)) if text else set()
 
 
-def homepage_match(home: HomeSignals | None, keys: list[str]) -> dict[str, Any]:
+def homepage_match(
+    home: HomeSignals | None, keys: list[str], leading: list[str] | None = None
+) -> dict[str, Any]:
     """The home page names the customer: ``og:site_name``, a JSON-LD organisation name, or a title
-    segment whose normalised key equals one of the customer's keys."""
+    segment whose normalised key equals one of the customer's keys (or, for the review queue, the
+    leading whole words of a multi-word name)."""
     if home is None or not keys:
         return {"match": False, "via": None}
-    wanted = set(keys)
+    wanted = set(keys) | set(leading or [])
     if _segment_keys(home.og_site_name) & wanted:
         return {"match": True, "via": "og_site_name"}
     for org in home.org_names:
@@ -184,7 +207,7 @@ def build_evidence(
 ) -> dict[str, Any]:
     """The evidence shown in a Preview and stored with a saved site. No email address, ever."""
     names = name_match(host, customer_name, endings)
-    matched = homepage_match(home, names["customer_keys"])
+    matched = homepage_match(home, names["customer_keys"], leading_keys(customer_name))
     evidence: dict[str, Any] = {
         "sources": sorted(sources),
         "name_match": names,
@@ -229,6 +252,8 @@ def has_exact_identity(evidence: dict[str, Any]) -> bool:
     domain_key = str(names.get("domain_key") or "")
     if domain_key and domain_key in keys:
         return True
+    if names.get("leading") is True:
+        return True
     if (evidence.get("homepage") or {}).get("match") is True:
         return True
     return bool(_sources(evidence) & {SOURCE_ON_FILE, SOURCE_EMAIL, SOURCE_USER})
@@ -238,6 +263,8 @@ def _queue_reason(evidence: dict[str, Any]) -> str:
     names = evidence.get("name_match") or {}
     if names.get("exact") is True:
         return "The domain name matches this customer"
+    if names.get("leading") is True:
+        return "The domain name is the start of this customer's name"
     homepage = evidence.get("homepage") or {}
     if homepage.get("match") is True:
         via = homepage.get("via")
@@ -305,15 +332,15 @@ def explain(
     searched = bool(evidence.get("product_search_hits"))
     home_ok = int((evidence.get("homepage") or {}).get("http_status") or 0) == 200
     robots_ok = evidence.get("robots") == "allowed"
+    # A retailer home page rarely carries a price or Product markup, so its absence never removes a
+    # site that has identity. Shop evidence only separates other sellers (above).
     if user_entered:
-        if _shop_missing(evidence):
-            return OUTCOME_DROPPED, REASON_NO_SHOP
         return OUTCOME_USER, "Entered for this customer"
     if exact and country and searched and home_ok and robots_ok:
         return OUTCOME_AUTO, None
-    if _shop_missing(evidence):
-        return OUTCOME_DROPPED, REASON_NO_SHOP
     if not has_exact_identity(evidence):
+        if _shop_missing(evidence):
+            return OUTCOME_DROPPED, REASON_NO_SHOP
         return OUTCOME_DROPPED, REASON_NO_IDENTITY
     return OUTCOME_QUEUE, _queue_reason(evidence)
 
@@ -341,7 +368,7 @@ def rank_key(evidence: dict[str, Any]) -> tuple[int, int, int, int, int, int]:
     sources = set(evidence.get("sources") or [])
     names = evidence.get("name_match") or {}
     return (
-        0 if names.get("exact") else 1,
+        0 if names.get("exact") else (1 if names.get("leading") else 2),
         0 if (evidence.get("country_match") or {}).get("value") else 1,
         -len(evidence.get("product_search_hits") or []),
         0 if (evidence.get("homepage") or {}).get("match") else 1,

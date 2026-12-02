@@ -1,12 +1,66 @@
 'use client';
 
 import { Box, LinearProgress, Paper, Skeleton, Stack, Typography } from '@mui/material';
-import { useTheme } from '@mui/material/styles';
-import type { ReactNode } from 'react';
+import { alpha, lighten, useTheme, type Theme } from '@mui/material/styles';
+import type { KeyboardEvent, ReactNode } from 'react';
 
-import { Sparkline } from './charts';
+import { Sparkline, type ChartTone } from './charts';
 
 export type Severity = 'neutral' | 'good' | 'warn' | 'bad';
+
+/**
+ * How the tile is laid out. `standard` is the headline strip tile every existing caller gets.
+ * `tile` is the dashboard target tile: a tone bar across the top, value with its unit, a trend at the
+ * top right, status beside the delta and a progress rail along the bottom. `target` is the target
+ * builder's preview: title and period, the value beside a ring of attainment, a full-width trend.
+ * Both read their colours from the theme, so light and dark follow the theme and nothing is a literal.
+ */
+export type FigurePresentation = 'standard' | 'tile' | 'target';
+
+const TONE_CHART: Record<Severity, ChartTone> = { neutral: 'primary', good: 'success', warn: 'warning', bad: 'danger' };
+
+function toneOf(theme: Theme, severity: Severity) {
+  const main =
+    severity === 'bad'
+      ? theme.palette.error.main
+      : severity === 'warn'
+        ? theme.palette.warning.main
+        : severity === 'good'
+          ? theme.palette.success.main
+          : theme.palette.primary.main;
+  // Text in a status colour needs the lighter ink on a dark surface; on paper the colour itself reads.
+  const ink = theme.palette.mode === 'dark' ? lighten(main, 0.55) : main;
+  return { main, ink };
+}
+
+function AttainmentRing({ value, tone, label }: { value: number | null; tone: string; label: string }) {
+  const radius = 43;
+  const circumference = 2 * Math.PI * radius;
+  const shown = value == null ? 0 : Math.max(0, Math.min(1, value));
+  return (
+    <Box component="svg" viewBox="0 0 104 104" role="img" aria-label={label} sx={{ width: 104, height: 104, overflow: 'visible' }} data-testid="figure-target-ring">
+      <circle cx="52" cy="52" r={radius} fill="none" strokeWidth="7" style={{ stroke: 'currentColor', opacity: 0.18 }} />
+      <circle
+        cx="52"
+        cy="52"
+        r={radius}
+        fill="none"
+        stroke={tone}
+        strokeWidth="7"
+        strokeLinecap="round"
+        strokeDasharray={circumference}
+        strokeDashoffset={circumference * (1 - shown)}
+        transform="rotate(-90 52 52)"
+      />
+      <text x="52" y="51" textAnchor="middle" style={{ font: 'inherit', fontSize: 16, fontWeight: 600, fill: 'currentColor', fontVariantNumeric: 'tabular-nums' }}>
+        {value == null ? '—' : `${Math.round(value * 1000) / 10}%`}
+      </text>
+      <text x="52" y="65" textAnchor="middle" style={{ font: 'inherit', fontSize: 9, fill: 'currentColor', opacity: 0.8 }}>
+        of target
+      </text>
+    </Box>
+  );
+}
 
 /** Data state of a tile. `ready` is the default; the others replace or annotate the value. */
 export type FigureState = 'ready' | 'loading' | 'empty' | 'stale';
@@ -37,6 +91,8 @@ export function HeadlineFigure({
   state = 'ready',
   stateNote,
   lead = false,
+  presentation = 'standard',
+  statusLabel,
   testId,
 }: {
   label: string;
@@ -71,9 +127,140 @@ export function HeadlineFigure({
   stateNote?: string;
   /** Lead tile in a strip: larger value. */
   lead?: boolean;
+  /** See `FigurePresentation`. Only a ready tile uses `tile` or `target`; loading, empty and stale keep the standard tile. */
+  presentation?: FigurePresentation;
+  /** Status in words ("Behind"), shown with a dot in the status colour by `tile` and `target`. */
+  statusLabel?: string;
   testId?: string;
 }) {
   const theme = useTheme();
+  if (presentation !== 'standard' && state === 'ready') {
+    const { main: toneMain, ink: toneInk } = toneOf(theme, severity);
+    const deltaGoodHere =
+      delta && delta.direction !== 'flat' && delta.goodWhen !== 'neutral' ? (delta.goodWhen ?? 'up') === delta.direction : undefined;
+    const deltaInk =
+      deltaGoodHere === undefined ? theme.palette.text.secondary : deltaGoodHere ? toneOf(theme, 'good').ink : toneOf(theme, 'bad').ink;
+    const arrowGlyph = delta?.direction === 'up' ? '↑' : delta?.direction === 'down' ? '↓' : '■';
+    const deltaText = delta ? `${arrowGlyph} ${delta.text}${delta.period ? ` vs ${delta.period}` : ''}` : null;
+    const sparkValues = sparkline && sparkline.values.length > 1 ? sparkline : null;
+    const status = statusLabel ? (
+      <Typography component="span" sx={{ fontSize: 12, fontWeight: 650, color: toneInk, whiteSpace: 'nowrap' }} data-testid="figure-status">
+        ● {statusLabel}
+      </Typography>
+    ) : null;
+    const rail = progress ? (
+      <LinearProgress
+        variant="determinate"
+        value={Math.max(0, Math.min(1, progress.value)) * 100}
+        aria-label={progress.label}
+        sx={{ mt: 1.1, height: 4, borderRadius: 2, bgcolor: 'action.hover', '& .MuiLinearProgress-bar': { bgcolor: toneMain, borderRadius: 2 } }}
+        data-testid="figure-target-progress"
+      />
+    ) : null;
+    const frame = {
+      position: 'relative',
+      overflow: 'hidden',
+      height: '100%',
+      cursor: onClick ? 'pointer' : 'default',
+      '&::before': { content: '""', position: 'absolute', top: 0, left: 0, right: 0, height: 3, bgcolor: toneMain },
+      '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: 2 },
+    } as const;
+    const interactive = {
+      onClick,
+      role: onClick ? 'button' : undefined,
+      tabIndex: onClick ? 0 : undefined,
+      onKeyDown: onClick ? (e: KeyboardEvent) => (e.key === 'Enter' || e.key === ' ') && onClick() : undefined,
+    };
+
+    if (presentation === 'target') {
+      return (
+        <Paper
+          elevation={0}
+          {...interactive}
+          data-testid={testId}
+          data-state={state}
+          data-presentation="target"
+          sx={{ ...frame, p: 2.5, backgroundImage: `linear-gradient(125deg, ${alpha(theme.palette.primary.main, 0.15)}, transparent 80%)` }}
+        >
+          <Typography component="h3" sx={{ fontSize: 14, fontWeight: 600, pr: 2 }}>
+            {label}
+          </Typography>
+          {caption ? (
+            <Typography sx={{ fontSize: 10, color: 'text.secondary', mt: 0.5 }} data-testid="figure-caption">
+              {caption}
+            </Typography>
+          ) : null}
+          <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 104px', gap: 0.6, alignItems: 'center', mt: 2.5, mb: 1.5 }}>
+            <Box>
+              <Typography sx={{ fontSize: 35, lineHeight: 1.1, fontWeight: 650, letterSpacing: '-1.1px', fontVariantNumeric: 'tabular-nums' }}>{value}</Typography>
+              {unit ? <Typography sx={{ fontSize: 11, color: 'text.secondary', mt: 0.4 }}>{unit}</Typography> : null}
+            </Box>
+            {progress ? <AttainmentRing value={progress.value} tone={toneMain} label={progress.label} /> : null}
+          </Box>
+          {status}
+          {target ? (
+            <Typography sx={{ fontSize: 11, color: 'text.secondary', mt: 0.75, fontVariantNumeric: 'tabular-nums' }}>{target}</Typography>
+          ) : null}
+          {sparkValues ? <Sparkline values={sparkValues.values} label={sparkValues.label} tone={TONE_CHART.neutral} height={57} /> : null}
+          {deltaText ? (
+            <Box sx={{ mt: 1.25, pt: 1.25, borderTop: 1, borderColor: 'divider', fontSize: 10, color: deltaInk, fontVariantNumeric: 'tabular-nums' }}>
+              {deltaText}
+            </Box>
+          ) : null}
+        </Paper>
+      );
+    }
+
+    return (
+      <Paper
+        elevation={0}
+        {...interactive}
+        data-testid={testId}
+        data-state={state}
+        data-presentation="tile"
+        sx={{
+          ...frame,
+          p: '13px 15px 12px',
+          containerType: 'inline-size',
+          backgroundImage: lead ? `linear-gradient(125deg, ${alpha(theme.palette.primary.main, 0.15)}, transparent 70%)` : undefined,
+        }}
+      >
+        <Typography component="h3" sx={{ fontSize: 12, fontWeight: 600 }}>
+          {label}
+        </Typography>
+        <Stack direction="row" alignItems="baseline" spacing={0.9} sx={{ mt: 1.25 }}>
+          <Typography component="span" sx={{ fontSize: 33, lineHeight: 1, fontWeight: 650, letterSpacing: '-1.2px', fontVariantNumeric: 'tabular-nums' }}>
+            {value}
+          </Typography>
+          {unit ? (
+            <Typography component="span" sx={{ fontSize: 11, color: 'text.secondary' }}>
+              {unit}
+            </Typography>
+          ) : null}
+        </Stack>
+        {sparkValues ? (
+          <Box sx={{ position: 'absolute', top: 38, right: 14, width: 88, '@container (max-width: 240px)': { display: 'none' } }}>
+            <Sparkline values={sparkValues.values} label={sparkValues.label} tone={TONE_CHART[severity]} height={34} />
+          </Box>
+        ) : null}
+        {target ? (
+          <Typography sx={{ fontSize: 11, color: 'text.secondary', mt: 0.6, fontVariantNumeric: 'tabular-nums' }}>{target}</Typography>
+        ) : null}
+        {caption ? (
+          <Typography sx={{ fontSize: 11, color: 'text.secondary', mt: 0.6, lineHeight: 1.3 }} data-testid="figure-caption">
+            {caption}
+          </Typography>
+        ) : null}
+        {status || deltaText ? (
+          <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1} sx={{ mt: 1.25, fontSize: 11 }}>
+            {status ?? <span />}
+            {deltaText ? <Box component="span" sx={{ color: deltaInk, fontVariantNumeric: 'tabular-nums' }}>{deltaText}</Box> : null}
+          </Stack>
+        ) : null}
+        {rail}
+      </Paper>
+    );
+  }
   const sevColor =
     severity === 'bad'
       ? theme.palette.error.main

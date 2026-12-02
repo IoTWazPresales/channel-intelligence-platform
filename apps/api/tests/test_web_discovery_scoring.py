@@ -313,22 +313,54 @@ def test_product_search_only_without_shop_evidence_is_dropped() -> None:
     assert scoring.decide(unchecked) == scoring.OUTCOME_OTHER_SELLER
 
 
-def test_no_shop_evidence_is_dropped_and_a_price_still_queues() -> None:
+def test_missing_shop_evidence_never_removes_a_site_that_has_identity() -> None:
+    # A retailer home page rarely carries a price or Product markup.
     missing = _evidence("alphagadgets.example.test")
     missing["shop"] = {"checked": True, "has_product_or_offer": False, "has_price": False}
     outcome, reason = scoring.explain(missing)
-    assert outcome == scoring.OUTCOME_DROPPED
-    assert reason == "no shop evidence"
-    assert scoring.decide(missing, user_entered=True) == scoring.OUTCOME_DROPPED
+    assert outcome == scoring.OUTCOME_QUEUE
+    assert reason == "The domain name matches this customer"
+    assert scoring.decide(missing, user_entered=True) == scoring.OUTCOME_USER
     priced = _evidence("alphagadgets.example.test")
     priced["shop"] = {"checked": True, "has_product_or_offer": False, "has_price": True}
     assert scoring.decide(priced) == scoring.OUTCOME_QUEUE
-    unparsed = _evidence("alphagadgets.example.test", hits=[dict(HIT)])
-    unparsed["shop"] = {"checked": True, "has_product_or_offer": False, "has_price": False}
-    assert scoring.decide(unparsed) == scoring.OUTCOME_DROPPED
+    searched = _evidence("alphagadgets.example.test", hits=[dict(HIT)])
+    searched["shop"] = {"checked": True, "has_product_or_offer": False, "has_price": False}
+    assert scoring.decide(searched) == scoring.OUTCOME_QUEUE
     auto = _evidence("alphagadgets.zz", hits=[dict(HIT)])
     auto["shop"] = {"checked": True, "has_product_or_offer": False, "has_price": False}
     assert scoring.decide(auto) == scoring.OUTCOME_AUTO
+
+
+def test_no_shop_evidence_still_drops_a_site_with_no_identity() -> None:
+    stranger = _evidence("unrelated.example.test")
+    stranger["shop"] = {"checked": True, "has_product_or_offer": False, "has_price": False}
+    assert scoring.explain(stranger) == (scoring.OUTCOME_DROPPED, "no shop evidence")
+    seller = _evidence("unrelated.example.test", hits=[dict(HIT)], sources={scoring.SOURCE_PRODUCT_SEARCH})
+    seller["shop"] = {"checked": True, "has_product_or_offer": False, "has_price": False}
+    assert scoring.explain(seller) == (scoring.OUTCOME_DROPPED, "no shop evidence")
+
+
+def test_a_domain_that_is_the_start_of_the_name_queues_but_never_auto_saves() -> None:
+    assert scoring.leading_keys("Alpha Gadgets") == ["alpha"]
+    assert scoring.leading_keys("Alpha") == []
+    for host in ("alpha.example.test", "alpha.zz"):
+        evidence = _evidence(host, name="Alpha Gadgets", hits=[dict(HIT)])
+        assert evidence["name_match"]["exact"] is False
+        assert evidence["name_match"]["leading"] is True
+        outcome, reason = scoring.explain(evidence)
+        assert outcome == scoring.OUTCOME_QUEUE
+        assert reason == "The domain name is the start of this customer's name"
+    # Whole words only: a prefix of a word is not a leading word.
+    assert scoring.name_match("alp.example.test", "Alpha Gadgets", ENDINGS)["leading"] is False
+    assert scoring.name_match("gadgets.example.test", "Alpha Gadgets", ENDINGS)["leading"] is False
+
+
+def test_a_home_page_title_that_is_the_start_of_the_name_gives_identity_for_review() -> None:
+    home = HomeSignals(title="Alpha | Laptops and Electronics")
+    evidence = _evidence("someothername.example.test", name="Alpha Gadgets", home=home)
+    assert evidence["homepage"]["match"] is True
+    assert scoring.decide(evidence) == scoring.OUTCOME_QUEUE
 
 
 def test_the_search_provider_host_is_dropped_even_when_auto_signals_match() -> None:

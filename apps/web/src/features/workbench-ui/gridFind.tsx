@@ -219,6 +219,8 @@ export function useFactGridChrome(
     findDisabled?: boolean;
     label?: string;
     layout?: FactGridLayout;
+    /** Isolates browser views without changing the public grid ID. Null keeps views in memory. */
+    viewerScope?: string | null;
   },
 ) {
   const find = useGridFind();
@@ -231,16 +233,26 @@ export function useFactGridChrome(
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState('');
   const optionalFields = opts?.layout?.optionalFields;
+  const scope = opts?.viewerScope;
+  const storageKey = scope === null ? null : savedFindViewsKey(scope === undefined ? gridId : `${gridId}.${scope}`);
 
   useEffect(() => {
-    setViews(readSavedFindViews(window.localStorage.getItem(savedFindViewsKey(gridId))));
+    try {
+      setViews(storageKey ? readSavedFindViews(window.localStorage.getItem(storageKey)) : []);
+    } catch {
+      setViews([]);
+    }
     setActive(ALL_VIEW);
     pendingRef.current = null;
-  }, [gridId]);
+  }, [storageKey]);
 
   const persist = (next: SavedFindView[]) => {
     setViews(next);
-    window.localStorage.setItem(savedFindViewsKey(gridId), JSON.stringify(next));
+    try {
+      if (storageKey) window.localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      /* Views remain usable for the current session if browser storage is unavailable. */
+    }
   };
 
   const applyGridState = (view: SavedFindView) => {
@@ -294,7 +306,7 @@ export function useFactGridChrome(
     if (!match) return;
     find.apply(match.find);
     if (match.optionalFields) layoutRef.current?.replaceOptionalFields(match.optionalFields);
-    pendingRef.current = match;
+    pendingRef.current = match.optionalFields?.length || !applyGridState(match) ? match : null;
   };
 
   const clearFind = () => {

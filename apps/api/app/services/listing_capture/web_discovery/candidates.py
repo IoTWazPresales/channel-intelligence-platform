@@ -39,7 +39,11 @@ from app.services.listing_capture import discovery
 from app.services.listing_capture.site_onboarding import SiteOnboardError, normalize_domain
 from app.services.listing_capture.web_discovery.homepage import HomeSignals, parse_home
 from app.services.listing_capture.web_discovery.page_facts import shop_evidence_from_html
-from app.services.listing_capture.web_discovery.polite import DEFAULT_SPACING_SECONDS, Fetched
+from app.services.listing_capture.web_discovery.polite import (
+    DEFAULT_SPACING_SECONDS,
+    REFUSED_ROBOTS_REDIRECT,
+    Fetched,
+)
 from app.services.listing_capture.web_discovery.search_parsers import detect_block
 from app.services.listing_capture.web_discovery.scoring import (
     OUTCOME_DROPPED,
@@ -530,6 +534,16 @@ def gather_candidates(
 def _apply_fetch(item: Candidate, fetched: Fetched) -> None:
     item.http_status = int(fetched.status or 0)
     item.final_url = fetched.final_url
+    if fetched.refused == REFUSED_ROBOTS_REDIRECT:
+        target = urlsplit(fetched.final_url or "")
+        where = (target.path or "/") + ("?…" if target.query else "")
+        item.drop_reason = (
+            f"The site redirected the check to {target.netloc}{where}, which its robots.txt disallows. "
+            "The home page itself was not refused."
+        )
+        item.robots = "allowed"
+        item.extra["redirect_refusal"] = {"requested": item.host, "redirected_to_host": target.netloc, "path": target.path or "/"}
+        return
     if fetched.refused is not None:
         item.drop_reason = DROP_ROBOTS if fetched.refused == "robots" else str(fetched.refused)
         item.robots = "disallowed" if fetched.refused == "robots" else "unknown"
