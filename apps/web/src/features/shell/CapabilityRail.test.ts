@@ -10,9 +10,9 @@ const prod = readFileSync(join(here, 'CapabilityRail.tsx'), 'utf8');
 const lab = readFileSync(join(here, '../../design-lab/shell/LabShell.tsx'), 'utf8');
 
 describe('CapabilityRail BACKLOG-181 port', () => {
-  it('rail is the mock-up 172px, the same as the lab shell', () => {
-    expect(RAIL_WIDTH).toBe(172);
-    expect(lab).toContain('export const RAIL_WIDTH = 172');
+  it('rail is 208px, the same as the lab shell', () => {
+    expect(RAIL_WIDTH).toBe(208);
+    expect(lab).toContain('export const RAIL_WIDTH = 208');
   });
 
   it('carries sticky headers, raised groups, mockup accent rails, and no guide rail', () => {
@@ -26,18 +26,19 @@ describe('CapabilityRail BACKLOG-181 port', () => {
     expect(lab).toContain("bgcolor: 'background.paper'");
     expect(prod).toContain("borderLeft: '2px solid'");
     expect(prod).toContain("textTransform: 'uppercase'");
-    expect(prod).toContain("letterSpacing: '1.4px'");
+    expect(prod).toContain("letterSpacing: '0.4px'");
     expect(prod).not.toContain("borderLeft: '1px solid'");
     expect(lab).not.toContain("borderLeft: '1px solid'");
   });
 
-  it('a long group heading wraps beside its count and chevron instead of being cut off', () => {
-    // FACT: "PROMOTIONS & FUNDING" is 154.2px at the eyebrow type (Playwright, 26 Nov), wider than the 144px content box.
-    // A heading that wide must wrap; the count chip and chevron keep their own slots and never shrink.
+  it('a group heading stays on one line with the count beside it', () => {
+    // "PROMOTIONS & FUNDING" is 154.2px at the old 1.4px tracking. 0.4px tracking and a 208px rail
+    // leave the heading and its count on one line (content box is the rail minus 14px padding each side).
     const contentBox = RAIL_WIDTH - 14 * 2;
-    expect(154.2).toBeGreaterThan(contentBox - 10);
-    expect(prod).toContain("whiteSpace: 'normal'");
-    expect(prod).toContain("overflowWrap: 'anywhere'");
+    expect(contentBox).toBeGreaterThan(154);
+    expect(prod).toContain("whiteSpace: 'nowrap'");
+    expect(prod).not.toContain("whiteSpace: 'normal'");
+    expect(prod).not.toContain("overflowWrap: 'anywhere'");
     expect(prod).toContain('RAIL_COUNT.rowGapPx');
     expect(prod).toContain('RAIL_COUNT.chipPadXPx');
     expect(prod).toContain('RAIL_COUNT.chevronPx');

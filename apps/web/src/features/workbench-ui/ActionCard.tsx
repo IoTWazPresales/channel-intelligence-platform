@@ -19,6 +19,7 @@ export function ActionCard({
   actionLabel = 'Open',
   testId,
   icon,
+  variant = 'large',
 }: {
   href: string;
   eyebrow?: ReactNode;
@@ -27,14 +28,62 @@ export function ActionCard({
   actionLabel?: string;
   testId?: string;
   icon?: ReactNode;
+  /** `compact` is the 57px strip. `large` is the column tile. */
+  variant?: 'large' | 'compact';
 }) {
   const theme = useTheme();
+  if (variant === 'compact') {
+    return (
+      <Card
+        component={NextLink}
+        href={href}
+        variant="outlined"
+        data-testid={testId}
+        data-variant="compact"
+        sx={{
+          display: 'flex',
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '7px',
+          minHeight: 57,
+          height: 57,
+          px: '12px',
+          py: '8px',
+          textAlign: 'left',
+          textDecoration: 'none',
+          color: 'inherit',
+          boxShadow: 'none',
+          bgcolor: 'background.paper',
+          '&:hover': { borderColor: 'primary.main', bgcolor: alpha(theme.palette.primary.main, 0.06) },
+          '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 },
+        }}
+      >
+        <Box sx={{ minWidth: 0 }}>
+          {eyebrow ? (
+            <Typography
+              component="div"
+              color="text.secondary"
+              sx={{ fontSize: 9, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', lineHeight: 1.2 }}
+            >
+              {eyebrow}
+            </Typography>
+          ) : null}
+          <Typography component="div" sx={{ fontSize: 11, fontWeight: 600, lineHeight: 1.25 }}>
+            {title}
+          </Typography>
+        </Box>
+        <ArrowForwardIosIcon sx={{ fontSize: 16, color: 'primary.main', flexShrink: 0 }} />
+      </Card>
+    );
+  }
   return (
     <Card
       component={NextLink}
       href={href}
       variant="outlined"
       data-testid={testId}
+      data-variant="large"
       sx={{
         display: 'flex',
         flexDirection: 'column',

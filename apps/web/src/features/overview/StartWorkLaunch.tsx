@@ -70,6 +70,7 @@ export function StartWorkLaunch({
               description={v.what}
               actionLabel="Start"
               icon={START_ICONS[v.id]}
+              variant={layout === 'column' ? 'large' : 'compact'}
             />
           ))}
         </Box>

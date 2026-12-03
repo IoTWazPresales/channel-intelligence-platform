@@ -113,7 +113,7 @@ export function ChartControls({
             aria-label={topNLabel}
           >
             {topNOptions(value.topN).map((n) => (
-              <ToggleButton key={String(n)} value={n} sx={{ px: 1, py: 0.25, minWidth: 36 }} aria-label={n === 'all' ? 'Show all' : `Show top ${n}`}>
+              <ToggleButton key={String(n)} value={n} sx={{ px: 1, py: 0, minWidth: 28, height: 28, minHeight: 28, fontSize: 11, lineHeight: 1 }} aria-label={n === 'all' ? 'Show all' : `Show top ${n}`}>
                 {n === 'all' ? 'All' : n}
               </ToggleButton>
             ))}
@@ -127,7 +127,12 @@ export function ChartControls({
           onChange={(e) => onChange({ ...value, sort: SORT_OF[e.target.value as SortKey] })}
           inputProps={{ 'aria-label': 'Sort' }}
           SelectDisplayProps={{ 'aria-label': 'Sort' } as React.HTMLAttributes<HTMLDivElement>}
-          sx={{ fontSize: 13, '& .MuiSelect-select': { py: 0.5 } }}
+          sx={{
+            height: 28,
+            fontSize: 11,
+            '& .MuiSelect-select': { py: 0, minHeight: 0, fontSize: 11, lineHeight: '26px', display: 'flex', alignItems: 'center' },
+            '& .MuiOutlinedInput-notchedOutline': { top: 0 },
+          }}
         >
           <MenuItem value="value-desc">Highest first</MenuItem>
           <MenuItem value="value-asc">Lowest first</MenuItem>

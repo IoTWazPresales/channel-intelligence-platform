@@ -20,13 +20,12 @@ import { NAV_STORAGE_GROUP_EXPANDED, railNavGroups, type NavGroup } from '@/feat
 import { activeNavGroup } from '@/features/shell/navPageChrome';
 
 /**
- * The rail is the mock-up's 172px (`docs/design/dashboard-v2/index.html` `.shell` grid). A group heading wider than
- * the 144px content box ("PROMOTIONS & FUNDING" is 154.2px at the eyebrow type, Playwright 26 Nov) wraps onto a second
- * line beside its count and chevron instead of widening the rail or being cut off, so no heading is ever truncated.
- * The count chip and chevron keep their own slots (RAIL_COUNT) and stay on the first line.
+ * The rail is 208px so a group heading stays on one line with its count beside it.
+ * Letter-spacing is tighter than the 172px rail (that width wrapped "Promotions & Funding").
+ * The count chip and chevron keep their own slots (RAIL_COUNT) and do not wrap under the heading.
  * Everything else in the rail is the mock-up's own geometry (NAV_MOCK).
  */
-export const RAIL_WIDTH = 172;
+export const RAIL_WIDTH = 208;
 
 /**
  * Heading-row slots for the count chip. Not tenant config: fixed so a three-digit count stays inside RAIL_WIDTH.
@@ -47,7 +46,7 @@ export const NAV_MOCK = {
   padding: '24px 14px',
   gap: '25px',
   groupGap: '5px',
-  eyebrow: { fontSize: 10, fontWeight: 700, letterSpacing: '1.4px', padding: '0 10px 7px' },
+  eyebrow: { fontSize: 10, fontWeight: 700, letterSpacing: '0.4px', padding: '0 10px 7px' },
   item: { padding: '9px 10px', borderLeft: '2px solid', radius: '0 8px 8px 0', activeWeight: 600 },
   brand: { gap: '10px', fontSize: 15, fontWeight: 700, letterSpacing: '-.3px', smallSize: 10, smallLetterSpacing: '.5px' },
   foot: { padding: '12px 9px 0', fontSize: 11 },
@@ -253,7 +252,7 @@ export function CapabilityRail({
                   zIndex: 2,
                   bgcolor: 'background.elevated',
                   display: 'flex',
-                  alignItems: 'flex-start',
+                  alignItems: 'center',
                   gap: `${RAIL_COUNT.rowGapPx}px`,
                   minWidth: 0,
                   overflow: 'hidden',
@@ -269,10 +268,11 @@ export function CapabilityRail({
                 <Typography
                   component="span"
                   sx={{
-                    flex: 1,
+                    flex: '1 1 auto',
                     minWidth: 0,
-                    overflowWrap: 'anywhere',
-                    whiteSpace: 'normal',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
                     color: 'inherit',
                     fontSize: NAV_MOCK.eyebrow.fontSize,
                     fontWeight: NAV_MOCK.eyebrow.fontWeight,

@@ -31,7 +31,7 @@ export function Panel({
       sx={{ boxShadow: 'var(--shadow)', display: 'flex', flexDirection: 'column', minHeight, height: '100%', ...sx }}
     >
       {title || actions ? (
-        <Stack direction="row" alignItems="flex-start" justifyContent="space-between" sx={{ px: 2, pt: 1.5, pb: 1, gap: 1 }}>
+        <Stack direction="row" alignItems="flex-start" justifyContent="space-between" sx={{ px: '14px', pt: '12px', pb: '6px', gap: 1 }}>
           <Box sx={{ minWidth: 0 }}>
             {title ? (
               <Typography variant="panelTitle" component="h2">
@@ -39,7 +39,7 @@ export function Panel({
               </Typography>
             ) : null}
             {subtitle ? (
-              <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+              <Typography component="p" color="text.secondary" sx={{ display: 'block', m: 0, fontSize: 10, lineHeight: 1.35 }}>
                 {subtitle}
               </Typography>
             ) : null}
@@ -79,7 +79,7 @@ export function PanelRow({
       onKeyDown={href || !onClick ? undefined : (e) => (e.key === 'Enter' || e.key === ' ') && onClick()}
       sx={{
         display: 'flex',
-        alignItems: 'center',
+        alignItems: 'flex-start',
         gap: 1.5,
         py: 1,
         px: 1.5,
@@ -92,11 +92,11 @@ export function PanelRow({
       }}
     >
       <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Typography variant="body2" component="div" sx={{ fontWeight: 500 }} noWrap>
+        <Typography variant="body2" component="div" sx={{ fontWeight: 500, overflowWrap: 'anywhere' }}>
           {primary}
         </Typography>
         {secondary ? (
-          <Typography variant="caption" component="div" color="text.secondary" noWrap sx={{ display: 'block' }}>
+          <Typography variant="caption" component="div" color="text.secondary" sx={{ display: 'block', overflowWrap: 'anywhere' }}>
             {secondary}
           </Typography>
         ) : null}
