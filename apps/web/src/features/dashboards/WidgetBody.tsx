@@ -1,6 +1,7 @@
 'use client';
 
 import { Alert, Box, Skeleton, Typography } from '@mui/material';
+import { useTheme } from '@mui/material/styles';
 import type { ColDef } from 'ag-grid-community';
 import { useMemo } from 'react';
 
@@ -9,6 +10,7 @@ import { ChartControls, useChartControls } from '@/features/workbench-ui/ChartCo
 import { applyTopN, sortRows } from '@/features/workbench-ui/chartRows';
 import { HeadlineFigure } from '@/features/workbench-ui/HeadlineFigure';
 import { safeDisplayError } from '@/lib/api';
+import { gridRowMetrics } from '@/theme/gridDensity';
 
 import type { QueryResult, WidgetVisual } from './types';
 import { WidgetChart } from './WidgetChart';
@@ -29,6 +31,9 @@ type Props = {
   fitHeight?: number;
 };
 
+/** Rows a widget's table shows before it scrolls inside its own border. */
+const TABLE_ROWS = 10;
+
 /** What a widget shows for one query result: a number, a table or a chart. Shared by the canvas and the editor preview. */
 export function WidgetBody({ metricKey, metricLabel, formula, visual: saved, grains, result, loading, error, testKey, chartHeight, fitHeight }: Props) {
   const unit = metricUnit(metricKey, formula);
@@ -43,6 +48,8 @@ export function WidgetBody({ metricKey, metricLabel, formula, visual: saved, gra
       })),
     [metricLabel, result?.rows, unit],
   );
+  const theme = useTheme();
+  const grid = gridRowMetrics(theme.density);
   const tableCtl = useChartControls({ topN: 10, sort: { by: 'value', dir: 'desc' } }, visual === 'table');
   const tableView = useMemo(() => {
     const rows = result?.rows ?? [];
@@ -81,10 +88,13 @@ export function WidgetBody({ metricKey, metricLabel, formula, visual: saved, gra
     return <HeadlineFigure compact label={metricLabel} value={formatValue(result.value, unit)} testId={`dashboard-widget-value-${testKey}`} />;
   }
   if (visual === 'table') {
+    // The grid is as tall as the rows it shows (up to TABLE_ROWS; more scroll inside it). A height of 100% resolved
+    // against this auto-height box drew a 0 px grid: only the controls showed (home restyle defect 4).
+    const tableHeight = grid.headerHeight + Math.min(Math.max(tableView.shown.length, 1), TABLE_ROWS) * grid.rowHeight + 2;
     return (
       <Box data-testid={`dashboard-widget-table-${testKey}`}>
         <ChartControls value={tableCtl.state} onChange={tableCtl.setState} shown={tableView.shown.length} total={tableView.total} testId={`dashboard-table-controls-${testKey}`} />
-        <EnterpriseDataGrid rowData={tableView.shown} columnDefs={colDefs} height="100%" />
+        <EnterpriseDataGrid rowData={tableView.shown} columnDefs={colDefs} height={tableHeight} />
       </Box>
     );
   }

@@ -5,7 +5,7 @@ import DragIndicatorIcon from '@mui/icons-material/DragIndicator';
 import { Box, Button, Link, Paper, Stack, Typography } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import NextLink from 'next/link';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 
 import type { BriefSignal } from '@/features/brief/BriefSignalRow';
 import { useDashboardLayoutKey } from '@/features/dashboards/DashboardGrid';
@@ -27,8 +27,9 @@ export type SavedReportItem = {
  */
 export function HomeTileFrame({ tileKey, label, editing, children }: { tileKey: string; label: string; editing: boolean; children: ReactNode }) {
   const onLayoutKey = useDashboardLayoutKey();
+  // Never scrolls or draws past its box: a tile is sized to its content, and a long list scrolls inside its panel.
   return (
-    <Box sx={{ position: 'relative', height: '100%', minWidth: 0, overflowY: 'auto', borderRadius: 1.5 }} data-testid={`home-tile-${tileKey}`}>
+    <Box sx={{ position: 'relative', height: '100%', minWidth: 0, overflow: 'hidden', borderRadius: 1.5 }} data-testid={`home-tile-${tileKey}`}>
       {children}
       {editing ? (
         <Box
@@ -60,6 +61,85 @@ export function HomeTileFrame({ tileKey, label, editing, children }: { tileKey: 
       ) : null}
     </Box>
   );
+}
+
+/** Up to this much of a tile's bottom padding may fall outside its box, so a tile is not given a whole extra row for it. */
+const FIT_PAD_SLACK_PX = 6;
+
+/**
+ * Pixels a tile needs to show all of its content: everything above the `[data-fit-content]` element, the element's own
+ * height (it is never stretched to its box), and what sits below its container (card footer, borders, padding), less
+ * up to FIT_PAD_SLACK_PX of trailing padding. Null when the tile has no such element.
+ */
+export function naturalHeight(root: HTMLElement): number | null {
+  const marker = root.querySelector<HTMLElement>('[data-fit-content]');
+  const host = marker?.parentElement;
+  if (!marker || !host) return null;
+  const rootBox = root.getBoundingClientRect();
+  const hostBox = host.getBoundingClientRect();
+  const markerBox = marker.getBoundingClientRect();
+  const hostStyle = window.getComputedStyle(host);
+  const markerStyle = window.getComputedStyle(marker);
+  const above = markerBox.top + host.scrollTop - rootBox.top;
+  const hostPad = parseFloat(hostStyle.paddingBottom) || 0;
+  const below = rootBox.bottom - hostBox.bottom + hostPad + (parseFloat(markerStyle.marginBottom) || 0);
+  const slack = Math.min(FIT_PAD_SLACK_PX, hostPad + (parseFloat(markerStyle.paddingBottom) || 0));
+  return Math.ceil(above + marker.offsetHeight + below - slack);
+}
+
+/**
+ * Measures the tile it wraps (`naturalHeight`) and reports it as `onFit(fitKey, px)`: on mount, whenever the content
+ * changes (new data, a loading state ending) and whenever its width changes. Where the browser has no ResizeObserver
+ * (tests) it measures once. A new component: DashboardGrid's `useBoxHeight` measures the box a card is given, not the
+ * height its content needs, so it could not size a tile.
+ */
+export function FitBox({ fitKey, onFit, children }: { fitKey: string; onFit: (key: string, px: number) => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const report = useRef(onFit);
+  report.current = onFit;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    let frame = 0;
+    let marker: Element | null = null;
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => schedule());
+    const measure = () => {
+      frame = 0;
+      const next = el.querySelector('[data-fit-content]');
+      if (next !== marker) {
+        if (marker) ro?.unobserve(marker);
+        marker = next;
+        if (marker) ro?.observe(marker);
+      }
+      const px = naturalHeight(el);
+      if (px != null && px > 0) report.current(fitKey, px);
+    };
+    function schedule() {
+      if (!frame) frame = window.requestAnimationFrame(measure);
+    }
+    ro?.observe(el);
+    const mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver(() => schedule());
+    mo?.observe(el, { childList: true, subtree: true, characterData: true });
+    measure();
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      ro?.disconnect();
+      mo?.disconnect();
+    };
+  }, [fitKey]);
+  return (
+    <Box ref={ref} sx={{ height: '100%', minWidth: 0 }} data-testid={`home-fit-${fitKey}`}>
+      {children}
+    </Box>
+  );
+}
+
+/** Owner and age of an attention item, or null when both are unknown (an "Unassigned · Age unavailable" line says nothing). */
+export function attentionMeta(s: Pick<BriefSignal, 'owner_label' | 'age_at' | 'age_basis'>): string | null {
+  const owner = s.owner_label?.trim() || null;
+  const ageKnown = Boolean(s.age_at && s.age_basis && Number.isFinite(Date.parse(s.age_at)));
+  if (!owner && !ageKnown) return null;
+  return [owner ?? 'Unassigned', attentionAge(s.age_at, s.age_basis)].join(' · ');
 }
 
 function severityTone(s: BriefSignal): 'error' | 'warning' | 'primary' {
@@ -96,7 +176,7 @@ export function NeedsAttentionTile({
       }
       flush
     >
-      <Box data-testid="attention-zone" sx={{ px: '14px', pb: 1.25, display: 'flex', flexDirection: 'column', gap: 1 }}>
+      <Box data-testid="attention-zone" data-fit-content sx={{ px: '14px', pb: 1.25, display: 'flex', flexDirection: 'column', gap: 1 }}>
         {loading ? (
           <Typography variant="body2" color="text.secondary">
             Loading attention.
@@ -124,7 +204,7 @@ export function NeedsAttentionTile({
           >
             {ordered.map((s, i) => {
               const tone = severityTone(s);
-              const meta = [s.owner_label ?? 'Unassigned', attentionAge(s.age_at, s.age_basis)].filter(Boolean).join(' · ');
+              const meta = attentionMeta(s);
               return (
                 <Box
                   component="li"
@@ -154,7 +234,11 @@ export function NeedsAttentionTile({
                   {s.detail ? (
                     <Typography sx={{ fontSize: 12, color: 'text.secondary', overflowWrap: 'anywhere', pl: '30px' }}>{s.detail}</Typography>
                   ) : null}
-                  <Typography sx={{ fontSize: 11, color: 'text.secondary', pl: '30px' }}>{meta}</Typography>
+                  {meta ? (
+                    <Typography sx={{ fontSize: 11, color: 'text.secondary', pl: '30px' }} data-testid={`attention-meta-${s.id}`}>
+                      {meta}
+                    </Typography>
+                  ) : null}
                   <Box sx={{ mt: 'auto', pl: '30px', pt: 0.25 }}>
                     <Link
                       component={NextLink}
@@ -200,14 +284,15 @@ export function PinnedReportsTile({
         </Button>
       }
       flush
+      scroll
     >
-      <Stack spacing={0.25} sx={{ px: 1, pb: 1 }} data-testid="pinned-reports">
+      <Stack spacing={0.25} sx={{ px: 1, pb: 1 }} data-testid="pinned-reports" data-fit-content>
         {unavailable ? (
           <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 1 }}>
             Saved reports are not available right now.
           </Typography>
         ) : pinned.length === 0 ? (
-          <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 1 }}>
+          <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 0.5 }}>
             Nothing pinned. Open All reports and choose Pin to Overview.
           </Typography>
         ) : (
@@ -227,7 +312,19 @@ export function PinnedReportsTile({
   );
 }
 
-/** The target row's last tile while it has fewer than three targets: where a person sets one. */
+/** The target row with no targets yet: one slim line, not an empty box. */
+export function NoTargetsLine() {
+  return (
+    <Typography sx={{ fontSize: 12, color: 'text.secondary' }} data-testid="overview-no-targets">
+      No targets yet ·{' '}
+      <Link component={NextLink} href="/dashboards/targets" underline="hover" sx={{ fontWeight: 600 }} data-testid="overview-add-target">
+        Add a target →
+      </Link>
+    </Typography>
+  );
+}
+
+/** The target row's last tile while it has one or two targets: where a person sets another, as tall as a target tile. */
 export function AddTargetTile() {
   return (
     <Paper
@@ -242,7 +339,6 @@ export function AddTargetTile() {
         justifyContent: 'center',
         gap: 0.5,
         height: '100%',
-        minHeight: 132,
         p: '13px 15px 12px',
         textDecoration: 'none',
         color: 'inherit',

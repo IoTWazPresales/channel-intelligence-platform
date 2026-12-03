@@ -45,6 +45,12 @@ type Props = {
   centerBody?: boolean;
   /** `tile`: a v2 KPI drawn as its bare headline tile, no card header or footer (the Overview target row). */
   presentation?: 'card' | 'tile';
+  /**
+   * Sized to content (the Overview home grid): the body is not stretched or centred, and is marked `data-fit-content`
+   * so the grid can measure it and give the tile the rows it needs. A KPI without a target draws HeadlineFigure's
+   * standard presentation.
+   */
+  fit?: boolean;
 };
 
 function plainDefinition(formula: unknown, metricKey: string): string | null {
@@ -102,13 +108,14 @@ export function DashboardWidgetCard(props: Props) {
         dragHandle={props.dragHandle ?? true}
         centerBody={props.centerBody}
         presentation={props.presentation}
+        fit={props.fit}
       />
     );
   }
   return <V1WidgetCard {...props} widget={widget} />;
 }
 
-function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate, ctx, dashboardName = 'dashboard', dragHandle = true, centerBody = false }: Props) {
+function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate, ctx, dashboardName = 'dashboard', dragHandle = true, centerBody = false, fit = false }: Props) {
   const theme = useTheme();
   const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
   const onLayoutKey = useDashboardLayoutKey();
@@ -250,9 +257,17 @@ function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate
         </Typography>
       ) : null}
       <Fade in appear timeout={reduceMotion ? 0 : 420} key={q.isLoading ? 'loading' : 'shown'}>
-        <Box ref={bodyRef} sx={{ flex: 1, px: 0.5, pb: 0.5, minHeight: 0, overflowY: 'auto', ...(centerBody ? { display: 'flex', flexDirection: 'column' } : {}) }}>
+        <Box ref={bodyRef} sx={{ flex: 1, px: 0.5, pb: 0.5, minHeight: 0, overflowY: 'auto', ...(centerBody && !fit ? { display: 'flex', flexDirection: 'column' } : {}) }}>
           {/* Auto margins centre a shorter body and fall to zero when it overflows, so nothing is clipped at the top. */}
-          {centerBody ? <Box sx={{ my: 'auto', minWidth: 0 }}>{body(undefined, boxHeight)}</Box> : body(undefined, boxHeight)}
+          {fit ? (
+            <Box data-fit-content sx={{ minWidth: 0 }}>
+              {body()}
+            </Box>
+          ) : centerBody ? (
+            <Box sx={{ my: 'auto', minWidth: 0 }}>{body(undefined, boxHeight)}</Box>
+          ) : (
+            body(undefined, boxHeight)
+          )}
         </Box>
       </Fade>
       <Dialog fullScreen open={full} onClose={() => setFull(false)}>

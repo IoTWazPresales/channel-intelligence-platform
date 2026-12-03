@@ -121,6 +121,7 @@ export function V2WidgetCard({
   onFit,
   centerBody = false,
   presentation = 'card',
+  fit: sizedToContent = false,
 }: {
   widget: DashboardWidget;
   def: DefinitionV2;
@@ -138,6 +139,8 @@ export function V2WidgetCard({
    * no card header or footer; its trend line is drawn even when the widget did not ask for one. Other visuals ignore it.
    */
   presentation?: 'card' | 'tile';
+  /** Sized to content (the Overview home grid): the body is not stretched or centred and is marked `data-fit-content`. */
+  fit?: boolean;
 }) {
   const theme = useTheme();
   const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
@@ -311,6 +314,7 @@ export function V2WidgetCard({
         chartHeight={height}
         fitHeight={fit}
         kpiLabel={bareTile ? widget.title : undefined}
+        kpiSized={sizedToContent && !bareTile}
       />
     );
   };
@@ -404,9 +408,17 @@ export function V2WidgetCard({
       </Stack>
       <NotFilteredLine items={plan.notFiltered} testId={`dashboard-widget-not-filtered-${widget.id}`} />
       <Fade in appear timeout={reduceMotion ? 0 : 420} key={main.isLoading && !data ? 'loading' : 'shown'}>
-        <Box ref={bodyRef} sx={{ flex: 1, px: 0.5, pb: 0, minHeight: 0, overflowY: 'auto', ...(centerBody ? { display: 'flex', flexDirection: 'column' } : {}) }}>
+        <Box ref={bodyRef} sx={{ flex: 1, px: 0.5, pb: 0, minHeight: 0, overflowY: 'auto', ...(centerBody && !sizedToContent ? { display: 'flex', flexDirection: 'column' } : {}) }}>
           {/* Auto margins centre a shorter body and fall to zero when it overflows, so nothing is clipped at the top. */}
-          {centerBody ? <Box sx={{ my: 'auto', minWidth: 0 }}>{body(undefined, boxHeight)}</Box> : body(undefined, boxHeight)}
+          {sizedToContent ? (
+            <Box data-fit-content sx={{ minWidth: 0 }}>
+              {body()}
+            </Box>
+          ) : centerBody ? (
+            <Box sx={{ my: 'auto', minWidth: 0 }}>{body(undefined, boxHeight)}</Box>
+          ) : (
+            body(undefined, boxHeight)
+          )}
         </Box>
       </Fade>
       {footer}

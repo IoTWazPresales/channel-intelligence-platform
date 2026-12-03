@@ -125,9 +125,11 @@ function renderHub() {
 const boxOf = (key: string): Box => JSON.parse(screen.getByTestId(`grid-item-${key}`).getAttribute('data-box') ?? 'null');
 
 let nextId = 100;
+/** A breakdown each visual suits, so a v1 fixture widget draws the visual it was saved with. */
+const GRAINS: Record<string, string[]> = { line: ['period'], area: ['period'], bar: ['period'], hbar: ['customer'], table: ['customer', 'product'] };
 function w(visual: string, extra: Record<string, unknown> = {}) {
   const id = nextId++;
-  return { id, dashboard_id: 1, title: `${visual} ${id}`, visual, metric_key: 'm', grains: [], filters: {}, period_grain: null, layout_json: null, saved_report_id: null, sort_order: id, ...extra };
+  return { id, dashboard_id: 1, title: `${visual} ${id}`, visual, metric_key: 'm', grains: GRAINS[visual] ?? [], filters: {}, period_grain: null, layout_json: null, saved_report_id: null, sort_order: id, ...extra };
 }
 const withTarget = (extra: Record<string, unknown> = {}) =>
   w('kpi', { definition_v2: { v: 1, query: { measures: ['m'] }, display: { target: { value: 100, direction: 'at_least' } } }, ...extra });
@@ -221,6 +223,24 @@ describe('OverviewHub', () => {
     expect(screen.getByTestId('attention-footer')).toHaveTextContent('Review opens the work. Nothing is approved here.');
   });
 
+  it("shows an attention item's owner and age only when one of them is known", () => {
+    const base = { severity: 'stop', detail: 'd', meta: null, meta_hot: false, action_label: 'Open', action_href: '/stock' };
+    queryByKey.brief = {
+      isLoading: false,
+      isError: false,
+      data: {
+        signals: [
+          { ...base, id: 'nobody', rank: 1, title: 'No owner, no age', owner_label: null, age_at: null, age_basis: null },
+          { ...base, id: 'owned', rank: 2, title: 'Owned', owner_label: 'Stock team', age_at: null, age_basis: null },
+        ],
+      },
+    };
+    renderHub();
+    expect(screen.queryByTestId('attention-meta-nobody')).toBeNull();
+    expect(screen.getByTestId('attention-item-nobody')).not.toHaveTextContent('Unassigned');
+    expect(screen.getByTestId('attention-meta-owned')).toHaveTextContent('Stock team · Age unavailable');
+  });
+
   it('numbers Needs attention items in the order shown (urgent first), not by the API rank, which can be 0', () => {
     const base = { detail: 'd', meta: null, meta_hot: false, action_label: 'Open', action_href: '/stock' };
     queryByKey.brief = {
@@ -282,6 +302,16 @@ describe('OverviewHub', () => {
     expect(within(row).getByTestId('overview-add-target')).toHaveAttribute('href', '/dashboards/targets');
   });
 
+  it('with no targets the row is one slim line, not an empty box', () => {
+    queryByKey.dashboards = board([w('line')]);
+    renderHub();
+    const row = screen.getByTestId('overview-target-row');
+    expect(row).toHaveAttribute('data-targets', '0');
+    expect(within(row).getByTestId('overview-no-targets')).toHaveTextContent('No targets yet · Add a target →');
+    expect(within(row).getByTestId('overview-add-target')).toHaveAttribute('href', '/dashboards/targets');
+    expect(within(row).queryByTestId('widget-card')).toBeNull();
+  });
+
   it('lays every widget out by the default arrangement when the person has saved none', () => {
     const line = w('line');
     const area = w('area');
@@ -310,6 +340,27 @@ describe('OverviewHub', () => {
     renderHub();
     expect(boxOf(`w:${line.id}`)).toEqual({ x: 0, y: 0, w: 12, h: 10 });
     expect(boxOf('attention')).toEqual({ x: 0, y: 10, w: 12, h: 6 });
+  });
+
+  it('a content tile follows its content unless the person sized it; a height they set wins', () => {
+    const kpi = w('kpi', { layout_json: { x: 0, y: 0, w: 12, h: 8 } });
+    queryByKey.dashboards = board([kpi]);
+    queryByKey.grid = {
+      isLoading: false,
+      isError: false,
+      data: { key: 'dashboard.home.grid', updated_at: 'x', value: { v: 1, dashboards: { '1': { attention: { x: 0, y: 0, w: 12, h: 9, sized: true }, [`w:${kpi.id}`]: { x: 0, y: 9, w: 4, h: 8 } } } } },
+    };
+    renderHub();
+    expect(boxOf('attention')).toEqual({ x: 0, y: 0, w: 12, h: 9, sized: true });
+    // Not sized by the person: the KPI takes its content height (here the first guess, nothing measured in jsdom).
+    expect(boxOf(`w:${kpi.id}`)).toMatchObject({ x: 0, y: 9, w: 4, h: 3 });
+  });
+
+  it('a KPI without a target is a third-width tile at its content height, not widened to the row', () => {
+    const kpi = w('kpi', { layout_json: { x: 0, y: 0, w: 12, h: 8 } });
+    queryByKey.dashboards = board([kpi]);
+    renderHub();
+    expect(boxOf(`w:${kpi.id}`)).toMatchObject({ x: 0, w: 4, h: 3 });
   });
 
   it('edit mode: grips appear, a drag and a resize are kept, Done saves only to my own UI layout', async () => {

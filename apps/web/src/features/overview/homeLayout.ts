@@ -3,10 +3,15 @@
  * built-in tiles (Needs attention, Stock health, Pinned reports). Each person's arrangement is their own UI layout
  * (`user_ui_layout`, key `dashboard.home.grid`), one entry per dashboard. The dashboard's own `layout_json` is the job
  * default's starting arrangement and is never written from here; it only decides the reading order of the default.
+ *
+ * Heights: content tiles (Needs attention, KPIs, tables, Stock health, Pinned reports) take the rows their measured
+ * content needs (`FitRows`, from `rowsForPx`), recomputed when the data changes. Charts fill a fixed box. A height the
+ * person set in edit mode (`sized`) wins over the measured one.
  */
 
 import type { GridBox } from '@/features/dashboards/DashboardGrid';
 import type { DashboardWidget } from '@/features/dashboards/types';
+import { effectiveVisual } from '@/features/dashboards/widgetModel';
 
 export const HOME_GRID_KEY = 'dashboard.home.grid';
 export const HOME_GRID_URL = `/api/v1/me/ui-layout/${HOME_GRID_KEY}`;
@@ -14,7 +19,11 @@ export const HOME_GRID_URL = `/api/v1/me/ui-layout/${HOME_GRID_KEY}`;
 export type BuiltInTile = 'attention' | 'stock' | 'pinned';
 export type TileKind = 'attention' | 'kpi' | 'trend' | 'bars' | 'other' | 'table' | 'stock' | 'pinned';
 export type HomeTile = { key: string; kind: TileKind; widget?: DashboardWidget };
-export type HomeLayout = Record<string, GridBox>;
+/** A tile's box. `sized`: the person set this height in edit mode, so it wins over the height measured from content. */
+export type HomeBox = GridBox & { sized?: true };
+export type HomeLayout = Record<string, HomeBox>;
+/** Grid rows each content-sized tile needs, from its measured content (see `rowsForPx`). */
+export type FitRows = Record<string, number>;
 
 /** Stored value: `{ v: 1, dashboards: { "<dashboard id>": { "<tile key>": box } } }`. */
 export type HomeGridDoc = { v: 1; dashboards: Record<string, HomeLayout> };
@@ -22,9 +31,11 @@ export type HomeGridResponse = { key: string; value: Partial<HomeGridDoc> | null
 
 const COLS = 12;
 const MIN_W = 3;
-const MIN_H = 4;
+/** The home grid's smallest tile: two rows (80 px), so a short tile (a KPI) is not padded out to four. */
+export const HOME_MIN_H = 2;
 /** One grid row is 36 px with an 8 px gap. */
-const ROW_PX = 44;
+export const HOME_ROW_PX = 36;
+export const HOME_GAP_PX = 8;
 
 export const MAX_TARGET_TILES = 3;
 
@@ -41,10 +52,30 @@ export const KIND_ORDER: TileKind[] = ['attention', 'kpi', 'trend', 'bars', 'oth
 const KIND_WIDTH: Record<TileKind, number> = { attention: 12, kpi: 4, trend: 6, bars: 6, other: 6, table: 12, stock: 8, pinned: 4 };
 /** Tiles share a row only with their own group: KPIs in thirds, charts in halves, Stock health beside Pinned reports. */
 const KIND_ROW: Record<TileKind, string> = { attention: 'full', kpi: 'third', trend: 'half', bars: 'half', other: 'half', table: 'full', stock: 'stock', pinned: 'stock' };
-const KIND_HEIGHT: Record<TileKind, number> = { attention: 6, kpi: 5, trend: 8, bars: 9, other: 8, table: 9, stock: 9, pinned: 9 };
+/** Charts fill a fixed box: this is their height when the dashboard gives none. Content tiles start here until measured. */
+const KIND_HEIGHT: Record<TileKind, number> = { attention: 6, kpi: 3, trend: 8, bars: 9, other: 8, table: 9, stock: 9, pinned: 3 };
+/** Content-sized tiles: their height follows what they hold. Charts are not: a chart fills the box it is given. */
+const FIT_KINDS: ReadonlySet<TileKind> = new Set<TileKind>(['attention', 'kpi', 'table', 'stock', 'pinned']);
+/** The tallest a content-sized tile grows; beyond it the tile scrolls inside its own border. */
+const MAX_FIT_ROWS: Record<TileKind, number> = { attention: 20, kpi: 8, trend: 8, bars: 9, other: 8, table: 14, stock: 14, pinned: 12 };
 
-export function widgetKind(w: Pick<DashboardWidget, 'visual'>): TileKind {
-  switch (w.visual) {
+export function isFitTile(t: Pick<HomeTile, 'kind'>): boolean {
+  return FIT_KINDS.has(t.kind);
+}
+
+/** Grid rows that show `px` of content: n rows are `36n + 8(n - 1)` px. Never under HOME_MIN_H, never over the kind's cap. */
+export function rowsForPx(px: number, kind: TileKind): number {
+  const rows = Math.ceil((Math.max(0, px) + HOME_GAP_PX) / (HOME_ROW_PX + HOME_GAP_PX));
+  return Math.max(HOME_MIN_H, Math.min(MAX_FIT_ROWS[kind], rows));
+}
+
+/** What a widget draws: a v1 widget whose saved visual does not suit its breakdown draws the one that does. */
+function drawnVisual(w: Pick<DashboardWidget, 'visual' | 'grains' | 'definition_v2'>) {
+  return w.definition_v2 ? w.visual : effectiveVisual(w.visual, w.grains ?? []);
+}
+
+export function widgetKind(w: Pick<DashboardWidget, 'visual' | 'grains' | 'definition_v2'>): TileKind {
+  switch (drawnVisual(w)) {
     case 'kpi':
       return 'kpi';
     case 'line':
@@ -95,25 +126,23 @@ export function homeTiles(gridWidgets: DashboardWidget[]): HomeTile[] {
   ];
 }
 
-/** Rows the attention tile needs for `count` items laid out three across (header, item rows, footer). */
-export function attentionRows(count: number): number {
-  if (count <= 0) return MIN_H;
-  const px = 50 + 34 + Math.ceil(count / 3) * 132;
-  return Math.max(MIN_H, Math.min(16, Math.ceil((px + 8) / ROW_PX)));
-}
-
-/** Default height of a tile in grid rows: a widget keeps the height its dashboard gave it. */
-export function tileHeight(t: HomeTile, attentionCount: number): number {
-  if (t.kind === 'attention') return attentionRows(attentionCount);
+/**
+ * A tile's height in grid rows. A content tile takes the rows its measured content needs (`fit`), or a first guess until
+ * it has been measured. A chart keeps the height its dashboard gave it.
+ */
+export function tileHeight(t: HomeTile, fit: FitRows): number {
+  if (isFitTile(t)) return fit[t.key] ?? KIND_HEIGHT[t.kind];
   const h = t.widget?.layout_json?.h;
-  return typeof h === 'number' && h >= MIN_H ? Math.round(h) : KIND_HEIGHT[t.kind];
+  return typeof h === 'number' && h >= HOME_MIN_H ? Math.round(h) : KIND_HEIGHT[t.kind];
 }
 
 /**
  * Lay tiles out left to right at their kind's width (attention and tables full, line/area and bars half, KPIs a third,
- * Stock health two thirds, Pinned reports one third), each row holding one group only (`KIND_ROW`). A row that would not
- * be full is widened so no half row is left empty, and every tile in a row takes the row's height (a shorter chart is
- * centred in its box by the card).
+ * Stock health two thirds, Pinned reports one third), each row holding one group only (`KIND_ROW`).
+ * - Charts in a row share the row's height (the shorter chart is centred by its card); a chart alone in its row is
+ *   widened to the full row.
+ * - KPIs stay a third wide even when fewer than three share the row, and share the row's height.
+ * - Every other tile keeps its own height; the next row starts below the tallest.
  */
 export function packTiles(tiles: HomeTile[], heightOf: (t: HomeTile) => number, startY = 0): HomeLayout {
   const out: HomeLayout = {};
@@ -121,19 +150,21 @@ export function packTiles(tiles: HomeTile[], heightOf: (t: HomeTile) => number, 
   let row: { t: HomeTile; w: number }[] = [];
   const close = () => {
     if (!row.length) return;
+    const group = KIND_ROW[row[0].t.kind];
     const used = row.reduce((n, r) => n + r.w, 0);
-    if (used < COLS) {
+    if (used < COLS && group !== 'third') {
       const spare = COLS - used;
       const each = Math.floor(spare / row.length);
       row = row.map((r, i) => ({ ...r, w: r.w + each + (i === row.length - 1 ? spare - each * row.length : 0) }));
     }
-    const h = Math.max(...row.map((r) => heightOf(r.t)));
+    const shared = group === 'half' || group === 'third';
+    const tallest = Math.max(...row.map((r) => heightOf(r.t)));
     let x = 0;
     for (const r of row) {
-      out[r.t.key] = { x, y, w: r.w, h };
+      out[r.t.key] = { x, y, w: r.w, h: shared ? tallest : heightOf(r.t) };
       x += r.w;
     }
-    y += h;
+    y += tallest;
     row = [];
   };
   let x = 0;
@@ -150,25 +181,71 @@ export function packTiles(tiles: HomeTile[], heightOf: (t: HomeTile) => number, 
   return out;
 }
 
-export function defaultLayout(tiles: HomeTile[], attentionCount: number): HomeLayout {
-  return packTiles(tiles, (t) => tileHeight(t, attentionCount));
+export function defaultLayout(tiles: HomeTile[], fit: FitRows): HomeLayout {
+  return packTiles(tiles, (t) => tileHeight(t, fit));
 }
 
-/** Tidy up (spec B6): a stable sort by kind, then the default packing. */
-export function tidyLayout(tiles: HomeTile[], attentionCount: number): HomeLayout {
+/** Tidy up (spec B6): a stable sort by kind, then the default packing. Heights go back to their content. */
+export function tidyLayout(tiles: HomeTile[], fit: FitRows): HomeLayout {
   const rank = (t: HomeTile) => KIND_ORDER.indexOf(t.kind);
   const sorted = tiles.map((t, i) => ({ t, i })).sort((a, b) => rank(a.t) - rank(b.t) || a.i - b.i).map(({ t }) => t);
-  return packTiles(sorted, (t) => tileHeight(t, attentionCount));
+  return packTiles(sorted, (t) => tileHeight(t, fit));
 }
 
-function cleanBox(b: unknown): GridBox | null {
+function overlaps(a: GridBox, b: GridBox) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+/**
+ * Make a layout whole after heights changed: in reading order, a box that overlaps one placed before it moves down
+ * below it; then any band of rows no tile covers is closed up. Nothing floats up into a gap beside a shorter tile,
+ * so a row the person arranged stays a row.
+ */
+export function settleLayout(layout: HomeLayout): HomeLayout {
+  const keys = Object.keys(layout).sort((a, b) => layout[a].y - layout[b].y || layout[a].x - layout[b].x || a.localeCompare(b));
+  const placed: Array<[string, HomeBox]> = [];
+  for (const k of keys) {
+    const box = { ...layout[k] };
+    for (let guard = 0; guard < 500; guard += 1) {
+      const hit = placed.filter(([, p]) => overlaps(p, box));
+      if (!hit.length) break;
+      box.y = Math.max(...hit.map(([, p]) => p.y + p.h));
+    }
+    placed.push([k, box]);
+  }
+  const bottom = placed.reduce((m, [, b]) => Math.max(m, b.y + b.h), 0);
+  const covered = new Array<boolean>(bottom).fill(false);
+  for (const [, b] of placed) for (let r = b.y; r < b.y + b.h; r += 1) covered[r] = true;
+  const shift: number[] = [];
+  let empty = 0;
+  for (let r = 0; r <= bottom; r += 1) {
+    shift[r] = empty;
+    if (r < bottom && !covered[r]) empty += 1;
+  }
+  return Object.fromEntries(placed.map(([k, b]) => [k, { ...b, y: b.y - shift[b.y] }]));
+}
+
+/** Content tiles the person has not sized take their measured height; then the layout is settled. */
+export function fitLayout(layout: HomeLayout, tiles: HomeTile[], fit: FitRows): HomeLayout {
+  const out: HomeLayout = {};
+  for (const t of tiles) {
+    const box = layout[t.key];
+    if (!box) continue;
+    out[t.key] = isFitTile(t) && !box.sized ? { ...box, h: tileHeight(t, fit) } : box;
+  }
+  return settleLayout(out);
+}
+
+function cleanBox(b: unknown): HomeBox | null {
   if (!b || typeof b !== 'object') return null;
   const r = b as Record<string, unknown>;
   const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null);
   const [x, y, w, h] = [n(r.x), n(r.y), n(r.w), n(r.h)];
   if (x == null || y == null || w == null || h == null) return null;
   const width = Math.max(MIN_W, Math.min(COLS, w));
-  return { x: Math.max(0, Math.min(COLS - width, x)), y: Math.max(0, y), w: width, h: Math.max(MIN_H, h) };
+  const box: HomeBox = { x: Math.max(0, Math.min(COLS - width, x)), y: Math.max(0, y), w: width, h: Math.max(HOME_MIN_H, h) };
+  if (r.sized === true) box.sized = true;
+  return box;
 }
 
 /** The person's saved arrangement for one dashboard, or null when there is none (or it is not readable). */
@@ -185,19 +262,21 @@ export function savedFor(doc: Partial<HomeGridDoc> | null | undefined, dashboard
 }
 
 /**
- * What the grid shows: the saved boxes of tiles that still exist, and tiles the saved layout does not know (a widget
- * added since) packed below them. Without a saved layout, the default.
+ * What the grid shows: the saved boxes of tiles that still exist (content tiles at their content height unless the
+ * person sized them), and tiles the saved layout does not know (a widget added since) packed below them. Without a
+ * saved layout, the default.
  */
-export function effectiveLayout(tiles: HomeTile[], saved: HomeLayout | null, attentionCount: number): HomeLayout {
-  if (!saved) return defaultLayout(tiles, attentionCount);
-  const out: HomeLayout = {};
+export function effectiveLayout(tiles: HomeTile[], saved: HomeLayout | null, fit: FitRows): HomeLayout {
+  if (!saved) return defaultLayout(tiles, fit);
+  const kept: HomeLayout = {};
   const missing: HomeTile[] = [];
   for (const t of tiles) {
-    if (saved[t.key]) out[t.key] = saved[t.key];
+    if (saved[t.key]) kept[t.key] = saved[t.key];
     else missing.push(t);
   }
-  const bottom = Object.values(out).reduce((m, b) => Math.max(m, b.y + b.h), 0);
-  return { ...out, ...packTiles(missing, (t) => tileHeight(t, attentionCount), bottom) };
+  const settled = fitLayout(kept, tiles, fit);
+  const bottom = Object.values(settled).reduce((m, b) => Math.max(m, b.y + b.h), 0);
+  return { ...settled, ...packTiles(missing, (t) => tileHeight(t, fit), bottom) };
 }
 
 /** The stored document with this dashboard's arrangement set (`layout`) or removed (`null`); other dashboards are kept. */

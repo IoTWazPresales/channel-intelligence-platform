@@ -61,7 +61,14 @@ const num = (v: number | null | undefined, digits = 0) => {
   }).format(v);
 };
 
-/** Dashboard V2: stock health below the sales charts. Replenishment (distributor stock) and aged stock (retailer stock). */
+/** A column heading stays in view while a long list scrolls inside the panel, so its Open link is always reachable. */
+const STICKY_HEAD = { position: 'sticky', top: 0, zIndex: 1, bgcolor: 'background.paper', py: 0.25 } as const;
+
+/**
+ * Dashboard V2: stock health below the sales charts. Replenishment (distributor stock) and aged stock (retailer stock).
+ * Its content is marked `data-fit-content` so the home grid sizes the tile to it; past the tile's cap it scrolls inside
+ * the panel's border.
+ */
 export function StockHealthPanel() {
   const coverQ = useQuery({
     queryKey: ['channel-ops', 'cover-distribution'],
@@ -80,13 +87,14 @@ export function StockHealthPanel() {
   const aged = agedQ.data?.items ?? [];
 
   return (
-    <Panel title="Stock health" subtitle="Replenishment at distributors and aged stock at retailers, below the sales view." flush>
+    <Panel title="Stock health" subtitle="Replenishment at distributors and aged stock at retailers, below the sales view." flush scroll>
       <Box
         data-testid="stock-health"
+        data-fit-content
         sx={{ display: 'grid', gap: 2, px: 2, pb: 2, gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(2, minmax(0, 1fr))' } }}
       >
         <Stack spacing={0.5} data-testid="stock-health-replenishment">
-          <Stack direction="row" alignItems="baseline" justifyContent="space-between">
+          <Stack direction="row" alignItems="baseline" justifyContent="space-between" sx={STICKY_HEAD}>
             <Typography variant="subtitle2">Replenishment</Typography>
             <Button size="small" component={NextLink} href="/stock?lens=cover&status=under4w">
               Open Stock · Cover
@@ -120,7 +128,7 @@ export function StockHealthPanel() {
           )}
         </Stack>
         <Stack spacing={0.5} data-testid="stock-health-aged">
-          <Stack direction="row" alignItems="baseline" justifyContent="space-between">
+          <Stack direction="row" alignItems="baseline" justifyContent="space-between" sx={STICKY_HEAD}>
             <Typography variant="subtitle2">Aged stock</Typography>
             <Button size="small" component={NextLink} href="/channel-intelligence">
               Open channel intelligence

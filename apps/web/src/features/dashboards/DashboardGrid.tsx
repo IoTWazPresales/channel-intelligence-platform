@@ -2,7 +2,7 @@
 
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { createContext, useContext, useMemo, useRef } from 'react';
-import type { Layout, LayoutItem } from 'react-grid-layout';
+import type { Compactor, Layout, LayoutItem } from 'react-grid-layout';
 import ReactGridLayout, { useContainerWidth, verticalCompactor } from 'react-grid-layout';
 
 import 'react-grid-layout/css/styles.css';
@@ -34,7 +34,7 @@ function overlaps(a: GridBox, b: GridBox) {
  * Keyboard equivalent of a drag or resize. Arrows move by one cell. Shift+arrows resize.
  * Returns null when the key is not a layout key or the box cannot move.
  */
-export function nudgeLayout<K extends string | number>(items: SavedLayout<K>[], id: K, action: string): SavedLayout<K>[] | null {
+export function nudgeLayout<K extends string | number>(items: SavedLayout<K>[], id: K, action: string, minH = MIN_H): SavedLayout<K>[] | null {
   const current = items.find((item) => item.id === id);
   if (!current) return null;
   const box = { ...current.layout };
@@ -48,7 +48,7 @@ export function nudgeLayout<K extends string | number>(items: SavedLayout<K>[], 
   else if (action === 'shorter') box.h -= 1;
   else return null;
   box.w = Math.max(MIN_W, Math.min(box.w, COLS));
-  box.h = Math.max(MIN_H, box.h);
+  box.h = Math.max(minH, box.h);
   box.x = Math.max(0, Math.min(box.x, COLS - box.w));
   box.y = Math.max(0, box.y);
   const unchanged =
@@ -112,6 +112,8 @@ export type LayoutGridItem = { key: string; box: GridBox };
  * Dragging (by any `.dashboard-widget-drag` grip) and resizing are on only while `editable`; other boxes move out
  * of the way. Arrow keys on a grip call `nudgeLayout`. `onChange` gets every box after a drag, a resize or a key.
  * `keyOf` turns the id a card hands its grip (a widget's number) into the grid key.
+ * `compactor` (default vertical compaction) and `minH` (default 4 rows) are the grid's own; `onResized` gets the key of a
+ * box the person resized (by its handle or by Shift+arrows), so a caller can keep that height.
  */
 export function LayoutGrid({
   items,
@@ -120,6 +122,9 @@ export function LayoutGrid({
   render,
   keyOf = (id) => String(id),
   debounceMs = 0,
+  compactor = verticalCompactor,
+  minH = MIN_H,
+  onResized,
 }: {
   items: LayoutGridItem[];
   editable: boolean;
@@ -128,13 +133,16 @@ export function LayoutGrid({
   keyOf?: (id: number | string) => string;
   /** Wait this long after the last change before calling `onChange` (a save on every frame would flood the server). */
   debounceMs?: number;
+  compactor?: Compactor;
+  minH?: number;
+  onResized?: (key: string) => void;
 }) {
   const { width, containerRef, mounted } = useContainerWidth();
   const skipMount = useRef(true);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saved = useMemo<LayoutItem[]>(
-    () => items.map((it) => ({ i: it.key, ...it.box, minW: MIN_W, minH: MIN_H })),
-    [items],
+    () => items.map((it) => ({ i: it.key, x: it.box.x, y: it.box.y, w: it.box.w, h: it.box.h, minW: MIN_W, minH })),
+    [items, minH],
   );
   const layout = useMemo(() => layoutForWidth(saved, width), [saved, width]);
   const stacked = width > 0 && width < DASHBOARD_STACK_BELOW;
@@ -149,12 +157,16 @@ export function LayoutGrid({
     const action = layoutKeyAction(event);
     if (!action) return;
     event.preventDefault();
+    const key = keyOf(id);
     const next = nudgeLayout(
       items.map((it) => ({ id: it.key, layout: it.box })),
-      keyOf(id),
+      key,
       action,
+      minH,
     );
-    if (next) onChange(next.map((n) => ({ key: n.id, box: n.layout })));
+    if (!next) return;
+    if (action === 'taller' || action === 'shorter' || action === 'wider' || action === 'narrower') onResized?.(key);
+    onChange(next.map((n) => ({ key: n.id, box: n.layout })));
   };
 
   return (
@@ -167,7 +179,13 @@ export function LayoutGrid({
             gridConfig={{ cols: COLS, rowHeight: 36, margin: [8, 8] }}
             dragConfig={{ enabled: live, handle: '.dashboard-widget-drag' }}
             resizeConfig={{ enabled: live }}
-            compactor={verticalCompactor}
+            compactor={compactor}
+            onResizeStart={(_layout: Layout, _old: LayoutItem | null, item: LayoutItem | null) => {
+              if (live && item) onResized?.(item.i);
+            }}
+            onResizeStop={(_layout: Layout, _old: LayoutItem | null, item: LayoutItem | null) => {
+              if (live && item) onResized?.(item.i);
+            }}
             onLayoutChange={(next: Layout) => {
               // The first call is the mount (or the stacked view) reporting its own layout, not a change by the person.
               const first = skipMount.current;

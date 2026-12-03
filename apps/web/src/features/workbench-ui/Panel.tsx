@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 /**
  * Analytical panel: title row (title · subtitle · actions) + body. Replaces the ad-hoc Card/Box
  * wrappers used across features; keeps the body edge-to-edge so grids and charts sit flush.
+ * `scroll`: a body taller than the panel scrolls inside the panel's border instead of drawing past it.
  */
 export function Panel({
   title,
@@ -15,6 +16,7 @@ export function Panel({
   children,
   flush = false,
   minHeight,
+  scroll = false,
   sx,
 }: {
   title?: ReactNode;
@@ -23,6 +25,7 @@ export function Panel({
   children: ReactNode;
   flush?: boolean;
   minHeight?: number | string;
+  scroll?: boolean;
   sx?: object;
 }) {
   return (
@@ -47,7 +50,7 @@ export function Panel({
           {actions ? <Box sx={{ flexShrink: 0 }}>{actions}</Box> : null}
         </Stack>
       ) : null}
-      <Box sx={{ px: flush ? 0 : 2, pb: flush ? 0 : 2, flex: 1, minHeight: 0 }}>{children}</Box>
+      <Box sx={{ px: flush ? 0 : 2, pb: flush ? 0 : 2, flex: 1, minHeight: 0, ...(scroll ? { overflowY: 'auto' } : null) }}>{children}</Box>
     </Paper>
   );
 }

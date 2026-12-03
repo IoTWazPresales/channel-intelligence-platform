@@ -74,6 +74,11 @@ export type V2WidgetBodyProps = {
   fitHeight?: number;
   /** Heading of a KPI tile when the card around it shows none (the widget's title); the measure name otherwise. */
   kpiLabel?: string;
+  /**
+   * The card is sized to its content (the Overview home grid): a KPI does not fill its box (no `fitBox`), and a KPI
+   * without a target draws HeadlineFigure's standard presentation.
+   */
+  kpiSized?: boolean;
 };
 
 const additiveClick = (e: ChartClickEvent) => Boolean(e && ('ctrlKey' in e || 'metaKey' in e) && ((e as MouseEvent).ctrlKey || (e as MouseEvent).metaKey));
@@ -413,11 +418,11 @@ export function V2WidgetBody(props: V2WidgetBodyProps) {
     return (
       <HeadlineFigure
         compact
-        fitBox
+        fitBox={!props.kpiSized}
         label={props.kpiLabel ?? firstLabel}
         value={formatChartValue(totalNum, unit, 'full')}
         severity={tp ? (tp.status === 'on_track' ? 'good' : tp.status === 'at_risk' ? 'warn' : 'bad') : undefined}
-        presentation="tile"
+        presentation={props.kpiSized && !tp ? 'standard' : 'tile'}
         statusLabel={tp ? TARGET_STATUS_LABEL[tp.status] : undefined}
         target={tp && target ? targetLine(tp, target, fmtTarget) + (target.period ? ' · ' + target.period.from + ' to ' + target.period.to : '') : undefined}
         progress={tp?.attainment != null ? { value: tp.attainment, label: firstLabel + ': ' + Math.round(tp.attainment * 100) + '% of target' } : undefined}

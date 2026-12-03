@@ -6,7 +6,8 @@ import { useTheme } from '@mui/material/styles';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import NextLink from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import { noCompactor } from 'react-grid-layout';
 
 import type { BriefSignal } from '@/features/brief/BriefSignalRow';
 import { fetchCatalogV2 } from '@/features/dashboards/builder/api';
@@ -27,10 +28,16 @@ import { useMyAccountsChoice } from '@/lib/useMyAccountsCleared';
 import { HomeDashboardSelect, JobDefaultSelect, useHomeDashboardId } from './HomeDashboardControls';
 import { pickHome } from './homeDashboard';
 import {
+  HOME_GAP_PX,
   HOME_GRID_KEY,
   HOME_GRID_URL,
+  HOME_MIN_H,
+  HOME_ROW_PX,
   effectiveLayout,
+  fitLayout,
   homeTiles,
+  isFitTile,
+  rowsForPx,
   savedFor,
   splitHome,
   stackOrder,
@@ -38,11 +45,12 @@ import {
   tileKeyOf,
   withDashboard,
   defaultLayout,
+  type FitRows,
   type HomeGridResponse,
   type HomeLayout,
   type HomeTile,
 } from './homeLayout';
-import { AddTargetTile, HomeTileFrame, NeedsAttentionTile, PinnedReportsTile, type SavedReportItem } from './HomeTiles';
+import { AddTargetTile, FitBox, HomeTileFrame, NeedsAttentionTile, NoTargetsLine, PinnedReportsTile, type SavedReportItem } from './HomeTiles';
 import { StockHealthPanel } from './StockHealthPanel';
 import { useClientReady } from './useClientReady';
 
@@ -58,6 +66,9 @@ export function overviewCardHeight(rows: number | undefined): number {
   const r = typeof rows === 'number' && rows > 0 ? rows : 8;
   return Math.min(520, Math.max(220, r * 36 + (r - 1) * 8));
 }
+
+/** Pixel height of a grid box `rows` tall. */
+const rowsPx = (rows: number) => rows * HOME_ROW_PX + (rows - 1) * HOME_GAP_PX;
 
 export function homeGridQueryKey(me: { id?: string; tenant_id?: string | null } | null | undefined) {
   return ['me', 'ui-layout', me?.tenant_id ?? null, me?.id ?? null, HOME_GRID_KEY] as const;
@@ -75,6 +86,8 @@ export function OverviewHub() {
   const accountsChoice = useMyAccountsChoice();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<HomeLayout | null>(null);
+  // Rows each content tile needs, measured from what it shows (FitBox); recomputed whenever its content changes.
+  const [fitRows, setFitRows] = useState<FitRows>({});
 
   const unpin = useMutation({
     mutationFn: (id: number) => apiDelete(`/api/v1/saved-reports/${id}/overview-pin`),
@@ -124,10 +137,27 @@ export function OverviewHub() {
   const { targets, grid } = useMemo(() => splitHome(active?.widgets ?? []), [active?.widgets]);
   const tiles = useMemo(() => homeTiles(grid), [grid]);
   const byKey = useMemo(() => new Map(tiles.map((t) => [t.key, t])), [tiles]);
+  const byKeyRef = useRef(byKey);
+  byKeyRef.current = byKey;
+  const onFit = useCallback((key: string, px: number) => {
+    const t = byKeyRef.current.get(key);
+    if (!t) return;
+    const rows = rowsForPx(px, t.kind);
+    setFitRows((prev) => (prev[key] === rows ? prev : { ...prev, [key]: rows }));
+  }, []);
   const saved = useMemo(() => savedFor(gridQ.data?.value, active?.id), [gridQ.data, active?.id]);
-  const shown = useMemo(() => effectiveLayout(tiles, saved, signals.length), [tiles, saved, signals.length]);
-  // A widget added while editing has no box in the draft yet: it takes the one the saved layout gives it.
-  const layout = useMemo(() => (editing && draft ? { ...shown, ...draft } : shown), [editing, draft, shown]);
+  const shown = useMemo(() => effectiveLayout(tiles, saved, fitRows), [tiles, saved, fitRows]);
+  // A widget added while editing has no box in the draft yet: it takes the one the saved layout gives it. Content tiles
+  // follow their content until the person resizes one (`sized`).
+  const layout = useMemo(() => (editing && draft ? fitLayout({ ...shown, ...draft }, tiles, fitRows) : shown), [editing, draft, shown, tiles, fitRows]);
+  // A tile the person starts resizing keeps the height they give it.
+  const markSized = (key: string) => {
+    setDraft((d) => {
+      const base = d ?? layout;
+      const box = base[key] ?? layout[key];
+      return box && !box.sized ? { ...base, [key]: { ...box, sized: true } } : base;
+    });
+  };
   const canEdit = ready && !isPhone && Boolean(active) && !gridQ.isError;
 
   const saveGrid = useMutation({
@@ -145,7 +175,7 @@ export function OverviewHub() {
   const briefUnavailable = !awaitingBrief && Boolean(briefQ.isError);
   const catalogV2 = catalogV2Q.isLoading ? undefined : catalogV2Q.isError ? null : catalogV2Q.data ?? null;
 
-  const widgetCard = (w: DashboardWidget, opts: { presentation?: 'card' | 'tile' } = {}) => (
+  const widgetCard = (w: DashboardWidget, opts: { presentation?: 'card' | 'tile'; fit?: boolean } = {}) => (
     <DashboardWidgetCard
       widget={w}
       metric={metrics.find((m) => m.key === w.metric_key)}
@@ -156,13 +186,25 @@ export function OverviewHub() {
       onDelete={() => router.push('/dashboards')}
       onPromote={() => router.push('/dashboards')}
       dragHandle={editing}
-      centerBody
+      centerBody={!opts.fit}
+      fit={opts.fit}
       presentation={opts.presentation}
     />
   );
 
   const renderTile = (t: HomeTile): ReactNode => {
-    if (t.widget) return widgetCard(t.widget);
+    const fit = isFitTile(t);
+    const content = t.widget ? widgetCard(t.widget, { fit }) : builtInTile(t);
+    return fit ? (
+      <FitBox fitKey={t.key} onFit={onFit}>
+        {content}
+      </FitBox>
+    ) : (
+      content
+    );
+  };
+
+  function builtInTile(t: HomeTile): ReactNode {
     const body =
       t.kind === 'attention' ? (
         <NeedsAttentionTile signals={signals} loading={awaitingBrief} unavailable={briefUnavailable} />
@@ -176,7 +218,7 @@ export function OverviewHub() {
         {body}
       </HomeTileFrame>
     );
-  };
+  }
 
   const startEditing = () => {
     saveGrid.reset();
@@ -184,7 +226,7 @@ export function OverviewHub() {
     setEditing(true);
   };
   const done = () => {
-    const next = draft ?? shown;
+    const next = layout;
     saveGrid.mutate(next, {
       onSuccess: () => {
         setEditing(false);
@@ -193,7 +235,7 @@ export function OverviewHub() {
     });
   };
   const resetToJobDefault = () => {
-    saveGrid.mutate(null, { onSuccess: () => setDraft(defaultLayout(tiles, signals.length)) });
+    saveGrid.mutate(null, { onSuccess: () => setDraft(defaultLayout(tiles, fitRows)) });
   };
 
   const asOf = brief?.as_of ? brief.as_of.slice(0, 10) : null;
@@ -227,7 +269,7 @@ export function OverviewHub() {
       <Stack direction="row" spacing={1} alignItems="center" useFlexGap flexWrap="wrap">
         {editing ? (
           <>
-            <Button size="small" variant="text" onClick={() => setDraft(tidyLayout(tiles, signals.length))} data-testid="overview-tidy-up">
+            <Button size="small" variant="text" onClick={() => setDraft(tidyLayout(tiles, fitRows))} data-testid="overview-tidy-up">
               Tidy up
             </Button>
             <Button size="small" variant="text" onClick={resetToJobDefault} disabled={saveGrid.isPending} data-testid="overview-reset-layout">
@@ -253,9 +295,15 @@ export function OverviewHub() {
     </Stack>
   );
 
-  const targetRow = ready ? (
+  // No targets: one slim line. One or two: the tiles and a compact add tile as tall as they are.
+  const targetRow = !ready ? null : targets.length === 0 ? (
+    <Box data-testid="overview-target-row" data-targets="0">
+      <NoTargetsLine />
+    </Box>
+  ) : (
     <Box
       data-testid="overview-target-row"
+      data-targets={targets.length}
       sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(3, minmax(0, 1fr))' }, alignItems: 'stretch' }}
     >
       {targets.map((w) => (
@@ -265,7 +313,7 @@ export function OverviewHub() {
       ))}
       {targets.length < 3 ? <AddTargetTile /> : null}
     </Box>
-  ) : null;
+  );
 
   const noDashboard = ready && !dashQ.isError && (!active || (active.widgets ?? []).length === 0) ? (
     <PanelRow
@@ -286,7 +334,10 @@ export function OverviewHub() {
       {isPhone ? (
         <Stack spacing={1.5} data-testid="dashboard-widget-grid" data-layout="stack">
           {stackOrder(tiles, layout).map((t) => (
-            <Box key={t.key} sx={{ minWidth: 0, height: t.widget ? overviewCardHeight(layout[t.key]?.h) : 'auto' }}>
+            <Box
+              key={t.key}
+              sx={{ minWidth: 0, height: isFitTile(t) ? rowsPx(layout[t.key]?.h ?? HOME_MIN_H) : overviewCardHeight(layout[t.key]?.h) }}
+            >
               {renderTile(t)}
             </Box>
           ))}
@@ -297,7 +348,15 @@ export function OverviewHub() {
             items={tiles.map((t) => ({ key: t.key, box: layout[t.key] }))}
             editable={editing}
             keyOf={tileKeyOf}
-            onChange={(next) => setDraft((d) => ({ ...(d ?? shown), ...Object.fromEntries(next.map((n) => [n.key, n.box])) }))}
+            compactor={noCompactor}
+            minH={HOME_MIN_H}
+            onResized={markSized}
+            onChange={(next) =>
+              setDraft((d) => {
+                const base = d ?? shown;
+                return { ...base, ...Object.fromEntries(next.map((n) => [n.key, base[n.key]?.sized ? { ...n.box, sized: true as const } : n.box])) };
+              })
+            }
             render={(key) => {
               const t = byKey.get(key);
               return t ? renderTile(t) : null;

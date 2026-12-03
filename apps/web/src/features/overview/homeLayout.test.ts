@@ -3,21 +3,26 @@ import { describe, expect, it } from 'vitest';
 import type { DashboardWidget, WidgetVisual } from '@/features/dashboards/types';
 
 import {
-  attentionRows,
   defaultLayout,
   effectiveLayout,
+  fitLayout,
   hasTarget,
   homeTiles,
   readingOrder,
+  rowsForPx,
   savedFor,
+  settleLayout,
   splitHome,
   stackOrder,
   tidyLayout,
   tileKeyOf,
+  widgetKind,
   withDashboard,
 } from './homeLayout';
 
 let nextId = 1;
+/** A breakdown each visual suits, so a v1 fixture widget draws the visual it was saved with. */
+const GRAINS: Partial<Record<WidgetVisual, string[]>> = { line: ['period'], area: ['period'], bar: ['period'], hbar: ['customer'], pie: ['customer'], table: ['customer', 'product'] };
 function widget(visual: WidgetVisual, extra: Partial<DashboardWidget> = {}): DashboardWidget {
   const id = nextId++;
   return {
@@ -26,7 +31,7 @@ function widget(visual: WidgetVisual, extra: Partial<DashboardWidget> = {}): Das
     title: `W${id}`,
     visual,
     metric_key: 'm',
-    grains: [],
+    grains: GRAINS[visual] ?? [],
     filters: {},
     period_grain: null,
     layout_json: null,
@@ -77,7 +82,7 @@ describe('default arrangement (spec B5)', () => {
     const hbar = widget('hbar');
     const table = widget('table');
     const tiles = homeTiles([line, area, bar, hbar, table]);
-    const l = defaultLayout(tiles, 3);
+    const l = defaultLayout(tiles, {});
     expect(l.attention).toMatchObject({ x: 0, y: 0, w: 12 });
     expect(l[`w:${line.id}`]).toMatchObject({ x: 0, w: 6 });
     expect(l[`w:${area.id}`]).toMatchObject({ x: 6, w: 6, y: l[`w:${line.id}`].y });
@@ -88,10 +93,10 @@ describe('default arrangement (spec B5)', () => {
     expect(l.pinned).toMatchObject({ x: 8, w: 4, y: l.stock.y });
   });
 
-  it('gives every tile in a row the row height, so a shorter chart is centred rather than leaving a gap', () => {
+  it('gives every chart in a row the row height, so a shorter chart is centred rather than leaving a gap', () => {
     const tall = widget('line', { layout_json: { h: 11 } });
     const short = widget('line', { layout_json: { h: 6 } });
-    const l = defaultLayout(homeTiles([tall, short]), 0);
+    const l = defaultLayout(homeTiles([tall, short]), {});
     expect(l[`w:${tall.id}`].h).toBe(11);
     expect(l[`w:${short.id}`].h).toBe(11);
   });
@@ -99,13 +104,13 @@ describe('default arrangement (spec B5)', () => {
   it('widens a half-width chart left alone in its row instead of leaving half a row empty', () => {
     const line = widget('line');
     const table = widget('table');
-    const l = defaultLayout(homeTiles([line, table]), 0);
+    const l = defaultLayout(homeTiles([line, table]), {});
     expect(l[`w:${line.id}`]).toMatchObject({ x: 0, w: 12 });
   });
 
   it('never overlaps two tiles', () => {
     const tiles = homeTiles([widget('kpi'), widget('line'), widget('hbar'), widget('area'), widget('table'), widget('pie')]);
-    const l = defaultLayout(tiles, 7);
+    const l = defaultLayout(tiles, { attention: 7, stock: 12 });
     const boxes = Object.values(l);
     for (let i = 0; i < boxes.length; i += 1) {
       for (let j = i + 1; j < boxes.length; j += 1) {
@@ -117,10 +122,64 @@ describe('default arrangement (spec B5)', () => {
     }
   });
 
-  it('sizes the attention tile from its item count', () => {
-    expect(attentionRows(0)).toBe(4);
-    expect(attentionRows(6)).toBeGreaterThan(attentionRows(3));
-    expect(attentionRows(500)).toBe(16);
+  it('keeps a KPI without a target a third wide even alone in its row, at its content height', () => {
+    const kpi = widget('kpi', { layout_json: { x: 0, y: 0, w: 12, h: 8 } });
+    const l = defaultLayout(homeTiles([kpi]), { [`w:${kpi.id}`]: 3 });
+    expect(l[`w:${kpi.id}`]).toMatchObject({ x: 0, w: 4, h: 3 });
+  });
+
+  it('gives content tiles the rows their measured content needs, and charts their fixed height', () => {
+    const line = widget('line', { layout_json: { h: 8 } });
+    const tiles = homeTiles([line]);
+    const l = defaultLayout(tiles, { attention: 5, stock: 7, pinned: 2 });
+    expect(l.attention.h).toBe(5);
+    expect(l[`w:${line.id}`].h).toBe(8);
+    expect(l.stock).toMatchObject({ h: 7 });
+    expect(l.pinned).toMatchObject({ h: 2, y: l.stock.y });
+  });
+
+  it('turns measured pixels into grid rows, never under two rows, capped per kind', () => {
+    expect(rowsForPx(0, 'kpi')).toBe(2);
+    expect(rowsForPx(80, 'kpi')).toBe(2);
+    expect(rowsForPx(81, 'kpi')).toBe(3);
+    expect(rowsForPx(124, 'pinned')).toBe(3);
+    expect(rowsForPx(5000, 'stock')).toBe(14);
+    expect(rowsForPx(5000, 'attention')).toBe(20);
+  });
+
+  it('places a v1 widget by what it draws: a saved line over customer x product draws bars, a saved table stays a table', () => {
+    expect(widgetKind(widget('line', { grains: ['customer', 'product'] }))).toBe('bars');
+    expect(widgetKind(widget('table', { grains: ['distributor', 'product'] }))).toBe('table');
+    expect(widgetKind(widget('kpi', { grains: ['period'] }))).toBe('kpi');
+  });
+});
+
+describe('content heights in a saved layout', () => {
+  it('applies the measured height to a tile the person did not size, and keeps a height they set', () => {
+    const kpi = widget('kpi');
+    const tiles = homeTiles([kpi]);
+    const saved = {
+      attention: { x: 0, y: 0, w: 12, h: 10 },
+      [`w:${kpi.id}`]: { x: 0, y: 10, w: 4, h: 8 },
+      stock: { x: 0, y: 18, w: 8, h: 9 },
+      pinned: { x: 8, y: 18, w: 4, h: 9, sized: true as const },
+    };
+    const l = fitLayout(saved, tiles, { attention: 4, [`w:${kpi.id}`]: 3, stock: 6, pinned: 2 });
+    expect(l.attention).toMatchObject({ y: 0, h: 4 });
+    expect(l[`w:${kpi.id}`]).toMatchObject({ y: 4, h: 3 });
+    expect(l.stock).toMatchObject({ y: 7, h: 6 });
+    expect(l.pinned).toMatchObject({ y: 7, h: 9, sized: true });
+  });
+
+  it('pushes a tile below one that grew into it, and closes bands no tile covers, without floating tiles sideways', () => {
+    const l = settleLayout({
+      a: { x: 0, y: 0, w: 12, h: 6 },
+      b: { x: 0, y: 4, w: 6, h: 4 },
+      c: { x: 6, y: 12, w: 6, h: 4 },
+    });
+    expect(l.a).toMatchObject({ y: 0 });
+    expect(l.b).toMatchObject({ x: 0, y: 6 });
+    expect(l.c).toMatchObject({ x: 6, y: 10 });
   });
 });
 
@@ -133,7 +192,7 @@ describe('Tidy up (spec B6)', () => {
     const bar2 = widget('hbar');
     const area = widget('area');
     const tiles = homeTiles([table, bar1, line, kpi, bar2, area]);
-    const l = tidyLayout(tiles, 0);
+    const l = tidyLayout(tiles, {});
     const order = stackOrder(tiles, l).map((t) => t.key);
     expect(order).toEqual(['attention', `w:${kpi.id}`, `w:${line.id}`, `w:${area.id}`, `w:${bar1.id}`, `w:${bar2.id}`, `w:${table.id}`, 'stock', 'pinned']);
     expect(l[`w:${line.id}`].w).toBe(6);
@@ -145,7 +204,7 @@ describe('Tidy up (spec B6)', () => {
 describe('saved layout', () => {
   it('reads only well-formed boxes of the asked dashboard and keeps them inside the grid', () => {
     const doc = { v: 1 as const, dashboards: { '4': { attention: { x: 20, y: 0, w: 40, h: 1 }, broken: { x: 'a' } }, '5': { stock: { x: 0, y: 0, w: 6, h: 6 } } } };
-    expect(savedFor(doc as never, 4)).toEqual({ attention: { x: 0, y: 0, w: 12, h: 4 } });
+    expect(savedFor(doc as never, 4)).toEqual({ attention: { x: 0, y: 0, w: 12, h: 2 } });
     expect(savedFor(doc as never, 9)).toBeNull();
     expect(savedFor(null, 4)).toBeNull();
   });
@@ -155,7 +214,7 @@ describe('saved layout', () => {
     const added = widget('bar');
     const tiles = homeTiles([line, added]);
     const saved = { attention: { x: 0, y: 0, w: 12, h: 5 }, [`w:${line.id}`]: { x: 0, y: 5, w: 12, h: 8 }, stock: { x: 0, y: 13, w: 6, h: 9 }, pinned: { x: 6, y: 13, w: 6, h: 9 } };
-    const l = effectiveLayout(tiles, saved, 2);
+    const l = effectiveLayout(tiles, saved, { attention: 5, stock: 9, pinned: 9 });
     expect(l[`w:${line.id}`]).toEqual(saved[`w:${line.id}`]);
     expect(l.stock).toEqual(saved.stock);
     expect(l[`w:${added.id}`].y).toBe(22);
