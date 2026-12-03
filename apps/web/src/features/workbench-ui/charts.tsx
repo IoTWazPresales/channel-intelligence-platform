@@ -1265,12 +1265,13 @@ export function TrendChart({
   const endMarker = (s: (typeof series)[number], color: string) => {
     if (categoryAxis || s.dash) return false;
     const at = lastValued(s.key);
-    return (p: { index?: number; cx?: number; cy?: number }) =>
-      p.index === at && p.cx != null && p.cy != null ? (
+    return function TrendEndMarker(p: { index?: number; cx?: number; cy?: number }) {
+      return p.index === at && p.cx != null && p.cy != null ? (
         <circle key="last" cx={p.cx} cy={p.cy} r={3.5} fill={c.paper} stroke={color} strokeWidth={2} data-testid="trend-last-marker" />
       ) : (
         <g key={`d${p.index}`} />
       );
+    };
   };
   const titled = Boolean(xAxisTitle || yAxisTitle);
   const valueWidth = isMoney(unit) ? 68 : yScale === 'fit' ? 64 : 60;
