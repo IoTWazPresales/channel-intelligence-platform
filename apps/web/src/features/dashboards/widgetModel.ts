@@ -73,6 +73,11 @@ const NAME_FIELDS: Array<[string, string, string]> = [
 
 /** Category label of a row by name; ids never shown as codes. */
 export function categoryLabel(r: Row): string {
+  return categoryParts(r).join(' · ') || 'All';
+}
+
+/** The names `categoryLabel` joins, in order: entity names first, then attributes. */
+export function categoryParts(r: Row): string[] {
   const parts: string[] = [];
   for (const [nameKey, idKey, unnamed] of NAME_FIELDS) {
     const n = str(r[nameKey]);
@@ -83,7 +88,7 @@ export function categoryLabel(r: Row): string {
     const v = str(r[k]);
     if (v) parts.push(displayPartyName(v));
   }
-  return parts.join(' · ') || 'All';
+  return parts;
 }
 
 /** Full row label: category, then period when there is one. */
@@ -94,7 +99,8 @@ export function rowLabel(r: Row): string {
   return per ?? cat;
 }
 
-export type Point = { label: string; value: number; other?: boolean };
+/** `name` and `detail` are set only when the label joins more than one name (drawn on two lines by ranked bars). */
+export type Point = { label: string; value: number; other?: boolean; name?: string; detail?: string };
 
 /** Biggest ``n`` first; the rest summed into one "Other" point. */
 export function topWithOther(points: Point[], n: number): Point[] {
@@ -113,11 +119,17 @@ function num(v: unknown): number {
 /** Points by category (no period): rows summed by label. */
 export function categoryPoints(rows: Row[] | null): Point[] {
   const by = new Map<string, number>();
+  const partsOf = new Map<string, string[]>();
   for (const r of rows ?? []) {
-    const k = categoryLabel(r);
+    const parts = categoryParts(r);
+    const k = parts.join(' · ') || 'All';
     by.set(k, (by.get(k) ?? 0) + num(r.value));
+    if (!partsOf.has(k)) partsOf.set(k, parts);
   }
-  return [...by.entries()].map(([label, value]) => ({ label, value }));
+  return [...by.entries()].map(([label, value]) => {
+    const parts = partsOf.get(label) ?? [];
+    return parts.length > 1 ? { label, value, name: parts[0], detail: parts.slice(1).join(' · ') } : { label, value };
+  });
 }
 
 /** Points by period, in period order (series first, else rows). */

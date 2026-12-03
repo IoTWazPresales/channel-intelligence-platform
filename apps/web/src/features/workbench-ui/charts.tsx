@@ -2,7 +2,7 @@
 
 import { Box, ButtonBase, Stack, Typography, useMediaQuery } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
-import { useEffect, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useEffect, useId, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import {
   Area,
   Bar,
@@ -684,7 +684,7 @@ function AxisCaption({ children, align = 'left', inset = 0, testId }: { children
       variant="caption"
       component="div"
       color="text.secondary"
-      sx={{ display: 'block', lineHeight: 1.35, textAlign: align, pl: `${inset}px`, overflowWrap: 'anywhere' }}
+      sx={{ display: 'block', fontSize: 11, lineHeight: 1.35, textAlign: align, pl: `${inset}px`, overflowWrap: 'anywhere' }}
       data-testid={testId}
     >
       {children}
@@ -945,7 +945,7 @@ export function CategoryBars({
           layout={isHorizontal ? 'vertical' : 'horizontal'}
           margin={{ top: 8, right: isHorizontal ? valueAxisRightPad(axisMax, fmt.tick) : 12, left: isHorizontal ? 8 : titled ? 0 : -12, bottom: 0 }}
         >
-          <CartesianGrid stroke={c.grid} vertical={isHorizontal} horizontal={!isHorizontal} strokeDasharray="2 4" />
+          <CartesianGrid stroke={c.grid} vertical={isHorizontal} horizontal={!isHorizontal} />
           {/* Recharts does not traverse Fragments — axes must be direct children. */}
           {isHorizontal ? (
             <XAxis type="number" tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={fmt.tick} axisLine={false} tickLine={false} />
@@ -1093,7 +1093,7 @@ export function PairedBars({
           layout={isHorizontal ? 'vertical' : 'horizontal'}
           margin={{ top: 8, right: isHorizontal ? valueAxisRightPad(axisMax, fmt.tick) : 12, left: isHorizontal ? 8 : titled ? 0 : -12, bottom: 0 }}
         >
-          <CartesianGrid stroke={c.grid} vertical={isHorizontal} horizontal={!isHorizontal} strokeDasharray="2 4" />
+          <CartesianGrid stroke={c.grid} vertical={isHorizontal} horizontal={!isHorizontal} />
           {isHorizontal ? (
             <XAxis type="number" tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={fmt.tick} axisLine={false} tickLine={false} />
           ) : (
@@ -1253,6 +1253,25 @@ export function TrendChart({
     .filter(({ s }, n, all) => !s.legendKey || all.findIndex((o) => o.s.legendKey === s.legendKey) === n);
   const labelled = lastPointLabel ? series.find((s) => s.kind !== 'bar')?.key : undefined;
   const lastIndex = plotted.length - 1;
+  // Over time, one solid line or area gets a soft fill fading to transparent (several fills would muddy each other),
+  // and every solid line or area ends on a hollow marker at its last reported point.
+  const gradientId = `trend-fill-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const trendLines = categoryAxis ? [] : series.filter((s) => s.kind !== 'bar');
+  const softFill = !stack && trendLines.length === 1 && !trendLines[0].dash ? trendLines[0].key : undefined;
+  const lastValued = (key: string) => {
+    for (let n = plotted.length - 1; n >= 0; n -= 1) if (toNumber(plotted[n][key]) != null) return n;
+    return -1;
+  };
+  const endMarker = (s: (typeof series)[number], color: string) => {
+    if (categoryAxis || s.dash) return false;
+    const at = lastValued(s.key);
+    return (p: { index?: number; cx?: number; cy?: number }) =>
+      p.index === at && p.cx != null && p.cy != null ? (
+        <circle key="last" cx={p.cx} cy={p.cy} r={3.5} fill={c.paper} stroke={color} strokeWidth={2} data-testid="trend-last-marker" />
+      ) : (
+        <g key={`d${p.index}`} />
+      );
+  };
   const titled = Boolean(xAxisTitle || yAxisTitle);
   const valueWidth = isMoney(unit) ? 68 : yScale === 'fit' ? 64 : 60;
   const categoryLabels = plotted.map(labelOf);
@@ -1407,6 +1426,32 @@ export function TrendChart({
               data-testid="chart-target-line"
             />
           ) : null}
+          {softFill ? (
+            <defs>
+              <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={colorOf(series.find((s) => s.key === softFill)!, series.findIndex((s) => s.key === softFill))} stopOpacity={0.22} />
+                <stop offset="100%" stopColor={colorOf(series.find((s) => s.key === softFill)!, series.findIndex((s) => s.key === softFill))} stopOpacity={0} />
+              </linearGradient>
+            </defs>
+          ) : null}
+          {softFill && series.find((s) => s.key === softFill)?.kind === 'line' ? (
+            // Fill only: no stroke, tooltip row, legend entry or hover dot of its own; the line above it is the series.
+            <Area
+              yAxisId={hasRight ? series.find((s) => s.key === softFill)?.axis ?? 'left' : 0}
+              {...motion}
+              key={`${softFill}-fill`}
+              dataKey={softFill}
+              type="monotone"
+              stroke="none"
+              fill={`url(#${gradientId})`}
+              fillOpacity={1}
+              dot={false}
+              activeDot={false}
+              tooltipType="none"
+              legendType="none"
+              data-testid="trend-soft-fill"
+            />
+          ) : null}
           {series.map((s, i) =>
             s.kind === 'bar' ? (
               <Bar
@@ -1432,10 +1477,10 @@ export function TrendChart({
                 name={s.label}
                 type="monotone"
                 stroke={colorOf(s, i)}
-                fill={colorOf(s, i)}
-                fillOpacity={stack ? 0.25 : 0.12}
-                strokeWidth={3}
-                dot={false}
+                fill={s.key === softFill ? `url(#${gradientId})` : colorOf(s, i)}
+                fillOpacity={s.key === softFill ? 1 : stack ? 0.25 : 0.12}
+                strokeWidth={2}
+                dot={stack ? false : endMarker(s, colorOf(s, i))}
                 stackId={stack && !hasRight ? 'area' : undefined}
                 strokeDasharray={s.dash}
               >
@@ -1450,18 +1495,19 @@ export function TrendChart({
                 name={s.label}
                 type="monotone"
                 stroke={colorOf(s, i)}
-                strokeWidth={3}
+                strokeWidth={2}
                 strokeLinecap="round"
                 strokeDasharray={s.dash}
                 dot={
-                  s.key === labelled
+                  endMarker(s, colorOf(s, i)) ||
+                  (s.key === labelled
                     ? (p: { index?: number; cx?: number; cy?: number }) =>
                         p.index === lastIndex && p.cx != null && p.cy != null ? (
                           <circle key="last" cx={p.cx} cy={p.cy} r={3} fill={colorOf(s, i)} />
                         ) : (
                           <g key={`d${p.index}`} />
                         )
-                    : false
+                    : false)
                 }
               >
                 {s.key === labelled ? lastLabel : null}
@@ -1497,7 +1543,7 @@ export function ScatterPlot({ data, xUnit, yUnit, xAxisTitle, yAxisTitle, summar
     bottom={<AxisCaption testId="chart-axis-title-bottom" align="center">{xAxisTitle}</AxisCaption>}>
     <ChartFrame height={height}>
       <ScatterChart margin={{ top: 8, right: 16, bottom: 0, left: 8 }}>
-        <CartesianGrid stroke={c.grid} strokeDasharray="2 4" />
+        <CartesianGrid stroke={c.grid} />
         <XAxis type="number" dataKey="x" name={xAxisTitle} domain={['auto', 'auto']}
           tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={(v: number) => formatChartValue(v, xUnit, 'tick')}
           axisLine={false} tickLine={false} />
@@ -1525,7 +1571,46 @@ export function ScatterPlot({ data, xUnit, yUnit, xAxisTitle, yAxisTitle, summar
   </ChartShell>;
 }
 
-export type RankedBarDatum = { label: string; value: number | null; tone?: ChartTone; key?: string };
+/**
+ * `label` is the full name (sort, tooltip, hidden table, `<title>`). A caller that knows the parts passes `name`
+ * (drawn bold) and `detail` (the other breakdowns or a secondary key, drawn smaller on a second line); the
+ * chart never splits a joined string itself.
+ */
+export type RankedBarDatum = { label: string; value: number | null; tone?: ChartTone; key?: string; name?: string; detail?: string };
+
+/** Lines of a ranked-bar label: the name (two lines, or one when a detail line follows) and the detail. */
+export function rankedLabelLines(d: Pick<RankedBarDatum, 'label' | 'name' | 'detail'>, maxChars: number): { name: string[]; detail: string | null } {
+  const detail = d.detail?.trim() ? d.detail.trim() : null;
+  const name = wrapLabel(d.name?.trim() ? d.name : d.label, maxChars, detail ? 1 : 2);
+  // The detail is drawn at 10 px against the name's 11 px, so a little more of it fits on the line.
+  return { name, detail: detail ? wrapLabel(detail, Math.floor(maxChars * 1.1), 1)[0] : null };
+}
+
+function rankedTick(rows: RankedBarDatum[], opts: { maxChars: number; ink: string; fill: string }) {
+  return function RankedTick(props: TickProps & { index?: number }) {
+    const d = typeof props.index === 'number' ? rows[props.index] : undefined;
+    const full = d?.label ?? String(props.payload?.value ?? '');
+    const lines = rankedLabelLines(d ?? { label: full }, opts.maxChars);
+    const count = lines.name.length + (lines.detail ? 1 : 0);
+    const x = Number(props.x);
+    const y = Number(props.y);
+    return (
+      <text x={x} y={y} textAnchor="end" fill={opts.fill} data-testid="chart-category-tick">
+        <title>{full}</title>
+        {lines.name.map((l, i) => (
+          <tspan key={i} x={x} dy={i === 0 ? (count > 1 ? -2.5 : 4) : 13} fontSize={11} fontWeight={650} fill={opts.ink} data-testid="ranked-label-name">
+            {l}
+          </tspan>
+        ))}
+        {lines.detail ? (
+          <tspan x={x} dy={13} fontSize={10} data-testid="ranked-label-detail">
+            {lines.detail}
+          </tspan>
+        ) : null}
+      </text>
+    );
+  };
+}
 
 /** Sort, drop rows without a value, and cap — pure so reports can test it without a renderer. */
 export function rankBars(
@@ -1619,12 +1704,13 @@ export function RankedBars({
   const maxValue = Math.max(0, ...shown.map((d) => d.value ?? 0), threshold?.value ?? 0);
   const fmt = chartFormatters(unit, format, axisFormat, maxValue);
   const axis = niceAxis(maxValue);
-  const left = leftAxisLayout(
-    shown.map((d) => d.label),
-    width,
-    labelWidth,
-    rowHeight,
-  );
+  const labelWidthUsed = labelWidth ?? horizontalLabelWidth(shown.flatMap((d) => [d.name?.trim() ? d.name : d.label, d.detail ?? '']), width);
+  const labelChars = Math.max(4, Math.floor((labelWidthUsed - 12) / CHAR_PX));
+  const labelLines = Math.max(1, ...shown.map((d) => {
+    const l = rankedLabelLines(d, labelChars);
+    return l.name.length + (l.detail ? 1 : 0);
+  }));
+  const left = { width: labelWidthUsed, maxChars: labelChars, rowHeight: Math.max(rowHeight, labelLines * 14 + 10) };
   const height = shown.length * left.rowHeight + (threshold ? 56 : 36);
   const table: ChartDataTable = {
     caption: summary,
@@ -1667,7 +1753,7 @@ export function RankedBars({
           margin={{ top: threshold ? 22 : 4, right: 56, left: 4, bottom: 0 }}
           barCategoryGap={8}
         >
-          <CartesianGrid stroke={c.grid} horizontal={false} vertical strokeDasharray="2 4" />
+          <CartesianGrid stroke={c.grid} horizontal={false} vertical />
           <XAxis
             type="number"
             domain={[0, axis.max]}
@@ -1681,8 +1767,8 @@ export function RankedBars({
             type="category"
             dataKey="label"
             width={left.width}
-            // Wrapped to two lines with the full name in <title>; rows grow so lines never overlap.
-            tick={categoryTick({ orientation: 'left', maxChars: left.maxChars, fill: c.axis, fontSize: 11.5 })}
+            // Name bold on its own line(s), the detail smaller beneath; the full name in <title>; rows grow so lines never overlap.
+            tick={rankedTick(shown, { maxChars: left.maxChars, ink: c.text, fill: c.axis })}
             axisLine={false}
             tickLine={false}
             interval={0}
@@ -1720,7 +1806,7 @@ export function RankedBars({
               dataKey="value"
               position="right"
               formatter={(v: unknown) => fmt.label(Number(v))}
-              style={{ fill: c.text, fontSize: 11.5, fontWeight: 500 }}
+              style={{ fill: c.text, fontSize: 11, fontWeight: 500 }}
             />
           </Bar>
         </BarChart>

@@ -618,3 +618,85 @@ describe('valueAxisRightPad', () => {
     for (const t of ticks) expect(t).toMatch(/^\d+\s?k$|^0$/);
   });
 });
+
+describe('chart grammar (home restyle 2026-12-03)', () => {
+  // Reduced motion draws the final marks at once, so dots and fills exist in jsdom.
+  const realMatchMedia = window.matchMedia;
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('prefers-reduced-motion'), media: query, onchange: null,
+      addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    return () => {
+      window.matchMedia = realMatchMedia;
+    };
+  });
+  const weeks = Array.from({ length: 8 }, (_, i) => ({ week: `W${i + 1}`, units: 100 + i * 10 }));
+
+  it('draws solid gridlines on every cartesian chart', () => {
+    const { container } = renderWithProviders(
+      <>
+        <TrendChart data={weeks} x="week" series={[{ key: 'units', label: 'Units', kind: 'line' }]} xAxisTitle="Week" yAxisTitle="Units (units)" />
+        <CategoryBars data={[{ n: 'A', v: 1 }, { n: 'B', v: 2 }]} x="n" y="v" xAxisTitle="Customer" yAxisTitle="Units" />
+        <RankedBars data={[{ label: 'A', value: 1 }, { label: 'B', value: 2 }]} summary="Units by customer" xAxisTitle="Customer" yAxisTitle="Units" />
+      </>,
+    );
+    const lines = Array.from(container.querySelectorAll('.recharts-cartesian-grid line'));
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l.getAttribute('stroke-dasharray')).toBeNull();
+  });
+
+  it('a single trend line is 2 px, fills softly to transparent and ends on a hollow marker', () => {
+    const { container } = renderWithProviders(
+      <TrendChart data={weeks} x="week" series={[{ key: 'units', label: 'Units', kind: 'line' }]} xAxisTitle="Week" yAxisTitle="Units (units)" />,
+    );
+    expect(container.querySelector('.recharts-line-curve')?.getAttribute('stroke-width')).toBe('2');
+    const stops = Array.from(container.querySelectorAll('linearGradient stop'));
+    expect(stops.map((s) => s.getAttribute('stop-opacity'))).toEqual(['0.22', '0']);
+    const fill = container.querySelector('.recharts-area-area');
+    expect(fill?.getAttribute('fill')).toMatch(/^url\(#trend-fill-/);
+    const markers = container.querySelectorAll('[data-testid="trend-last-marker"]');
+    expect(markers).toHaveLength(1);
+    expect(markers[0].getAttribute('stroke-width')).toBe('2');
+    // The fill adds no tooltip row or legend entry: one series is still one series.
+    expect(screen.queryByTestId('chart-legend')).toBeNull();
+  });
+
+  it('two lines get no fill (fills would muddy each other) but each ends on its own marker', () => {
+    const data = weeks.map((r) => ({ ...r, plan: r.units + 5 }));
+    const { container } = renderWithProviders(
+      <TrendChart data={data} x="week" series={[{ key: 'units', label: 'Units', kind: 'line' }, { key: 'plan', label: 'Plan', kind: 'line' }]}
+        xAxisTitle="Week" yAxisTitle="Units (units)" />,
+    );
+    expect(container.querySelector('linearGradient')).toBeNull();
+    expect(container.querySelectorAll('[data-testid="trend-last-marker"]')).toHaveLength(2);
+  });
+
+  it('ranked bar labels: the name bold at 11 px, the detail at 10 px on its own line, the full name in <title>', () => {
+    const { container } = renderWithProviders(
+      <RankedBars
+        data={[
+          { label: 'Northwind Retail · Coastal Distribution', name: 'Northwind Retail', detail: 'Coastal Distribution', value: 20 },
+          { label: 'Plain name', value: 10 },
+        ]}
+        summary="Units by customer and distributor"
+        xAxisTitle="Customer · Distributor"
+        yAxisTitle="Units (units)"
+      />,
+    );
+    const ticks = Array.from(container.querySelectorAll('[data-testid="chart-category-tick"]'));
+    expect(ticks).toHaveLength(2);
+    const first = ticks[0];
+    expect(first.querySelector('title')?.textContent).toBe('Northwind Retail · Coastal Distribution');
+    const name = first.querySelector('[data-testid="ranked-label-name"]');
+    expect(name?.textContent).toBe('Northwind Retail');
+    expect(name?.getAttribute('font-size')).toBe('11');
+    expect(Number(name?.getAttribute('font-weight'))).toBeGreaterThanOrEqual(600);
+    const detail = first.querySelector('[data-testid="ranked-label-detail"]');
+    expect(detail?.textContent).toBe('Coastal Distribution');
+    expect(detail?.getAttribute('font-size')).toBe('10');
+    // A name alone has no detail line and is never a joined "Name · code" string.
+    expect(ticks[1].querySelector('[data-testid="ranked-label-detail"]')).toBeNull();
+    expect(ticks.map((t) => Array.from(t.querySelectorAll('tspan')).map((s) => s.textContent).join('|'))).not.toContain('Northwind Retail · Coastal Distribution');
+  });
+});

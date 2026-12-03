@@ -583,7 +583,7 @@ export function V2WidgetBody(props: V2WidgetBodyProps) {
       return frame(
         <RankedBars
           key={`${presentation.topN}-${presentation.sort.by}-${presentation.sort.dir ?? ''}`}
-          data={pts.map((p) => ({ label: p.label, value: p.value, key: p.key, tone: 'primary' as const }))}
+          data={pts.map((p) => ({ label: p.label, name: p.name, detail: p.detail, value: p.value, key: p.key, tone: 'primary' as const }))}
           unit={unit}
           initial={presentation}
           summary={`${valueTitle} by ${categoryTitle}`}

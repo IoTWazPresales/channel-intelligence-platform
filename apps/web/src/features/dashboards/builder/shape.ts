@@ -58,7 +58,19 @@ export function num(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-export type CategoryPoint = { key: string; label: string; value: number | null; parts: Cat[]; values: Record<string, number | null> };
+/**
+ * `label` joins every part ("Name · Other"); `name` is the first breakdown's label and `detail` the rest, kept
+ * apart so a chart can draw them on two lines without splitting the joined string.
+ */
+export type CategoryPoint = {
+  key: string;
+  label: string;
+  name: string;
+  detail?: string;
+  value: number | null;
+  parts: Cat[];
+  values: Record<string, number | null>;
+};
 
 /** One point per distinct category (all non-period breakdowns joined), values per measure. */
 export function categoryPoints(resp: V2Response | undefined, measureIds: string[]): CategoryPoint[] {
@@ -68,9 +80,18 @@ export function categoryPoints(resp: V2Response | undefined, measureIds: string[
     const parts = cols.map((c) => catOf(row, c));
     const key = parts.map((p) => p.key).join('|') || 'all';
     const label = parts.map((p) => p.label).join(' · ') || 'All';
+    const detail = parts.slice(1).map((p) => p.label).join(' · ');
     let pt = by.get(key);
     if (!pt) {
-      pt = { key, label, value: null, parts, values: Object.fromEntries(measureIds.map((m) => [m, null])) };
+      pt = {
+        key,
+        label,
+        name: parts[0]?.label ?? label,
+        ...(detail ? { detail } : {}),
+        value: null,
+        parts,
+        values: Object.fromEntries(measureIds.map((m) => [m, null])),
+      };
       by.set(key, pt);
     }
     for (const m of measureIds) {

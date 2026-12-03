@@ -78,7 +78,7 @@ export function WidgetChart({ visual, grains, series, rows, unit = 'number', met
     if (visual === 'hbar') {
       return frame(
         <RankedBars
-          data={pts.map((p) => ({ label: p.label, value: p.value, tone: 'primary' as const }))}
+          data={pts.map((p) => ({ label: p.label, name: p.name, detail: p.detail, value: p.value, tone: 'primary' as const }))}
           unit={unit}
           sort="desc"
           max={TOP_N}
