@@ -227,7 +227,6 @@ describe('OverviewHub', () => {
       isLoading: false,
       isError: false,
       data: {
-        read: 'r',
         as_of: '2026-11-01',
         signals: [
           { ...base, id: 'info_first', rank: 0, severity: 'ok', title: 'Info' },
