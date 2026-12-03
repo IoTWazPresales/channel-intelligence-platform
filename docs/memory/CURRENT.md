@@ -1,10 +1,24 @@
 # CURRENT state
 
-**Last updated:** 2026-12-03 SAST (home restyle branch deploy).
+**Last updated:** 2026-12-03 16:10 SAST (home restyle live-defect fixes, redeploy).
 **Branch:** `fix/home-dashboard-restyle-20261203` (pushed; not merged; `main` not promoted).
 **Ledger:** no EIF ledger mutations in this run.
-**Live checkout:** `a3ad237a0562636139c271739e799214f5c36226` on `fix/home-dashboard-restyle-20261203`, matching `origin`. Web BUILD_ID `7lSpooYs6T0mGfK_NIFXO`.
+**Live checkout:** `9e1e1c0687b1ad7a07eef357f1ec8f77f972d589` on `fix/home-dashboard-restyle-20261203`, matching `origin`. Web BUILD_ID `gwlqrwP6XJG89NrU7Pv3w`.
 **Database:** code head and live `cip` both `20261127_0067` before and after the deploy (read of `alembic_version`, `current_database()` = `cip`). No migration and no write to `cip`; tests ran on `cip_test` only. Profit margins untouched.
+
+## Home restyle: live-defect fixes (3 Dec 2026, same branch)
+
+Warren's live screenshots showed nine defects the first fixture run missed. Commits `7b8d58b0` (API `former_labels`), `cb7f7e89` (content-sized tiles), `a15a92d5` (Job default label), `9e1e1c06` (rail width). Deployed `9e1e1c06`.
+
+- Root cause: tile heights came from a fixed per-kind table. Now each content tile (Needs attention, KPIs, tables, Stock health, Pinned reports) is measured (`FitBox` in `HomeTiles.tsx`) and takes the grid rows its content needs (min 2, per-kind cap), re-measured when content or width changes. Charts keep a fixed box. A height the person sets in edit mode is saved with `sized: true` and wins; Tidy up and Reset clear it. Grid uses `noCompactor` plus `settleLayout` (push down on overlap, close empty row bands).
+- Defect 4 cause: live widget 11 (Sell-out units, distributor x product) is a saved v1 **table**, not bars. Its grid had `height="100%"` inside an auto-height box, so it drew 0 px and only the controls showed. `WidgetBody` now gives the table an explicit height (header + up to 10 rows).
+- KPI without a target stays a third wide (standard HeadlineFigure); Stock health scrolls inside its border with the Open links sticky; Pinned sized to content; Needs attention drops the owner/age line when both are unknown; target row is one slim line with zero targets, compact add tile with one or two.
+- `former_labels` is now in the `/api/v1/semantics/catalog` response (response layer, `_catalog_payload`; parser unchanged), so `currentTitle` works on live data. API test on `cip_test`.
+- Rail `RAIL_WIDTH` 222 (was 208): measured longest heading row (DATA & STEWARDSHIP + count + chevron) needs 193 px of a row that is RAIL_WIDTH - 29 px. No ellipsis on headings. Lab mock-up rail stays 208.
+- Verified: tsc 0; `next lint` clean; vitest 805 passed across overview, dashboards, workbench-ui, shell, promotions-funding, market-listings, data-stewardship; semantics pytest 25 passed on `cip_test`. Fixture `.tmp/home-restyle-20261203/live_fixture.py` (untracked; live dashboard 4 shape, 1,678-category hbar, zero targets, KPI 0, 80+ char stock rows, 6 attention items with unknown owner and age): every tile at 1440x900 and 390x844, dark and light, has under 44 px empty space, no overflow, no clipping, scrollbars inside the border. Screenshots in `after2/`.
+- Deploy OK (record `deploy-20261203-160609.json`): BUILD_ID `7lSpooYs6T0mGfK_NIFXO` -> `gwlqrwP6XJG89NrU7Pv3w`; API, worker, web healthy; `/health/ready` 200; worker heartbeat fresh; local `/login` 200 at 16:05, 16:06 and 16:09 SAST. `cip` `20261127_0067` before and after.
+- **Public `/login` 500** at 16:09 SAST: supervisor reports "network blocks tunnel port 7844 (outbound TCP)" since 15:59:18, before the deploy started; next fresh attempt 16:29:18. Same symptom as 2 Dec, which cleared on retry. Not re-checked here.
+- The guard hook crashed (`HOOK_INTERNAL_ERROR: ValueError: Invalid IPv6 URL`) on a command containing `https://[`; recorded as BACKLOG-286 (EIF repo).
 
 ## Home restyle (3 Dec 2026, branch `fix/home-dashboard-restyle-20261203`)
 
@@ -12,7 +26,7 @@ Home page (`/brief`) to the approved spec, for Warren to check. Commits `12bbe22
 
 - One 12-column grid (`LayoutGrid`, factored out of `DashboardGrid`) holds every widget plus Needs attention, Stock health and Pinned reports; target row of up to 3 target KPI tiles plus Add a target; controls row (Job default, Home dashboard; Edit layout / Done editing, Add tile; Tidy up and Reset to job default in edit mode). Charts per row removed.
 - Each person's arrangement is stored only under `/api/v1/me/ui-layout/dashboard.home.grid` (`{v:1, dashboards:{<id>:{<tile>:box}}}`); the dashboard's widget `layout_json` is never written from home. No new endpoint, no migration.
-- Catalogue labels: `cst_sellthrough_units` "Sell-through units", `sellout_units` "Distributor sell-out units", `former_labels` recorded. The registry ignores `former_labels` and the API does not return it (parser not touched), so the widget-title swap (`currentTitle`) is inert on live data until the API exposes it.
+- Catalogue labels: `cst_sellthrough_units` "Sell-through units", `sellout_units` "Distributor sell-out units", `former_labels` recorded. The registry ignores `former_labels` (parser not touched); the API now returns it from the response layer (`7b8d58b0`, see the section above).
 - Verified: tsc 0; vitest overview, dashboards, workbench-ui, shell, promotions-funding, market-listings and touched suites 1175/1176 in one parallel run (PriceMatrixLens timed out under load, 16/16 alone); semantics pytest 177 passed on `cip_test`; browser fixture harness `.tmp/home-restyle-20261203/` (untracked) at 1440x900 and 390x844, dark and light, view and edit, drag, resize, arrow key, Done, reload, Tidy up, Reset, on dev and on the deployed build.
 - Deploy: first `cip-deploy.ps1 -Execute -SkipPull` failed at the web build (lint `react/display-name` in `charts.tsx`; record `deploy-20261203-135701.json`); no restart happened and live stayed 200. Fixed in `d7631086`; second run OK (record `deploy-20261203-140555.json`): API, worker, web healthy, `/health/ready` 200, local `/login` 200 twice 60 s apart, public `/login` 200 at 14:09 SAST.
 - Open: committed `apps/web/next-env.d.ts` references `./.tmp/parity-20261202-next/types/routes.d.ts` (from the parity session); every build rewrites it to `./.next/types/routes.d.ts`, so it shows as modified. Not changed here; Warren to decide.

@@ -4357,3 +4357,18 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 | **Behavior to retain** | Guard decisions and logs unchanged for ordinary-sized reads. |
 | **Out of scope** | Any edit to `.cursor/**`, `.eif/**` or the guard from this repository. |
 | **TRIGGER** | An EIF framework release that moves the hook payload off the command line, or another `ENAMETOOLONG` hook failure. |
+
+## BACKLOG-286 — EIF: guard crashes on a command containing "https://["
+
+| Field | Detail |
+|-------|--------|
+| **Status / parked** | Deferred · 2026-12-03. Recorded only; not fixed here. Belongs to the EIF repository, not CIP. |
+| **Effort** | Small once the guard's URL extraction is read |
+| **Source** | Home restyle redeploy, 2026-12-03 (Claude Code). A read-only Bash call whose text included a grep regex beginning `https://[` was refused before running with `PreToolUse:Bash hook error: HOOK_INTERNAL_ERROR: ValueError: Invalid IPv6 URL`. |
+| **Idea** | The guard's URL scan hands every `https://...` token to a URL parser, which reads `[` after the scheme as the start of an IPv6 literal and raises. The guard should treat an unparseable URL-like token as text (or as its own finding), not fail the whole hook. |
+| **Why it matters / deferrable** | An internal error denies any command, including read-only ones, and gives no policy reason. Work around it by not writing `https://[` in a command (for example, read JSON with Python instead of grepping it). |
+| **What the work is** | In the EIF repo: reproduce with a command such as `grep -o 'https://[^ ]*' file`, find the URL extraction in the guard, catch `ValueError` from the parse, and add a test. |
+| **Regression traps** | Do not loosen the destination or protected-path checks the URL scan feeds. A genuinely malformed host must not become an allowed destination. |
+| **Behavior to retain** | Decisions for well-formed URLs unchanged. |
+| **Out of scope** | Any edit to `.cursor/**`, `.eif/**` or the guard from this repository. |
+| **TRIGGER** | An EIF framework release that touches the guard's URL parsing, or another `Invalid IPv6 URL` hook error. |
