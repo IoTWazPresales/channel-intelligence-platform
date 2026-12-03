@@ -1,10 +1,21 @@
 # CURRENT state
 
-**Last updated:** 2026-12-02 SAST (main deploy).
-**Branch:** `main`.
-**Ledger:** historical 1 Dec notes below; no EIF fingerprints replayed or ledger mutations in this deploy.
-**Live checkout:** `33cfa93906197c542332dfa624dc6fac2741ea86`, matching fetched `origin/main`. Web BUILD_ID `IoVB0NAE-m_w4v-XyAEAw`. Local main fast-forwarded; no new commit or push.
-**Database:** code head and live `cip` both `20261127_0067`; database identity and `alembic current` verified before and after deploy with the API Python 3.12 venv. No migration, wipe, reseed or margins write in this run. `.tmp/backups/cip_20261201_163725_pre_0067.dump` left untouched. `cip_test` not checked.
+**Last updated:** 2026-12-03 SAST (home restyle branch deploy).
+**Branch:** `fix/home-dashboard-restyle-20261203` (pushed; not merged; `main` not promoted).
+**Ledger:** no EIF ledger mutations in this run.
+**Live checkout:** `a3ad237a0562636139c271739e799214f5c36226` on `fix/home-dashboard-restyle-20261203`, matching `origin`. Web BUILD_ID `7lSpooYs6T0mGfK_NIFXO`.
+**Database:** code head and live `cip` both `20261127_0067` before and after the deploy (read of `alembic_version`, `current_database()` = `cip`). No migration and no write to `cip`; tests ran on `cip_test` only. Profit margins untouched.
+
+## Home restyle (3 Dec 2026, branch `fix/home-dashboard-restyle-20261203`)
+
+Home page (`/brief`) to the approved spec, for Warren to check. Commits `12bbe22e` (chart grammar), `ad89543f` (home grid), `0e54aeaa` (metric names and sell-through copy), `91ffa42f`/`902bfaef` (attention numbering), `d7631086` (build lint fix), `a3ad237a` (BACKLOG-285).
+
+- One 12-column grid (`LayoutGrid`, factored out of `DashboardGrid`) holds every widget plus Needs attention, Stock health and Pinned reports; target row of up to 3 target KPI tiles plus Add a target; controls row (Job default, Home dashboard; Edit layout / Done editing, Add tile; Tidy up and Reset to job default in edit mode). Charts per row removed.
+- Each person's arrangement is stored only under `/api/v1/me/ui-layout/dashboard.home.grid` (`{v:1, dashboards:{<id>:{<tile>:box}}}`); the dashboard's widget `layout_json` is never written from home. No new endpoint, no migration.
+- Catalogue labels: `cst_sellthrough_units` "Sell-through units", `sellout_units` "Distributor sell-out units", `former_labels` recorded. The registry ignores `former_labels` and the API does not return it (parser not touched), so the widget-title swap (`currentTitle`) is inert on live data until the API exposes it.
+- Verified: tsc 0; vitest overview, dashboards, workbench-ui, shell, promotions-funding, market-listings and touched suites 1175/1176 in one parallel run (PriceMatrixLens timed out under load, 16/16 alone); semantics pytest 177 passed on `cip_test`; browser fixture harness `.tmp/home-restyle-20261203/` (untracked) at 1440x900 and 390x844, dark and light, view and edit, drag, resize, arrow key, Done, reload, Tidy up, Reset, on dev and on the deployed build.
+- Deploy: first `cip-deploy.ps1 -Execute -SkipPull` failed at the web build (lint `react/display-name` in `charts.tsx`; record `deploy-20261203-135701.json`); no restart happened and live stayed 200. Fixed in `d7631086`; second run OK (record `deploy-20261203-140555.json`): API, worker, web healthy, `/health/ready` 200, local `/login` 200 twice 60 s apart, public `/login` 200 at 14:09 SAST.
+- Open: committed `apps/web/next-env.d.ts` references `./.tmp/parity-20261202-next/types/routes.d.ts` (from the parity session); every build rewrites it to `./.next/types/routes.d.ts`, so it shows as modified. Not changed here; Warren to decide.
 
 ## Design and Discovery parity (2 Dec 2026, branch `fix/design-discovery-parity-20261202`)
 
