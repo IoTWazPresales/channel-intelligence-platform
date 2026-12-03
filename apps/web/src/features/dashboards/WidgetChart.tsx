@@ -119,7 +119,7 @@ export function WidgetChart({ visual, grains, series, rows, unit = 'number', met
         stack={kind !== 'line'}
         series={m.keys.map((k) => ({ key: k.key, label: k.label, kind }))}
       />,
-      m.omitted ? `${m.keys.length} series shown. ${m.omitted} not shown.` : null,
+      m.omitted ? `${m.omitted} more not shown` : null,
     );
   }
 

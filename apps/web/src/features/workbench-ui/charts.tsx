@@ -1,7 +1,7 @@
 'use client';
 
 import { Box, ButtonBase, Stack, Typography, useMediaQuery } from '@mui/material';
-import { useTheme } from '@mui/material/styles';
+import { alpha, useTheme } from '@mui/material/styles';
 import { useEffect, useId, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import {
   Area,
@@ -231,6 +231,140 @@ export function formatChartValue(v: number | null | undefined, unit: MeasureUnit
     default:
       return style === 'full' ? formatNumber(v, { digits: 2 }) : `${sign}${compactMagnitude(a, band)}`;
   }
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Value and time axes (approved chart board, 3 Dec 2026: D4, D5)
+ * ---------------------------------------------------------------------------------------------- */
+
+/** A round step (1, 2, 2.5 or 5 × 10ⁿ) so `intervals` steps reach `max`. */
+function niceStep(max: number, intervals: number): number {
+  const raw = max / intervals;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  return ([1, 2, 2.5, 5, 10].find((m) => m * mag >= raw - 1e-12) ?? 10) * mag;
+}
+
+/** Value axis: four ticks from 0 at a round step, the top at or above `max` (0, 500, 1k, 1.5k). */
+export function valueAxisTicks(max: number): number[] {
+  if (!Number.isFinite(max) || max <= 0) return [0, 1, 2, 3];
+  const step = niceStep(max, 3);
+  return [0, 1, 2, 3].map((i) => Math.round(i * step * 1e6) / 1e6);
+}
+
+/** A number in the tenant's number locale (decimal point and grouping), at most `digits` decimals. */
+function localeNumber(v: number, digits: number): string {
+  const locale = moneyFormat().locale;
+  if (!locale) return formatNumber(v, { digits });
+  try {
+    return new Intl.NumberFormat(locale, { maximumFractionDigits: digits }).format(v);
+  } catch {
+    return formatNumber(v, { digits });
+  }
+}
+
+/**
+ * Compact value-axis label: 0, 500, 1k, 1.5k, 10k, 1.2M, in the tenant number locale. Zero is always "0" (never
+ * "0.0 k"); decimals only when the value has them. Units without a magnitude (percent, weeks, days, quarters) keep
+ * their own tick text.
+ */
+export function compactTick(v: number, unit: MeasureUnit = 'number'): string {
+  if (!Number.isFinite(v)) return '';
+  if (unit === 'percent' || unit === 'weeks' || unit === 'days' || unit === 'quarters') return formatChartValue(v, unit, 'tick');
+  const sign = v < 0 ? '-' : '';
+  const a = Math.abs(v);
+  let text: string;
+  if (a === 0) text = '0';
+  else if (a < 1000) text = localeNumber(a, a < 10 ? 2 : a < 100 ? 1 : 0);
+  else if (a < 999_950) text = `${localeNumber(a / 1e3, 1)}k`;
+  else if (a < 999_950_000) text = `${localeNumber(a / 1e6, 1)}M`;
+  else text = `${localeNumber(a / 1e9, 1)}bn`;
+  if (unit === 'zar' || unit === 'usd') return a === 0 ? '0' : `${sign}${measureSymbol(unit)}${GROUP}${text}`;
+  return `${sign}${text}`;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * First day of the period a time-axis label names: an ISO week ("2026-W30", Monday), a day ("2026-07-20"), a month
+ * ("2026-07") or a quarter ("2026-Q3"). Null for anything else (a category name).
+ */
+export function periodStartOf(label: unknown): Date | null {
+  const s = String(label ?? '').trim();
+  let m = /^(\d{4})-W(\d{1,2})$/i.exec(s);
+  if (m) {
+    const year = Number(m[1]);
+    const week = Number(m[2]);
+    if (week < 1 || week > 53) return null;
+    const jan4 = Date.UTC(year, 0, 4);
+    const jan4Day = (new Date(jan4).getUTCDay() + 6) % 7;
+    return new Date(jan4 - jan4Day * 86_400_000 + (week - 1) * 7 * 86_400_000);
+  }
+  m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (m) return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  m = /^(\d{4})-(\d{2})$/.exec(s);
+  if (m) return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, 1));
+  m = /^(\d{4})-?Q([1-4])$/i.exec(s);
+  if (m) return new Date(Date.UTC(Number(m[1]), (Number(m[2]) - 1) * 3, 1));
+  return null;
+}
+
+/**
+ * Month ticks for a time axis: the first point of each month, at most `maxTicks` (every k-th month when there are
+ * more), labelled "Jul" when every point falls in one calendar year, otherwise "Jul 2026". Null when a label is not a
+ * period (the caller keeps its own ticks). Week codes never reach the axis; the tooltip still shows them.
+ */
+export function monthTicks(
+  labels: unknown[],
+  maxTicks = 6,
+  /** Each label's first day when the rows carry it (`bucket_start`), e.g. for fiscal-calendar labels. */
+  starts?: unknown[],
+): { ticks: unknown[]; label: (v: unknown) => string } | null {
+  if (labels.length < 2) return null;
+  // Quarters keep their own label ("2026-Q3" reads better than the month it starts in).
+  if (labels.some((l) => /Q[1-4]$/i.test(String(l ?? '').trim()))) return null;
+  const dates = (starts && starts.length === labels.length ? starts : labels).map(periodStartOf);
+  if (dates.some((d) => d == null)) return null;
+  const firsts: { value: unknown; month: number; year: number }[] = [];
+  let last = '';
+  labels.forEach((value, i) => {
+    const d = dates[i]!;
+    const key = `${d.getUTCFullYear()}-${d.getUTCMonth()}`;
+    if (key !== last) firsts.push({ value, month: d.getUTCMonth(), year: d.getUTCFullYear() });
+    last = key;
+  });
+  if (firsts.length < 2) {
+    // One month: day ticks ("20 Jul"), still at most `maxTicks`.
+    const step = Math.max(1, Math.ceil(labels.length / maxTicks));
+    const picked = labels.filter((_, i) => i % step === 0);
+    const text = new Map(labels.map((v, i) => [String(v), `${dates[i]!.getUTCDate()} ${MONTHS[dates[i]!.getUTCMonth()]}`]));
+    return { ticks: picked, label: (v) => text.get(String(v)) ?? '' };
+  }
+  const every = Math.max(1, Math.ceil(firsts.length / maxTicks));
+  const kept = firsts.filter((_, i) => i % every === 0);
+  const oneYear = dates[0]!.getUTCFullYear() === dates[dates.length - 1]!.getUTCFullYear();
+  const byValue = new Map(kept.map((f) => [String(f.value), oneYear ? MONTHS[f.month] : `${MONTHS[f.month]} ${f.year}`]));
+  return { ticks: kept.map((f) => f.value), label: (v) => byValue.get(String(v)) ?? '' };
+}
+
+/**
+ * Props for a value axis that starts at 0: four round ticks, the domain ending on the top tick, compact labels.
+ * Null when values go below zero (the axis keeps Recharts' own ticks) so negative bars are never clipped.
+ */
+function zeroValueAxis(maxValue: number, minValue: number, unit: MeasureUnit | undefined, format?: (v: number) => string) {
+  if (!(minValue >= 0)) return null;
+  const ticks = valueAxisTicks(maxValue);
+  return {
+    ticks,
+    domain: [0, ticks[ticks.length - 1]] as [number, number],
+    tickFormatter: format ?? ((v: number) => compactTick(v, unit ?? 'number')),
+    interval: 0 as const,
+    allowDataOverflow: false,
+  };
+}
+
+/** Gridlines on the value axis only: dashed and light (the divider at half strength). */
+function gridProps(c: { gridSoft: string }, valueAxis: 'x' | 'y') {
+  return { stroke: c.gridSoft, strokeDasharray: '3 3', vertical: valueAxis === 'x', horizontal: valueAxis === 'y' };
 }
 
 /**
@@ -490,6 +624,8 @@ function useChartTheme() {
   const theme = useTheme();
   return {
     grid: theme.palette.divider,
+    /** Value-axis gridlines: the divider at about half strength, dashed. */
+    gridSoft: alpha(theme.palette.divider, 0.5),
     axis: theme.palette.text.secondary,
     primary: theme.palette.primary.main,
     secondary: theme.palette.secondary.main,
@@ -631,7 +767,7 @@ export function ChartLegend({
   items,
   onItemClick,
 }: {
-  items: { label: string; color: string; value?: string; share?: string; clickable?: boolean; selected?: boolean }[];
+  items: { label: string; color: string; value?: string; share?: string; clickable?: boolean; selected?: boolean; dashed?: boolean }[];
   /** Legend items become buttons (keyboard reachable) when set; `clickable: false` keeps one plain. */
   onItemClick?: (index: number, e: ChartClickEvent) => void;
 }) {
@@ -640,7 +776,11 @@ export function ChartLegend({
       {items.map((it, i) => {
         const content = (
           <>
-            <Box component="span" aria-hidden sx={{ width: 10, height: 10, borderRadius: '2px', bgcolor: it.color, flexShrink: 0 }} />
+            {it.dashed ? (
+              <Box component="span" aria-hidden data-legend-dashed sx={{ width: 14, height: 0, borderTop: `2px dashed ${it.color}`, flexShrink: 0 }} />
+            ) : (
+              <Box component="span" aria-hidden sx={{ width: 10, height: 10, borderRadius: '2px', bgcolor: it.color, flexShrink: 0 }} />
+            )}
             <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere', fontWeight: it.selected ? 700 : undefined }}>
               {it.label}
               {it.value || it.share ? ` · ${[it.value, it.share].filter(Boolean).join(' · ')}` : ''}
@@ -677,16 +817,14 @@ export function ChartLegend({
   );
 }
 
-function AxisCaption({ children, align = 'left', inset = 0, testId }: { children?: string; align?: 'left' | 'center'; inset?: number; testId: string }) {
+/**
+ * Axis title. Not drawn (approved chart board, D2: the card's title and subtitle are the one heading); it stays in
+ * the document, visually hidden, for assistive technology and the PNG export, which writes it into the image.
+ */
+function AxisCaption({ children, testId }: { children?: string; align?: 'left' | 'center'; inset?: number; testId: string }) {
   if (!children) return null;
   return (
-    <Typography
-      variant="caption"
-      component="div"
-      color="text.secondary"
-      sx={{ display: 'block', fontSize: 11, lineHeight: 1.35, textAlign: align, pl: `${inset}px`, overflowWrap: 'anywhere' }}
-      data-testid={testId}
-    >
+    <Typography variant="caption" component="div" sx={visuallyHiddenSx} data-testid={testId} data-axis-title>
       {children}
     </Typography>
   );
@@ -889,7 +1027,9 @@ export function CategoryBars({
   const isHorizontal =
     chooseCategoryLayout(labels, { timeAxis, force: horizontal ? 'horizontal' : layout === 'auto' ? undefined : layout }) === 'horizontal';
   const axisMax = shown.reduce((m, r) => Math.max(m, Math.abs(toNumber(r[y]) ?? 0)), 0);
+  const axisMin = shown.reduce((m, r) => Math.min(m, toNumber(r[y]) ?? 0), 0);
   const fmt = chartFormatters(unit, format, undefined, axisMax);
+  const valueAxis = zeroValueAxis(axisMax, axisMin, unit, format);
   const titled = Boolean(xAxisTitle || yAxisTitle);
   const valueWidth = isMoney(unit) ? 68 : 56;
   const bottom = bottomAxisLayout(labels, Math.max(40, width - valueWidth - 12));
@@ -945,16 +1085,16 @@ export function CategoryBars({
           layout={isHorizontal ? 'vertical' : 'horizontal'}
           margin={{ top: 8, right: isHorizontal ? valueAxisRightPad(axisMax, fmt.tick) : 12, left: isHorizontal ? 8 : titled ? 0 : -12, bottom: 0 }}
         >
-          <CartesianGrid stroke={c.grid} vertical={isHorizontal} horizontal={!isHorizontal} />
+          <CartesianGrid {...gridProps(c, isHorizontal ? 'x' : 'y')} />
           {/* Recharts does not traverse Fragments — axes must be direct children. */}
           {isHorizontal ? (
-            <XAxis type="number" tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={fmt.tick} axisLine={false} tickLine={false} />
+            <XAxis type="number" tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={fmt.tick} axisLine={false} tickLine={false} {...valueAxis} />
           ) : (
             <XAxis
               dataKey={x}
               tick={categoryTick({ orientation: 'bottom', maxChars: bottom.maxChars, angled: bottom.angled, fill: c.axis, fontSize: 10.5 })}
               height={bottom.height}
-              axisLine={false}
+              axisLine={{ stroke: c.grid }}
               tickLine={false}
               interval={0}
             />
@@ -965,12 +1105,12 @@ export function CategoryBars({
               dataKey={x}
               tick={categoryTick({ orientation: 'left', maxChars: left.maxChars, fill: c.axis })}
               width={left.width}
-              axisLine={false}
+              axisLine={{ stroke: c.grid }}
               tickLine={false}
               interval={0}
             />
           ) : (
-            <YAxis tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={fmt.tick} axisLine={false} tickLine={false} width={valueWidth} />
+            <YAxis tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={fmt.tick} axisLine={false} tickLine={false} width={valueWidth} {...valueAxis} />
           )}
           <Tooltip {...c.tooltip} formatter={(v) => fmt.full(Number(v))} cursor={{ fill: c.cursor }} />
           <Bar
@@ -1048,7 +1188,9 @@ export function PairedBars({
   const labels = shown.map(name);
   const isHorizontal = chooseCategoryLayout(labels, { timeAxis, force: layout === 'auto' ? undefined : layout }) === 'horizontal';
   const axisMax = shown.reduce((m, r) => Math.max(m, Math.abs(toNumber(r[a]) ?? 0), Math.abs(toNumber(r[b]) ?? 0)), 0);
+  const axisMin = shown.reduce((m, r) => Math.min(m, toNumber(r[a]) ?? 0, toNumber(r[b]) ?? 0), 0);
   const fmt = chartFormatters(unit, format, undefined, axisMax);
+  const valueAxis = zeroValueAxis(axisMax, axisMin, unit, format);
   const titled = Boolean(xAxisTitle || yAxisTitle);
   const valueWidth = isMoney(unit) ? 68 : 56;
   const bottom = bottomAxisLayout(labels, Math.max(40, width - valueWidth - 12));
@@ -1093,15 +1235,15 @@ export function PairedBars({
           layout={isHorizontal ? 'vertical' : 'horizontal'}
           margin={{ top: 8, right: isHorizontal ? valueAxisRightPad(axisMax, fmt.tick) : 12, left: isHorizontal ? 8 : titled ? 0 : -12, bottom: 0 }}
         >
-          <CartesianGrid stroke={c.grid} vertical={isHorizontal} horizontal={!isHorizontal} />
+          <CartesianGrid {...gridProps(c, isHorizontal ? 'x' : 'y')} />
           {isHorizontal ? (
-            <XAxis type="number" tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={fmt.tick} axisLine={false} tickLine={false} />
+            <XAxis type="number" tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={fmt.tick} axisLine={false} tickLine={false} {...valueAxis} />
           ) : (
             <XAxis
               dataKey={x}
               tick={categoryTick({ orientation: 'bottom', maxChars: bottom.maxChars, angled: bottom.angled, fill: c.axis, fontSize: 10.5 })}
               height={bottom.height}
-              axisLine={false}
+              axisLine={{ stroke: c.grid }}
               tickLine={false}
               interval={0}
             />
@@ -1112,12 +1254,12 @@ export function PairedBars({
               dataKey={x}
               tick={categoryTick({ orientation: 'left', maxChars: left.maxChars, fill: c.axis })}
               width={left.width}
-              axisLine={false}
+              axisLine={{ stroke: c.grid }}
               tickLine={false}
               interval={0}
             />
           ) : (
-            <YAxis tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={fmt.tick} axisLine={false} tickLine={false} width={valueWidth} />
+            <YAxis tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={fmt.tick} axisLine={false} tickLine={false} width={valueWidth} {...valueAxis} />
           )}
           <Tooltip {...c.tooltip} formatter={(v) => fmt.full(Number(v))} cursor={{ fill: c.cursor }} />
           <Bar {...motion} dataKey={a} name={aLabel} fill={c.muted} radius={isHorizontal ? [0, 3, 3, 0] : [3, 3, 0, 0]} maxBarSize={isHorizontal ? 12 : 28} />
@@ -1244,20 +1386,72 @@ export function TrendChart({
   const rightFmt = chartFormatters(rightUnit, format, undefined, maxOf(rightSeries.map((s) => s.key)));
   const axisDomain = (ss: typeof series): [(v: number) => number, (v: number) => number] | ['auto', 'auto'] =>
     ss.some((s) => s.kind === 'bar') ? [(v) => Math.min(0, v), (v) => Math.max(0, v)] : ['auto', 'auto'];
-  const showLegend = legend ?? series.length > 1;
+  // Value axis from 0 (D4): four round ticks over what is drawn: stacked totals when stacked, and the target line.
+  const extent = (ss: typeof series, withReference: boolean) => {
+    let hi = withReference && reference ? reference.value : 0;
+    let lo = withReference && reference ? Math.min(0, reference.value) : 0;
+    const stacked = stack && !hasRight;
+    for (const r of plotted) {
+      const vals = ss.map((s) => ({ s, v: toNumber(r[s.key]) ?? 0 }));
+      for (const { v } of vals) {
+        hi = Math.max(hi, v);
+        lo = Math.min(lo, v);
+      }
+      if (stacked) {
+        for (const kind of ['bar', 'area'] as const) {
+          const sum = vals.filter(({ s }) => s.kind === kind).reduce((m, { v }) => m + Math.max(0, v), 0);
+          hi = Math.max(hi, sum);
+        }
+      }
+    }
+    return { hi, lo };
+  };
+  const leftExtent = extent(hasRight ? leftSeries : series, true);
+  const rightExtent = extent(rightSeries, false);
+  const leftAxis =
+    yScale === 'zero' ? zeroValueAxis(leftExtent.hi, leftExtent.lo, hasRight ? (leftSeries[0]?.unit ?? unit) : unit, format) : null;
+  const rightAxis = hasRight ? zeroValueAxis(rightExtent.hi, rightExtent.lo, rightUnit, format) : null;
+  // Time axis (D5): month ticks, never week codes; the tooltip keeps the period label as it is.
+  const months = categoryAxis
+    ? null
+    : monthTicks(
+        plotted.map((r) => r[x]),
+        6,
+        plotted.every((r) => typeof r.bucket_start === 'string') ? plotted.map((r) => r.bucket_start) : undefined,
+      );
+  // Lines (D7): over 26 points a 2px line with a soft fill and a hollow end marker; 26 or fewer, a 2.5px line with a
+  // hollow dot on every point and values on the first, highest and last point.
+  const sparse = !categoryAxis && plotted.length <= 26;
+  const strokeW = sparse ? 2.5 : 2;
+  const showLegend = legend ?? (series.length > 1 || Boolean(reference));
   const colorOf = (s: (typeof series)[number], i: number) =>
     s.tone ? toneColor(c, s.tone) : series.length > 1 ? c.series[i % c.series.length] : c.primary;
   // One legend entry per legendKey (the first series with it); series without a key keep their own entry.
   const legendEntries = series
     .map((s, i) => ({ s, i }))
     .filter(({ s }, n, all) => !s.legendKey || all.findIndex((o) => o.s.legendKey === s.legendKey) === n);
-  const labelled = lastPointLabel ? series.find((s) => s.kind !== 'bar')?.key : undefined;
+  const labelled = lastPointLabel && !(sparse && !categoryAxis) ? series.find((s) => s.kind !== 'bar')?.key : undefined;
   const lastIndex = plotted.length - 1;
   // Over time, one solid line or area gets a soft fill fading to transparent (several fills would muddy each other),
   // and every solid line or area ends on a hollow marker at its last reported point.
   const gradientId = `trend-fill-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const trendLines = categoryAxis ? [] : series.filter((s) => s.kind !== 'bar');
-  const softFill = !stack && trendLines.length === 1 && !trendLines[0].dash ? trendLines[0].key : undefined;
+  const softFill = !sparse && !stack && trendLines.length === 1 && !trendLines[0].dash ? trendLines[0].key : undefined;
+  // Value labels for the one solid line: first, highest and last point (sparse only).
+  const solidTrend = trendLines.filter((s) => !s.dash);
+  const valued = solidTrend.length === 1 && !stack && sparse ? solidTrend[0] : undefined;
+  const valueLabelAt = new Map<number, 'start' | 'middle' | 'end'>();
+  if (valued) {
+    const pts = plotted
+      .map((r, n) => ({ n, v: toNumber(r[valued.key]) }))
+      .filter((pt): pt is { n: number; v: number } => pt.v != null);
+    if (pts.length) {
+      const top = pts.reduce((m, pt) => (pt.v > m.v ? pt : m), pts[0]);
+      valueLabelAt.set(pts[0].n, 'start');
+      valueLabelAt.set(pts[pts.length - 1].n, 'end');
+      if (!valueLabelAt.has(top.n)) valueLabelAt.set(top.n, 'middle');
+    }
+  }
   const lastValued = (key: string) => {
     for (let n = plotted.length - 1; n >= 0; n -= 1) if (toNumber(plotted[n][key]) != null) return n;
     return -1;
@@ -1265,11 +1459,38 @@ export function TrendChart({
   const endMarker = (s: (typeof series)[number], color: string) => {
     if (categoryAxis || s.dash) return false;
     const at = lastValued(s.key);
-    return function TrendEndMarker(p: { index?: number; cx?: number; cy?: number }) {
-      return p.index === at && p.cx != null && p.cy != null ? (
-        <circle key="last" cx={p.cx} cy={p.cy} r={3.5} fill={c.paper} stroke={color} strokeWidth={2} data-testid="trend-last-marker" />
-      ) : (
-        <g key={`d${p.index}`} />
+    const fmtS = seriesFmt(s);
+    return function TrendEndMarker(p: { index?: number; cx?: number; cy?: number; value?: unknown }) {
+      if (p.cx == null || p.cy == null || p.index == null) return <g key={`d${p.index}`} />;
+      const last = p.index === at;
+      const raw = Array.isArray(p.value) ? p.value[1] : p.value;
+      if ((!last && !sparse) || toNumber(raw) == null) return <g key={`d${p.index}`} />;
+      const anchor = s.key === valued?.key ? valueLabelAt.get(p.index) : undefined;
+      return (
+        <g key={`d${p.index}`}>
+          <circle
+            cx={p.cx}
+            cy={p.cy}
+            r={sparse ? 3 : 3.5}
+            fill={c.paper}
+            stroke={color}
+            strokeWidth={2}
+            data-testid={last ? 'trend-last-marker' : 'trend-dot'}
+          />
+          {anchor ? (
+            <text
+              x={p.cx + (anchor === 'start' ? -2 : anchor === 'end' ? 2 : 0)}
+              y={p.cy - 9}
+              textAnchor={anchor}
+              fill={c.text}
+              fontSize={11}
+              fontWeight={600}
+              data-testid="trend-value-label"
+            >
+              {fmtS.label(Number(toNumber(raw)))}
+            </text>
+          ) : null}
+        </g>
       );
     };
   };
@@ -1326,13 +1547,24 @@ export function TrendChart({
       legend={
         showLegend ? (
           <ChartLegend
-            items={legendEntries.map(({ s, i }) => ({
-              label: s.legendKey ? (s.legendLabel ?? s.label) : hasRight ? `${s.label} (${s.axis ?? 'left'} axis)` : s.label,
-              color: colorOf(s, i),
-              clickable: s.clickable && !s.legendKey,
-              selected: selectedSeries?.includes(s.key),
-            }))}
-            onItemClick={onSeriesClick ? (i, e) => onSeriesClick(legendEntries[i].s.key, e) : undefined}
+            items={[
+              ...legendEntries.map(({ s, i }) => ({
+                // With a target and one series, the series is "Actual" against it (D8).
+                label:
+                  reference && !categoryHorizontal && legendEntries.length === 1
+                    ? 'Actual'
+                    : s.legendKey
+                      ? (s.legendLabel ?? s.label)
+                      : hasRight
+                        ? `${s.label} (${s.axis ?? 'left'} axis)`
+                        : s.label,
+                color: colorOf(s, i),
+                clickable: s.clickable && !s.legendKey,
+                selected: selectedSeries?.includes(s.key),
+              })),
+              ...(reference && !categoryHorizontal ? [{ label: reference.label, color: c.warning, dashed: true, clickable: false }] : []),
+            ]}
+            onItemClick={onSeriesClick ? (i, e) => (legendEntries[i] ? onSeriesClick(legendEntries[i].s.key, e) : undefined) : undefined}
           />
         ) : null
       }
@@ -1364,7 +1596,7 @@ export function TrendChart({
         <ComposedChart
           data={categoryAxis ? plotted : data}
           {...(categoryHorizontal ? { layout: 'vertical' as const } : {})}
-          margin={{ top: lastPointLabel ? 18 : 8, right: categoryHorizontal ? valueAxisRightPad(maxOf(series.map((s) => s.key)), fmt.tick) : 12, left: titled ? 0 : -12, bottom: 0 }}
+          margin={{ top: lastPointLabel || valued ? 18 : 8, right: categoryHorizontal ? valueAxisRightPad(maxOf(series.map((s) => s.key)), fmt.tick) : 12, left: titled ? 0 : -12, bottom: 0 }}
           style={onPointClick ? { cursor: 'pointer' } : undefined}
           onClick={
             onPointClick
@@ -1376,14 +1608,17 @@ export function TrendChart({
               : undefined
           }
         >
-          <CartesianGrid stroke={c.grid} vertical={false} />
+          <CartesianGrid {...gridProps(c, categoryHorizontal ? 'x' : 'y')} />
           {categoryHorizontal ? (
-            <XAxis type="number" tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={fmt.tick} axisLine={false} tickLine={false} />
+            <XAxis type="number" tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={fmt.tick} axisLine={false} tickLine={false} {...leftAxis} />
           ) : categoryAxis ? (
             <XAxis dataKey={x} tick={categoryTick({ orientation: 'bottom', maxChars: bottom.maxChars, angled: bottom.angled, fill: c.axis, fontSize: 10.5, format: xTickFormat })}
-              height={bottom.height} interval={0} axisLine={false} tickLine={false} />
+              height={bottom.height} interval={0} axisLine={{ stroke: c.grid }} tickLine={false} />
+          ) : months ? (
+            <XAxis dataKey={x} tick={{ fill: c.axis, fontSize: 11 }} ticks={months.ticks as (string | number)[]} tickFormatter={months.label}
+              interval={0} axisLine={{ stroke: c.grid }} tickLine={false} padding={{ left: 4, right: 16 }} />
           ) : (
-            <XAxis dataKey={x} tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={xTickFormat} axisLine={false} tickLine={false}
+            <XAxis dataKey={x} tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={xTickFormat} axisLine={{ stroke: c.grid }} tickLine={false}
               interval={timeAxis.interval} padding={{ left: 4, right: timeAxis.rightPad }} />
           )}
           {categoryHorizontal ? (
@@ -1391,7 +1626,7 @@ export function TrendChart({
               type="category"
               dataKey={x}
               tick={categoryTick({ orientation: 'left', maxChars: left.maxChars, fill: c.axis, format: xTickFormat })}
-              axisLine={false}
+              axisLine={{ stroke: c.grid }}
               tickLine={false}
               width={left.width}
               interval={0}
@@ -1405,11 +1640,12 @@ export function TrendChart({
               tickLine={false}
               width={valueWidth}
               domain={hasRight ? axisDomain(leftSeries) : yScale === 'fit' ? ['auto', 'auto'] : [0, 'auto']}
+              {...leftAxis}
             />
           )}
           {hasRight ? <YAxis yAxisId="right" orientation="right" tick={{ fill: c.axis, fontSize: 11 }}
             tickFormatter={rightFmt.tick} axisLine={false} tickLine={false} width={isMoney(rightUnit) ? 68 : 60}
-            domain={axisDomain(rightSeries)} /> : null}
+            domain={axisDomain(rightSeries)} {...rightAxis} /> : null}
           <Tooltip {...c.tooltip} labelFormatter={(v) => xTickFormat ? xTickFormat(v) : String(v ?? '')}
             formatter={(v, name, item) => {
               const s = series.find((s) => s.key === String(item.dataKey));
@@ -1423,14 +1659,13 @@ export function TrendChart({
               strokeDasharray="5 5"
               strokeWidth={1.5}
               ifOverflow="extendDomain"
-              label={{ value: reference.label, position: 'insideTopRight', fill: c.warning, fontSize: 11 }}
               data-testid="chart-target-line"
             />
           ) : null}
           {softFill ? (
             <defs>
               <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={colorOf(series.find((s) => s.key === softFill)!, series.findIndex((s) => s.key === softFill))} stopOpacity={0.22} />
+                <stop offset="0%" stopColor={colorOf(series.find((s) => s.key === softFill)!, series.findIndex((s) => s.key === softFill))} stopOpacity={0.16} />
                 <stop offset="100%" stopColor={colorOf(series.find((s) => s.key === softFill)!, series.findIndex((s) => s.key === softFill))} stopOpacity={0} />
               </linearGradient>
             </defs>
@@ -1442,7 +1677,7 @@ export function TrendChart({
               {...motion}
               key={`${softFill}-fill`}
               dataKey={softFill}
-              type="monotone"
+              type="linear"
               stroke="none"
               fill={`url(#${gradientId})`}
               fillOpacity={1}
@@ -1476,11 +1711,11 @@ export function TrendChart({
                 key={`${s.key}-${i}`}
                 dataKey={s.key}
                 name={s.label}
-                type="monotone"
+                type="linear"
                 stroke={colorOf(s, i)}
                 fill={s.key === softFill ? `url(#${gradientId})` : colorOf(s, i)}
                 fillOpacity={s.key === softFill ? 1 : stack ? 0.25 : 0.12}
-                strokeWidth={2}
+                strokeWidth={strokeW}
                 dot={stack ? false : endMarker(s, colorOf(s, i))}
                 stackId={stack && !hasRight ? 'area' : undefined}
                 strokeDasharray={s.dash}
@@ -1494,9 +1729,9 @@ export function TrendChart({
                 key={`${s.key}-${i}`}
                 dataKey={s.key}
                 name={s.label}
-                type="monotone"
+                type="linear"
                 stroke={colorOf(s, i)}
-                strokeWidth={2}
+                strokeWidth={strokeW}
                 strokeLinecap="round"
                 strokeDasharray={s.dash}
                 dot={
@@ -1704,7 +1939,10 @@ export function RankedBars({
   );
   const maxValue = Math.max(0, ...shown.map((d) => d.value ?? 0), threshold?.value ?? 0);
   const fmt = chartFormatters(unit, format, axisFormat, maxValue);
-  const axis = niceAxis(maxValue);
+  // Value axis (D4): four round ticks from 0 over the bars on screen (D10), compact labels unless the caller formats.
+  const axisTicks = valueAxisTicks(maxValue);
+  const axis = { max: axisTicks[axisTicks.length - 1], ticks: axisTicks };
+  const axisTick = (v: number) => (format || axisFormat ? fmt.tick(v) : compactTick(v, unit));
   const labelWidthUsed = labelWidth ?? horizontalLabelWidth(shown.flatMap((d) => [d.name?.trim() ? d.name : d.label, d.detail ?? '']), width);
   const labelChars = Math.max(4, Math.floor((labelWidthUsed - 12) / CHAR_PX));
   const labelLines = Math.max(1, ...shown.map((d) => {
@@ -1754,13 +1992,13 @@ export function RankedBars({
           margin={{ top: threshold ? 22 : 4, right: 56, left: 4, bottom: 0 }}
           barCategoryGap={8}
         >
-          <CartesianGrid stroke={c.grid} horizontal={false} vertical />
+          <CartesianGrid {...gridProps(c, 'x')} />
           <XAxis
             type="number"
             domain={[0, axis.max]}
             ticks={axis.ticks}
             tick={{ fill: c.axis, fontSize: 11 }}
-            tickFormatter={(v: number) => fmt.tick(v)}
+            tickFormatter={axisTick}
             axisLine={false}
             tickLine={false}
           />
@@ -1770,7 +2008,7 @@ export function RankedBars({
             width={left.width}
             // Name bold on its own line(s), the detail smaller beneath; the full name in <title>; rows grow so lines never overlap.
             tick={rankedTick(shown, { maxChars: left.maxChars, ink: c.text, fill: c.axis })}
-            axisLine={false}
+            axisLine={{ stroke: c.grid }}
             tickLine={false}
             interval={0}
           />

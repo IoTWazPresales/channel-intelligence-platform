@@ -84,7 +84,7 @@ describe('v2 widget rendering', () => {
     ];
     const r = { ...result, columns, rows: ['2026-07', '2026-08'].map((k) => ({ bucket_key: k, bucket_start: `-01`, bucket_end: `-28`, [measures[0]]: 500 })) };
     const { container } = renderWithProviders(<V2WidgetBody def={d} visual="line" catalog={catalog} result={r} loading={false} error={null} testKey="tline" />);
-    expect(container.textContent).toMatch(/Target .*450.* per month/);
+    expect(container.textContent).toMatch(/Target: .*450.* \/ month/);
   });
 
   it('a KPI without a target shows no target rail', () => {
@@ -187,7 +187,7 @@ describe('series limit on a chart split by category over time', () => {
 
   it('starts at the top 5, says which series are left out, and shows more on request', () => {
     renderWithProviders(<V2WidgetBody def={d} visual="line" catalog={catalog} result={r} loading={false} error={null} testKey="series" />);
-    expect(screen.getByTestId('dashboard-series-omitted-series')).toHaveTextContent('5 categories shown; 2 not shown');
+    expect(screen.getByTestId('dashboard-series-omitted-series')).toHaveTextContent('2 more not shown');
     expect(screen.getByRole('button', { name: 'Show top 5' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByRole('combobox', { name: 'Sort' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Show all' }));

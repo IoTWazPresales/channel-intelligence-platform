@@ -19,7 +19,11 @@ import {
   formatChartValue,
   formatMeasure,
   formatNumber,
+  compactTick,
   horizontalLabelWidth,
+  monthTicks,
+  periodStartOf,
+  valueAxisTicks,
   niceAxis,
   rankBars,
   sparklinePoints,
@@ -633,7 +637,7 @@ describe('chart grammar (home restyle 2026-12-03)', () => {
   });
   const weeks = Array.from({ length: 8 }, (_, i) => ({ week: `W${i + 1}`, units: 100 + i * 10 }));
 
-  it('draws solid gridlines on every cartesian chart', () => {
+  it('gridlines sit on the value axis only, dashed 3 3 and light; the baseline is solid (board D6)', () => {
     const { container } = renderWithProviders(
       <>
         <TrendChart data={weeks} x="week" series={[{ key: 'units', label: 'Units', kind: 'line' }]} xAxisTitle="Week" yAxisTitle="Units (units)" />
@@ -643,23 +647,130 @@ describe('chart grammar (home restyle 2026-12-03)', () => {
     );
     const lines = Array.from(container.querySelectorAll('.recharts-cartesian-grid line'));
     expect(lines.length).toBeGreaterThan(0);
-    for (const l of lines) expect(l.getAttribute('stroke-dasharray')).toBeNull();
+    for (const l of lines) expect(l.getAttribute('stroke-dasharray')).toBe('3 3');
+    // The line chart has no vertical gridlines.
+    const trend = container.querySelector('[data-testid="chart-figure"], .recharts-wrapper')!;
+    expect(trend.querySelectorAll('.recharts-cartesian-grid-vertical line')).toHaveLength(0);
+    // The category axis line is the solid baseline.
+    const base = container.querySelector('.recharts-xAxis .recharts-cartesian-axis-line');
+    expect(base?.getAttribute('stroke-dasharray')).toBeNull();
   });
 
-  it('a single trend line is 2 px, fills softly to transparent and ends on a hollow marker', () => {
+  it('over 26 points a single line is 2 px, linear, fills at 16 % to transparent and ends on one hollow marker (board D7)', () => {
+    const many = Array.from({ length: 40 }, (_, i) => ({ week: `W${i + 1}`, units: 100 + (i % 7) * 10 }));
     const { container } = renderWithProviders(
-      <TrendChart data={weeks} x="week" series={[{ key: 'units', label: 'Units', kind: 'line' }]} xAxisTitle="Week" yAxisTitle="Units (units)" />,
+      <TrendChart data={many} x="week" series={[{ key: 'units', label: 'Units', kind: 'line' }]} xAxisTitle="Week" yAxisTitle="Units (units)" />,
     );
     expect(container.querySelector('.recharts-line-curve')?.getAttribute('stroke-width')).toBe('2');
     const stops = Array.from(container.querySelectorAll('linearGradient stop'));
-    expect(stops.map((s) => s.getAttribute('stop-opacity'))).toEqual(['0.22', '0']);
+    expect(stops.map((s) => s.getAttribute('stop-opacity'))).toEqual(['0.16', '0']);
     const fill = container.querySelector('.recharts-area-area');
     expect(fill?.getAttribute('fill')).toMatch(/^url\(#trend-fill-/);
     const markers = container.querySelectorAll('[data-testid="trend-last-marker"]');
     expect(markers).toHaveLength(1);
     expect(markers[0].getAttribute('stroke-width')).toBe('2');
+    expect(container.querySelectorAll('[data-testid="trend-dot"]')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-testid="trend-value-label"]')).toHaveLength(0);
     // The fill adds no tooltip row or legend entry: one series is still one series.
     expect(screen.queryByTestId('chart-legend')).toBeNull();
+  });
+
+  it('26 points or fewer: a 2.5 px line, a hollow dot on every point, values on the first, highest and last (board D7)', () => {
+    const data = [
+      { week: 'W1', units: 120 },
+      { week: 'W2', units: 900 },
+      { week: 'W3', units: 300 },
+      { week: 'W4', units: 410 },
+    ];
+    const { container } = renderWithProviders(
+      <TrendChart data={data} x="week" series={[{ key: 'units', label: 'Units', kind: 'line' }]} xAxisTitle="Week" yAxisTitle="Units (units)" />,
+    );
+    expect(container.querySelector('.recharts-line-curve')?.getAttribute('stroke-width')).toBe('2.5');
+    expect(container.querySelector('linearGradient')).toBeNull();
+    expect(container.querySelectorAll('[data-testid="trend-dot"]').length + container.querySelectorAll('[data-testid="trend-last-marker"]').length).toBe(4);
+    const labels = Array.from(container.querySelectorAll('[data-testid="trend-value-label"]')).map((l) => l.textContent);
+    expect(labels).toHaveLength(3);
+  });
+
+  it('a target is a dashed warning line with an "Actual / Target" legend and no label inside the plot (board D8)', () => {
+    const { container } = renderWithProviders(
+      <TrendChart
+        data={weeks}
+        x="week"
+        series={[{ key: 'units', label: 'Units', kind: 'line' }]}
+        reference={{ value: 250, label: 'Target: 250 / week' }}
+        xAxisTitle="Week"
+        yAxisTitle="Units (units)"
+      />,
+    );
+    const legend = screen.getByTestId('chart-legend');
+    expect(legend.textContent).toContain('Actual');
+    expect(legend.textContent).toContain('Target: 250 / week');
+    expect(legend.querySelector('[data-legend-dashed]')).not.toBeNull();
+    expect(container.querySelector('.recharts-reference-line .recharts-label')).toBeNull();
+    // The value axis reaches the target.
+    const ticks = Array.from(container.querySelectorAll('.recharts-yAxis .recharts-cartesian-axis-tick-value')).map((t) => (t.textContent ?? '').trim());
+    expect(ticks).toEqual(['0', '100', '200', '300']);
+  });
+
+  it('axis titles are not drawn but stay readable to assistive technology and the PNG export (board D2)', () => {
+    renderWithProviders(
+      <TrendChart data={weeks} x="week" series={[{ key: 'units', label: 'Units', kind: 'line' }]} xAxisTitle="Period" yAxisTitle="Units (units)" />,
+    );
+    const title = screen.getByTestId('chart-axis-title-top');
+    expect(title.textContent).toBe('Units (units)');
+    expect(title).toHaveStyle({ position: 'absolute', width: '1px', height: '1px' });
+  });
+
+  it('value axis: four round ticks from 0 (1, 2, 2.5 or 5 × 10ⁿ) (board D4)', () => {
+    expect(valueAxisTicks(7)).toEqual([0, 2.5, 5, 7.5]);
+    expect(valueAxisTicks(1400)).toEqual([0, 500, 1000, 1500]);
+    expect(valueAxisTicks(26_000)).toEqual([0, 10_000, 20_000, 30_000]);
+    expect(valueAxisTicks(0)).toEqual([0, 1, 2, 3]);
+    for (const max of [3, 48, 333, 9_999, 123_456, 7_654_321]) {
+      const t = valueAxisTicks(max);
+      expect(t).toHaveLength(4);
+      expect(t[3]).toBeGreaterThanOrEqual(max);
+      const step = t[1] / 10 ** Math.floor(Math.log10(t[1]));
+      expect([1, 2, 2.5, 5]).toContain(Math.round(step * 10) / 10);
+    }
+  });
+
+  it('compact tick labels: 0, 500, 1k, 1.5k, 10k, 1.2M in the tenant locale, never "0.0 k" (board D4)', () => {
+    setMoneyFormat({ locale: 'en-US', primaryCurrency: 'USD' });
+    expect([0, 500, 1000, 1500, 10_000, 1_200_000].map((v) => compactTick(v))).toEqual(['0', '500', '1k', '1.5k', '10k', '1.2M']);
+    setMoneyFormat({ locale: 'en-ZA', primaryCurrency: 'ZAR' });
+    expect(compactTick(1500)).toBe('1,5k');
+    expect(compactTick(0, 'zar')).toBe('0');
+    expect(compactTick(2500, 'zar')).toMatch(/^R.2,5k$/);
+    expect(compactTick(45, 'percent')).toBe(formatChartValue(45, 'percent', 'tick'));
+  });
+
+  it('time axis: month ticks (at most 6), "Jul" within one year and "Jul 2026" across years, never week codes (board D5)', () => {
+    expect(periodStartOf('2026-W01')?.toISOString().slice(0, 10)).toBe('2025-12-29');
+    expect(periodStartOf('2026-W30')?.toISOString().slice(0, 10)).toBe('2026-07-20');
+    expect(periodStartOf('Northwind')).toBeNull();
+    const quarter = Array.from({ length: 13 }, (_, i) => `2026-W${String(27 + i).padStart(2, '0')}`);
+    const q = monthTicks(quarter)!;
+    expect(q.ticks.map(q.label)).toEqual(['Jun', 'Jul', 'Aug', 'Sep']);
+    const longRun = Array.from({ length: 140 }, (_, i) => {
+      const d = new Date(Date.UTC(2024, 0, 1) + i * 7 * 86_400_000);
+      return d.toISOString().slice(0, 10);
+    });
+    const l = monthTicks(longRun)!;
+    expect(l.ticks.length).toBeLessThanOrEqual(6);
+    for (const tick of l.ticks) expect(l.label(tick)).toMatch(/^[A-Z][a-z]{2} \d{4}$/);
+    expect(monthTicks(['2026-Q1', '2026-Q2'])).toBeNull();
+  });
+
+  it('a weekly trend shows month labels on the axis and the week code only in the tooltip (board D5)', () => {
+    const data = Array.from({ length: 13 }, (_, i) => ({ period: `2026-W${String(27 + i).padStart(2, '0')}`, units: 10 + i }));
+    const { container } = renderWithProviders(
+      <TrendChart data={data} x="period" series={[{ key: 'units', label: 'Units', kind: 'line' }]} xAxisTitle="Week" yAxisTitle="Units (units)" />,
+    );
+    const ticks = Array.from(container.querySelectorAll('.recharts-xAxis .recharts-cartesian-axis-tick-value')).map((t) => (t.textContent ?? '').trim());
+    expect(ticks).toEqual(['Jun', 'Jul', 'Aug', 'Sep']);
+    for (const t of ticks) expect(t).not.toMatch(/W\d/);
   });
 
   it('two lines get no fill (fills would muddy each other) but each ends on its own marker', () => {

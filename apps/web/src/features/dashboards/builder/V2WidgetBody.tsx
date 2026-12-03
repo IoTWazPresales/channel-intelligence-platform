@@ -273,7 +273,8 @@ function PeriodSeriesChart({
   onSelect?: (cat: Cat | null | undefined, e: ChartClickEvent) => void;
   testKey: string | number;
 }) {
-  const [topN, setTopN] = useState<TopN>(initialTopN);
+  // At most five series to start (board D9): the rest are counted under the chart, never scrolled.
+  const [topN, setTopN] = useState<TopN>(Math.min(initialTopN, 5));
   const m = periodByCategory(result, measureId, topN === 'all' ? Number.POSITIVE_INFINITY : topN, additive);
   const total = m.series.length + (m.omittedSeries ?? 0);
   return (
@@ -305,7 +306,7 @@ function PeriodSeriesChart({
       />
       {m.omittedSeries ? (
         <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }} data-testid={`dashboard-series-omitted-${testKey}`}>
-          {m.series.length} categories shown; {m.omittedSeries} not shown. Show more with the buttons above.
+          {m.omittedSeries} more not shown
         </Typography>
       ) : null}
     </>
@@ -658,7 +659,7 @@ export function V2WidgetBody(props: V2WidgetBodyProps) {
     // A target for each period, only where periods add up (the server refuses it otherwise too).
     const line = def.display?.target_line;
     const reference = line && measureIds.length === 1 && isAdditive(first)
-      ? { value: line.value, label: 'Target ' + formatChartValue(line.value, unit, 'full') + ' per ' + (def.query.period?.grain ?? 'period') }
+      ? { value: line.value, label: `Target: ${formatChartValue(line.value, unit, 'full')} / ${def.query.period?.grain ?? 'period'}` }
       : undefined;
     return frame(
       <TrendChart
