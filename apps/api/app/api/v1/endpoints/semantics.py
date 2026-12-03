@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field
 from app.core.security import Role, get_current_user, get_optional_current_user, normalize_role, require_roles
 from app.core.tenant_scope import tenant_id_from_user
 from app.query.handlers import fact_family_for, handler_name_for
+from app.semantics import registry
 from app.semantics.registry import SemanticCatalog, catalog_for_tenant_cached, load_catalog, validate_metric_grain
 from app.services import commercial_tenant_profile as tenant_profile
 
@@ -33,12 +35,34 @@ def _user_is_admin(user: dict | None) -> bool:
     return False
 
 
+@lru_cache(maxsize=1)
+def _former_labels() -> dict[str, tuple[str, ...]]:
+    """Labels a platform metric had before a rename, by key (`former_labels` in the platform YAML).
+
+    Display only: the client shows the current label on a widget title written under a former one. Read here, at the
+    response layer, so the parsed catalogue (and every query path built on it) is unchanged.
+    """
+    data = registry._load_yaml(registry._CATALOG_PATH)
+    out: dict[str, tuple[str, ...]] = {}
+    for raw in data.get("metrics") or []:
+        if not isinstance(raw, dict) or not isinstance(raw.get("key"), str):
+            continue
+        formers = raw.get("former_labels") or []
+        if isinstance(formers, list):
+            clean = tuple(f.strip() for f in formers if isinstance(f, str) and f.strip())
+            if clean:
+                out[raw["key"]] = clean
+    return out
+
+
 def _catalog_payload(catalog: SemanticCatalog, user: dict | None) -> dict:
     """Non-admins omit hidden metrics; admins see them flagged so they can un-hide."""
     payload = catalog.as_dict()
+    formers = _former_labels()
     # Builders offer only metrics a query can actually run (audit 2026-10-20: 10 had no handler).
     for m in payload["metrics"]:
         m["handler_backed"] = handler_name_for(m.get("key") or "", catalog) is not None
+        m["former_labels"] = list(formers.get(m.get("key") or "", ()))
     if _user_is_admin(user):
         return payload
     payload["metrics"] = [m for m in payload["metrics"] if not m.get("hidden")]

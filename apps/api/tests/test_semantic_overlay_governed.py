@@ -252,3 +252,17 @@ def test_renamed_labels_load_and_a_tenant_overlay_label_still_wins() -> None:
     assert cat.metric_by_key("cst_sellthrough_units").label == "Retail sell-through"
     assert cat.metric_by_key("sellout_units").label == "Distributor sell-out units"
     assert cat.metric_by_key("cst_sellthrough_units").formula == cst.formula
+
+
+def test_catalog_api_exposes_former_labels_so_old_widget_titles_show_the_current_label() -> None:
+    """Home restyle 2026-12-03 defect 8: the catalogue response carries former_labels (the client swaps old titles)."""
+    app.dependency_overrides[get_optional_current_user] = _stub_optional_user(Role.VIEWER)
+    res = TestClient(app).get("/api/v1/semantics/catalog")
+    assert res.status_code == 200, res.text
+    metrics = {m["key"]: m for m in res.json()["metrics"]}
+    assert metrics["cst_sellthrough_units"]["former_labels"] == ["CST sell-through units"]
+    assert metrics["cst_sellthrough_units"]["label"] == "Sell-through units"
+    assert metrics["sellout_units"]["former_labels"] == ["Sell-out units"]
+    # Every metric carries the field; one never renamed has an empty list.
+    assert all(isinstance(m.get("former_labels"), list) for m in metrics.values())
+    assert metrics["fill_rate"]["former_labels"] == []
