@@ -468,7 +468,7 @@ export function CstBulkUploadDialog({
           </FormControl>
           {!customersLoading && customers && customers.length === 0 ? (
             <Alert severity="warning">
-              No customer is ticked as a reporting customer. Switch on Reports expected for a customer in CST steward → Key accounts &amp; feed profile.
+              No customer is ticked as a reporting customer. Switch on Reports expected for a customer in Sell-through steward → Key accounts &amp; feed profile.
             </Alert>
           ) : null}
           {customerId === '' ? null : <SavedLayouts customerId={customerId} />}

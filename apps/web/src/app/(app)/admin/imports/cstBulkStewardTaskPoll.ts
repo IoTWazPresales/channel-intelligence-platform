@@ -46,15 +46,15 @@ export async function pollCstBulkStewardTask<TResult = StewardBulkApplyResponse>
     const state = String(status.state ?? '').toUpperCase();
     if (TERMINAL.has(state)) {
       if (state === 'FAILURE') {
-        throw new Error(status.error ?? 'CST bulk steward task failed');
+        throw new Error(status.error ?? 'Sell-through bulk steward task failed');
       }
       const result = status.result;
       if (!result || typeof result !== 'object') {
-        throw new Error('CST bulk steward task completed without a result payload');
+        throw new Error('Sell-through bulk steward task completed without a result payload');
       }
       return result as TResult;
     }
     await sleep(intervalMs);
   }
-  throw new Error('CST bulk steward task timed out while polling');
+  throw new Error('Sell-through bulk steward task timed out while polling');
 }

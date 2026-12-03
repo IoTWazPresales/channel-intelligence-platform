@@ -85,7 +85,7 @@ export default function GettingStartedPage() {
               primary="2. Fix mapping gaps"
               secondary={
                 <Box component="span" sx={{ display: 'block', mt: 0.5 }}>
-                  Open the import job steward panel (DSI / shipment / CST) or{' '}
+                  Open the import job steward panel (DSI / shipment / sell-through) or{' '}
                   <Link component={NextLink} href="/admin/mappings" fontWeight={600}>
                     Data & Stewardship → Steward queue
                   </Link>{' '}

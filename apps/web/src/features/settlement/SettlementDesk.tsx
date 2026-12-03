@@ -618,7 +618,7 @@ export function SettlementDesk({
               tone={unresolvedCount > 0 ? 'warning' : 'neutral'}
             />
             <StatusChip
-              label={cst?.available ? `CST divergence · ${cstDivergence}` : `CST · ${cst?.reason ?? 'n/a'}`}
+              label={cst?.available ? `Sell-through divergence · ${cstDivergence}` : `Sell-through · ${cst?.reason ?? 'n/a'}`}
               tone={cstDivergence > 0 ? 'warning' : 'neutral'}
             />
           </Box>

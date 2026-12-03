@@ -67,13 +67,13 @@ export function formatCstEntityTabLabel(
 }
 
 const listShellCopy = {
-  title: 'CST unresolved tokens',
+  title: 'Sell-through unresolved tokens',
   description:
     'Map product and location tokens for this customer sell-through job. Never auto-create masters.',
-  emptyOpenListMessage: 'No open CST mapping candidates for this entity.',
+  emptyOpenListMessage: 'No open sell-through mapping candidates for this entity.',
   emptyFilteredMessage: 'No tokens match this search. Clear the filter or pick another entity tab.',
   loadingLabel: 'Loading…',
-  loadingMessage: 'Loading CST mapping candidates…',
+  loadingMessage: 'Loading sell-through mapping candidates…',
 } satisfies ImportStewardListCopy;
 
 export const CST_IMPORT_STEWARD_CONFIG = {

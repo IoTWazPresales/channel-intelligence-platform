@@ -224,3 +224,20 @@ export function tableColumns(rows: Row[] | null, measureHeader = 'Value'): { fie
     .map((f) => ({ field: f, headerName: header[f] ?? f.replaceAll('_', ' ').replace(/^./, (c) => c.toUpperCase()) }))
     .filter((c) => c.headerName.trim().length > 0);
 }
+
+/**
+ * A widget title that starts with one of the metric's former labels (a title the builder wrote before the label was
+ * renamed) shows the current label in its place. Any other title, one a person typed, is shown as it is. Former labels
+ * come from the semantics catalogue (`former_labels`); without them the title is unchanged.
+ */
+export function currentTitle(title: string, metric?: { label?: string; former_labels?: readonly string[] | null } | null): string {
+  const label = metric?.label?.trim();
+  const formers = (metric?.former_labels ?? []).filter((f): f is string => typeof f === 'string' && f.trim().length > 0 && f !== label);
+  if (!label || !formers.length) return title;
+  for (const former of [...formers].sort((a, b) => b.length - a.length)) {
+    if (!title.startsWith(former)) continue;
+    const rest = title.slice(former.length);
+    if (rest === '' || /^[^\p{L}\p{N}]/u.test(rest)) return label + rest;
+  }
+  return title;
+}

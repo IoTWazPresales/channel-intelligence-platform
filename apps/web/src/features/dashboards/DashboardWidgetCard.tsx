@@ -24,7 +24,7 @@ import { formatVintage } from './formatters';
 import type { DashboardWidget, QueryResult, SemanticMetric } from './types';
 import { WidgetBody } from './WidgetBody';
 import { useBoxHeight } from './useBoxHeight';
-import { tableColumns } from './widgetModel';
+import { currentTitle, tableColumns } from './widgetModel';
 
 type Props = {
   widget: DashboardWidget;
@@ -76,7 +76,9 @@ export function v1Csv(rows: Record<string, unknown>[]): string {
 
 /** A widget: v2 (`definition_v2` set) runs the new data model; otherwise the v1 path, unchanged. */
 export function DashboardWidgetCard(props: Props) {
-  const { widget } = props;
+  // Display only: a title written before a metric rename shows the current label; the stored title is untouched.
+  const title = currentTitle(props.widget.title, props.metric);
+  const widget = title === props.widget.title ? props.widget : { ...props.widget, title };
   if (widget.definition_v2) {
     if (props.catalog === undefined) {
       return (
@@ -103,7 +105,7 @@ export function DashboardWidgetCard(props: Props) {
       />
     );
   }
-  return <V1WidgetCard {...props} />;
+  return <V1WidgetCard {...props} widget={widget} />;
 }
 
 function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate, ctx, dashboardName = 'dashboard', dragHandle = true, centerBody = false }: Props) {

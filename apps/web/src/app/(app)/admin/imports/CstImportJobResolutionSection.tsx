@@ -624,7 +624,7 @@ export function CstImportJobResolutionSection({
                 counts={counts}
                 busy={busy}
                 testIdPrefix="cst-import"
-                ariaLabel="CST entity resolution"
+                ariaLabel="Sell-through entity resolution"
                 formatTabAriaLabel={formatCstEntityTabLabel}
               />
             }

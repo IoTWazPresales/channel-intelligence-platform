@@ -228,3 +228,27 @@ def test_overlay_save_merges_and_does_not_wipe_commercial_keys() -> None:
     loaded = profile.load_tenant_profile_overrides("default")
     assert loaded["constraint_axis"] == "support_pct"
     assert loaded["semantic_overlay"]["metrics"]["fill_rate"]["label"] == "Fill"
+
+
+def test_renamed_labels_load_and_a_tenant_overlay_label_still_wins() -> None:
+    """Home restyle 2026-12-03: display labels changed (keys did not); former_labels rides in the YAML."""
+    platform = default_catalog()
+    cst = platform.metric_by_key("cst_sellthrough_units")
+    sellout = platform.metric_by_key("sellout_units")
+    assert cst is not None and sellout is not None
+    assert cst.label == "Sell-through units"
+    assert sellout.label == "Distributor sell-out units"
+    # Keys and the governed fields are unchanged by a label rename.
+    assert (cst.key, cst.id) == ("cst_sellthrough_units", "CST-01")
+    assert (sellout.key, sellout.id) == ("sellout_units", "A3-05")
+    assert validate_metric_grain("cst_sellthrough_units", ["customer"]).ok
+    assert validate_metric_grain("sellout_units", ["period"]).ok
+
+    profile.save_tenant_profile_overrides(
+        "default",
+        {"semantic_overlay": {"metrics": {"cst_sellthrough_units": {"label": "Retail sell-through"}}}},
+    )
+    cat = catalog_for_tenant("default")
+    assert cat.metric_by_key("cst_sellthrough_units").label == "Retail sell-through"
+    assert cat.metric_by_key("sellout_units").label == "Distributor sell-out units"
+    assert cat.metric_by_key("cst_sellthrough_units").formula == cst.formula

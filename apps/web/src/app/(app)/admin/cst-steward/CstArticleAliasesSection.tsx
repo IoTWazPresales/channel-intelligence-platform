@@ -626,7 +626,7 @@ export function CstArticleAliasesSection() {
             from Product Master via the linked product — it is not stored on the alias. Duplicate
             Product Master SKUs for one sales model are proposed (prefilled), never skipped.
             Confirm is still required. Tied shipping shows FLAG. FLAG ≠ BLOCK: unconfirmed aliases
-            never auto-resolve CST rows.
+            never auto-resolve sell-through rows.
           </>
         }
         introWhen="always"

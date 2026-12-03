@@ -320,7 +320,7 @@ export const navGroups: NavGroup[] = [
       { label: 'Distributors', href: '/admin/distributors', roles: STEWARD_PLUS, what: 'Distributor master with commercial terms.' },
       { label: 'Distributor duplicates', href: '/admin/distributors/duplicates', roles: STEWARD_PLUS, what: 'Distributor name-similarity duplicates to merge or dismiss.' },
       { label: 'Channels & regions', href: '/admin/channels-regions', roles: STEWARD_PLUS, what: 'Channel and region dimensions.' },
-      { label: 'CST steward', href: '/admin/cst-steward', roles: STEWARD_PLUS, what: 'Retailer sell-through token resolution.' },
+      { label: 'Sell-through steward', href: '/admin/cst-steward', roles: STEWARD_PLUS, what: 'Retailer sell-through token resolution.' },
       { label: 'Steward audit', href: '/admin/steward-audit', roles: ADMIN_STEWARD, what: 'Who mapped what, when, with which evidence.' },
       {
         label: 'Data health',

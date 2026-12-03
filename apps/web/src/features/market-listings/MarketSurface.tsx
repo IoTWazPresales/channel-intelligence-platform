@@ -1143,7 +1143,7 @@ export function MarketSurface() {
                     <PanelRow
                       severity="info"
                       primary={`${counts.proposals} feed proposals waiting`}
-                      secondary="Listing ids seen in CST sell-through feeds"
+                      secondary="Listing ids seen in sell-through feeds"
                       onClick={() => router.push('/listing-capture?tab=proposals')}
                     />
                   </Stack>
@@ -1420,7 +1420,7 @@ export function MarketSurface() {
                           </TableCell>
                           <TableCell>
                             <Typography variant="caption" color="text.secondary">
-                              {p.source?.trim() || `CST feed (${p.marketplace})`}
+                              {p.source?.trim() || `Sell-through feed (${p.marketplace})`}
                             </Typography>
                           </TableCell>
                           <TableCell align="right">

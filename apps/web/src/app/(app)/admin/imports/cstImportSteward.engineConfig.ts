@@ -60,8 +60,8 @@ const CST_PLAN_ENGINE_CONFIG: StewardPlanEngineConfig = {
 
   computeBackgroundKind: 'cst_resolution_plan',
   applyBackgroundKind: 'cst_resolution_plan',
-  computeBackgroundLabel: (importJobId) => `Computing CST resolution plan (job ${importJobId})`,
-  applyBackgroundLabel: (importJobId) => `Applying CST resolution plan (job ${importJobId})`,
+  computeBackgroundLabel: (importJobId) => `Computing sell-through resolution plan (job ${importJobId})`,
+  applyBackgroundLabel: (importJobId) => `Applying sell-through resolution plan (job ${importJobId})`,
 
   pollComputeTask: async (importJobId, taskId) =>
     pollCstResolutionPlanTask<Record<string, unknown>>(importJobId, taskId),
@@ -96,7 +96,7 @@ const CST_PLAN_ENGINE_CONFIG: StewardPlanEngineConfig = {
   drawerTestIds: {
     root: 'cst-import-candidate-steward-drawer',
     close: 'cst-import-steward-drawer-close',
-    ariaLabel: 'CST import candidate steward',
+    ariaLabel: 'Sell-through import candidate steward',
   },
 
   titleForCandidate: (candidate) => {
@@ -108,8 +108,8 @@ const CST_PLAN_ENGINE_CONFIG: StewardPlanEngineConfig = {
   planToolbarCopy: {
     refreshLabel: 'Refresh plan',
     refreshPendingLabel: 'Computing plan…',
-    computingMessage: 'Computing CST resolution plan for the current page of candidates…',
-    refreshingMessage: 'Refreshing CST resolution plan…',
+    computingMessage: 'Computing sell-through resolution plan for the current page of candidates…',
+    refreshingMessage: 'Refreshing sell-through resolution plan…',
   },
 };
 
@@ -126,9 +126,9 @@ const CST_BULK_ENGINE_CONFIG: StewardBulkEngineConfig = {
 
   bulkIgnoreBackgroundKind: 'cst_bulk',
   bulkProvisionalBackgroundKind: 'cst_bulk',
-  bulkIgnoreBackgroundLabel: (importJobId) => `Ignoring CST candidates (job ${importJobId})`,
+  bulkIgnoreBackgroundLabel: (importJobId) => `Ignoring sell-through candidates (job ${importJobId})`,
   bulkProvisionalBackgroundLabel: (importJobId) =>
-    `CST provisional (unsupported, job ${importJobId})`,
+    `Sell-through provisional (unsupported, job ${importJobId})`,
 
   pollBulkProvisionalTask: async (importJobId, taskId) =>
     pollCstBulkStewardTask<StewardBulkApplyResponse>(importJobId, taskId),

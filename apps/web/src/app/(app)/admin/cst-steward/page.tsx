@@ -286,7 +286,7 @@ export default function CstStewardPage() {
 
       <Dialog open={dlg != null} onClose={() => !save.isPending && setDlg(null)} fullWidth maxWidth="sm">
         <DialogTitle>
-          Edit CST config — {dlg?.customer_code} — {dlg?.customer_name}
+          Edit sell-through config — {dlg?.customer_code} — {dlg?.customer_name}
         </DialogTitle>
         <DialogContent>
           <Stack spacing={1.5} sx={{ pt: 1 }}>

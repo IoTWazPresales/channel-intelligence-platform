@@ -189,7 +189,7 @@ export function CstCandidateStewardDrawer({
       onClose={onClose}
       rootTestId="cst-import-candidate-steward-drawer"
       closeTestId="cst-import-steward-drawer-close"
-      ariaLabel="CST import candidate steward"
+      ariaLabel="Sell-through import candidate steward"
     >
       <Stack spacing={2} data-testid="cst-import-drawer-body">
         <Box>

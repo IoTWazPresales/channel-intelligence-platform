@@ -51,7 +51,7 @@ export const START_VERBS: StartVerb[] = [
     id: 'import-sell-through',
     label: 'Load retailer sell-through',
     href: '/admin/imports?template=customer_sell_through',
-    what: 'Put a CST workbook through the guided wizard.',
+    what: 'Put a sell-through workbook through the guided wizard.',
     roles: STEWARD_PLUS,
     group: 'data',
   },

@@ -60,6 +60,8 @@ export type SemanticMetric = {
   /** Catalog area (e.g. channel-ops); the metric list groups by it. */
   owner_surface?: string | null;
   notes?: string | null;
+  /** Labels this metric had before a rename; a widget title starting with one shows `label` instead. */
+  former_labels?: string[] | null;
 };
 
 export type CatalogResponse = {

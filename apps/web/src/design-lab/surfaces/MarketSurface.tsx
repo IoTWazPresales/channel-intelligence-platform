@@ -257,7 +257,7 @@ export function MarketSurface() {
                   {listings.filter((l) => !l.productId).map((l) => (
                     <PanelRow key={l.id} severity="warning" primary={`${l.customer} · listing without product`} secondary={l.url} figure="Resolve" onClick={() => router.push('/design-lab/data?tab=steward')} />
                   ))}
-                  <PanelRow severity="info" primary={`${counts.proposals} feed proposals waiting`} secondary="Listing ids seen in CST sell-through feeds" onClick={() => setParam('lens', 'proposals')} />
+                  <PanelRow severity="info" primary={`${counts.proposals} feed proposals waiting`} secondary="Listing ids seen in sell-through feeds" onClick={() => setParam('lens', 'proposals')} />
                 </Stack>
               </Panel>
               <CapabilityLedger items={commercialCapabilities.listings} />

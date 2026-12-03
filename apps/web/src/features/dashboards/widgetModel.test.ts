@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   categoryLabel,
   categoryPoints,
+  currentTitle,
   effectiveVisual,
   formatValue,
   metricUnit,
@@ -81,5 +82,21 @@ describe('values', () => {
     expect(formatValue(1, 'units')).toBe('1');
     expect(formatValue(0.82, 'percent')).toBe('82.0%');
     expect(formatValue(1.2, 'weeks')).toBe('1.2w');
+  });
+});
+
+describe('currentTitle (renamed metric labels)', () => {
+  const metric = { label: 'Sell-through units', former_labels: ['CST sell-through units'] };
+  it('swaps a leading former label for the current one', () => {
+    expect(currentTitle('CST sell-through units', metric)).toBe('Sell-through units');
+    expect(currentTitle('CST sell-through units by customer', metric)).toBe('Sell-through units by customer');
+    expect(currentTitle('CST sell-through units · weekly', metric)).toBe('Sell-through units · weekly');
+  });
+  it('leaves a title a person typed, a partial word match, and a metric without former labels alone', () => {
+    expect(currentTitle('My retail view', metric)).toBe('My retail view');
+    expect(currentTitle('Weekly CST sell-through units', metric)).toBe('Weekly CST sell-through units');
+    expect(currentTitle('CST sell-through unitsX', metric)).toBe('CST sell-through unitsX');
+    expect(currentTitle('CST sell-through units', { label: 'Sell-through units' })).toBe('CST sell-through units');
+    expect(currentTitle('CST sell-through units', undefined)).toBe('CST sell-through units');
   });
 });

@@ -96,7 +96,7 @@ export function SettlementConfirmDialog({
         {claimRowCount === 0 ? (
           <Alert severity="warning" sx={{ mb: 1.5 }} data-testid="settlement-confirm-zero-claims">
             <strong>Zero claim evidence attached.</strong> Settlement will record the case as settled — it does not
-            post a payment. CST divergence never blocks settlement.
+            post a payment. Sell-through divergence never blocks settlement.
           </Alert>
         ) : null}
         {unresolvedProductCount > 0 ? (

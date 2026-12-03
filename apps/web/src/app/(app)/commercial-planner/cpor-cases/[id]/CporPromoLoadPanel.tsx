@@ -55,9 +55,9 @@ export function CporPromoLoadPanel({ caseId }: { caseId: number }) {
       ...lineId.columns<PromoLoadLine>({ sku: 'product_sku', salesModel: 'product_sales_model_name' }, { flex: 1 }),
       { field: 'product_name', headerName: 'Product', flex: 1.5 },
       { field: 'estimate_qty', headerName: 'Est qty', width: 100 },
-      { field: 'cst_units', headerName: 'CST units', width: 110 },
+      { field: 'cst_units', headerName: 'Sell-through units', width: 110 },
       { field: 'expected_shelf_price', headerName: 'Expected', width: 110 },
-      { field: 'cst_unit_sell_price_wtd', headerName: 'CST price', width: 110 },
+      { field: 'cst_unit_sell_price_wtd', headerName: 'Sell-through price', width: 110 },
       { field: 'bucket', headerName: 'Bucket', width: 140 },
     ],
     [lineId],
@@ -80,8 +80,8 @@ export function CporPromoLoadPanel({ caseId }: { caseId: number }) {
   if (data.data_unavailable && data.reason === 'no_cst') {
     return (
       <Alert severity="info" data-testid="cpor-promo-load-no-cst">
-        No customer sell-through (CST) facts for this customer. Import via{' '}
-        {data.import_steward_hint ?? 'CST import steward'} — DSI sell-out is not promo-load evidence.
+        No customer sell-through facts for this customer. Import via{' '}
+        {data.import_steward_hint ?? 'Sell-through import steward'} — DSI sell-out is not promo-load evidence.
       </Alert>
     );
   }
@@ -91,7 +91,7 @@ export function CporPromoLoadPanel({ caseId }: { caseId: number }) {
   return (
     <Stack spacing={1.5} data-testid="cpor-promo-load">
       <Typography variant="body2" color="text.secondary">
-        Case-scoped CST vs approved terms (units / price / window). Settlement claim recon stays on the
+        Case-scoped sell-through vs approved terms (units / price / window). Settlement claim recon stays on the
         Settlement tab. Price tolerance {(data.price_tolerance * 100).toFixed(0)}%.
       </Typography>
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
@@ -103,7 +103,7 @@ export function CporPromoLoadPanel({ caseId }: { caseId: number }) {
       </Stack>
       {data.cst_vintage.max_period_start_date ? (
         <Typography variant="caption" color="text.secondary">
-          CST vintage max period {data.cst_vintage.max_period_start_date}
+          Sell-through vintage max period {data.cst_vintage.max_period_start_date}
         </Typography>
       ) : null}
       <EnterpriseDataGrid

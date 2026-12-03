@@ -340,7 +340,8 @@ metrics:
 
   - id: A3-05
     key: sellout_units
-    label: Sell-out units
+    label: Distributor sell-out units
+    former_labels: ["Sell-out units"]
     status: implemented
     owner_surface: channel-ops
     calendar_period: true
@@ -364,7 +365,8 @@ metrics:
 
   - id: CST-01
     key: cst_sellthrough_units
-    label: CST sell-through units
+    label: Sell-through units
+    former_labels: ["CST sell-through units"]
     status: implemented
     owner_surface: channel-intelligence
     calendar_period: true

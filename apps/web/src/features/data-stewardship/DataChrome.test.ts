@@ -31,7 +31,8 @@ describe('dataAlsoHereItems', () => {
     expect(labels).toContain('Customer duplicates');
     expect(labels).toContain('Customer sell-through files');
     expect(labels).toContain('Product catalogue gaps');
-    expect(labels).toContain('CST steward');
+    expect(labels).toContain('Sell-through steward');
+    expect(labels).not.toContain('CST steward');
     expect(labels).not.toContain('Import Center');
     expect(labels).not.toContain('Steward queue');
     expect(labels).not.toContain('Master data');

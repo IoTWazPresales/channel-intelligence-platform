@@ -102,7 +102,7 @@ export function isRatio(m: V2Measure | undefined): boolean {
 export function customerRoleTag(model: V2Model | undefined): string {
   if (!model) return '';
   if (model.id === 'dsi_sellout') return 'Dealer (DSI)';
-  if (model.id === 'cst_sellthrough') return 'Retailer (CST)';
+  if (model.id === 'cst_sellthrough') return 'Retailer (sell-through)';
   if (model.id === 'cpor') return 'CPOR account';
   return model.label;
 }
