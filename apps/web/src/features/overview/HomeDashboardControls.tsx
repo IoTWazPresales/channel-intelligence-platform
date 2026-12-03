@@ -53,6 +53,7 @@ export function HomeDashboardSelect({ dashboards, activeId }: { dashboards: Opti
         size="small"
         label="Home dashboard"
         value={activeId ?? ''}
+        InputLabelProps={{ shrink: true }}
         onChange={(e) => choose.mutate(Number(e.target.value))}
         sx={{ minWidth: 180 }}
         inputProps={{ 'data-testid': 'overview-home-select' }}
@@ -132,6 +133,8 @@ export function JobDefaultSelect() {
         size="small"
         label="Job default"
         value={value}
+        // The value always shows text ("None set" when empty), so the label sits in the outline's notch, never over it.
+        InputLabelProps={{ shrink: true }}
         disabled={!options.length}
         title={options.length ? undefined : 'An admin sets a starter for each job in Settings -> Dashboards.'}
         onChange={(e) => setPending(options.find((o) => o.job === e.target.value) ?? null)}
