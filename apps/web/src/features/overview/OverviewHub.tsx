@@ -1,27 +1,48 @@
 'use client';
 
-import { Box, Button, Stack, ToggleButton, ToggleButtonGroup, Typography, useMediaQuery } from '@mui/material';
+import AddIcon from '@mui/icons-material/Add';
+import { Alert, Box, Button, Stack, Typography, useMediaQuery } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import NextLink from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useMemo, useState, type ReactNode } from 'react';
 
 import type { BriefSignal } from '@/features/brief/BriefSignalRow';
 import { fetchCatalogV2 } from '@/features/dashboards/builder/api';
+import { NO_FILTERS } from '@/features/dashboards/builder/runContext';
+import { LayoutGrid } from '@/features/dashboards/DashboardGrid';
 import { DashboardWidgetCard } from '@/features/dashboards/DashboardWidgetCard';
 import { useDashboardList } from '@/features/dashboards/dashboardList';
-import type { CatalogResponse } from '@/features/dashboards/types';
+import type { CatalogResponse, DashboardWidget } from '@/features/dashboards/types';
 import { StartWorkPanel } from '@/features/overview/StartWorkPanel';
-import { MyAccountsBar } from '@/features/shell/MyAccountsBar';
-import { Panel, PanelRow } from '@/features/workbench-ui/Panel';
-import { apiDelete, apiGet } from '@/lib/api';
+import { MyAccountsScopeInline } from '@/features/shell/MyAccountsBar';
+import { useCurrentUser } from '@/features/shell/useCurrentUser';
+import { DomainHeader } from '@/features/workbench-ui/DomainHeader';
+import { PanelRow } from '@/features/workbench-ui/Panel';
+import { apiDelete, apiGet, apiPut, safeDisplayError } from '@/lib/api';
 import { briefSignalsQueryKey } from '@/lib/myAccounts';
 import { useMyAccountsChoice } from '@/lib/useMyAccountsCleared';
 
-import { HomeDashboardControls, useHomeDashboardId } from './HomeDashboardControls';
-import { attentionAge, pickHome } from './homeDashboard';
-import { overviewAttentionFirst } from './overviewPaths';
+import { HomeDashboardSelect, JobDefaultSelect, useHomeDashboardId } from './HomeDashboardControls';
+import { pickHome } from './homeDashboard';
+import {
+  HOME_GRID_KEY,
+  HOME_GRID_URL,
+  effectiveLayout,
+  homeTiles,
+  savedFor,
+  splitHome,
+  stackOrder,
+  tidyLayout,
+  tileKeyOf,
+  withDashboard,
+  defaultLayout,
+  type HomeGridResponse,
+  type HomeLayout,
+  type HomeTile,
+} from './homeLayout';
+import { AddTargetTile, HomeTileFrame, NeedsAttentionTile, PinnedReportsTile, type SavedReportItem } from './HomeTiles';
 import { StockHealthPanel } from './StockHealthPanel';
 import { useClientReady } from './useClientReady';
 
@@ -32,67 +53,35 @@ type BriefSignalsResponse = {
   signal_count?: number;
 };
 
-type SavedReportItem = {
-  id: number;
-  name: string;
-  visibility?: string;
-  overview_pinned?: boolean;
-};
-
-const COLUMNS_KEY = 'cip.overview.dashboard.columns.v1';
-
-/** Charts per row on the Attention dashboard (Warren 2026-10-19): 1, 2 or 3, kept in this browser. */
-export function useDashboardColumns(): [1 | 2 | 3, (n: 1 | 2 | 3) => void] {
-  const [cols, setCols] = useState<1 | 2 | 3>(2);
-  useEffect(() => {
-    try {
-      const v = Number(window.localStorage.getItem(COLUMNS_KEY));
-      if (v === 1 || v === 2 || v === 3) setCols(v);
-    } catch {
-      /* storage unavailable: keep the default */
-    }
-  }, []);
-  const set = (n: 1 | 2 | 3) => {
-    setCols(n);
-    try {
-      window.localStorage.setItem(COLUMNS_KEY, String(n));
-    } catch {
-      /* storage unavailable: the choice lasts for this visit */
-    }
-  };
-  return [cols, set];
-}
-
-function signalSeverity(s: BriefSignal): 'danger' | 'warning' | 'info' | 'neutral' {
-  if (s.severity === 'stop') return 'danger';
-  if (s.severity === 'warn') return 'warning';
-  if (s.severity === 'ok') return 'info';
-  return 'neutral';
-}
-
-/** Pixel height of a dashboard grid cell `rows` tall (rowHeight 36, gap 8), kept to a readable range. */
+/** Pixel height of a dashboard grid cell `rows` tall (rowHeight 36, gap 8), kept to a readable range. Used by the phone column. */
 export function overviewCardHeight(rows: number | undefined): number {
   const r = typeof rows === 'number' && rows > 0 ? rows : 8;
   return Math.min(520, Math.max(220, r * 36 + (r - 1) * 8));
 }
 
+export function homeGridQueryKey(me: { id?: string; tenant_id?: string | null } | null | undefined) {
+  return ['me', 'ui-layout', me?.tenant_id ?? null, me?.id ?? null, HOME_GRID_KEY] as const;
+}
+
+const BUILT_IN_LABEL: Record<string, string> = { attention: 'Needs attention', stock: 'Stock health', pinned: 'Pinned reports' };
+
 export function OverviewHub() {
   const theme = useTheme();
-  const isMobile = useMediaQuery(theme.breakpoints.down('md'));
-  const search = useSearchParams();
+  const isPhone = useMediaQuery(theme.breakpoints.down('md'));
   const router = useRouter();
   const ready = useClientReady();
   const qc = useQueryClient();
+  const { data: me } = useCurrentUser();
+  const accountsChoice = useMyAccountsChoice();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<HomeLayout | null>(null);
+
   const unpin = useMutation({
     mutationFn: (id: number) => apiDelete(`/api/v1/saved-reports/${id}/overview-pin`),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ['saved-reports'] });
     },
   });
-  const attentionFirst = overviewAttentionFirst(isMobile, search?.get('zone'));
-  const [columns, setColumns] = useDashboardColumns();
-  const accountsChoice = useMyAccountsChoice();
-
   const briefQ = useQuery({
     queryKey: briefSignalsQueryKey(accountsChoice),
     queryFn: ({ signal }) => apiGet<BriefSignalsResponse>('/api/v1/brief/signals', { signal }),
@@ -117,237 +106,227 @@ export function OverviewHub() {
     queryFn: ({ signal }) => apiGet<{ items: SavedReportItem[]; count: number }>('/api/v1/saved-reports', { signal }),
     retry: false,
   });
+  const gridQ = useQuery({
+    queryKey: homeGridQueryKey(me),
+    queryFn: ({ signal }) => apiGet<HomeGridResponse>(HOME_GRID_URL, { signal }),
+    enabled: Boolean(me?.id),
+    retry: false,
+    staleTime: 60_000,
+  });
 
   const brief = ready ? briefQ.data : undefined;
   const dashboards = ready ? dashQ.data?.items ?? [] : [];
   const reports = ready ? reportsQ.data?.items ?? [] : [];
-  const pinnedReports = reports.filter((r) => r.overview_pinned);
   const metrics = catalogQ.data?.metrics ?? [];
-
   const signals = brief?.signals ?? [];
-  const urgent = signals.filter((s) => s.severity === 'stop' || s.severity === 'warn');
-  const informational = signals.filter((s) => s.severity === 'ok');
   const homeId = useHomeDashboardId();
   const { active } = pickHome(dashboards, homeId);
-  const widgets = active?.widgets ?? [];
+  const { targets, grid } = useMemo(() => splitHome(active?.widgets ?? []), [active?.widgets]);
+  const tiles = useMemo(() => homeTiles(grid), [grid]);
+  const byKey = useMemo(() => new Map(tiles.map((t) => [t.key, t])), [tiles]);
+  const saved = useMemo(() => savedFor(gridQ.data?.value, active?.id), [gridQ.data, active?.id]);
+  const shown = useMemo(() => effectiveLayout(tiles, saved, signals.length), [tiles, saved, signals.length]);
+  // A widget added while editing has no box in the draft yet: it takes the one the saved layout gives it.
+  const layout = useMemo(() => (editing && draft ? { ...shown, ...draft } : shown), [editing, draft, shown]);
+  const canEdit = ready && !isPhone && Boolean(active) && !gridQ.isError;
+
+  const saveGrid = useMutation({
+    mutationFn: async (next: HomeLayout | null) => {
+      if (!active) throw new Error('There is no home dashboard to arrange.');
+      // Only the person's own UI layout is written: never the dashboard's widget layout_json (the job default's start).
+      const doc = withDashboard(gridQ.data?.value, active.id, next);
+      const res = await apiPut<HomeGridResponse>(HOME_GRID_URL, { value: doc });
+      qc.setQueryData(homeGridQueryKey(me), res);
+      return res;
+    },
+  });
 
   const awaitingBrief = !ready || briefQ.isLoading;
   const briefUnavailable = !awaitingBrief && Boolean(briefQ.isError);
+  const catalogV2 = catalogV2Q.isLoading ? undefined : catalogV2Q.isError ? null : catalogV2Q.data ?? null;
 
-  const dashboard = (
-    <Panel
-      title="Chart builder"
-      subtitle={
-        active
-          ? `${active.name}${brief?.as_of ? ` · data as of ${brief.as_of.slice(0, 10)}` : ''}`
-          : 'No dashboard yet. Open the editor to add widgets.'
-      }
-      actions={
-        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-          {ready ? <HomeDashboardControls dashboards={dashboards.map((d) => ({ id: d.id, name: d.name }))} activeId={active?.id} /> : null}
-          <Typography variant="caption" component="span" id="overview-columns-label">
-            Charts per row
-          </Typography>
-          <ToggleButtonGroup
-            size="small"
-            exclusive
-            value={columns}
-            onChange={(_e, v: 1 | 2 | 3 | null) => v && setColumns(v)}
-            aria-labelledby="overview-columns-label"
-            data-testid="overview-dashboard-columns"
-          >
-            {[1, 2, 3].map((n) => (
-              <ToggleButton key={n} value={n} sx={{ px: 1, py: 0 }} aria-label={`${n} per row`}>
-                {n}
-              </ToggleButton>
-            ))}
-          </ToggleButtonGroup>
-          <Button size="small" variant="outlined" component={NextLink} href="/dashboards" data-testid="overview-edit-dashboard">
-            Edit
-          </Button>
-        </Stack>
-      }
-      flush
+  const widgetCard = (w: DashboardWidget, opts: { presentation?: 'card' | 'tile' } = {}) => (
+    <DashboardWidgetCard
+      widget={w}
+      metric={metrics.find((m) => m.key === w.metric_key)}
+      catalog={catalogV2}
+      ctx={NO_FILTERS}
+      dashboardName={active?.name}
+      onEdit={() => router.push('/dashboards')}
+      onDelete={() => router.push('/dashboards')}
+      onPromote={() => router.push('/dashboards')}
+      dragHandle={editing}
+      centerBody
+      presentation={opts.presentation}
+    />
+  );
+
+  const renderTile = (t: HomeTile): ReactNode => {
+    if (t.widget) return widgetCard(t.widget);
+    const body =
+      t.kind === 'attention' ? (
+        <NeedsAttentionTile signals={signals} loading={awaitingBrief} unavailable={briefUnavailable} />
+      ) : t.kind === 'stock' ? (
+        ready ? <StockHealthPanel /> : null
+      ) : (
+        <PinnedReportsTile reports={reports} unavailable={Boolean(reportsQ.isError)} onUnpin={(id) => unpin.mutate(id)} />
+      );
+    return (
+      <HomeTileFrame tileKey={t.key} label={BUILT_IN_LABEL[t.key] ?? t.key} editing={editing}>
+        {body}
+      </HomeTileFrame>
+    );
+  };
+
+  const startEditing = () => {
+    saveGrid.reset();
+    setDraft(shown);
+    setEditing(true);
+  };
+  const done = () => {
+    const next = draft ?? shown;
+    saveGrid.mutate(next, {
+      onSuccess: () => {
+        setEditing(false);
+        setDraft(null);
+      },
+    });
+  };
+  const resetToJobDefault = () => {
+    saveGrid.mutate(null, { onSuccess: () => setDraft(defaultLayout(tiles, signals.length)) });
+  };
+
+  const asOf = brief?.as_of ? brief.as_of.slice(0, 10) : null;
+  const headerLine = (
+    <Box component="span" sx={{ fontSize: 12, color: 'text.secondary' }} data-testid="overview-header-line">
+      {NO_FILTERS.filterCaption}
+      {ready && me ? (
+        <>
+          {' · '}
+          <MyAccountsScopeInline />
+        </>
+      ) : null}
+      {asOf ? ` · data as of ${asOf}` : ''}
+    </Box>
+  );
+
+  const controls = (
+    <Stack
+      direction={{ xs: 'column', sm: 'row' }}
+      justifyContent="space-between"
+      alignItems={{ xs: 'stretch', sm: 'center' }}
+      spacing={1}
+      useFlexGap
+      flexWrap="wrap"
+      data-testid="overview-controls"
     >
-      <Box data-testid="dashboard-zone" sx={{ px: 2, pb: 2 }}>
-        {dashQ.isError ? (
-          <Typography color="text.secondary" variant="body2">
-            Dashboards are not available right now. The editor at /dashboards is still reachable.
-          </Typography>
-        ) : !active || widgets.length === 0 ? (
-          <PanelRow
-            severity="neutral"
-            primary="Open Chart builder"
-            secondary={
-              !active
-                ? 'No tenant dashboard yet. This hub does not invent fixture KPIs.'
-                : `${active.name} has no widgets yet.`
-            }
-            href="/dashboards"
-          />
-        ) : (
-          <Box
-            data-testid="dashboard-widget-grid"
-            sx={{
-              display: 'grid',
-              gap: 1.5,
-              gridTemplateColumns: { xs: '1fr', md: `repeat(${Math.min(columns, 2)}, minmax(0, 1fr))`, xl: `repeat(${columns}, minmax(0, 1fr))` },
+      <Stack direction="row" spacing={1} alignItems="center" useFlexGap flexWrap="wrap">
+        {ready ? <JobDefaultSelect /> : null}
+        {ready ? <HomeDashboardSelect dashboards={dashboards.map((d) => ({ id: d.id, name: d.name }))} activeId={active?.id} /> : null}
+      </Stack>
+      <Stack direction="row" spacing={1} alignItems="center" useFlexGap flexWrap="wrap">
+        {editing ? (
+          <>
+            <Button size="small" variant="text" onClick={() => setDraft(tidyLayout(tiles, signals.length))} data-testid="overview-tidy-up">
+              Tidy up
+            </Button>
+            <Button size="small" variant="text" onClick={resetToJobDefault} disabled={saveGrid.isPending} data-testid="overview-reset-layout">
+              Reset to job default
+            </Button>
+          </>
+        ) : null}
+        {canEdit ? (
+          editing ? (
+            <Button size="small" variant="contained" onClick={done} disabled={saveGrid.isPending} data-testid="overview-done-editing">
+              Done editing
+            </Button>
+          ) : (
+            <Button size="small" variant="outlined" onClick={startEditing} data-testid="overview-edit-layout">
+              Edit layout
+            </Button>
+          )
+        ) : null}
+        <Button size="small" variant="outlined" component={NextLink} href="/dashboards" startIcon={<AddIcon fontSize="small" />} data-testid="overview-add-tile">
+          Add tile
+        </Button>
+      </Stack>
+    </Stack>
+  );
+
+  const targetRow = ready ? (
+    <Box
+      data-testid="overview-target-row"
+      sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(3, minmax(0, 1fr))' }, alignItems: 'stretch' }}
+    >
+      {targets.map((w) => (
+        <Box key={w.id} sx={{ minWidth: 0, minHeight: 132 }}>
+          {widgetCard(w, { presentation: 'tile' })}
+        </Box>
+      ))}
+      {targets.length < 3 ? <AddTargetTile /> : null}
+    </Box>
+  ) : null;
+
+  const noDashboard = ready && !dashQ.isError && (!active || (active.widgets ?? []).length === 0) ? (
+    <PanelRow
+      severity="neutral"
+      primary="Open Chart builder"
+      secondary={!active ? 'No dashboard yet. This home does not invent fixture KPIs.' : `${active.name} has no widgets yet.`}
+      href="/dashboards"
+    />
+  ) : null;
+
+  const gridZone = (
+    <Box data-testid="dashboard-zone" data-editing={editing ? 'true' : 'false'}>
+      {dashQ.isError ? (
+        <Typography color="text.secondary" variant="body2" sx={{ mb: 1 }}>
+          Dashboards are not available right now. The editor at /dashboards is still reachable.
+        </Typography>
+      ) : null}
+      {isPhone ? (
+        <Stack spacing={1.5} data-testid="dashboard-widget-grid" data-layout="stack">
+          {stackOrder(tiles, layout).map((t) => (
+            <Box key={t.key} sx={{ minWidth: 0, height: t.widget ? overviewCardHeight(layout[t.key]?.h) : 'auto' }}>
+              {renderTile(t)}
+            </Box>
+          ))}
+        </Stack>
+      ) : (
+        <Box data-testid="dashboard-widget-grid" data-layout="grid" sx={{ mx: '-8px' }}>
+          <LayoutGrid
+            items={tiles.map((t) => ({ key: t.key, box: layout[t.key] }))}
+            editable={editing}
+            keyOf={tileKeyOf}
+            onChange={(next) => setDraft((d) => ({ ...(d ?? shown), ...Object.fromEntries(next.map((n) => [n.key, n.box])) }))}
+            render={(key) => {
+              const t = byKey.get(key);
+              return t ? renderTile(t) : null;
             }}
-          >
-            {widgets.map((w) => (
-              // A definite height, as the dashboards grid gives (rows of 36 px with 8 px gaps): a chart fits the box it
-              // is in, so a box that grows with its chart would grow for ever.
-              <Box key={w.id} sx={{ height: overviewCardHeight(w.layout_json?.h), minWidth: 0 }}>
-              <DashboardWidgetCard
-                widget={w}
-                metric={metrics.find((m) => m.key === w.metric_key)}
-                catalog={catalogV2Q.isLoading ? undefined : catalogV2Q.isError ? null : catalogV2Q.data ?? null}
-                dashboardName={active?.name}
-                onEdit={() => router.push('/dashboards')}
-                onDelete={() => router.push('/dashboards')}
-                onPromote={() => router.push('/dashboards')}
-              />
-              </Box>
-            ))}
-          </Box>
-        )}
-      </Box>
-    </Panel>
+          />
+        </Box>
+      )}
+    </Box>
   );
-
-  const dashboardWithStock = (
-    <Stack spacing={2} sx={{ minWidth: 0 }}>
-      {dashboard}
-      {ready ? <StockHealthPanel /> : null}
-    </Stack>
-  );
-
-  const attention = (
-    <Stack spacing={1.5} data-testid="attention-zone">
-      <Panel
-        title="Needs attention"
-        subtitle={
-          awaitingBrief
-            ? 'Loading live signals.'
-            : briefUnavailable
-              ? 'Attention signals are not available yet'
-              : `${urgent.length} urgent · ${informational.length} informational`
-        }
-        flush
-      >
-        <Stack spacing={0.25} sx={{ px: 1, pb: 1 }}>
-          {awaitingBrief ? (
-            <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 1 }}>
-              Loading attention.
-            </Typography>
-          ) : briefUnavailable ? (
-            <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 1 }}>
-              Could not load attention signals.
-            </Typography>
-          ) : signals.length === 0 ? (
-            <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 1 }}>
-              Nothing outstanding.
-            </Typography>
-          ) : (
-            <>
-              {urgent.map((s) => (
-                <PanelRow
-                  key={s.id}
-                  severity={signalSeverity(s)}
-                  primary={s.title}
-                  secondary={[s.detail || s.meta, s.owner_label ?? 'Unassigned', attentionAge(s.age_at, s.age_basis)].filter(Boolean).join(' · ')}
-                  figure={s.meta ?? undefined}
-                  href={s.action_href}
-                />
-              ))}
-              {informational.length ? (
-                <Typography variant="caption" color="text.secondary" sx={{ px: 1.5, pt: 1 }}>
-                  Informational
-                </Typography>
-              ) : null}
-              {informational.map((s) => (
-                <PanelRow
-                  key={s.id}
-                  severity="info"
-                  primary={s.title}
-                  secondary={s.detail || undefined}
-                  figure={s.meta ?? undefined}
-                  href={s.action_href}
-                />
-              ))}
-            </>
-          )}
-        </Stack>
-      </Panel>
-      <Panel
-        title="Pinned reports"
-        subtitle="Reports you pinned. Each person has their own list."
-        actions={
-          <Button size="small" component={NextLink} href="/reports" data-testid="overview-all-reports">
-            All reports
-          </Button>
-        }
-        flush
-      >
-        <Stack spacing={0.25} sx={{ px: 1, pb: 1 }} data-testid="pinned-reports">
-          {reportsQ.isError ? (
-            <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 1 }}>
-              Saved reports are not available right now.
-            </Typography>
-          ) : pinnedReports.length === 0 ? (
-            <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 1 }}>
-              Nothing pinned. Open All reports and choose Pin to Overview.
-            </Typography>
-          ) : (
-            pinnedReports.map((r) => (
-              <Stack key={r.id} direction="row" alignItems="center" spacing={0.5} data-testid={`pinned-report-${r.id}`}>
-                <Box sx={{ flex: 1, minWidth: 0 }}>
-                  <PanelRow
-                    severity="neutral"
-                    primary={r.name}
-                    secondary={r.visibility === 'published' ? 'Shared' : 'Only you'}
-                    href="/reports"
-                  />
-                </Box>
-                <Button size="small" variant="text" onClick={() => unpin.mutate(r.id)} data-testid={`unpin-report-${r.id}`}>
-                  Unpin
-                </Button>
-              </Stack>
-            ))
-          )}
-        </Stack>
-      </Panel>
-    </Stack>
-  );
-
-  const start = <StartWorkPanel />;
-  const stackAttention = isMobile || attentionFirst;
 
   return (
     <Box data-testid="overview-surface">
+      <DomainHeader title="Dashboard" meta={headerLine} />
       <Stack spacing={2}>
-        <MyAccountsBar />
-        {start}
-        {stackAttention ? (
-          <>
-            {attention}
-            {dashboardWithStock}
-          </>
-        ) : (
-          <Box
-            data-testid="overview-body"
-            sx={{
-              display: 'grid',
-              gap: 2,
-              gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: 'minmax(0, 1fr) minmax(240px, 312px)' },
-              alignItems: 'start',
-              '& > *': { minWidth: 0, maxWidth: '100%' },
-            }}
-          >
-            {dashboardWithStock}
-            {attention}
-          </Box>
-        )}
+        {controls}
+        {saveGrid.isError ? (
+          <Alert severity="error" variant="outlined" data-testid="overview-layout-error">
+            Your layout was not saved: {safeDisplayError(saveGrid.error)}
+          </Alert>
+        ) : null}
+        {editing ? (
+          <Typography variant="caption" color="text.secondary" data-testid="overview-editing-hint">
+            Drag a tile by its grip or resize it from its corner; arrow keys on a grip move it, Shift and arrows resize it. Done saves this layout for you only.
+          </Typography>
+        ) : null}
+        {targetRow}
+        {noDashboard}
+        {gridZone}
+        <StartWorkPanel />
       </Stack>
     </Box>
   );

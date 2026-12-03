@@ -72,6 +72,8 @@ export type V2WidgetBodyProps = {
   chartHeight?: number;
   /** Measured plot height from the card (box minus the controls around the plot); wins over chartHeight's reserve. */
   fitHeight?: number;
+  /** Heading of a KPI tile when the card around it shows none (the widget's title); the measure name otherwise. */
+  kpiLabel?: string;
 };
 
 const additiveClick = (e: ChartClickEvent) => Boolean(e && ('ctrlKey' in e || 'metaKey' in e) && ((e as MouseEvent).ctrlKey || (e as MouseEvent).metaKey));
@@ -412,7 +414,7 @@ export function V2WidgetBody(props: V2WidgetBodyProps) {
       <HeadlineFigure
         compact
         fitBox
-        label={firstLabel}
+        label={props.kpiLabel ?? firstLabel}
         value={formatChartValue(totalNum, unit, 'full')}
         severity={tp ? (tp.status === 'on_track' ? 'good' : tp.status === 'at_risk' ? 'warn' : 'bad') : undefined}
         presentation="tile"

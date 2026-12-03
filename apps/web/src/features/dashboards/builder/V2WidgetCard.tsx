@@ -119,6 +119,8 @@ export function V2WidgetCard({
   actions,
   dragHandle = true,
   onFit,
+  centerBody = false,
+  presentation = 'card',
 }: {
   widget: DashboardWidget;
   def: DefinitionV2;
@@ -129,6 +131,13 @@ export function V2WidgetCard({
   dragHandle?: boolean;
   /** Grow the grid cell when the answer is longer than the cell. */
   onFit?: (span: { w: number; h: number }) => void;
+  /** Centre a body shorter than its box vertically (a row of mixed heights). */
+  centerBody?: boolean;
+  /**
+   * `tile`: a KPI drawn as its bare headline tile (it carries its own label), with the widget menu over its corner and
+   * no card header or footer; its trend line is drawn even when the widget did not ask for one. Other visuals ignore it.
+   */
+  presentation?: 'card' | 'tile';
 }) {
   const theme = useTheme();
   const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
@@ -176,7 +185,8 @@ export function V2WidgetCard({
   const compareLabel = owned.owned ? compareModeLabel(def.display?.kpi?.mode) ?? ctx.compareLabel : ctx.compareLabel;
   const compareReq: V2Request | null =
     ((isKpi && def.display?.kpi?.compare) || seriesCompare) && plan.status === 'ready' && plan.window && comparisonWindow ? withWindow(plan.request, comparisonWindow) : null;
-  const grain = isKpi && def.display?.kpi?.sparkline ? sparklineGrain(first, plan) : false;
+  const bareTile = presentation === 'tile' && isKpi;
+  const grain = isKpi && (def.display?.kpi?.sparkline || bareTile) ? sparklineGrain(first, plan) : false;
   const sparkReq: V2Request | null = grain !== false && mainRequest ? sparklineRequest(mainRequest, grain) : null;
   const compareQ = useV2Query(compareReq, { tag: 'compare' });
   const sparkQ = useV2Query(sparkReq, { tag: 'sparkline' });
@@ -300,6 +310,7 @@ export function V2WidgetCard({
         testKey={widget.id}
         chartHeight={height}
         fitHeight={fit}
+        kpiLabel={bareTile ? widget.title : undefined}
       />
     );
   };
@@ -324,6 +335,31 @@ export function V2WidgetCard({
       ) : null}
     </Stack>
   );
+
+  const overlays = (
+    <>
+      {rowsOpen ? (
+        <ViewRowsDrawer open={rowsOpen} onClose={() => setRowsOpen(false)} def={def} plan={plan} catalog={catalog} title={widget.title} dashboardName={dashboardName} />
+      ) : null}
+      <Snackbar open={Boolean(toast)} autoHideDuration={4000} onClose={() => setToast(null)} message={toast ?? ''} />
+    </>
+  );
+
+  if (bareTile) {
+    return (
+      <Box sx={{ height: '100%', position: 'relative', minWidth: 0 }} data-testid={`dashboard-widget-${widget.id}`} data-engine="v2" data-presentation="tile">
+        {refetching ? <LinearProgress sx={{ position: 'absolute', top: 0, left: 0, right: 0, height: 2, zIndex: 1 }} aria-label="Updating" data-testid={`dashboard-widget-refetch-${widget.id}`} /> : null}
+        <NotFilteredLine items={plan.notFiltered} testId={`dashboard-widget-not-filtered-${widget.id}`} />
+        <Box ref={bodyRef} sx={{ height: '100%' }}>
+          {body()}
+        </Box>
+        <Box sx={{ position: 'absolute', top: 4, right: 4, zIndex: 1 }}>
+          <WidgetMenu widgetId={widget.id} title={widget.title} actions={menu.filter((a) => a.id !== 'fullscreen' && a.id !== 'export-png')} buttonRef={menuButtonRef} />
+        </Box>
+        {overlays}
+      </Box>
+    );
+  }
 
   return (
     <Box
@@ -368,8 +404,9 @@ export function V2WidgetCard({
       </Stack>
       <NotFilteredLine items={plan.notFiltered} testId={`dashboard-widget-not-filtered-${widget.id}`} />
       <Fade in appear timeout={reduceMotion ? 0 : 420} key={main.isLoading && !data ? 'loading' : 'shown'}>
-        <Box ref={bodyRef} sx={{ flex: 1, px: 0.5, pb: 0, minHeight: 0, overflowY: 'auto' }}>
-          {body(undefined, boxHeight)}
+        <Box ref={bodyRef} sx={{ flex: 1, px: 0.5, pb: 0, minHeight: 0, overflowY: 'auto', ...(centerBody ? { display: 'flex', flexDirection: 'column' } : {}) }}>
+          {/* Auto margins centre a shorter body and fall to zero when it overflows, so nothing is clipped at the top. */}
+          {centerBody ? <Box sx={{ my: 'auto', minWidth: 0 }}>{body(undefined, boxHeight)}</Box> : body(undefined, boxHeight)}
         </Box>
       </Fade>
       {footer}
@@ -398,10 +435,7 @@ export function V2WidgetCard({
           {footer}
         </DialogContent>
       </Dialog>
-      {rowsOpen ? (
-        <ViewRowsDrawer open={rowsOpen} onClose={() => setRowsOpen(false)} def={def} plan={plan} catalog={catalog} title={widget.title} dashboardName={dashboardName} />
-      ) : null}
-      <Snackbar open={Boolean(toast)} autoHideDuration={4000} onClose={() => setToast(null)} message={toast ?? ''} />
+      {overlays}
     </Box>
   );
 }

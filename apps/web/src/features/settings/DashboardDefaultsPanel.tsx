@@ -32,7 +32,7 @@ export function DashboardDefaultsPanel() {
   const saved = (settingsQ.data?.settings?.[JOB_DEFAULTS_KEY] ?? {}) as Record<string, string>;
   return (
     <Box id="dashboard-defaults" data-testid="dashboard-defaults-settings">
-      <Panel title="Dashboards" subtitle="The starter each job gets from Reset to my role default. Leave a job empty for none.">
+      <Panel title="Dashboards" subtitle="The starter each job gets from Job default on the home page. Leave a job empty for none.">
         {templatesQ.isPending || settingsQ.isPending ? <Typography variant="body2">Loading dashboard settings…</Typography> : null}
         {templatesQ.isError || settingsQ.isError ? <Alert severity="error">{safeDisplayError(templatesQ.error ?? settingsQ.error)}</Alert> : null}
         {templatesQ.data && settingsQ.data ? (

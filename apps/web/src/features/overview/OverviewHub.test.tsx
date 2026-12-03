@@ -1,19 +1,36 @@
 import { ThemeProvider, createTheme } from '@mui/material/styles';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { OverviewHub, overviewCardHeight } from './OverviewHub';
 
 const theme = createTheme();
 
+type Box = { x: number; y: number; w: number; h: number };
+type GridProps = { items: { key: string; box: Box }[]; editable: boolean; onChange: (next: { key: string; box: Box }[]) => void; render: (key: string) => unknown };
+
 const queryByKey = vi.hoisted(() => ({
   brief: { isLoading: false, isError: false, data: null as null | { signals: unknown[]; signal_count?: number; as_of?: string } },
   dashboards: { isLoading: false, isError: false, data: null as null | { items: unknown[] } },
   catalog: { isLoading: false, isError: false, data: { metrics: [] as unknown[] } },
   reports: { isLoading: false, isError: false, data: null as null | { items: unknown[]; count: number } },
-  mobile: false,
-  zone: null as string | null,
+  grid: { isLoading: false, isError: false, data: null as null | { key: string; value: unknown; updated_at: string | null } },
+  me: { id: '7', tenant_id: 't1', role: 'admin', job: 'account_manager', my_accounts: { assigned_count: 0, filter_on: false } },
+  lastGrid: null as null | GridProps,
 }));
+
+const api = vi.hoisted(() => ({
+  put: vi.fn(async (_url: string, body: unknown) => ({ key: 'dashboard.home.grid', value: (body as { value: unknown }).value, updated_at: 'now' })),
+  get: vi.fn(),
+  post: vi.fn(),
+  del: vi.fn(),
+  patch: vi.fn(),
+}));
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>();
+  return { ...actual, apiPut: api.put, apiGet: api.get, apiPost: api.post, apiDelete: api.del, apiPatch: api.patch };
+});
 
 vi.mock('./useClientReady', () => ({
   useClientReady: () => true,
@@ -21,16 +38,43 @@ vi.mock('./useClientReady', () => ({
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
-  useSearchParams: () => ({ get: (k: string) => (k === 'zone' ? queryByKey.zone : null) }),
+  useSearchParams: () => ({ get: () => null }),
 }));
 
 vi.mock('@/features/dashboards/DashboardWidgetCard', () => ({
-  DashboardWidgetCard: ({ widget, catalog }: { widget: { title: string }; catalog?: unknown }) => (
-    <div data-testid="widget-card" data-catalog={catalog === undefined ? 'loading' : catalog === null ? 'none' : 'ready'}>
+  DashboardWidgetCard: ({ widget, catalog, presentation, dragHandle }: { widget: { id: number; title: string }; catalog?: unknown; presentation?: string; dragHandle?: boolean }) => (
+    <div
+      data-testid="widget-card"
+      data-widget={widget.id}
+      data-catalog={catalog === undefined ? 'loading' : catalog === null ? 'none' : 'ready'}
+      data-presentation={presentation ?? 'card'}
+      data-drag={dragHandle ? 'on' : 'off'}
+    >
       {widget.title}
     </div>
   ),
 }));
+
+// The real grid needs a measured width (jsdom has none): draw each box with its position, and keep the props so a
+// test can drag or resize the way react-grid-layout reports it (onChange with every box).
+vi.mock('@/features/dashboards/DashboardGrid', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/dashboards/DashboardGrid')>();
+  return {
+    ...actual,
+    LayoutGrid: (props: GridProps) => {
+      queryByKey.lastGrid = props;
+      return (
+        <div data-testid="layout-grid" data-editable={String(props.editable)}>
+          {props.items.map((it) => (
+            <div key={it.key} data-testid={`grid-item-${it.key}`} data-box={JSON.stringify(it.box)}>
+              {props.render(it.key) as never}
+            </div>
+          ))}
+        </div>
+      );
+    },
+  };
+});
 
 vi.mock('@/features/overview/StartWorkPanel', () => ({
   StartWorkPanel: () => (
@@ -42,14 +86,30 @@ vi.mock('@/features/overview/StartWorkPanel', () => ({
   ),
 }));
 
+vi.mock('./StockHealthPanel', () => ({
+  StockHealthPanel: () => <div data-testid="stock-health">Stock health</div>,
+}));
+
 vi.mock('@tanstack/react-query', () => ({
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
-  useMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useQuery: ({ queryKey }: { queryKey: string[] }) => {
+  useQueryClient: () => ({ invalidateQueries: vi.fn(), setQueryData: vi.fn() }),
+  useMutation: ({ mutationFn, onSuccess }: { mutationFn: (v: unknown) => Promise<unknown>; onSuccess?: (r: unknown) => void }) => ({
+    mutate: (v: unknown, opts?: { onSuccess?: (r: unknown) => void }) =>
+      Promise.resolve(mutationFn(v)).then((r) => {
+        onSuccess?.(r);
+        opts?.onSuccess?.(r);
+      }),
+    reset: vi.fn(),
+    isPending: false,
+    isError: false,
+  }),
+  useQuery: ({ queryKey }: { queryKey: unknown[] }) => {
+    if (queryKey[0] === 'auth' && queryKey[1] === 'me') return { data: queryByKey.me, isLoading: false, isError: false };
     if (queryKey[0] === 'brief') return queryByKey.brief;
+    if (queryKey[0] === 'dashboards' && queryKey[1] === 'templates') return { isLoading: false, isError: false, data: { items: [] } };
     if (queryKey[0] === 'dashboards') return queryByKey.dashboards;
     if (queryKey[0] === 'semantics-catalog') return queryByKey.catalog;
     if (queryKey[0] === 'saved-reports') return queryByKey.reports;
+    if (queryKey[0] === 'me' && queryKey[queryKey.length - 1] === 'dashboard.home.grid') return queryByKey.grid;
     return { isLoading: false, isError: false, data: null };
   },
 }));
@@ -62,15 +122,28 @@ function renderHub() {
   );
 }
 
+const boxOf = (key: string): Box => JSON.parse(screen.getByTestId(`grid-item-${key}`).getAttribute('data-box') ?? 'null');
+
+let nextId = 100;
+function w(visual: string, extra: Record<string, unknown> = {}) {
+  const id = nextId++;
+  return { id, dashboard_id: 1, title: `${visual} ${id}`, visual, metric_key: 'm', grains: [], filters: {}, period_grain: null, layout_json: null, saved_report_id: null, sort_order: id, ...extra };
+}
+const withTarget = (extra: Record<string, unknown> = {}) =>
+  w('kpi', { definition_v2: { v: 1, query: { measures: ['m'] }, display: { target: { value: 100, direction: 'at_least' } } }, ...extra });
+const board = (widgets: unknown[]) => ({ isLoading: false, isError: false, data: { items: [{ id: 1, name: 'Board', widgets }] } });
+
 describe('OverviewHub', () => {
   beforeEach(() => {
-    queryByKey.mobile = false;
-    queryByKey.zone = null;
+    api.put.mockClear();
+    queryByKey.lastGrid = null;
+    queryByKey.grid = { isLoading: false, isError: false, data: null };
     queryByKey.brief = {
       isLoading: false,
       isError: false,
       data: {
         signal_count: 2,
+        as_of: '2026-11-01T12:03:19.558548+00:00',
         signals: [
           {
             id: 'cover_breach',
@@ -102,24 +175,53 @@ describe('OverviewHub', () => {
     queryByKey.reports = { isLoading: false, isError: false, data: { items: [], count: 0 } };
   });
 
-  it('composes start work in prime, attention exceptions, and a compact chart builder link', () => {
+  it('has an h1 Dashboard with one line of period, account scope and data date', () => {
     renderHub();
-    expect(screen.getByTestId('overview-surface')).toBeInTheDocument();
-    expect(screen.getByTestId('start-work')).toBeInTheDocument();
-    expect(screen.getByTestId('start-work-create-lineup')).toHaveAttribute('href', '/admin/imports?unified=1');
-    expect(screen.getByTestId('dashboard-zone')).toBeInTheDocument();
-    expect(screen.getByTestId('attention-zone')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeInTheDocument();
+    const line = screen.getByTestId('overview-header-line');
+    expect(line).toHaveTextContent('All time, no filters');
+    expect(line).toHaveTextContent('All accounts your role allows');
+    expect(line).toHaveTextContent('data as of 2026-11-01');
+    expect(line).not.toHaveTextContent('12:03');
+  });
+
+  it('composes controls, the target row, one grid with the built-in tiles, and Start work at the bottom', () => {
+    renderHub();
+    expect(screen.getByTestId('overview-job-default')).toBeInTheDocument();
+    expect(screen.getByTestId('overview-add-tile')).toHaveAttribute('href', '/dashboards');
+    expect(screen.queryByTestId('overview-dashboard-columns')).toBeNull();
+    expect(screen.queryByText(/Charts per row/i)).toBeNull();
+    // No right-hand column any more: attention, stock and pinned are tiles in the one grid.
+    expect(screen.queryByTestId('overview-body')).toBeNull();
+    const grid = screen.getByTestId('layout-grid');
+    expect(within(grid).getByTestId('attention-zone')).toBeInTheDocument();
+    expect(within(grid).getByTestId('stock-health')).toBeInTheDocument();
+    expect(within(grid).getByTestId('pinned-reports')).toBeInTheDocument();
     expect(screen.getByText(/Open Chart builder/i)).toBeInTheDocument();
     expect(screen.getByText(/No dashboard yet/i)).toBeInTheDocument();
     expect(screen.queryByText(/lab fixture/i)).toBeNull();
-    expect(screen.getByText('Cover breaches')).toBeInTheDocument();
-    expect(screen.getByText('Imports applied')).toBeInTheDocument();
-    expect(screen.getByTestId('overview-edit-dashboard')).toHaveAttribute('href', '/dashboards');
     expect(screen.getByTestId('overview-all-reports')).toHaveAttribute('href', '/reports');
-    expect(screen.getByTestId('overview-body')).toBeInTheDocument();
+    const start = screen.getByTestId('start-work');
+    expect(start.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(screen.getByTestId('start-work-create-lineup')).toHaveAttribute('href', '/admin/imports?unified=1');
   });
 
-  it('lists only this user\'s pinned reports and does not print a metric key', () => {
+  it('Needs attention lists each item with its rank, a severity mark, the full text and one Review link', () => {
+    renderHub();
+    const item = screen.getByTestId('attention-item-cover_breach');
+    expect(item).toHaveTextContent('1');
+    expect(within(item).getByRole('img', { name: 'Urgent' })).toBeInTheDocument();
+    expect(item).toHaveTextContent('Cover breaches');
+    expect(item).toHaveTextContent('pairs under 2w');
+    const links = within(item).getAllByRole('link');
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveTextContent('Review →');
+    expect(links[0]).toHaveAttribute('href', '/stock?lens=cover');
+    expect(screen.getByTestId('attention-item-import_ok')).toHaveTextContent('Imports applied');
+    expect(screen.getByTestId('attention-footer')).toHaveTextContent('Review opens the work. Nothing is approved here.');
+  });
+
+  it("lists only this user's pinned reports and does not print a metric key", () => {
     queryByKey.reports = {
       isLoading: false,
       isError: false,
@@ -138,41 +240,137 @@ describe('OverviewHub', () => {
     expect(screen.queryByText('sellout_units')).toBeNull();
   });
 
-  it('lays dashboard charts out in a grid with a 1/2/3 per-row choice kept in the browser', () => {
-    window.localStorage.removeItem('cip.overview.dashboard.columns.v1');
-    queryByKey.dashboards = {
+  it('puts up to three target KPIs in the target row as tiles; a fourth goes to the grid; nothing is hidden', () => {
+    const ts = [withTarget(), withTarget(), withTarget(), withTarget()];
+    const plain = w('kpi');
+    queryByKey.dashboards = board([...ts, plain]);
+    renderHub();
+    const row = screen.getByTestId('overview-target-row');
+    const inRow = within(row).getAllByTestId('widget-card');
+    expect(inRow.map((c) => Number(c.getAttribute('data-widget')))).toEqual(ts.slice(0, 3).map((t) => t.id));
+    for (const c of inRow) expect(c).toHaveAttribute('data-presentation', 'tile');
+    expect(within(row).queryByTestId('overview-add-target')).toBeNull();
+    const grid = screen.getByTestId('layout-grid');
+    expect(within(grid).getAllByTestId('widget-card').map((c) => Number(c.getAttribute('data-widget')))).toEqual([ts[3].id, plain.id]);
+  });
+
+  it('with fewer than three targets the row ends with one Add a target tile', () => {
+    queryByKey.dashboards = board([withTarget(), w('line')]);
+    renderHub();
+    const row = screen.getByTestId('overview-target-row');
+    expect(within(row).getAllByTestId('widget-card')).toHaveLength(1);
+    expect(within(row).getByTestId('overview-add-target')).toHaveAttribute('href', '/dashboards/targets');
+  });
+
+  it('lays every widget out by the default arrangement when the person has saved none', () => {
+    const line = w('line');
+    const area = w('area');
+    const table = w('table');
+    queryByKey.dashboards = board([line, area, table]);
+    renderHub();
+    expect(boxOf('attention')).toMatchObject({ x: 0, w: 12 });
+    expect(boxOf(`w:${line.id}`)).toMatchObject({ x: 0, w: 6 });
+    expect(boxOf(`w:${area.id}`)).toMatchObject({ x: 6, w: 6 });
+    expect(boxOf(`w:${table.id}`)).toMatchObject({ w: 12 });
+    expect(boxOf('stock')).toMatchObject({ w: 8 });
+    expect(boxOf('pinned')).toMatchObject({ x: 8, w: 4 });
+    // View mode: no grips.
+    expect(screen.getByTestId('layout-grid')).toHaveAttribute('data-editable', 'false');
+    for (const c of screen.getAllByTestId('widget-card')) expect(c).toHaveAttribute('data-drag', 'off');
+  });
+
+  it("shows the person's saved arrangement", () => {
+    const line = w('line');
+    queryByKey.dashboards = board([line]);
+    queryByKey.grid = {
       isLoading: false,
       isError: false,
-      data: {
-        items: [
-          {
-            id: 1,
-            name: 'Main',
-            widgets: [
-              { id: 1, title: 'Sell-out', metric_key: 'm' },
-              { id: 2, title: 'Cover', metric_key: 'm' },
-            ],
-          },
-        ],
-      },
+      data: { key: 'dashboard.home.grid', updated_at: 'x', value: { v: 1, dashboards: { '1': { [`w:${line.id}`]: { x: 0, y: 0, w: 12, h: 10 }, attention: { x: 0, y: 10, w: 12, h: 6 } } } } },
     };
     renderHub();
-    const grid = screen.getByTestId('dashboard-widget-grid');
-    expect(grid).toHaveTextContent('Sell-out');
-    expect(screen.getByRole('button', { name: '2 per row' })).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.click(screen.getByRole('button', { name: '3 per row' }));
-    expect(window.localStorage.getItem('cip.overview.dashboard.columns.v1')).toBe('3');
-    expect(screen.getByRole('button', { name: '3 per row' })).toHaveAttribute('aria-pressed', 'true');
+    expect(boxOf(`w:${line.id}`)).toEqual({ x: 0, y: 0, w: 12, h: 10 });
+    expect(boxOf('attention')).toEqual({ x: 0, y: 10, w: 12, h: 6 });
   });
 
-  it('shows the dashboard name and the date the data is as of, not the raw timestamp', () => {
-    queryByKey.brief = { ...queryByKey.brief, data: { signals: [], as_of: '2026-11-01T12:03:19.558548+00:00' } };
-    queryByKey.dashboards = { isLoading: false, isError: false, data: { items: [{ id: 1, name: 'Board', widgets: [] }] } };
+  it('edit mode: grips appear, a drag and a resize are kept, Done saves only to my own UI layout', async () => {
+    const line = w('line', { layout_json: { x: 0, y: 0, w: 6, h: 8 } });
+    const bar = w('bar', { layout_json: { x: 6, y: 0, w: 6, h: 8 } });
+    queryByKey.dashboards = board([line, bar]);
     renderHub();
-    expect(screen.getByText('Board · data as of 2026-11-01')).toBeInTheDocument();
+    expect(screen.queryByTestId('overview-tidy-up')).toBeNull();
+    fireEvent.click(screen.getByTestId('overview-edit-layout'));
+    expect(screen.getByTestId('layout-grid')).toHaveAttribute('data-editable', 'true');
+    for (const c of screen.getAllByTestId('widget-card')) expect(c).toHaveAttribute('data-drag', 'on');
+    expect(screen.getByTestId('home-tile-drag-attention')).toBeInTheDocument();
+    expect(screen.getByTestId('overview-tidy-up')).toBeInTheDocument();
+    expect(screen.getByTestId('overview-reset-layout')).toHaveTextContent('Reset to job default');
+
+    const items = queryByKey.lastGrid!.items;
+    act(() => {
+      // A drag (the bar to the left of the line) and a resize (the line wider), reported as react-grid-layout does.
+      queryByKey.lastGrid!.onChange(items.map((it) =>
+        it.key === `w:${bar.id}` ? { key: it.key, box: { ...it.box, x: 0 } } : it.key === `w:${line.id}` ? { key: it.key, box: { ...it.box, x: 0, y: it.box.y + 8, w: 12 } } : it,
+      ));
+    });
+    expect(boxOf(`w:${bar.id}`).x).toBe(0);
+    expect(boxOf(`w:${line.id}`).w).toBe(12);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('overview-done-editing'));
+    });
+    expect(api.put).toHaveBeenCalledTimes(1);
+    const [url, body] = api.put.mock.calls[0] as [string, { value: { v: number; dashboards: Record<string, Record<string, Box>> } }];
+    expect(url).toBe('/api/v1/me/ui-layout/dashboard.home.grid');
+    expect(body.value.v).toBe(1);
+    expect(body.value.dashboards['1'][`w:${line.id}`].w).toBe(12);
+    expect(body.value.dashboards['1'][`w:${bar.id}`].x).toBe(0);
+    expect(Object.keys(body.value.dashboards['1']).sort()).toEqual(['attention', 'pinned', 'stock', `w:${bar.id}`, `w:${line.id}`].sort());
+    // Never the dashboard's own widget layout (the job default's starting arrangement).
+    expect(api.patch).not.toHaveBeenCalled();
+    for (const [u] of api.put.mock.calls) expect(String(u)).not.toMatch(/\/api\/v1\/dashboards\//);
+    expect(screen.getByTestId('layout-grid')).toHaveAttribute('data-editable', 'false');
   });
 
-  it('gives every dashboard card a definite height from its grid rows, within a readable range', () => {
+  it('Tidy up sorts by kind with line and bar charts at half width', () => {
+    const table = w('table');
+    const bar = w('bar');
+    const line = w('line');
+    queryByKey.dashboards = board([table, bar, line]);
+    renderHub();
+    fireEvent.click(screen.getByTestId('overview-edit-layout'));
+    fireEvent.click(screen.getByTestId('overview-tidy-up'));
+    const lineBox = boxOf(`w:${line.id}`);
+    const barBox = boxOf(`w:${bar.id}`);
+    const tableBox = boxOf(`w:${table.id}`);
+    // Line before bar (same half-width row), then the table full width below them, then stock.
+    expect(lineBox).toMatchObject({ x: 0, w: 6 });
+    expect(barBox).toMatchObject({ x: 6, w: 6, y: lineBox.y });
+    expect(tableBox).toMatchObject({ x: 0, w: 12 });
+    expect(tableBox.y).toBeGreaterThan(barBox.y);
+    expect(boxOf('stock').y).toBeGreaterThan(tableBox.y);
+  });
+
+  it("Reset to job default clears this dashboard's saved layout and keeps the others", async () => {
+    const line = w('line');
+    queryByKey.dashboards = board([line]);
+    queryByKey.grid = {
+      isLoading: false,
+      isError: false,
+      data: { key: 'dashboard.home.grid', updated_at: 'x', value: { v: 1, dashboards: { '1': { [`w:${line.id}`]: { x: 0, y: 0, w: 12, h: 10 } }, '9': { stock: { x: 0, y: 0, w: 6, h: 6 } } } } },
+    };
+    renderHub();
+    fireEvent.click(screen.getByTestId('overview-edit-layout'));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('overview-reset-layout'));
+    });
+    const [url, body] = api.put.mock.calls[0] as [string, { value: { dashboards: Record<string, unknown> } }];
+    expect(url).toBe('/api/v1/me/ui-layout/dashboard.home.grid');
+    expect(Object.keys(body.value.dashboards)).toEqual(['9']);
+    // The grid now shows the default arrangement.
+    expect(boxOf('attention')).toMatchObject({ x: 0, y: 0, w: 12 });
+  });
+
+  it('gives every phone card a definite height from its grid rows, within a readable range', () => {
     expect(overviewCardHeight(10)).toBe(10 * 36 + 9 * 8);
     expect(overviewCardHeight(undefined)).toBe(8 * 36 + 7 * 8);
     expect(overviewCardHeight(1)).toBe(220);
@@ -180,7 +378,7 @@ describe('OverviewHub', () => {
   });
 
   it('hands each widget card the v2 catalog state, so a v2 widget is not a skeleton for ever', () => {
-    queryByKey.dashboards = { isLoading: false, isError: false, data: { items: [{ id: 1, name: 'Board', widgets: [{ id: 7, title: 'Units', metric_key: 'm' }] }] } };
+    queryByKey.dashboards = board([w('line')]);
     renderHub();
     // The query mock answers an unknown key with data null: that is "no v2 catalog", not "loading".
     expect(screen.getByTestId('widget-card')).toHaveAttribute('data-catalog', 'none');

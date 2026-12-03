@@ -23,9 +23,10 @@ const COLS = 12;
 const MIN_W = 3;
 const MIN_H = 4;
 
-export type SavedLayout = { id: number; layout: { x: number; y: number; w: number; h: number } };
+export type GridBox = { x: number; y: number; w: number; h: number };
+export type SavedLayout<K extends string | number = number> = { id: K; layout: GridBox };
 
-function overlaps(a: SavedLayout['layout'], b: SavedLayout['layout']) {
+function overlaps(a: GridBox, b: GridBox) {
   return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
@@ -33,7 +34,7 @@ function overlaps(a: SavedLayout['layout'], b: SavedLayout['layout']) {
  * Keyboard equivalent of a drag or resize. Arrows move by one cell. Shift+arrows resize.
  * Returns null when the key is not a layout key or the box cannot move.
  */
-export function nudgeLayout(items: SavedLayout[], id: number, action: string): SavedLayout[] | null {
+export function nudgeLayout<K extends string | number>(items: SavedLayout<K>[], id: K, action: string): SavedLayout<K>[] | null {
   const current = items.find((item) => item.id === id);
   if (!current) return null;
   const box = { ...current.layout };
@@ -61,7 +62,20 @@ export function nudgeLayout(items: SavedLayout[], id: number, action: string): S
   return items.map((item) => (item.id === id ? { ...item, layout: placed } : item));
 }
 
-type LayoutKeyHandler = (id: number, event: ReactKeyboardEvent) => void;
+/** The arrow key a grip received, as a `nudgeLayout` action; null for any other key. */
+export function layoutKeyAction(event: Pick<ReactKeyboardEvent, 'key' | 'shiftKey'>): string | null {
+  const action = (
+    {
+      ArrowLeft: event.shiftKey ? 'narrower' : 'left',
+      ArrowRight: event.shiftKey ? 'wider' : 'right',
+      ArrowUp: event.shiftKey ? 'shorter' : 'up',
+      ArrowDown: event.shiftKey ? 'taller' : 'down',
+    } as Record<string, string>
+  )[event.key];
+  return action ?? null;
+}
+
+type LayoutKeyHandler = (id: number | string, event: ReactKeyboardEvent) => void;
 const LayoutKeyContext = createContext<LayoutKeyHandler | null>(null);
 
 export function useDashboardLayoutKey() {
@@ -86,72 +100,112 @@ function itemLayout(w: DashboardWidget, index: number): LayoutItem {
     y: typeof l.y === 'number' ? l.y : Math.floor(index / 2) * 8,
     w: typeof l.w === 'number' ? l.w : 6,
     h: typeof l.h === 'number' ? l.h : 8,
-    minW: 3,
-    minH: 4,
+    minW: MIN_W,
+    minH: MIN_H,
   };
 }
 
-export function DashboardGrid({ widgets, onLayoutPersist, renderWidget }: Props) {
+export type LayoutGridItem = { key: string; box: GridBox };
+
+/**
+ * The 12-column grid itself (react-grid-layout, vertical compaction, 36 px rows, 8 px gaps), keyed by string.
+ * Dragging (by any `.dashboard-widget-drag` grip) and resizing are on only while `editable`; other boxes move out
+ * of the way. Arrow keys on a grip call `nudgeLayout`. `onChange` gets every box after a drag, a resize or a key.
+ * `keyOf` turns the id a card hands its grip (a widget's number) into the grid key.
+ */
+export function LayoutGrid({
+  items,
+  editable,
+  onChange,
+  render,
+  keyOf = (id) => String(id),
+  debounceMs = 0,
+}: {
+  items: LayoutGridItem[];
+  editable: boolean;
+  onChange: (next: LayoutGridItem[]) => void;
+  render: (key: string) => ReactNode;
+  keyOf?: (id: number | string) => string;
+  /** Wait this long after the last change before calling `onChange` (a save on every frame would flood the server). */
+  debounceMs?: number;
+}) {
   const { width, containerRef, mounted } = useContainerWidth();
   const skipMount = useRef(true);
-  const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const savedLayout = useMemo(() => widgets.map((w, i) => itemLayout(w, i)), [widgets]);
-  const layout = useMemo(() => layoutForWidth(savedLayout, width), [savedLayout, width]);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saved = useMemo<LayoutItem[]>(
+    () => items.map((it) => ({ i: it.key, ...it.box, minW: MIN_W, minH: MIN_H })),
+    [items],
+  );
+  const layout = useMemo(() => layoutForWidth(saved, width), [saved, width]);
   const stacked = width > 0 && width < DASHBOARD_STACK_BELOW;
-  const onLayoutKey = (id: number, event: ReactKeyboardEvent) => {
-    if (stacked) return;
-    const action = (
-      {
-        ArrowLeft: event.shiftKey ? 'narrower' : 'left',
-        ArrowRight: event.shiftKey ? 'wider' : 'right',
-        ArrowUp: event.shiftKey ? 'shorter' : 'up',
-        ArrowDown: event.shiftKey ? 'taller' : 'down',
-      } as Record<string, string>
-    )[event.key];
+  const live = editable && !stacked;
+  const emit = (next: LayoutGridItem[]) => {
+    if (timer.current) clearTimeout(timer.current);
+    if (debounceMs <= 0) onChange(next);
+    else timer.current = setTimeout(() => onChange(next), debounceMs);
+  };
+  const onLayoutKey: LayoutKeyHandler = (id, event) => {
+    if (!live) return;
+    const action = layoutKeyAction(event);
     if (!action) return;
     event.preventDefault();
     const next = nudgeLayout(
-      savedLayout.map((item) => ({ id: Number(item.i), layout: { x: item.x, y: item.y, w: item.w, h: item.h } })),
-      id,
+      items.map((it) => ({ id: it.key, layout: it.box })),
+      keyOf(id),
       action,
     );
-    if (next) onLayoutPersist(next);
+    if (next) onChange(next.map((n) => ({ key: n.id, box: n.layout })));
   };
 
   return (
-    <LayoutKeyContext.Provider value={onLayoutKey}>
+    <LayoutKeyContext.Provider value={editable ? onLayoutKey : null}>
       <div ref={containerRef} style={{ width: '100%' }}>
         {mounted && width > 0 && (
           <ReactGridLayout
             width={width}
             layout={layout}
-            gridConfig={{ cols: 12, rowHeight: 36, margin: [8, 8] }}
-            dragConfig={{ enabled: !stacked, handle: '.dashboard-widget-drag' }}
-            resizeConfig={{ enabled: !stacked }}
+            gridConfig={{ cols: COLS, rowHeight: 36, margin: [8, 8] }}
+            dragConfig={{ enabled: live, handle: '.dashboard-widget-drag' }}
+            resizeConfig={{ enabled: live }}
             compactor={verticalCompactor}
             onLayoutChange={(next: Layout) => {
-              if (stacked) return;
-              if (skipMount.current) {
-                skipMount.current = false;
-                return;
-              }
-              if (persistTimer.current) clearTimeout(persistTimer.current);
-              persistTimer.current = setTimeout(() => {
-                onLayoutPersist(
-                  next.map((item) => ({
-                    id: Number(item.i),
-                    layout: { x: item.x, y: item.y, w: item.w, h: item.h },
-                  })),
-                );
-              }, 400);
+              // The first call is the mount (or the stacked view) reporting its own layout, not a change by the person.
+              const first = skipMount.current;
+              if (!stacked) skipMount.current = false;
+              if (!live || first) return;
+              emit(next.map((item) => ({ key: item.i, box: { x: item.x, y: item.y, w: item.w, h: item.h } })));
             }}
           >
-            {widgets.map((w) => (
-              <div key={String(w.id)}>{renderWidget(w)}</div>
+            {items.map((it) => (
+              <div key={it.key}>{render(it.key)}</div>
             ))}
           </ReactGridLayout>
         )}
       </div>
     </LayoutKeyContext.Provider>
+  );
+}
+
+/** The dashboard editor's grid: widget ids as keys, positions from `layout_json`, always editable. */
+export function DashboardGrid({ widgets, onLayoutPersist, renderWidget }: Props) {
+  const items = useMemo(
+    () => widgets.map((w, i) => {
+      const l = itemLayout(w, i);
+      return { key: l.i, box: { x: l.x, y: l.y, w: l.w, h: l.h } };
+    }),
+    [widgets],
+  );
+  const byKey = useMemo(() => new Map(widgets.map((w) => [String(w.id), w])), [widgets]);
+  return (
+    <LayoutGrid
+      items={items}
+      editable
+      debounceMs={400}
+      onChange={(next) => onLayoutPersist(next.map((n) => ({ id: Number(n.key), layout: n.box })))}
+      render={(key) => {
+        const w = byKey.get(key);
+        return w ? renderWidget(w) : null;
+      }}
+    />
   );
 }

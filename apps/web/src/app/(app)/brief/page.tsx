@@ -1,10 +1,11 @@
-import { OverviewChrome } from '@/features/overview/OverviewChrome';
 import { OverviewHub } from '@/features/overview/OverviewHub';
+import { WorkbenchCanvas } from '@/features/workbench-ui/WorkbenchCanvas';
 
+/** The home page: OverviewHub draws its own header (h1 "Dashboard" and one line of period, accounts and data date). */
 export default function BriefPage() {
   return (
-    <OverviewChrome>
+    <WorkbenchCanvas>
       <OverviewHub />
-    </OverviewChrome>
+    </WorkbenchCanvas>
   );
 }

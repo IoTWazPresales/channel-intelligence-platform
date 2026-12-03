@@ -39,6 +39,12 @@ type Props = {
   ctx?: DashboardRunContext;
   dashboardName?: string;
   onFitLayout?: (id: number, span: { w: number; h: number }) => void;
+  /** Show the move grip (default). Overview hides it outside edit mode. */
+  dragHandle?: boolean;
+  /** Centre a body shorter than its box vertically (a row of mixed heights on Overview). */
+  centerBody?: boolean;
+  /** `tile`: a v2 KPI drawn as its bare headline tile, no card header or footer (the Overview target row). */
+  presentation?: 'card' | 'tile';
 };
 
 function plainDefinition(formula: unknown, metricKey: string): string | null {
@@ -91,13 +97,16 @@ export function DashboardWidgetCard(props: Props) {
         dashboardName={props.dashboardName ?? 'dashboard'}
         actions={{ onEdit: props.onEdit, onDuplicate: props.onDuplicate, onPromote: props.onPromote, onDelete: props.onDelete }}
         onFit={props.onFitLayout ? (span) => props.onFitLayout!(widget.id, span) : undefined}
+        dragHandle={props.dragHandle ?? true}
+        centerBody={props.centerBody}
+        presentation={props.presentation}
       />
     );
   }
   return <V1WidgetCard {...props} />;
 }
 
-function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate, ctx, dashboardName = 'dashboard' }: Props) {
+function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate, ctx, dashboardName = 'dashboard', dragHandle = true, centerBody = false }: Props) {
   const theme = useTheme();
   const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
   const onLayoutKey = useDashboardLayoutKey();
@@ -195,19 +204,21 @@ function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate
       data-engine="v1"
     >
       <Stack direction="row" alignItems="center" spacing={0.5} sx={{ px: 1, py: 0.5, borderBottom: 1, borderColor: 'divider' }}>
-        <Box
-          component="span"
-          className="dashboard-widget-drag"
-          role="button"
-          tabIndex={onLayoutKey ? 0 : undefined}
-          aria-label={onLayoutKey ? `Move ${widget.title}. Arrow keys move it. Shift and arrow keys resize it.` : `Drag ${widget.title}`}
-          aria-keyshortcuts={onLayoutKey ? 'ArrowLeft ArrowRight ArrowUp ArrowDown' : undefined}
-          onKeyDown={onLayoutKey ? (event) => onLayoutKey(widget.id, event) : undefined}
-          data-testid={`dashboard-widget-drag-${widget.id}`}
-          sx={{ cursor: 'grab', display: 'inline-flex', color: 'text.secondary', '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 1 } }}
-        >
-          <DragIndicatorIcon fontSize="small" />
-        </Box>
+        {dragHandle ? (
+          <Box
+            component="span"
+            className="dashboard-widget-drag"
+            role="button"
+            tabIndex={onLayoutKey ? 0 : undefined}
+            aria-label={onLayoutKey ? `Move ${widget.title}. Arrow keys move it. Shift and arrow keys resize it.` : `Drag ${widget.title}`}
+            aria-keyshortcuts={onLayoutKey ? 'ArrowLeft ArrowRight ArrowUp ArrowDown' : undefined}
+            onKeyDown={onLayoutKey ? (event) => onLayoutKey(widget.id, event) : undefined}
+            data-testid={`dashboard-widget-drag-${widget.id}`}
+            sx={{ cursor: 'grab', display: 'inline-flex', color: 'text.secondary', '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 1 } }}
+          >
+            <DragIndicatorIcon fontSize="small" />
+          </Box>
+        ) : null}
         <Typography variant="panelTitle" sx={{ flex: 1 }} noWrap component="h2">
           {widget.title}
         </Typography>
@@ -237,8 +248,9 @@ function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate
         </Typography>
       ) : null}
       <Fade in appear timeout={reduceMotion ? 0 : 420} key={q.isLoading ? 'loading' : 'shown'}>
-        <Box ref={bodyRef} sx={{ flex: 1, px: 0.5, pb: 0.5, minHeight: 0, overflowY: 'auto' }}>
-          {body(undefined, boxHeight)}
+        <Box ref={bodyRef} sx={{ flex: 1, px: 0.5, pb: 0.5, minHeight: 0, overflowY: 'auto', ...(centerBody ? { display: 'flex', flexDirection: 'column' } : {}) }}>
+          {/* Auto margins centre a shorter body and fall to zero when it overflows, so nothing is clipped at the top. */}
+          {centerBody ? <Box sx={{ my: 'auto', minWidth: 0 }}>{body(undefined, boxHeight)}</Box> : body(undefined, boxHeight)}
         </Box>
       </Fade>
       <Dialog fullScreen open={full} onClose={() => setFull(false)}>
