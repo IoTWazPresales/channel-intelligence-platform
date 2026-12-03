@@ -17,7 +17,7 @@ describe('fundingLensFromPath', () => {
 });
 
 describe('production rail', () => {
-  it('uses the 208px rail', () => {
-    expect(RAIL_WIDTH).toBe(208);
+  it('uses the 222px rail', () => {
+    expect(RAIL_WIDTH).toBe(222);
   });
 });

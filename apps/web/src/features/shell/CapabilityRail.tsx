@@ -20,12 +20,14 @@ import { NAV_STORAGE_GROUP_EXPANDED, railNavGroups, type NavGroup } from '@/feat
 import { activeNavGroup } from '@/features/shell/navPageChrome';
 
 /**
- * The rail is 208px so a group heading stays on one line with its count beside it.
- * Letter-spacing is tighter than the 172px rail (that width wrapped "Promotions & Funding").
+ * The rail is 222px: the smallest width at which every group heading stays on one line, untruncated, with its count
+ * and chevron beside it. Measured 3 Dec 2026 at 1440 px with three-digit counts: the longest row,
+ * "DATA & STEWARDSHIP" + its warning count chip + chevron, needs 193 px of a heading row that is RAIL_WIDTH - 29 px wide
+ * (208 px left 179 px, so "STOCK & SELL-THRO..." was cut off).
  * The count chip and chevron keep their own slots (RAIL_COUNT) and do not wrap under the heading.
  * Everything else in the rail is the mock-up's own geometry (NAV_MOCK).
  */
-export const RAIL_WIDTH = 208;
+export const RAIL_WIDTH = 222;
 
 /**
  * Heading-row slots for the count chip. Not tenant config: fixed so a three-digit count stays inside RAIL_WIDTH.
@@ -268,10 +270,8 @@ export function CapabilityRail({
                 <Typography
                   component="span"
                   sx={{
-                    flex: '1 1 auto',
-                    minWidth: 0,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
+                    // Never truncated: RAIL_WIDTH is measured so the longest heading, its count and chevron fit.
+                    flex: '1 0 auto',
                     whiteSpace: 'nowrap',
                     color: 'inherit',
                     fontSize: NAV_MOCK.eyebrow.fontSize,

@@ -10,8 +10,8 @@ const prod = readFileSync(join(here, 'CapabilityRail.tsx'), 'utf8');
 const lab = readFileSync(join(here, '../../design-lab/shell/LabShell.tsx'), 'utf8');
 
 describe('CapabilityRail BACKLOG-181 port', () => {
-  it('rail is 208px, the same as the lab shell', () => {
-    expect(RAIL_WIDTH).toBe(208);
+  it('rail is 222px, measured so the longest heading, its count and chevron fit; the lab mock-up keeps 208px', () => {
+    expect(RAIL_WIDTH).toBe(222);
     expect(lab).toContain('export const RAIL_WIDTH = 208');
   });
 
@@ -37,6 +37,10 @@ describe('CapabilityRail BACKLOG-181 port', () => {
     const contentBox = RAIL_WIDTH - 14 * 2;
     expect(contentBox).toBeGreaterThan(154);
     expect(prod).toContain("whiteSpace: 'nowrap'");
+    // Home restyle defect 9: a heading is never cut off with an ellipsis; it does not shrink below its own width.
+    const heading = prod.slice(prod.indexOf('Never truncated'), prod.indexOf('{d.label}'));
+    expect(heading).toContain("flex: '1 0 auto'");
+    expect(heading).not.toContain('ellipsis');
     expect(prod).not.toContain("whiteSpace: 'normal'");
     expect(prod).not.toContain("overflowWrap: 'anywhere'");
     expect(prod).toContain('RAIL_COUNT.rowGapPx');
