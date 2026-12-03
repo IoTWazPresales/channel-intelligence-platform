@@ -4342,3 +4342,18 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 | **Behavior to retain** | Existing `docs/design/dashboard-v2/` mock-ups stay the dashboard reference. |
 | **Out of scope** | Drawing a replacement mock-up. |
 | **TRIGGER** | The image is saved as `docs/design/planner-mockup.png`. |
+
+## BACKLOG-285 — EIF: Cursor hook launch fails on full reads of large files
+
+| Field | Detail |
+|-------|--------|
+| **Status / parked** | Deferred · 2026-12-03. Recorded only; not fixed here. Belongs to the EIF repository, not CIP. |
+| **Effort** | Unknown until the EIF hook launcher is read |
+| **Source** | Home restyle brief, 2026-12-03 (interrupted Cursor session). Cursor's hook launch failed with `spawn ENAMETOOLONG` on a full read of `apps/web/src/features/workbench-ui/charts.tsx` (78 KB then; 85,574 bytes at `902bfaef`). |
+| **Idea** | The EIF Cursor hook should not pass file content (or anything that scales with it) on the spawn command line, so a full read of a large file cannot fail the hook launch. |
+| **Why it matters / deferrable** | Large files are common here: the brief counted 76 source files over 32 KB; on 2026-12-03 at `902bfaef`, 96 tracked `.ts/.tsx/.js/.jsx/.py/.ps1/.css` files are over 32 KiB (89 `.ts/.tsx/.py` under `apps/`). Claude Code is not affected; Cursor sessions can work around it with partial reads. |
+| **What the work is** | In the EIF repo: reproduce with a full read of a >64 KB file under Cursor, find where the hook launcher builds its argv, move the payload to stdin or a temp file, and re-measure. |
+| **Regression traps** | Do not weaken the guard's checks to make the launch succeed. Do not split or shrink CIP source files to dodge it. |
+| **Behavior to retain** | Guard decisions and logs unchanged for ordinary-sized reads. |
+| **Out of scope** | Any edit to `.cursor/**`, `.eif/**` or the guard from this repository. |
+| **TRIGGER** | An EIF framework release that moves the hook payload off the command line, or another `ENAMETOOLONG` hook failure. |
