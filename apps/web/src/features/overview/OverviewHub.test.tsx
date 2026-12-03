@@ -221,6 +221,27 @@ describe('OverviewHub', () => {
     expect(screen.getByTestId('attention-footer')).toHaveTextContent('Review opens the work. Nothing is approved here.');
   });
 
+  it('numbers Needs attention items in the order shown (urgent first), not by the API rank, which can be 0', () => {
+    const base = { detail: 'd', meta: null, meta_hot: false, action_label: 'Open', action_href: '/stock' };
+    queryByKey.brief = {
+      isLoading: false,
+      isError: false,
+      data: {
+        read: 'r',
+        as_of: '2026-11-01',
+        signals: [
+          { ...base, id: 'info_first', rank: 0, severity: 'ok', title: 'Info' },
+          { ...base, id: 'urgent_zero', rank: 0, severity: 'stop', title: 'Urgent' },
+        ],
+      },
+    };
+    renderHub();
+    const items = within(screen.getByTestId('attention-items')).getAllByRole('listitem');
+    expect(items.map((li) => li.getAttribute('data-testid'))).toEqual(['attention-item-urgent_zero', 'attention-item-info_first']);
+    expect(items[0].querySelector('span')).toHaveTextContent(/^1$/);
+    expect(items[1].querySelector('span')).toHaveTextContent(/^2$/);
+  });
+
   it("lists only this user's pinned reports and does not print a metric key", () => {
     queryByKey.reports = {
       isLoading: false,

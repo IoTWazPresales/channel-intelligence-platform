@@ -122,7 +122,7 @@ export function NeedsAttentionTile({
               gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(3, minmax(0, 1fr))' },
             }}
           >
-            {ordered.map((s) => {
+            {ordered.map((s, i) => {
               const tone = severityTone(s);
               const meta = [s.owner_label ?? 'Unassigned', attentionAge(s.age_at, s.age_basis)].filter(Boolean).join(' · ');
               return (
@@ -134,7 +134,7 @@ export function NeedsAttentionTile({
                 >
                   <Stack direction="row" spacing={1} alignItems="flex-start">
                     <Typography component="span" sx={{ fontSize: 11, fontWeight: 650, color: 'text.secondary', fontVariantNumeric: 'tabular-nums', minWidth: 14, lineHeight: '18px' }}>
-                      {s.rank}
+                      {i + 1}
                     </Typography>
                     <Box
                       component="span"
