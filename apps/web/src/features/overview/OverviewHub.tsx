@@ -10,7 +10,10 @@ import { noCompactor } from 'react-grid-layout';
 
 import type { BriefSignal } from '@/features/brief/BriefSignalRow';
 import { fetchCatalogV2 } from '@/features/dashboards/builder/api';
-import { NO_FILTERS } from '@/features/dashboards/builder/runContext';
+import { dateHeadline } from '@/features/dashboards/builder/dates';
+import { normaliseFilters } from '@/features/dashboards/builder/FilterBar';
+import type { DashboardRunContext } from '@/features/dashboards/builder/runContext';
+import { useDashboardRun } from '@/features/dashboards/builder/useDashboardRun';
 import { LayoutGrid } from '@/features/dashboards/DashboardGrid';
 import { DashboardWidgetCard } from '@/features/dashboards/DashboardWidgetCard';
 import { useDashboardList } from '@/features/dashboards/dashboardList';
@@ -174,13 +177,22 @@ export function OverviewHub() {
   const awaitingBrief = !ready || briefQ.isLoading;
   const briefUnavailable = !awaitingBrief && Boolean(briefQ.isError);
   const catalogV2 = catalogV2Q.isLoading ? undefined : catalogV2Q.isError ? null : catalogV2Q.data ?? null;
+  // The home dashboard runs under its saved filters, as /dashboards does (date preset, compare, entity filters). Home has
+  // no filter bar or chips, so a click on a chart does not filter and there is no "Clear filters": the saved filters are
+  // changed on /dashboards.
+  const savedKey = `${active?.id ?? ''}:${JSON.stringify(active?.filters_json ?? null)}`;
+  const savedFilters = useMemo(() => normaliseFilters(active?.filters_json), [savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { ctx: runCtx } = useDashboardRun(catalogV2, savedFilters, undefined, active?.id);
+  const homeCtx: DashboardRunContext = useMemo(() => ({ ...runCtx, onSelect: undefined, onClearFilters: undefined }), [runCtx]);
+  // "Customer: Makro" parts of the run caption; the window is said in words by dateHeadline.
+  const filterParts = runCtx.filterCaption.split(' · ').slice(0, -1);
 
   const widgetCard = (w: DashboardWidget, opts: { presentation?: 'card' | 'tile'; fit?: boolean } = {}) => (
     <DashboardWidgetCard
       widget={w}
       metric={metrics.find((m) => m.key === w.metric_key)}
       catalog={catalogV2}
-      ctx={NO_FILTERS}
+      ctx={homeCtx}
       dashboardName={active?.name}
       onEdit={() => router.push('/dashboards')}
       onDelete={() => router.push('/dashboards')}
@@ -241,7 +253,7 @@ export function OverviewHub() {
   const asOf = brief?.as_of ? brief.as_of.slice(0, 10) : null;
   const headerLine = (
     <Box component="span" sx={{ fontSize: 12, color: 'text.secondary' }} data-testid="overview-header-line">
-      {NO_FILTERS.filterCaption}
+      {[dateHeadline(savedFilters.date, runCtx.window), ...filterParts].join(' · ')}
       {ready && me ? (
         <>
           {' · '}

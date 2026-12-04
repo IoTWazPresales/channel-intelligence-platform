@@ -109,6 +109,15 @@ export function rangeWords(window: DateWindow): string {
   return `${dayWords(from, !sameYear)} – ${dayWords(to)}`;
 }
 
+/** The bar's date in words for a page header: "Last 13 weeks · 9 Sep – 1 Dec 2026", "All time", or the custom range alone. */
+export function dateHeadline(date: DashboardFilters['date'] | undefined, window: DateWindow): string {
+  const preset = date?.preset ?? 'all_time';
+  if (preset === 'all_time' || !window) return 'All time';
+  if (preset === 'custom') return rangeWords(window);
+  const label = DATE_PRESETS.find((p) => p.id === preset)?.label;
+  return label ? `${label} · ${rangeWords(window)}` : rangeWords(window);
+}
+
 /** One calendar year back; 29 February becomes 28 February. */
 export function minusOneYear(d: Date): Date {
   const y = d.getUTCFullYear() - 1;

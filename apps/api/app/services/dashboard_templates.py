@@ -68,6 +68,11 @@ _EMPTY_VALUES = {"customer": [], "distributor": [], "product": [], "bu": [], "ch
 
 CST = "cst_sellthrough"
 
+# Every job starter opens on a rolling last 13 weeks (decided 2026-12-03: no fixed dates and no
+# new API field). The filter bar's presets are rolling, so the window moves with today; a person
+# changes it on /dashboards.
+STARTER_DATE: dict[str, Any] = {"preset": "last_13_weeks", "from": None, "to": None}
+
 TEMPLATES: tuple[Template, ...] = (
     Template(
         key="account_overview",
@@ -77,7 +82,7 @@ TEMPLATES: tuple[Template, ...] = (
             "which products and stores sell, and stock beside rate for each product. Pick a customer above."
         ),
         filters_json={
-            "date": {"preset": "last_52_weeks", "from": None, "to": None},
+            "date": dict(STARTER_DATE),
             "compare": "previous_period",
             **_EMPTY_VALUES,
             "required": ["customer"],
@@ -121,7 +126,7 @@ TEMPLATES: tuple[Template, ...] = (
             "Sell-through, latest reported stock and weeks of cover for each retailer, side by side, and the monthly trend."
         ),
         filters_json={
-            "date": {"preset": "last_52_weeks", "from": None, "to": None},
+            "date": dict(STARTER_DATE),
             "compare": "previous_period",
             **_EMPTY_VALUES,
             "required": [],
@@ -161,7 +166,7 @@ TEMPLATES: tuple[Template, ...] = (
             "split by status, quarter and account. CPOR dates are the case window start."
         ),
         filters_json={
-            "date": {"preset": "all_time", "from": None, "to": None},
+            "date": dict(STARTER_DATE),
             "compare": "none",
             **_EMPTY_VALUES,
             "required": [],
@@ -195,7 +200,7 @@ TEMPLATES: tuple[Template, ...] = (
             "the wider book your role and product lines allow. Assignments are changed by an admin, not by this dashboard."
         ),
         filters_json={
-            "date": {"preset": "last_52_weeks", "from": None, "to": None},
+            "date": dict(STARTER_DATE),
             "compare": "previous_period",
             **_EMPTY_VALUES,
             "required": [],

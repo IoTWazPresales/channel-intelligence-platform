@@ -242,6 +242,9 @@ def test_every_starter_widget_plans_with_no_refusals() -> None:
     measure_ids = {m["id"] for m in _cat()["measures"]}
     for t in TEMPLATES:
         check_dashboard_filters(t.filters_json)
+        # Job starters open on the rolling last 13 weeks (2026-12-03).
+        starter_date = {"preset": "last_13_weeks", "from": None, "to": None}
+        assert t.filters_json["date"] == starter_date, t.key
         for w in t.widgets:
             c = check_definition(w.definition(), tenant_id="default")
             assert set(c.definition["query"]["measures"]) <= measure_ids

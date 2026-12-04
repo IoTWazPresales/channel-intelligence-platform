@@ -42,10 +42,12 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('@/features/dashboards/DashboardWidgetCard', () => ({
-  DashboardWidgetCard: ({ widget, catalog, presentation, dragHandle }: { widget: { id: number; title: string }; catalog?: unknown; presentation?: string; dragHandle?: boolean }) => (
+  DashboardWidgetCard: ({ widget, catalog, presentation, dragHandle, ctx }: { widget: { id: number; title: string }; catalog?: unknown; presentation?: string; dragHandle?: boolean; ctx?: { window: { from: string; to: string } | null; onSelect?: unknown } }) => (
     <div
       data-testid="widget-card"
       data-widget={widget.id}
+      data-window={ctx?.window ? `${ctx.window.from}..${ctx.window.to}` : 'all'}
+      data-selectable={ctx?.onSelect ? 'yes' : 'no'}
       data-catalog={catalog === undefined ? 'loading' : catalog === null ? 'none' : 'ready'}
       data-presentation={presentation ?? 'card'}
       data-drag={dragHandle ? 'on' : 'off'}
@@ -181,10 +183,40 @@ describe('OverviewHub', () => {
     renderHub();
     expect(screen.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeInTheDocument();
     const line = screen.getByTestId('overview-header-line');
-    expect(line).toHaveTextContent('All time, no filters');
+    expect(line).toHaveTextContent('All time');
     expect(line).toHaveTextContent('All accounts your role allows');
     expect(line).toHaveTextContent('data as of 2026-11-01');
     expect(line).not.toHaveTextContent('12:03');
+  });
+
+  it("runs under the home dashboard's saved date preset and says the range in words in the header (decision E)", () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 1, 9, 0, 0));
+    try {
+      queryByKey.dashboards = {
+        isLoading: false,
+        isError: false,
+        data: {
+          items: [
+            {
+              id: 4,
+              name: 'Account manager',
+              visibility: 'personal',
+              widgets: [{ id: 31, dashboard_id: 4, title: 'Units', visual: 'line', metric_key: 'm', grains: ['period'], filters: {}, period_grain: 'week', layout_json: null, saved_report_id: null, sort_order: 0 }],
+              filters_json: { date: { preset: 'last_13_weeks', from: null, to: null }, compare: 'previous_period' },
+            },
+          ],
+        },
+      };
+      renderHub();
+      expect(screen.getByTestId('overview-header-line')).toHaveTextContent('Last 13 weeks · 2 Sep – 1 Dec 2026');
+      // Each widget runs under that window, as on /dashboards; home has no chips, so a click does not filter.
+      const card = screen.getAllByTestId('widget-card').find((el) => el.getAttribute('data-widget') === '31')!;
+      expect(card).toHaveAttribute('data-window', '2026-09-02..2026-12-01');
+      expect(card).toHaveAttribute('data-selectable', 'no');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('composes controls, the target row, one grid with the built-in tiles, and Start work at the bottom', () => {
