@@ -208,7 +208,7 @@ describe('OverviewHub', () => {
     expect(screen.getByTestId('start-work-create-lineup')).toHaveAttribute('href', '/admin/imports?unified=1');
   });
 
-  it('Needs attention lists each item with its rank, a severity mark, the full text and one Review link', () => {
+  it("Needs attention lists each item with its rank, a severity mark, the full text and one tonal action named by the API (board F)", () => {
     renderHub();
     const item = screen.getByTestId('attention-item-cover_breach');
     expect(item).toHaveTextContent('1');
@@ -217,10 +217,12 @@ describe('OverviewHub', () => {
     expect(item).toHaveTextContent('pairs under 2w');
     const links = within(item).getAllByRole('link');
     expect(links).toHaveLength(1);
-    expect(links[0]).toHaveTextContent('Review →');
+    expect(links[0]).toHaveTextContent('Open cover →');
     expect(links[0]).toHaveAttribute('href', '/stock?lens=cover');
+    expect(links[0]).toHaveAttribute('data-action-button');
+    expect(links[0]).toHaveAccessibleName('Open cover: Cover breaches');
     expect(screen.getByTestId('attention-item-import_ok')).toHaveTextContent('Imports applied');
-    expect(screen.getByTestId('attention-footer')).toHaveTextContent('Review opens the work. Nothing is approved here.');
+    expect(screen.getByTestId('attention-footer')).toHaveTextContent('Each action opens the work. Nothing is approved here.');
   });
 
   it("shows an attention item's owner and age only when one of them is known", () => {

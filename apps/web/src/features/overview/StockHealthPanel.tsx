@@ -1,6 +1,6 @@
 'use client';
 
-import { Box, Button, Stack, Typography } from '@mui/material';
+import { Box, Link, Stack, Typography } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
 import NextLink from 'next/link';
 
@@ -96,9 +96,9 @@ export function StockHealthPanel() {
         <Stack spacing={0.5} data-testid="stock-health-replenishment">
           <Stack direction="row" alignItems="baseline" justifyContent="space-between" sx={STICKY_HEAD}>
             <Typography variant="subtitle2">Replenishment</Typography>
-            <Button size="small" component={NextLink} href="/stock?lens=cover&status=under4w">
+            <Link component={NextLink} href="/stock?lens=cover&status=under4w" underline="hover" sx={{ fontSize: 13, fontWeight: 600 }} data-testid="stock-health-open-cover">
               Open Stock · Cover
-            </Button>
+            </Link>
           </Stack>
           {coverQ.isLoading ? (
             <Typography variant="body2" color="text.secondary">Loading cover.</Typography>
@@ -130,9 +130,9 @@ export function StockHealthPanel() {
         <Stack spacing={0.5} data-testid="stock-health-aged">
           <Stack direction="row" alignItems="baseline" justifyContent="space-between" sx={STICKY_HEAD}>
             <Typography variant="subtitle2">Aged stock</Typography>
-            <Button size="small" component={NextLink} href="/channel-intelligence">
+            <Link component={NextLink} href="/channel-intelligence" underline="hover" sx={{ fontSize: 13, fontWeight: 600 }} data-testid="stock-health-open-ci">
               Open channel intelligence
-            </Button>
+            </Link>
           </Stack>
           {agedQ.isLoading ? (
             <Typography variant="body2" color="text.secondary">Loading aged stock.</Typography>

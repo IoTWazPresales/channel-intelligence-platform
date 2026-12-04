@@ -1,6 +1,5 @@
 'use client';
 
-import AddIcon from '@mui/icons-material/Add';
 import { Alert, Box, Button, Stack, Typography, useMediaQuery } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -19,6 +18,7 @@ import type { CatalogResponse, DashboardWidget } from '@/features/dashboards/typ
 import { StartWorkPanel } from '@/features/overview/StartWorkPanel';
 import { MyAccountsScopeInline } from '@/features/shell/MyAccountsBar';
 import { useCurrentUser } from '@/features/shell/useCurrentUser';
+import { ActionButton } from '@/features/workbench-ui/ActionButton';
 import { DomainHeader } from '@/features/workbench-ui/DomainHeader';
 import { PanelRow } from '@/features/workbench-ui/Panel';
 import { apiDelete, apiGet, apiPut, safeDisplayError } from '@/lib/api';
@@ -288,9 +288,9 @@ export function OverviewHub() {
             </Button>
           )
         ) : null}
-        <Button size="small" variant="outlined" component={NextLink} href="/dashboards" startIcon={<AddIcon fontSize="small" />} data-testid="overview-add-tile">
+        <ActionButton href="/dashboards" data-testid="overview-add-tile">
           Add tile
-        </Button>
+        </ActionButton>
       </Stack>
     </Stack>
   );

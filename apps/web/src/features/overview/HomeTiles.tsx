@@ -9,6 +9,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 
 import type { BriefSignal } from '@/features/brief/BriefSignalRow';
 import { useDashboardLayoutKey } from '@/features/dashboards/DashboardGrid';
+import { ActionButton } from '@/features/workbench-ui/ActionButton';
 import { Panel, PanelRow } from '@/features/workbench-ui/Panel';
 
 import { attentionAge } from './homeDashboard';
@@ -205,6 +206,8 @@ export function NeedsAttentionTile({
             {ordered.map((s, i) => {
               const tone = severityTone(s);
               const meta = attentionMeta(s);
+              // The item's own action from the API ("Open Stock · Cover"); "Review" only when it has none (board F).
+              const action = s.action_label?.trim() || 'Review';
               return (
                 <Box
                   component="li"
@@ -240,16 +243,9 @@ export function NeedsAttentionTile({
                     </Typography>
                   ) : null}
                   <Box sx={{ mt: 'auto', pl: '30px', pt: 0.25 }}>
-                    <Link
-                      component={NextLink}
-                      href={s.action_href}
-                      underline="hover"
-                      sx={{ fontSize: 12, fontWeight: 600 }}
-                      aria-label={`Review: ${s.title}`}
-                      data-testid={`attention-review-${s.id}`}
-                    >
-                      Review →
-                    </Link>
+                    <ActionButton href={s.action_href} aria-label={`${action}: ${s.title}`} data-testid={`attention-review-${s.id}`}>
+                      {action}
+                    </ActionButton>
                   </Box>
                 </Box>
               );
@@ -257,7 +253,7 @@ export function NeedsAttentionTile({
           </Box>
         )}
         <Typography sx={{ fontSize: 11, color: 'text.secondary' }} data-testid="attention-footer">
-          Review opens the work. Nothing is approved here.
+          Each action opens the work. Nothing is approved here.
         </Typography>
       </Box>
     </Panel>
@@ -279,9 +275,9 @@ export function PinnedReportsTile({
       title="Pinned reports"
       subtitle="Reports you pinned. Each person has their own list."
       actions={
-        <Button size="small" component={NextLink} href="/reports" data-testid="overview-all-reports" sx={{ mr: 3.5 }}>
+        <Link component={NextLink} href="/reports" underline="hover" data-testid="overview-all-reports" sx={{ mr: 3.5, fontSize: 13, fontWeight: 600 }}>
           All reports
-        </Button>
+        </Link>
       }
       flush
       scroll
