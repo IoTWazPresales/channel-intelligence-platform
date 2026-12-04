@@ -1443,16 +1443,19 @@ export function TrendChart({
   // Value labels for the one solid line: first, highest and last point (sparse only).
   const solidTrend = trendLines.filter((s) => !s.dash);
   const valued = solidTrend.length === 1 && !stack && sparse ? solidTrend[0] : undefined;
-  const valueLabelAt = new Map<number, 'start' | 'middle' | 'end'>();
+  // A first or last point below its neighbour is labelled underneath, clear of the line (and a target) running above it.
+  const valueLabelAt = new Map<number, { anchor: 'start' | 'middle' | 'end'; below: boolean }>();
   if (valued) {
     const pts = plotted
       .map((r, n) => ({ n, v: toNumber(r[valued.key]) }))
       .filter((pt): pt is { n: number; v: number } => pt.v != null);
     if (pts.length) {
       const top = pts.reduce((m, pt) => (pt.v > m.v ? pt : m), pts[0]);
-      valueLabelAt.set(pts[0].n, 'start');
-      valueLabelAt.set(pts[pts.length - 1].n, 'end');
-      if (!valueLabelAt.has(top.n)) valueLabelAt.set(top.n, 'middle');
+      const first = pts[0];
+      const last = pts[pts.length - 1];
+      valueLabelAt.set(first.n, { anchor: 'start', below: first !== top && pts.length > 1 && pts[1].v > first.v });
+      valueLabelAt.set(last.n, { anchor: 'end', below: last !== top && pts.length > 1 && pts[pts.length - 2].v > last.v });
+      if (!valueLabelAt.has(top.n)) valueLabelAt.set(top.n, { anchor: 'middle', below: false });
     }
   }
   const lastValued = (key: string) => {
@@ -1468,7 +1471,8 @@ export function TrendChart({
       const last = p.index === at;
       const raw = Array.isArray(p.value) ? p.value[1] : p.value;
       if ((!last && !sparse) || toNumber(raw) == null) return <g key={`d${p.index}`} />;
-      const anchor = s.key === valued?.key ? valueLabelAt.get(p.index) : undefined;
+      const placed = s.key === valued?.key ? valueLabelAt.get(p.index) : undefined;
+      const anchor = placed?.anchor;
       return (
         <g key={`d${p.index}`}>
           <circle
@@ -1483,7 +1487,7 @@ export function TrendChart({
           {anchor ? (
             <text
               x={p.cx + (anchor === 'start' ? -2 : anchor === 'end' ? 2 : 0)}
-              y={p.cy - 9}
+              y={placed?.below ? p.cy + 17 : p.cy - 9}
               textAnchor={anchor}
               fill={c.text}
               fontSize={11}
@@ -1623,8 +1627,9 @@ export function TrendChart({
             <XAxis dataKey={x} tick={categoryTick({ orientation: 'bottom', maxChars: bottom.maxChars, angled: bottom.angled, fill: c.axis, fontSize: 10.5, format: xTickFormat })}
               height={bottom.height} interval={0} axisLine={{ stroke: c.grid }} tickLine={false} />
           ) : months ? (
+            // At most six month ticks; a narrow card drops any that would touch ("Apr 2024 Oct 2024" side by side).
             <XAxis dataKey={x} tick={{ fill: c.axis, fontSize: 11 }} ticks={months.ticks as (string | number)[]} tickFormatter={months.label}
-              interval={0} axisLine={{ stroke: c.grid }} tickLine={false} padding={{ left: 4, right: 16 }} />
+              interval="preserveStart" minTickGap={12} axisLine={{ stroke: c.grid }} tickLine={false} padding={{ left: 4, right: 16 }} />
           ) : (
             <XAxis dataKey={x} tick={{ fill: c.axis, fontSize: 11 }} tickFormatter={xTickFormat} axisLine={{ stroke: c.grid }} tickLine={false}
               interval={timeAxis.interval} padding={{ left: 4, right: timeAxis.rightPad }} />

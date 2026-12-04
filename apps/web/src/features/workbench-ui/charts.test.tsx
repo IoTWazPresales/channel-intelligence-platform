@@ -690,6 +690,13 @@ describe('chart grammar (home restyle 2026-12-03)', () => {
     expect(container.querySelectorAll('[data-testid="trend-dot"]').length + container.querySelectorAll('[data-testid="trend-last-marker"]').length).toBe(4);
     const labels = Array.from(container.querySelectorAll('[data-testid="trend-value-label"]')).map((l) => l.textContent);
     expect(labels).toHaveLength(3);
+    // The first point sits below the next one: its label goes underneath. The last point rose: its label stays above.
+    const labelEls = Array.from(container.querySelectorAll('[data-testid="trend-value-label"]'));
+    const dotY = (el: Element) => Number(el.parentElement?.querySelector('circle')?.getAttribute('cy'));
+    const first = labelEls[0];
+    const last = labelEls[labelEls.length - 1];
+    expect(Number(first.getAttribute('y'))).toBeGreaterThan(dotY(first));
+    expect(Number(last.getAttribute('y'))).toBeLessThan(dotY(last));
   });
 
   it('a target is a dashed warning line with an "Actual / Target" legend and no label inside the plot (board D8)', () => {
