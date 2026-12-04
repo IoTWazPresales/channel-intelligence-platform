@@ -17,7 +17,7 @@ export const HOME_GRID_KEY = 'dashboard.home.grid';
 export const HOME_GRID_URL = `/api/v1/me/ui-layout/${HOME_GRID_KEY}`;
 
 export type BuiltInTile = 'attention' | 'stock' | 'pinned';
-export type TileKind = 'attention' | 'kpi' | 'trend' | 'bars' | 'other' | 'table' | 'stock' | 'pinned';
+export type TileKind = 'attention' | 'kpi' | 'trend' | 'bars' | 'ranked' | 'other' | 'table' | 'stock' | 'pinned';
 export type HomeTile = { key: string; kind: TileKind; widget?: DashboardWidget };
 /** A tile's box. `sized`: the person set this height in edit mode, so it wins over the height measured from content. */
 export type HomeBox = GridBox & { sized?: true };
@@ -47,17 +47,20 @@ export function tileKeyOf(id: number | string): string {
 }
 
 /** Tidy up order (spec B6). `other` (pies, combos, scatter, pivot) sits with the half-width charts. */
-export const KIND_ORDER: TileKind[] = ['attention', 'kpi', 'trend', 'bars', 'other', 'table', 'stock', 'pinned'];
+export const KIND_ORDER: TileKind[] = ['attention', 'kpi', 'trend', 'bars', 'ranked', 'other', 'table', 'stock', 'pinned'];
 
-const KIND_WIDTH: Record<TileKind, number> = { attention: 12, kpi: 4, trend: 6, bars: 6, other: 6, table: 12, stock: 8, pinned: 4 };
+const KIND_WIDTH: Record<TileKind, number> = { attention: 12, kpi: 4, trend: 6, bars: 6, ranked: 6, other: 6, table: 12, stock: 8, pinned: 4 };
 /** Tiles share a row only with their own group: KPIs in thirds, charts in halves, Stock health beside Pinned reports. */
-const KIND_ROW: Record<TileKind, string> = { attention: 'full', kpi: 'third', trend: 'half', bars: 'half', other: 'half', table: 'full', stock: 'stock', pinned: 'stock' };
+const KIND_ROW: Record<TileKind, string> = { attention: 'full', kpi: 'third', trend: 'half', bars: 'half', ranked: 'half', other: 'half', table: 'full', stock: 'stock', pinned: 'stock' };
 /** Charts fill a fixed box: this is their height when the dashboard gives none. Content tiles start here until measured. */
-const KIND_HEIGHT: Record<TileKind, number> = { attention: 6, kpi: 3, trend: 8, bars: 9, other: 8, table: 9, stock: 9, pinned: 3 };
-/** Content-sized tiles: their height follows what they hold. Charts are not: a chart fills the box it is given. */
-const FIT_KINDS: ReadonlySet<TileKind> = new Set<TileKind>(['attention', 'kpi', 'table', 'stock', 'pinned']);
+const KIND_HEIGHT: Record<TileKind, number> = { attention: 6, kpi: 3, trend: 8, bars: 9, ranked: 9, other: 8, table: 9, stock: 9, pinned: 3 };
+/**
+ * Content-sized tiles: their height follows what they hold. Charts are not: a chart fills the box it is given. Ranked bars
+ * are content: the tile grows to show the rows its Top N asks for, with no scrollbar inside the chart (board D9).
+ */
+const FIT_KINDS: ReadonlySet<TileKind> = new Set<TileKind>(['attention', 'kpi', 'ranked', 'table', 'stock', 'pinned']);
 /** The tallest a content-sized tile grows; beyond it the tile scrolls inside its own border. */
-const MAX_FIT_ROWS: Record<TileKind, number> = { attention: 20, kpi: 8, trend: 8, bars: 9, other: 8, table: 14, stock: 14, pinned: 12 };
+const MAX_FIT_ROWS: Record<TileKind, number> = { attention: 20, kpi: 8, trend: 8, bars: 9, ranked: 30, other: 8, table: 14, stock: 14, pinned: 12 };
 
 export function isFitTile(t: Pick<HomeTile, 'kind'>): boolean {
   return FIT_KINDS.has(t.kind);
@@ -81,8 +84,9 @@ export function widgetKind(w: Pick<DashboardWidget, 'visual' | 'grains' | 'defin
     case 'line':
     case 'area':
       return 'trend';
-    case 'bar':
     case 'hbar':
+      return 'ranked';
+    case 'bar':
     case 'stacked_bar':
       return 'bars';
     case 'table':

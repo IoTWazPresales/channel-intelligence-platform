@@ -7,6 +7,7 @@ import {
   effectiveLayout,
   fitLayout,
   hasTarget,
+  isFitTile,
   homeTiles,
   readingOrder,
   rowsForPx,
@@ -147,10 +148,21 @@ describe('default arrangement (spec B5)', () => {
     expect(rowsForPx(5000, 'attention')).toBe(20);
   });
 
-  it('places a v1 widget by what it draws: a saved line over customer x product draws bars, a saved table stays a table', () => {
-    expect(widgetKind(widget('line', { grains: ['customer', 'product'] }))).toBe('bars');
+  it('places a v1 widget by what it draws: a saved line over customer x product draws ranked bars, a saved table stays a table', () => {
+    expect(widgetKind(widget('line', { grains: ['customer', 'product'] }))).toBe('ranked');
     expect(widgetKind(widget('table', { grains: ['distributor', 'product'] }))).toBe('table');
     expect(widgetKind(widget('kpi', { grains: ['period'] }))).toBe('kpi');
+  });
+});
+
+describe('ranked bars (board D9)', () => {
+  it('are content-sized: the tile grows to the Top-N rows instead of scrolling inside the chart', () => {
+    const hbar = widget('hbar');
+    expect(widgetKind(hbar)).toBe('ranked');
+    expect(isFitTile({ kind: 'ranked' })).toBe(true);
+    expect(isFitTile({ kind: 'bars' })).toBe(false);
+    // 15 rows of two-line names: about 700 px of chart and controls fits well inside the cap.
+    expect(rowsForPx(760, 'ranked')).toBe(18);
   });
 });
 
