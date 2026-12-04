@@ -4,7 +4,7 @@ import { Box, LinearProgress, Paper, Skeleton, Stack, Typography } from '@mui/ma
 import { alpha, lighten, useTheme, type Theme } from '@mui/material/styles';
 import type { KeyboardEvent, ReactNode } from 'react';
 
-import { Sparkline, type ChartTone } from './charts';
+import { Sparkline, visuallyHiddenSx, type ChartTone } from './charts';
 
 export type Severity = 'neutral' | 'good' | 'warn' | 'bad';
 
@@ -94,6 +94,7 @@ export function HeadlineFigure({
   presentation = 'standard',
   statusLabel,
   embedded = false,
+  labelHidden = false,
   testId,
 }: {
   label: string;
@@ -137,6 +138,8 @@ export function HeadlineFigure({
    * padding, status strip or edge) and its label is sentence case; the card is the frame.
    */
   embedded?: boolean;
+  /** The label repeats the card title above it: kept for assistive technology, not drawn (board D2: one heading). */
+  labelHidden?: boolean;
   testId?: string;
 }) {
   const theme = useTheme();
@@ -191,7 +194,7 @@ export function HeadlineFigure({
           data-presentation="target"
           sx={{ ...frame, p: 2.5, backgroundImage: `linear-gradient(125deg, ${alpha(theme.palette.primary.main, 0.15)}, transparent 80%)`, ...surface }}
         >
-          <Typography component="h3" sx={{ fontSize: 14, fontWeight: 600, pr: 2 }}>
+          <Typography component="h3" sx={labelHidden ? visuallyHiddenSx : { fontSize: 14, fontWeight: 600, pr: 2 }} data-testid={testId ? `${testId}-label` : undefined}>
             {label}
           </Typography>
           {caption ? (
@@ -235,7 +238,7 @@ export function HeadlineFigure({
           ...surface,
         }}
       >
-        <Typography component="h3" sx={{ fontSize: 12, fontWeight: 600 }}>
+        <Typography component="h3" sx={labelHidden ? visuallyHiddenSx : { fontSize: 12, fontWeight: 600 }} data-testid={testId ? `${testId}-label` : undefined}>
           {label}
         </Typography>
         <Stack direction="row" alignItems="baseline" spacing={0.9} sx={{ mt: 1.25 }}>
@@ -318,7 +321,9 @@ export function HeadlineFigure({
       <Typography
         variant="caption"
         sx={
-          embedded
+          labelHidden
+            ? visuallyHiddenSx
+            : embedded
             ? { display: 'block', fontSize: 12, fontWeight: 600, color: 'text.secondary' }
             : { display: 'block', textTransform: 'uppercase', letterSpacing: '0.06em', fontSize: 11 }
         }

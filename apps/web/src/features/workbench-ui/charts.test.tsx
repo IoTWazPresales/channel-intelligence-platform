@@ -752,7 +752,7 @@ describe('chart grammar (home restyle 2026-12-03)', () => {
     expect(periodStartOf('Northwind')).toBeNull();
     const quarter = Array.from({ length: 13 }, (_, i) => `2026-W${String(27 + i).padStart(2, '0')}`);
     const q = monthTicks(quarter)!;
-    expect(q.ticks.map(q.label)).toEqual(['Jun', 'Jul', 'Aug', 'Sep']);
+    expect(q.ticks.map(q.label)).toEqual(['Jul', 'Aug', 'Sep']);
     const longRun = Array.from({ length: 140 }, (_, i) => {
       const d = new Date(Date.UTC(2024, 0, 1) + i * 7 * 86_400_000);
       return d.toISOString().slice(0, 10);
@@ -769,7 +769,7 @@ describe('chart grammar (home restyle 2026-12-03)', () => {
       <TrendChart data={data} x="period" series={[{ key: 'units', label: 'Units', kind: 'line' }]} xAxisTitle="Week" yAxisTitle="Units (units)" />,
     );
     const ticks = Array.from(container.querySelectorAll('.recharts-xAxis .recharts-cartesian-axis-tick-value')).map((t) => (t.textContent ?? '').trim());
-    expect(ticks).toEqual(['Jun', 'Jul', 'Aug', 'Sep']);
+    expect(ticks).toEqual(['Jul', 'Aug', 'Sep']);
     for (const t of ticks) expect(t).not.toMatch(/W\d/);
   });
 

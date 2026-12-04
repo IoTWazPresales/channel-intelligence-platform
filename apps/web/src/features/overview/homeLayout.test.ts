@@ -164,6 +164,15 @@ describe('ranked bars (board D9)', () => {
     // 15 rows of two-line names: about 700 px of chart and controls fits well inside the cap.
     expect(rowsForPx(760, 'ranked')).toBe(18);
   });
+
+  it('a tall ranked tile beside a line chart does not stretch the chart to its height', () => {
+    const line = widget('line');
+    const hbar = widget('hbar');
+    const l = defaultLayout(homeTiles([line, hbar]), { [`w:${hbar.id}`]: 18 });
+    expect(l[`w:${hbar.id}`]).toMatchObject({ w: 6, h: 18 });
+    expect(l[`w:${line.id}`].w).toBe(6);
+    expect(l[`w:${line.id}`].h).toBeLessThan(18);
+  });
 });
 
 describe('content heights in a saved layout', () => {

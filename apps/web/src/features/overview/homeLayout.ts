@@ -144,7 +144,8 @@ export function tileHeight(t: HomeTile, fit: FitRows): number {
  * Lay tiles out left to right at their kind's width (attention and tables full, line/area and bars half, KPIs a third,
  * Stock health two thirds, Pinned reports one third), each row holding one group only (`KIND_ROW`).
  * - Charts in a row share the row's height (the shorter chart is centred by its card); a chart alone in its row is
- *   widened to the full row.
+ *   widened to the full row. A content-sized tile in a chart row (ranked bars) keeps its own height and does not stretch
+ *   the chart beside it.
  * - KPIs stay a third wide even when fewer than three share the row, and share the row's height.
  * - Every other tile keeps its own height; the next row starts below the tallest.
  */
@@ -163,9 +164,13 @@ export function packTiles(tiles: HomeTile[], heightOf: (t: HomeTile) => number, 
     }
     const shared = group === 'half' || group === 'third';
     const tallest = Math.max(...row.map((r) => heightOf(r.t)));
+    // KPIs share the row's height; in a chart row only the fixed-box charts do (a ranked tile is as tall as its rows).
+    const sharers = row.filter((r) => group === 'third' || !FIT_KINDS.has(r.t.kind));
+    const shareHeight = sharers.length ? Math.max(...sharers.map((r) => heightOf(r.t))) : tallest;
     let x = 0;
     for (const r of row) {
-      out[r.t.key] = { x, y, w: r.w, h: shared ? tallest : heightOf(r.t) };
+      const own = group === 'half' && FIT_KINDS.has(r.t.kind);
+      out[r.t.key] = { x, y, w: r.w, h: shared && !own ? shareHeight : heightOf(r.t) };
       x += r.w;
     }
     y += tallest;

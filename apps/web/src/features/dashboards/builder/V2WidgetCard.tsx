@@ -313,7 +313,8 @@ export function V2WidgetCard({
         kpi={isKpi ? { compare: main.isPlaceholderData || compareQ.isPlaceholderData ? undefined : compareQ.data, compareLabel, sparkline: main.isPlaceholderData || sparkQ.isPlaceholderData ? undefined : sparkQ.data } : undefined}
         comparison={seriesCompare && compareReq && plan.status === 'ready' ? { result: main.isPlaceholderData || compareQ.isPlaceholderData ? undefined : compareQ.data, window: plan.window, previousWindow: comparisonWindow,
           label: compareLabel ?? 'previous period', loading: compareQ.isFetching, stale: main.isPlaceholderData || compareQ.isPlaceholderData, error: compareQ.isError ? compareQ.error : undefined } : undefined}
-        caption={plan.caption || filterCaption}
+        // The subtitle gives the range in words; a bare tile has no subtitle, so it keeps the dates here.
+        caption={plan.caption || (bareTile ? filterCaption : undefined)}
         onSelect={ctx.onSelect}
         selectedKeys={ctx.selectedKeys}
         emptyContext={def.dashboard ? `under ${filterCaption}` : ctx.emptyContext}
@@ -322,6 +323,7 @@ export function V2WidgetCard({
         chartHeight={height}
         fitHeight={fit}
         kpiLabel={bareTile ? widget.title : undefined}
+        cardTitle={heading.title}
         kpiSized={sizedToContent && !bareTile}
       />
     );

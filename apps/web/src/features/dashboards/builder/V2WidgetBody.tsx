@@ -74,12 +74,16 @@ export type V2WidgetBodyProps = {
   fitHeight?: number;
   /** Heading of a KPI tile when the card around it shows none (the widget's title); the measure name otherwise. */
   kpiLabel?: string;
+  /** The card's title: a KPI label that only repeats it is not drawn twice. */
+  cardTitle?: string;
   /**
    * The card is sized to its content (the Overview home grid): a KPI does not fill its box (no `fitBox`), and a KPI
    * without a target draws HeadlineFigure's standard presentation.
    */
   kpiSized?: boolean;
 };
+
+const sameWords = (a: string | undefined, b: string | undefined) => Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase());
 
 const additiveClick = (e: ChartClickEvent) => Boolean(e && ('ctrlKey' in e || 'metaKey' in e) && ((e as MouseEvent).ctrlKey || (e as MouseEvent).metaKey));
 
@@ -425,6 +429,7 @@ export function V2WidgetBody(props: V2WidgetBodyProps) {
         severity={tp ? (tp.status === 'on_track' ? 'good' : tp.status === 'at_risk' ? 'warn' : 'bad') : undefined}
         presentation={props.kpiSized && !tp ? 'standard' : 'tile'}
         embedded={!props.kpiLabel}
+        labelHidden={!props.kpiLabel && sameWords(firstLabel, props.cardTitle)}
         statusLabel={tp ? TARGET_STATUS_LABEL[tp.status] : undefined}
         target={tp && target ? targetLine(tp, target, fmtTarget) + (target.period ? ' · ' + target.period.from + ' to ' + target.period.to : '') : undefined}
         progress={tp?.attainment != null ? { value: tp.attainment, label: firstLabel + ': ' + Math.round(tp.attainment * 100) + '% of target' } : undefined}

@@ -324,12 +324,12 @@ export function monthTicks(
   if (labels.some((l) => /Q[1-4]$/i.test(String(l ?? '').trim()))) return null;
   const dates = (starts && starts.length === labels.length ? starts : labels).map(periodStartOf);
   if (dates.some((d) => d == null)) return null;
-  const firsts: { value: unknown; month: number; year: number }[] = [];
+  const firsts: { value: unknown; month: number; year: number; index: number }[] = [];
   let last = '';
   labels.forEach((value, i) => {
     const d = dates[i]!;
     const key = `${d.getUTCFullYear()}-${d.getUTCMonth()}`;
-    if (key !== last) firsts.push({ value, month: d.getUTCMonth(), year: d.getUTCFullYear() });
+    if (key !== last) firsts.push({ value, month: d.getUTCMonth(), year: d.getUTCFullYear(), index: i });
     last = key;
   });
   if (firsts.length < 2) {
@@ -339,6 +339,9 @@ export function monthTicks(
     const text = new Map(labels.map((v, i) => [String(v), `${dates[i]!.getUTCDate()} ${MONTHS[dates[i]!.getUTCMonth()]}`]));
     return { ticks: picked, label: (v) => text.get(String(v)) ?? '' };
   }
+  // A window that opens on a month's last days ("31 Aug, 7 Sep, ...") would put two labels side by side: drop the first.
+  const minGap = Math.max(2, Math.ceil(labels.length / (2 * maxTicks)));
+  if (firsts.length > 2 && firsts[1].index - firsts[0].index < minGap) firsts.shift();
   const every = Math.max(1, Math.ceil(firsts.length / maxTicks));
   const kept = firsts.filter((_, i) => i % every === 0);
   const oneYear = dates[0]!.getUTCFullYear() === dates[dates.length - 1]!.getUTCFullYear();
@@ -1485,6 +1488,11 @@ export function TrendChart({
               fill={c.text}
               fontSize={11}
               fontWeight={600}
+              // A halo in the card colour: a target or another line behind the label never reads as part of it.
+              stroke={c.paper}
+              strokeWidth={3}
+              strokeLinejoin="round"
+              paintOrder="stroke"
               data-testid="trend-value-label"
             >
               {fmtS.label(Number(toNumber(raw)))}

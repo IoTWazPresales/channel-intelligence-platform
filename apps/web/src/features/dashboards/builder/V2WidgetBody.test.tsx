@@ -93,6 +93,18 @@ describe('v2 widget rendering', () => {
     expect(screen.queryByTestId('figure-target-progress')).toBeNull();
   });
 
+  it('a KPI label that only repeats the card title is kept for screen readers but not drawn (board D2)', () => {
+    const r = { ...result, columns: [result.columns[1]], rows: [{ [measures[0]]: 0 }], totals: { [measures[0]]: 0 } };
+    const kpiDef = { v: 1 as const, query: { measures: [measures[0]] } };
+    const { unmount } = renderWithProviders(<V2WidgetBody def={kpiDef} visual="kpi" catalog={catalog} result={r} loading={false} error={null} testKey="dup" cardTitle="support usd" />);
+    const hidden = screen.getByTestId('dashboard-widget-value-dup-label');
+    expect(hidden).toHaveTextContent('Support USD');
+    expect(getComputedStyle(hidden).position).toBe('absolute');
+    unmount();
+    renderWithProviders(<V2WidgetBody def={kpiDef} visual="kpi" catalog={catalog} result={r} loading={false} error={null} testKey="own" cardTitle="Spend this quarter" />);
+    expect(getComputedStyle(screen.getByTestId('dashboard-widget-value-own-label')).position).not.toBe('absolute');
+  });
+
   it('adds comparison table columns with the original currency and rate units', () => {
     renderWithProviders(<V2WidgetBody def={{ ...def, display: { compare: true } }} visual="table" catalog={catalog} result={result} loading={false} error={null} testKey="compare-table"
       comparison={{ result, window: null, previousWindow: null, label: 'previous period' }} />);
