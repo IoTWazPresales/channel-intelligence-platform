@@ -1,10 +1,24 @@
 # CURRENT state
 
-**Last updated:** 2026-12-03 16:10 SAST (home restyle live-defect fixes, redeploy).
+**Last updated:** 2026-12-04 12:30 SAST (home restyle round 3: chart board, buttons vs links, job-default dates; redeploy).
 **Branch:** `fix/home-dashboard-restyle-20261203` (pushed; not merged; `main` not promoted).
 **Ledger:** no EIF ledger mutations in this run.
-**Live checkout:** `9e1e1c0687b1ad7a07eef357f1ec8f77f972d589` on `fix/home-dashboard-restyle-20261203`, matching `origin`. Web BUILD_ID `gwlqrwP6XJG89NrU7Pv3w`.
+**Live checkout:** `6472c52fb2bb9d64ffb347d93e7320609ee885ed` on `fix/home-dashboard-restyle-20261203`, matching `origin`. Web BUILD_ID `qNigg8SDIvH9dMUW7PHhV`.
 **Database:** code head and live `cip` both `20261127_0067` before and after the deploy (read of `alembic_version`, `current_database()` = `cip`). No migration and no write to `cip`; tests ran on `cip_test` only. Profit margins untouched.
+
+## Home restyle round 3: chart board, buttons vs links, job-default dates (4 Dec 2026, same branch)
+
+Warren's approved chart board (D1-D11), buttons vs links on `/brief` (F) and job-default date ranges (E). Commits `241f5f98` (chart style D2/D4-D10), `82e973f7` (card heading, hover tools, one-surface KPI: D1/D2/D3/D11), `8d56dc9b` (ranked bars content-sized on home: D9), `92f7256b` (buttons vs links: F), `4db3d033` (starters open on the last 13 weeks; home runs under its saved filters: E), `5cd57cfe` and `6472c52f` (fixes from the screenshot review). Deployed `6472c52f`.
+
+- Cards (D1-D3): no header divider, padding 18/20/16, title 15px/650, subtitle 12px secondary giving grain, scope and range in words; a generated "<label> (<breakdowns>)" title shows as the label, a typed title as typed (`widgetHeading.ts`; `autoTitleV2` moved to `builder/titles.ts`). Axis titles are visually hidden (kept for screen readers and PNG export). Edit icons hidden until hover or focus, always shown on touch (`WidgetCardHeader.tsx`).
+- Charts (D4-D10, `charts.tsx`): 4 round value ticks from 0 with compact tenant-locale labels; month labels on time axes (at most 6; a crowded first month dropped; narrow cards drop touching ticks via `preserveStart`), never week codes; dashed value-axis gridlines only; linear lines (over 26 points 2px with ~16% fill and a hollow end marker; 26 or fewer 2.5px with hollow dots and values on first, highest and last, labelled under a dip so a target never reads as a minus sign); target a dashed 1.5px warning line with legend "Actual / Target: <value> / <period>"; multi-series at most 5 plus "N more not shown"; ranked-bar domain from the bars shown.
+- KPI (D11): one surface (`HeadlineFigure` `embedded`), sentence-case label, third width by default; a label that only repeats the card title is visually hidden; no ISO date caption under it. Warren's own saved home layout is why "Pipeline (inbound)" is full width; left for him to resize.
+- Home layout: ranked bars are a content-sized `ranked` tile kind; a tall ranked tile no longer stretches the chart beside it.
+- F: an action that opens work is `ActionButton` (workbench-ui; 30px tonal, radius 8, label plus arrow, focus ring): Needs attention items use the API `action_label`, else "Review"; "Add tile". Navigation stays text links (All reports, Open Stock · Cover, Open channel intelligence, Add a target).
+- E: the four job starter templates in `dashboard_templates.py` save `filters_json.date` preset `last_13_weeks` (CPOR starter was `all_time`). Existing dashboards keep their saved filters. `/brief` now runs under the home dashboard's saved filters as `/dashboards` does (no API change); header reads e.g. "Last 13 weeks · 5 Sep – 4 Dec 2026". No code or doc gave a reason for home running unfiltered.
+- Verified: tsc 0; `next lint` clean on changed files; vitest dashboards, workbench-ui, overview, shell 67 files / 490 tests passed (then chart and builder suites 269 passed after the last commit); pytest `test_dashboard_v2_definitions.py` 50 passed on `cip_test` (three URLs overridden, `current_database()` = `cip_test`). Fixture `.tmp/home-restyle-20261203/round3/fixture3.py` (untracked: 140-point spiky weekly, 13 weeks with a target, 15 of 22 ranked rows with long names, 8 series, KPI 0 without target, 6 attention items) at 1440x900 and 390x844, dark and light, `/brief` and `/dashboards`: no console errors, `/brief` writes nothing, phone width 390 with no sideways scroll.
+- Open: on `/dashboards` a ranked tile already on the board keeps its saved size (existing rule, `DashboardWorkspace.tsx`), so a Top-15 tile at its old height scrolls inside the card; D9 holds on `/brief` only until Warren decides.
+- Deploy (record `deploy-20261204-122828.json`): build ok, BUILD_ID `gwlqrwP6XJG89NrU7Pv3w` -> `qNigg8SDIvH9dMUW7PHhV`; API, worker, web restarted healthy; `/health/ready` 200; worker heartbeat fresh; local `/login` 200 at 12:27, 12:28 and 12:29 SAST and serves the new build. The script reported FAILED at its last step (launch counts not stable: tunnel relaunched 19 -> 20): the supervisor's tunnel retry, blocked since 09:56 SAST, before the deploy. **Public `/login` 500** at 12:29 SAST. `cip` `20261127_0067` before and after; no migration.
 
 ## Home restyle: live-defect fixes (3 Dec 2026, same branch)
 
