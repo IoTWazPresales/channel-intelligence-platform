@@ -683,7 +683,7 @@ function toneColor(c: ReturnType<typeof useChartTheme>, t?: ChartTone): string {
  * Accessible chart wrapper: an accessible name for the drawing plus a visually-hidden data table.
  * ---------------------------------------------------------------------------------------------- */
 
-const visuallyHiddenSx = {
+export const visuallyHiddenSx = {
   border: 0,
   clip: 'rect(0 0 0 0)',
   height: '1px',

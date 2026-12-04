@@ -93,6 +93,7 @@ export function HeadlineFigure({
   lead = false,
   presentation = 'standard',
   statusLabel,
+  embedded = false,
   testId,
 }: {
   label: string;
@@ -131,9 +132,17 @@ export function HeadlineFigure({
   presentation?: FigurePresentation;
   /** Status in words ("Behind"), shown with a dot in the status colour by `tile` and `target`. */
   statusLabel?: string;
+  /**
+   * Inside a widget card (approved chart board, D11): one surface. The figure draws no box of its own (no fill, border,
+   * padding, status strip or edge) and its label is sentence case; the card is the frame.
+   */
+  embedded?: boolean;
   testId?: string;
 }) {
   const theme = useTheme();
+  const surface = embedded
+    ? ({ bgcolor: 'transparent', border: 0, borderLeft: 0, boxShadow: 'none', backgroundImage: 'none', borderRadius: 0, p: 0, '&::before': { display: 'none' } } as const)
+    : {};
   if (presentation !== 'standard' && state === 'ready') {
     const { main: toneMain, ink: toneInk } = toneOf(theme, severity);
     const deltaGoodHere =
@@ -180,7 +189,7 @@ export function HeadlineFigure({
           data-testid={testId}
           data-state={state}
           data-presentation="target"
-          sx={{ ...frame, p: 2.5, backgroundImage: `linear-gradient(125deg, ${alpha(theme.palette.primary.main, 0.15)}, transparent 80%)` }}
+          sx={{ ...frame, p: 2.5, backgroundImage: `linear-gradient(125deg, ${alpha(theme.palette.primary.main, 0.15)}, transparent 80%)`, ...surface }}
         >
           <Typography component="h3" sx={{ fontSize: 14, fontWeight: 600, pr: 2 }}>
             {label}
@@ -223,6 +232,7 @@ export function HeadlineFigure({
           p: '13px 15px 12px',
           containerType: 'inline-size',
           backgroundImage: lead ? `linear-gradient(125deg, ${alpha(theme.palette.primary.main, 0.15)}, transparent 70%)` : undefined,
+          ...surface,
         }}
       >
         <Typography component="h3" sx={{ fontSize: 12, fontWeight: 600 }}>
@@ -302,9 +312,18 @@ export function HeadlineFigure({
         transition: 'border-color 120ms',
         '&:hover': onClick ? { borderColor: 'primary.main' } : undefined,
         '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: 2 },
+        ...surface,
       }}
     >
-      <Typography variant="caption" sx={{ display: 'block', textTransform: 'uppercase', letterSpacing: '0.06em', fontSize: 11 }}>
+      <Typography
+        variant="caption"
+        sx={
+          embedded
+            ? { display: 'block', fontSize: 12, fontWeight: 600, color: 'text.secondary' }
+            : { display: 'block', textTransform: 'uppercase', letterSpacing: '0.06em', fontSize: 11 }
+        }
+        data-testid={testId ? `${testId}-label` : undefined}
+      >
         {label}
       </Typography>
       {loading ? (

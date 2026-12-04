@@ -248,7 +248,9 @@ export function DashboardWorkspace({ hidePageHeader = false }: { hidePageHeader?
       if (!active) throw new Error('No dashboard selected');
       if (builderInitial.widgetId) return patchWidgetV2(active.id, builderInitial.widgetId, value);
       const bottom = Math.max(0, ...(active.widgets ?? []).map((w) => (w.layout_json?.y ?? 0) + (w.layout_json?.h ?? 8)));
-      return createWidgetV2(active.id, { ...value, layout_json: { x: 0, y: bottom, w: 6, h: 8 } });
+      // A new number starts at a third of the width (board D11); charts at half.
+      const span = value.visual === 'kpi' ? { w: 4, h: 4 } : { w: 6, h: 8 };
+      return createWidgetV2(active.id, { ...value, layout_json: { x: 0, y: bottom, ...span } });
     },
     onSuccess: async () => {
       setBuilderOpen(false);

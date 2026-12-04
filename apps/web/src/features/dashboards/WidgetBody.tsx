@@ -85,7 +85,7 @@ export function WidgetBody({ metricKey, metricLabel, formula, visual: saved, gra
     );
   }
   if (visual === 'kpi') {
-    return <HeadlineFigure compact label={metricLabel} value={formatValue(result.value, unit)} testId={`dashboard-widget-value-${testKey}`} />;
+    return <HeadlineFigure compact embedded label={metricLabel} value={formatValue(result.value, unit)} testId={`dashboard-widget-value-${testKey}`} />;
   }
   if (visual === 'table') {
     // The grid is as tall as the rows it shows (up to TABLE_ROWS; more scroll inside it). A height of 100% resolved

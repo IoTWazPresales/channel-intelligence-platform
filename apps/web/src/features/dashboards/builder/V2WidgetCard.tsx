@@ -33,11 +33,14 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { formatGroupedInt } from '@/features/settings/moneyFormat';
 import { apiGet, safeDisplayError } from '@/lib/api';
+import { visuallyHiddenSx } from '@/features/workbench-ui/charts';
 
 import { slotForSeries } from '../chartSlots';
 import { FigureAboutButton } from '../FigureAboutButton';
 import type { DashboardWidget } from '../types';
 import { useBoxHeight } from '../useBoxHeight';
+import { WIDGET_CARD_PADDING, WidgetCardHeader, revealWidgetToolsSx } from '../WidgetCardHeader';
+import { headingV2 } from '../widgetHeading';
 import { useV2Query } from './BuilderData';
 import { breakdownLabel, definitionMeasures, modelOf } from './catalog';
 import { actualToDateWindow, compareModeLabel, compareWindow, ownedComparison } from './dates';
@@ -208,6 +211,11 @@ export function V2WidgetCard({
     if (next) onFit(next);
   }, [data, def.display, onFit, visual, widget.layout_json]);
   const filterCaption = plan.status === 'ready' ? plan.filterCaption : ctx.filterCaption;
+  // One heading (board D2): grain · scope · range under the title; a generated title shows the measure alone.
+  const heading = headingV2(widget.title, catalog, def, {
+    window: plan.status === 'ready' ? plan.window : ctx.window,
+    filters: plan.status === 'ready' ? plan.filterParts : [],
+  });
   const compared = useMemo(() => seriesCompare && compareReq && plan.status === 'ready' && data?.ok && !main.isPlaceholderData && compareQ.data?.ok && !compareQ.isPlaceholderData
     ? mergeComparison(data, compareQ.data, def, plan.window, comparisonWindow, ctx.compareLabel ?? 'previous period') : null,
     [seriesCompare, compareReq, plan, data, main.isPlaceholderData, compareQ.data, compareQ.isPlaceholderData, def, comparisonWindow, ctx.compareLabel]);
@@ -320,11 +328,12 @@ export function V2WidgetCard({
   };
 
   const footer = (
-    <Stack direction="row" spacing={1} sx={{ px: 1.5, pb: 0.75, minHeight: 18 }} alignItems="center">
+    <Stack direction="row" spacing={1} sx={{ pt: 0.75, minHeight: 18 }} alignItems="center">
+      {/* Kept for assistive technology and tests: the exact window; the subtitle says it in words. */}
       {filterCaption ? (
-        <Typography variant="caption" color="text.secondary" noWrap title={filterCaption} data-testid={`dashboard-widget-range-${widget.id}`} sx={{ minWidth: 0 }}>
+        <Box component="span" sx={visuallyHiddenSx} data-testid={`dashboard-widget-range-${widget.id}`}>
           {filterCaption}
-        </Typography>
+        </Box>
       ) : null}
       {data?.ok && data.truncated ? (
         <Typography variant="caption" color="text.secondary" data-testid={`dashboard-widget-truncated-${widget.id}`}>
@@ -367,12 +376,17 @@ export function V2WidgetCard({
 
   return (
     <Box
-      sx={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative', border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'background.paper' }}
+      sx={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative', border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'background.paper', p: WIDGET_CARD_PADDING, ...revealWidgetToolsSx }}
       data-testid={`dashboard-widget-${widget.id}`}
       data-engine="v2"
     >
       {refetching ? <LinearProgress sx={{ position: 'absolute', top: 0, left: 0, right: 0, height: 2 }} aria-label="Updating" data-testid={`dashboard-widget-refetch-${widget.id}`} /> : null}
-      <Stack direction="row" alignItems="center" spacing={0.5} sx={{ px: 1, py: 0.5, borderBottom: 1, borderColor: 'divider' }}>
+      <WidgetCardHeader
+        id={widget.id}
+        title={heading.title}
+        subtitle={heading.subtitle}
+        tools={
+      <>
         {dragHandle ? (
           <Box
             component="span"
@@ -388,9 +402,6 @@ export function V2WidgetCard({
             <DragIndicatorIcon fontSize="small" />
           </Box>
         ) : null}
-        <Typography variant="panelTitle" sx={{ flex: 1, minWidth: 0 }} noWrap title={widget.title} component="h2">
-          {widget.title}
-        </Typography>
         <FigureAboutButton testId={`dashboard-widget-about-${widget.id}`}>
           <Typography variant="body2">
             {aboutText(catalog, def)}
@@ -405,10 +416,12 @@ export function V2WidgetCard({
           </Tooltip>
         ) : null}
         <WidgetMenu widgetId={widget.id} title={widget.title} actions={menu} buttonRef={menuButtonRef} />
-      </Stack>
+      </>
+        }
+      />
       <NotFilteredLine items={plan.notFiltered} testId={`dashboard-widget-not-filtered-${widget.id}`} />
       <Fade in appear timeout={reduceMotion ? 0 : 420} key={main.isLoading && !data ? 'loading' : 'shown'}>
-        <Box ref={bodyRef} sx={{ flex: 1, px: 0.5, pb: 0, minHeight: 0, overflowY: 'auto', ...(centerBody && !sizedToContent ? { display: 'flex', flexDirection: 'column' } : {}) }}>
+        <Box ref={bodyRef} sx={{ flex: 1, minHeight: 0, overflowY: 'auto', ...(centerBody && !sizedToContent ? { display: 'flex', flexDirection: 'column' } : {}) }}>
           {/* Auto margins centre a shorter body and fall to zero when it overflows, so nothing is clipped at the top. */}
           {sizedToContent ? (
             <Box data-fit-content sx={{ minWidth: 0 }}>
@@ -432,9 +445,9 @@ export function V2WidgetCard({
         } }}>
         <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
           <Box sx={{ flex: 1, minWidth: 0 }}>
-            {widget.title}
+            {heading.title}
             <Typography variant="caption" color="text.secondary" display="block">
-              {filterCaption}
+              {heading.subtitle}
             </Typography>
           </Box>
           <IconButton ref={closeFullRef} aria-label="Close full screen" onClick={() => setFull(false)}>

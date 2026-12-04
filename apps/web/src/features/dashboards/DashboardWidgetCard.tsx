@@ -3,7 +3,7 @@
 import CloseIcon from '@mui/icons-material/Close';
 import DragIndicatorIcon from '@mui/icons-material/DragIndicator';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
-import { Box, Dialog, DialogContent, DialogTitle, Fade, IconButton, Paper, Skeleton, Snackbar, Stack, Tooltip, Typography } from '@mui/material';
+import { Box, Dialog, DialogContent, DialogTitle, Fade, IconButton, Paper, Skeleton, Snackbar, Tooltip, Typography } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
 import { useRef, useState } from 'react';
@@ -24,6 +24,8 @@ import { formatVintage } from './formatters';
 import type { DashboardWidget, QueryResult, SemanticMetric } from './types';
 import { WidgetBody } from './WidgetBody';
 import { useBoxHeight } from './useBoxHeight';
+import { WIDGET_CARD_PADDING, WidgetCardHeader, revealWidgetToolsSx } from './WidgetCardHeader';
+import { headingV1 } from './widgetHeading';
 import { currentTitle, tableColumns } from './widgetModel';
 
 type Props = {
@@ -144,6 +146,8 @@ function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate
   });
 
   const definition = plainDefinition(metric?.formula ?? q.data?.data_vintage?.formula, widget.metric_key);
+  // One heading (board D2): a generated "<label> (<breakdowns>)" title shows as the label; the subtitle carries the rest.
+  const heading = headingV1(widget.title, metric, widget.grains, widget.period_grain);
   const vintage = q.data ? formatVintage(q.data.data_vintage) : null;
   const rows = (q.data?.rows ?? q.data?.series ?? []) as Record<string, unknown>[];
 
@@ -208,11 +212,16 @@ function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate
   return (
     <Paper
       variant="outlined"
-      sx={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+      sx={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden', p: WIDGET_CARD_PADDING, ...revealWidgetToolsSx }}
       data-testid={`dashboard-widget-${widget.id}`}
       data-engine="v1"
     >
-      <Stack direction="row" alignItems="center" spacing={0.5} sx={{ px: 1, py: 0.5, borderBottom: 1, borderColor: 'divider' }}>
+      <WidgetCardHeader
+        id={widget.id}
+        title={heading.title}
+        subtitle={heading.subtitle}
+        tools={
+      <>
         {dragHandle ? (
           <Box
             component="span"
@@ -228,9 +237,6 @@ function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate
             <DragIndicatorIcon fontSize="small" />
           </Box>
         ) : null}
-        <Typography variant="panelTitle" sx={{ flex: 1 }} noWrap component="h2">
-          {widget.title}
-        </Typography>
         <FigureAboutButton testId={`dashboard-widget-about-${widget.id}`}>
           <Typography variant="body2">
             {definition ?? 'A plain-language definition is not available for this tile.'}
@@ -250,14 +256,16 @@ function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate
           </IconButton>
         </Tooltip>
         <WidgetMenu widgetId={widget.id} title={widget.title} actions={actions} />
-      </Stack>
+      </>
+        }
+      />
       {ctx?.hasActiveFilters ? (
-        <Typography variant="caption" sx={{ color: 'warning.main', px: 1, display: 'block' }} data-testid={`dashboard-widget-not-filtered-${widget.id}`}>
+        <Typography variant="caption" sx={{ color: 'warning.main', display: 'block' }} data-testid={`dashboard-widget-not-filtered-${widget.id}`}>
           ⚠ Not filtered by the dashboard filters: this widget runs on the older metric path. Edit it to move it onto the new data model.
         </Typography>
       ) : null}
       <Fade in appear timeout={reduceMotion ? 0 : 420} key={q.isLoading ? 'loading' : 'shown'}>
-        <Box ref={bodyRef} sx={{ flex: 1, px: 0.5, pb: 0.5, minHeight: 0, overflowY: 'auto', ...(centerBody && !fit ? { display: 'flex', flexDirection: 'column' } : {}) }}>
+        <Box ref={bodyRef} sx={{ flex: 1, minHeight: 0, overflowY: 'auto', ...(centerBody && !fit ? { display: 'flex', flexDirection: 'column' } : {}) }}>
           {/* Auto margins centre a shorter body and fall to zero when it overflows, so nothing is clipped at the top. */}
           {fit ? (
             <Box data-fit-content sx={{ minWidth: 0 }}>
@@ -272,7 +280,12 @@ function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate
       </Fade>
       <Dialog fullScreen open={full} onClose={() => setFull(false)}>
         <DialogTitle sx={{ display: 'flex', alignItems: 'center' }}>
-          <Box sx={{ flex: 1 }}>{widget.title}</Box>
+          <Box sx={{ flex: 1 }}>
+            {heading.title}
+            <Typography variant="caption" color="text.secondary" display="block">
+              {heading.subtitle}
+            </Typography>
+          </Box>
           <IconButton aria-label="Close full screen" onClick={() => setFull(false)}>
             <CloseIcon />
           </IconButton>

@@ -312,7 +312,7 @@ describe('DashboardWorkspace orchestration', () => {
     await waitFor(() => expect(screen.queryByTestId('builder-editor')).not.toBeInTheDocument());
     const create = edge.apiPost.mock.calls.find(([path]) => path === '/api/v1/dashboards/1/widgets');
     expect(create?.[1]).toMatchObject({title:'New units card',visual:'kpi',
-      definition_v2:{v:1,query:{measures:['dsi_sellout.units']}},layout_json:{x:0,y:8,w:6,h:8}});
+      definition_v2:{v:1,query:{measures:['dsi_sellout.units']}},layout_json:{x:0,y:8,w:4,h:4}});
     await user.click(screen.getByRole('button',{name:'Edit widget 99'}));
     await screen.findByTestId('builder-editor');
     expect(screen.getByTestId('builder-editor-title')).toHaveValue('New units card');

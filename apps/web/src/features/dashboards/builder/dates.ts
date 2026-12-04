@@ -85,6 +85,30 @@ export function resolvePreset(date: DashboardFilters['date'] | undefined, now: D
   }
 }
 
+const MONTH_WORDS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "30 Sep 2026" (or "30 Sep" without the year). */
+function dayWords(d: Date, withYear = true): string {
+  return `${d.getUTCDate()} ${MONTH_WORDS[d.getUTCMonth()]}${withYear ? ` ${d.getUTCFullYear()}` : ''}`;
+}
+
+/**
+ * A date window in words: "9 Sep – 1 Dec 2026", "20 Dec 2025 – 3 Jan 2026", "quarter ended 30 Sep 2026" for exactly one
+ * calendar quarter, "All time" for none.
+ */
+export function rangeWords(window: DateWindow): string {
+  if (!window) return 'All time';
+  const from = parseDay(window.from);
+  const to = parseDay(window.to);
+  if (!from || !to) return `${window.from} – ${window.to}`;
+  const quarterStart = from.getUTCDate() === 1 && from.getUTCMonth() % 3 === 0;
+  const quarterEnd = isoDay(addDays(utcDay(from.getUTCFullYear(), from.getUTCMonth() + 3, 1), -1)) === window.to;
+  if (quarterStart && quarterEnd) return `quarter ended ${dayWords(to)}`;
+  if (window.from === window.to) return dayWords(to);
+  const sameYear = from.getUTCFullYear() === to.getUTCFullYear();
+  return `${dayWords(from, !sameYear)} – ${dayWords(to)}`;
+}
+
 /** One calendar year back; 29 February becomes 28 February. */
 export function minusOneYear(d: Date): Date {
   const y = d.getUTCFullYear() - 1;

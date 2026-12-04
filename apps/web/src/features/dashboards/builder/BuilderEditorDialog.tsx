@@ -46,7 +46,8 @@ import { formatGroupedInt } from '@/features/settings/moneyFormat';
 import type { DashboardWidget, WidgetVisual } from '../types';
 import { VISUAL_ICON } from '../WidgetEditorDialog';
 import { useV2Query } from './BuilderData';
-import { breakdownLabel, isAdditive, isPickableGoverned, lowerFirst, measureOf, modelOf } from './catalog';
+import { breakdownLabel, isAdditive, isPickableGoverned, measureOf, modelOf } from './catalog';
+import { autoTitleV2 } from './titles';
 import { BUILDER_VISUALS, effectiveVisualV2, fitsAll, visualsForV2 } from './fit';
 import { FilterValuePicker } from './FilterBar';
 import { requestFor, sparklineGrain, validFixedWindow, withWindow } from './requestFor';
@@ -63,16 +64,8 @@ export type BuilderEditorValue = { title: string; visual: WidgetVisual; definiti
 
 export type BuilderEditorInitial = { widgetId?: number; title?: string; visual?: WidgetVisual; definition?: DefinitionV2 | null; measure?: string };
 
-const GRAIN_WORD: Record<string, string> = { week: 'week', month: 'month', quarter: 'quarter', year: 'year' };
-
-/** "Sell-through units by customer and week". */
-export function autoTitleV2(catalog: CatalogV2 | null | undefined, measures: string[], breakdowns: string[], grain: string | null): string {
-  const labels = measures.map((m) => measureOf(catalog, m)?.label ?? m);
-  const what = labels.length <= 2 ? labels.join(' and ') : `${labels[0]} and ${labels.length - 1} more`;
-  if (!breakdowns.length) return what || 'Widget';
-  const by = breakdowns.map((b) => (b === 'period' ? GRAIN_WORD[grain ?? ''] ?? 'period' : lowerFirst(breakdownLabel(catalog, b))));
-  return `${what} by ${by.join(' and ')}`;
-}
+/** Kept here for existing importers; the generator lives in ./titles (no cycle with the widget card). */
+export { autoTitleV2 };
 
 /** A v1 widget's fields as a v2 definition (legacy keys map to model measures; the rest are governed). */
 export function definitionFromV1(catalog: CatalogV2 | null | undefined, w: Pick<DashboardWidget, 'metric_key' | 'grains' | 'period_grain' | 'filters'>): DefinitionV2 {

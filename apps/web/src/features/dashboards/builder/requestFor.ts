@@ -37,6 +37,8 @@ export type RequestPlan =
       caption?: string;
       /** Names/counts and dates of filters actually applied, including widget-only restrictions. */
       filterCaption: string;
+      /** The applied filters alone, one phrase each ("Customer: Makro"): the card subtitle's scope. */
+      filterParts: string[];
     }
   | { status: 'blocked'; reason: 'required' | 'empty_intersection' | 'no_measure' | 'catalog_unavailable' | 'invalid_window' | 'invalid_filter'; message: string; notFiltered: NotFiltered[] };
 
@@ -254,8 +256,9 @@ export function requestFor(def: DefinitionV2, ctx: RequestContext): RequestPlan 
     caption = `Latest report on or before ${window?.to ?? 'today'}.`;
   }
 
-  const filterCaption = [...applied.map((key) => `${breakdownLabel(catalog, key)}: ${namesFor(ctx.names, key, dash[key]) ?? `${dash[key].length} selected`}`), windowLabel(window)].join(' · ');
-  return { status: 'ready', request, notFiltered, applied, window, kind, caption, filterCaption };
+  const filterParts = applied.map((key) => `${breakdownLabel(catalog, key)}: ${namesFor(ctx.names, key, dash[key]) ?? `${dash[key].length} selected`}`);
+  const filterCaption = [...filterParts, windowLabel(window)].join(' · ');
+  return { status: 'ready', request, notFiltered, applied, window, kind, caption, filterCaption, filterParts };
 }
 
 /** "Not filtered by distributor, store / site" (keys in order, labels in lower case). */
