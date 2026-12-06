@@ -12,6 +12,8 @@ let searchString = '';
 
 const mockState = vi.hoisted(() => ({
   cstJobDetail: null as any,
+  cstNotLoadedExtra: [] as any[],
+  cstLoadCalls: 0,
   templates: [
     {
       id: 10,
@@ -209,6 +211,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
     }),
     apiPost: vi.fn(async (url: string) => {
       if (url === '/api/v1/imports/jobs/77/cst-load') {
+        mockState.cstLoadCalls += 1;
         // Broker unavailable in the test: apply ran inline, the job is already loaded.
         mockState.cstJobDetail = { ...mockState.cstJobDetail, stage: 'loaded', status: 'completed' };
         return { async: false, task_id: null, status: 'completed', stage: 'loaded' };
@@ -242,7 +245,10 @@ vi.mock('./ImportJobLoadReport', () => ({
         rows_partly_loaded: 0,
         rows_not_loaded: 4560,
         identical_copies_counted_once: 0,
-        not_loaded: [{ reason: 'product_not_matched', label: 'Product not matched', rows: 4560, partly_loaded: false }],
+        not_loaded: [
+          { reason: 'product_not_matched', label: 'Product not matched', rows: 4560, partly_loaded: false },
+          ...mockState.cstNotLoadedExtra,
+        ],
         files_not_read: [],
         files_excluded: 0,
       },
@@ -1484,6 +1490,25 @@ describe('AdminImportsPage customer sell-through finishes like the other importe
     expect(within(done).getByText(/Not loaded: 4,560 rows, product not matched or ignored in the steward/)).toBeInTheDocument();
     // As shipment: once loaded there is no second Apply on this step.
     expect(screen.queryByTestId('cst-apply-import')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('cst-apply-matched-since')).not.toBeInTheDocument();
+  });
+
+  it('a loaded job with rows matched since offers to load only those', async () => {
+    mockState.cstJobDetail = { ...mockState.cstJobDetail, stage: 'loaded', status: 'completed' };
+    mockState.cstNotLoadedExtra = [
+      { reason: 'waiting_to_apply', label: 'Matched, not applied yet', rows: 14, partly_loaded: false },
+    ];
+    mockState.cstLoadCalls = 0;
+    try {
+      const { user } = renderPage();
+      const button = await screen.findByTestId('cst-apply-matched-since');
+      expect(button).toHaveTextContent('Load 14 rows matched since');
+      expect(screen.queryByTestId('cst-apply-import')).not.toBeInTheDocument();
+      await user.click(button);
+      await waitFor(() => expect(mockState.cstLoadCalls).toBe(1));
+    } finally {
+      mockState.cstNotLoadedExtra = [];
+    }
   });
 });
 

@@ -413,10 +413,14 @@ def _d1_mapping(**extra: str) -> dict:
     return m
 
 
-def _assert_d1_row_keys(rows: list) -> None:
+def _assert_d1_row_keys(rows: list, extra: frozenset[str] = frozenset()) -> None:
     assert rows, "expected at least one parsed row"
     for row in rows:
-        assert set(row.keys()) == D1_ROW_KEYS
+        assert set(row.keys()) == D1_ROW_KEYS | extra
+
+
+# The pivoted parser reads the promo price as the flat one does (Warren 2026-12-04).
+PIVOTED_EXTRA_KEYS = frozenset({"unit_promo_price"})
 
 
 def _assert_d1_values(row: dict) -> None:
@@ -432,7 +436,7 @@ def test_pivoted_emits_d1_row_keys() -> None:
     data = (FIXTURES / "pivoted_weekly.xlsx").read_bytes()
     result = parse_pivoted_report(data, "pivoted_weekly.xlsx", _base_mapping(), 1)
     assert result.error is None
-    _assert_d1_row_keys(result.rows)
+    _assert_d1_row_keys(result.rows, PIVOTED_EXTRA_KEYS)
     for row in result.rows:
         assert row["unit_mac"] is None
         assert row["raw_article_token"] is None
@@ -455,7 +459,7 @@ def test_pivoted_d1_fields_from_identity_columns() -> None:
     ).to_excel(bio, index=False, header=False)
     result = parse_pivoted_report(bio.getvalue(), "pivoted_d1.xlsx", _d1_mapping(), 1)
     assert result.error is None
-    _assert_d1_row_keys(result.rows)
+    _assert_d1_row_keys(result.rows, PIVOTED_EXTRA_KEYS)
     sample = next(r for r in result.rows if r["raw_product_token"] == "P001")
     _assert_d1_values(sample)
 

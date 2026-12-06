@@ -768,6 +768,9 @@ function AdminImportsPageContent() {
   const cstLoadedSummary = cstLoadReport?.report
     ? `${cstLoadReport.report.rows_loaded.toLocaleString()} of ${cstLoadReport.report.rows_read.toLocaleString()} rows were written to customer sell-through.`
     : 'Matched rows were written to customer sell-through.';
+  // Rows a steward matched after the job was loaded (Warren 2026-12-04): Apply loads only those.
+  const cstMatchedSince =
+    (cstLoadReport?.report?.not_loaded ?? []).find((r) => r.reason === 'waiting_to_apply')?.rows ?? 0;
   const cstNotLoadedNotes = (cstLoadReport?.report?.not_loaded ?? []).map(
     (r) =>
       `Not loaded: ${r.rows.toLocaleString()} row${r.rows === 1 ? '' : 's'}, ${
@@ -4886,7 +4889,8 @@ function AdminImportsPageContent() {
           <Stack spacing={2} data-testid="cst-step-apply">
             <Typography variant="subtitle2">Apply customer sell-through</Typography>
             {cstJobLoaded && !cstJobRunning ? (
-              // As the shipment Apply step: once loaded, one result box and Back; no second Apply.
+              // As the shipment Apply step: once loaded, one result box and Back. A second Apply is
+              // offered only for rows matched since (mapped in the steward after the load).
               <ImportJobLoadedSuccessCallout
                 importJobId={lastJobId}
                 templateLabel={selectedTemplate.display_name}
@@ -4937,7 +4941,19 @@ function AdminImportsPageContent() {
             )}
             <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
               <Button onClick={() => setActiveStep(5)}>Back to validate &amp; resolve</Button>
-              {cstJobLoaded && !cstJobRunning ? null : (
+              {cstJobLoaded && !cstJobRunning ? (
+                cstMatchedSince > 0 ? (
+                  <Button
+                    variant="contained"
+                    color="primary"
+                    disabled={cstApply.isPending}
+                    onClick={() => void cstApply.mutateAsync().catch(() => {})}
+                    data-testid="cst-apply-matched-since"
+                  >
+                    {`Load ${cstMatchedSince.toLocaleString()} row${cstMatchedSince === 1 ? '' : 's'} matched since`}
+                  </Button>
+                ) : null
+              ) : (
                 <Button
                   variant="contained"
                   color="primary"

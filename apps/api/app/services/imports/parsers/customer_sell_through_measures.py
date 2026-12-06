@@ -358,6 +358,12 @@ def finalize_cst_money(
     regular = row.get("unit_sell_price") if not derived.get("unit_sell_price_from_total") else None
     promo = row.get("unit_promo_price")
     on_promo: bool | None = None
+    if promo is not None and float(promo) <= 0:
+        # A promo price of 0 (or less) is the file saying there is no promo, not a price.
+        audit["promo_price_not_a_price"] = promo
+        row["unit_promo_price"] = None
+        promo = None
+        on_promo = False
     if realised is not None and regular is not None:
         on_promo = realised < float(regular) - _half_step(float(regular))
         audit["promo_from"] = "realised_vs_regular"

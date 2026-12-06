@@ -111,16 +111,13 @@ def _apply_suggestions_to_candidate(
     cand.context = to_jsonable(ctx)
 
 
-def enrich_cst_open_candidates(db: Session, job_id: int) -> None:
-    """Enrich open CST candidates with deterministic product/location suggestions."""
+def open_cst_candidate_suggestions(
+    db: Session, job_id: int
+) -> list[tuple[ImportEntityMappingCandidate, list[dict[str, Any]]]]:
+    """Each open CST candidate of a job with the suggestions it gets now. Reads only."""
     job = db.get(ImportJob, job_id)
     if job is None:
-        return
-
-    customer_id = resolve_customer_id_for_job(db, job)
-    product_index = load_product_index(db)
-    trailers = customer_learned_trailers(db, customer_id)
-
+        return []
     open_candidates = list(
         db.scalars(
             select(ImportEntityMappingCandidate).where(
@@ -131,8 +128,12 @@ def enrich_cst_open_candidates(db: Session, job_id: int) -> None:
         ).all()
     )
     if not open_candidates:
-        return
+        return []
 
+    customer_id = resolve_customer_id_for_job(db, job)
+    product_index = load_product_index(db)
+    trailers = customer_learned_trailers(db, customer_id)
+    out: list[tuple[ImportEntityMappingCandidate, list[dict[str, Any]]]] = []
     for cand in open_candidates:
         samples = cand.sample_raw_values if isinstance(cand.sample_raw_values, list) else None
         suggestions = build_cst_suggestions_for_candidate(
@@ -145,8 +146,14 @@ def enrich_cst_open_candidates(db: Session, job_id: int) -> None:
             learned_trailers=trailers,
             as_of=_context_date(cand.context, "period_from"),
         )
-        _apply_suggestions_to_candidate(cand, suggestions)
+        out.append((cand, suggestions))
+    return out
 
+
+def enrich_cst_open_candidates(db: Session, job_id: int) -> None:
+    """Enrich open CST candidates with deterministic product/location suggestions."""
+    for cand, suggestions in open_cst_candidate_suggestions(db, job_id):
+        _apply_suggestions_to_candidate(cand, suggestions)
     db.flush()
 
 

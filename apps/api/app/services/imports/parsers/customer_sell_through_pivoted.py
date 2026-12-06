@@ -44,6 +44,7 @@ _IDENTITY_CANONICAL = (
     "unit_mac",
     "reported_soh",
     "unit_sell_price",
+    "unit_promo_price",
     "raw_article_token",
     "listing_external_id",
     "listing_marketplace",
@@ -125,6 +126,9 @@ def _parse_pivoted_dataframe(
         unit_cost = _parse_decimal(series.get(col_map["unit_cost"])) if col_map["unit_cost"] else None
         unit_mac = _parse_decimal(series.get(col_map["unit_mac"])) if col_map.get("unit_mac") else None
         unit_sell = _parse_decimal(series.get(col_map["unit_sell_price"])) if col_map["unit_sell_price"] else None
+        # Promo price (Warren 2026-12-04), read like the flat parser reads it.
+        promo_col = col_map.get("unit_promo_price")
+        unit_promo = _parse_decimal(series.get(promo_col)) if promo_col else None
         soh_val = _parse_decimal(series.get(col_map["reported_soh"])) if col_map["reported_soh"] else None
         total_sell = (
             _parse_decimal(series.get(col_map["total_sell_amount"])) if col_map.get("total_sell_amount") else None
@@ -176,6 +180,7 @@ def _parse_pivoted_dataframe(
                 "raw_mtd_units": None,
                 "is_mtd_estimate": False,
                 "unit_sell_price": unit_sell,
+                "unit_promo_price": unit_promo,
                 "unit_cost": unit_cost,
                 "unit_mac": unit_mac,
                 "reported_soh": reported_soh,
