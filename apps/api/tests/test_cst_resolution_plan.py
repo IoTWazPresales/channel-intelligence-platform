@@ -109,7 +109,7 @@ def test_build_plan_collision_not_ready(monkeypatch):
 def test_apply_uses_per_candidate_target(monkeypatch):
     calls: list[tuple[int, int]] = []
 
-    def _fake_resolve(session, job_id, candidate_id, entity_id):
+    def _fake_resolve(session, job_id, candidate_id, entity_id, **_kw):
         calls.append((candidate_id, entity_id))
         return {"id": candidate_id, "suggested_entity_id": entity_id}
 

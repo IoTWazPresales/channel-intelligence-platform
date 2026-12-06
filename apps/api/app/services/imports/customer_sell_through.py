@@ -26,6 +26,7 @@ from app.services.imports.product_resolution_standard import (
     SLOT_BARCODE,
     SLOT_CUSTOMER_CODE,
     SLOT_PART_NUMBER,
+    RESULT_CONFLICT,
     SLOT_SALES_MODEL,
     resolve_product_by_identifiers,
     resolve_product_id_single_match,
@@ -448,6 +449,16 @@ def resolve_line_product(
         return cache[key]
 
     match = resolve_product_by_identifiers(idx, line_identifier_tokens(line), customer_code_alias=customer_alias)
+    if match.product_id is None and match.result != RESULT_CONFLICT:
+        # Steward memory (Warren 2026-12-04): a token the steward mapped is this customer's
+        # confirmed alias (exact key, as of the row's period), whichever identifier column it came in. A row
+        # whose identifiers disagree stays with the steward.
+        primary = line_primary_token(line)
+        pid = customer_alias(primary) if primary else None
+        if pid is not None:
+            check = match.to_json()
+            check["steward_alias"] = {"token": primary, "product_id": int(pid)}
+            return int(pid), "customer_alias", check
     return match.product_id, match.tier, match.to_json()
 
 

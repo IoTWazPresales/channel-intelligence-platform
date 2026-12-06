@@ -465,7 +465,12 @@ def _full_candidate(**overrides):
     return SimpleNamespace(**base)
 
 
-def test_resolve_cst_candidate_sets_resolved_status():
+# Steward memory (alias + learned trailer) needs a real session: test_cst_steward_memory_db covers it.
+_NO_MEMORY = "app.services.imports.cst_mapping_candidates._remember_product_mapping"
+
+
+@patch(_NO_MEMORY, return_value={})
+def test_resolve_cst_candidate_sets_resolved_status(_memory):
     cand = _full_candidate()
     session = MagicMock()
     session.get.return_value = cand
@@ -480,7 +485,8 @@ def test_resolve_cst_candidate_sets_resolved_status():
     session.flush.assert_called()
 
 
-def test_resolve_marks_the_mapped_rows_resolved_so_they_can_load():
+@patch(_NO_MEMORY, return_value={})
+def test_resolve_marks_the_mapped_rows_resolved_so_they_can_load(_memory):
     # N-0111: the load step takes only rows marked resolved. A steward mapping used to set the
     # product but leave the row unresolved, so mapped rows never reached the facts.
     from app.services.imports.distributor_sales_inventory import _product_token_key

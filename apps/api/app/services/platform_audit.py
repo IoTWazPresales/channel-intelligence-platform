@@ -46,6 +46,13 @@ def _actor_fields(user: dict | None, actor_label: str | None) -> tuple[int | Non
     return actor_user_id, (label or "system")[:512], tenant_id
 
 
+def actor_label_for(user: dict | None) -> str | None:
+    """The display label a steward decision records as its actor (None when there is no user)."""
+    if not user:
+        return None
+    return _actor_fields(user, None)[1]
+
+
 def record_platform_audit_sync(
     session: Session,
     user: dict | None,

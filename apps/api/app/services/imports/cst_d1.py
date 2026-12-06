@@ -329,6 +329,231 @@ def feed_profile_vat_basis(cfg: CustomerReportConfig | None) -> str:
     return DEFAULT_VAT_BASIS
 
 
+# ------------------------------------------------------- learned trailers (Warren 2026-12-04)
+
+#: ``feed_profile_json`` key holding the trailers a steward has confirmed for this customer: the
+#: text a customer appends after a Product Master identifier (e.g. ``-3yr-sn``). Learned per customer from
+#: steward decisions only; nothing here is a built-in list.
+LEARNED_TRAILERS_KEY = "learned_trailers"
+
+
+def feed_profile_learned_trailers(cfg: CustomerReportConfig | None) -> list[dict[str, Any]]:
+    """This customer's confirmed trailers (``trailer``, ``count``, ``confirmed_by``), longest first."""
+    if cfg is None or not isinstance(cfg.feed_profile_json, dict):
+        return []
+    raw = cfg.feed_profile_json.get(LEARNED_TRAILERS_KEY)
+    out = (
+        [dict(t) for t in raw if isinstance(t, dict) and str(t.get("trailer") or "")]
+        if isinstance(raw, list)
+        else []
+    )
+    return sorted(out, key=lambda t: (-len(str(t["trailer"])), str(t["trailer"])))
+
+
+def customer_learned_trailers(session: Session, customer_id: int | None) -> list[str]:
+    """The trailer strings learned for ``customer_id`` (longest first); none for an unknown customer."""
+    if customer_id is None:
+        return []
+    cfg = session.scalar(
+        select(CustomerReportConfig).where(CustomerReportConfig.customer_id == int(customer_id))
+    )
+    return [str(t["trailer"]) for t in feed_profile_learned_trailers(cfg)]
+
+
+def record_learned_trailer(
+    session: Session,
+    *,
+    customer_id: int,
+    trailer: str,
+    actor: str | None,
+    product_id: int,
+    token: str,
+    import_job_id: int | None = None,
+) -> dict[str, Any] | None:
+    """A steward confirmed ``token`` = Product Master identifier + ``trailer``: remember it.
+
+    Stored on this customer's ``feed_profile_json`` with how many confirmations it has and who made
+    them; other customers learn their own. Returns the stored entry (None for an empty trailer).
+    """
+    key = str(trailer or "").strip().lower()
+    if not key:
+        return None
+    cfg = session.scalar(
+        select(CustomerReportConfig).where(CustomerReportConfig.customer_id == int(customer_id))
+    )
+    if cfg is None:
+        cfg = CustomerReportConfig(customer_id=int(customer_id))
+        session.add(cfg)
+    profile = dict(cfg.feed_profile_json) if isinstance(cfg.feed_profile_json, dict) else {}
+    entries = [dict(t) for t in profile.get(LEARNED_TRAILERS_KEY) or [] if isinstance(t, dict)]
+    now = datetime.now(timezone.utc).isoformat()
+    entry = next((t for t in entries if str(t.get("trailer") or "") == key), None)
+    if entry is None:
+        entry = {"trailer": key, "count": 0, "confirmed_by": [], "first_confirmed_at": now}
+        entries.append(entry)
+    entry["count"] = int(entry.get("count") or 0) + 1
+    who = [str(a) for a in entry.get("confirmed_by") or []]
+    label = (actor or "").strip() or "unknown"
+    if label not in who:
+        who.append(label)
+    entry["confirmed_by"] = who
+    entry["last_confirmed_by"] = label
+    entry["last_confirmed_at"] = now
+    examples = [e for e in entry.get("examples") or [] if isinstance(e, dict)]
+    if len(examples) < 5:
+        examples.append(
+            {"token": token, "product_id": int(product_id), "import_job_id": import_job_id}
+        )
+    entry["examples"] = examples
+    profile[LEARNED_TRAILERS_KEY] = entries
+    cfg.feed_profile_json = to_jsonable(profile)
+    session.add(cfg)
+    return entry
+
+
+# --------------------------------------------------------- steward memory (Warren 2026-12-04)
+
+
+def _era_overlaps(row: CustomerArticleAlias, start: date | None) -> bool:
+    """Does ``row``'s ``[valid_from, valid_to)`` overlap ``[start, open)``?"""
+    return row.valid_to is None or start is None or row.valid_to > start
+
+
+def remember_cst_product_mapping(
+    session: Session,
+    *,
+    customer_id: int,
+    token: str,
+    product_id: int,
+    valid_from: date | None,
+    actor: str | None,
+    import_job_id: int | None = None,
+) -> dict[str, Any]:
+    """A steward mapped this customer's product ``token``: keep it as a CONFIRMED article alias.
+
+    Effective from ``valid_from`` (the earliest period on the job), open-ended. Exact key only.
+    - A confirmed era for the same product already covering the token: kept (its start moves back to
+      ``valid_from`` when that is earlier and no other product's era is in the way).
+    - A proposed alias for the same product: confirmed by this steward.
+    - A proposed alias for another product: rejected, the steward having decided otherwise.
+    - A confirmed era for ANOTHER product overlapping: left alone and reported (``alias_conflict``);
+      the job's own mapping still applies. Changing a confirmed alias is a separate steward decision.
+    """
+    key = normalize_article_token(token)
+    out: dict[str, Any] = {"token": key, "product_id": int(product_id), "valid_from": valid_from}
+    if not key:
+        return {**out, "outcome": "no_token"}
+    cust = session.get(DimCustomer, int(customer_id))
+    tid = effective_tenant_id(getattr(cust, "tenant_id", None) if cust is not None else None)
+    rows = list(
+        session.scalars(
+            select(CustomerArticleAlias).where(
+                CustomerArticleAlias.customer_id == int(customer_id),
+                CustomerArticleAlias.article_no_normalized == key,
+                tenant_scope_predicate(CustomerArticleAlias, tid),
+            )
+        ).all()
+    )
+    confirmed = [r for r in rows if r.status in CONFIRMED_ALIAS_STATUSES]
+    other = [
+        r
+        for r in confirmed
+        if int(r.product_id) != int(product_id) and _era_overlaps(r, valid_from)
+    ]
+    if other:
+        return {
+            **out,
+            "outcome": "alias_conflict",
+            "existing_alias_ids": [int(r.id) for r in other],
+        }
+    same = [r for r in confirmed if int(r.product_id) == int(product_id) and r.valid_to is None]
+    now = datetime.now(timezone.utc).isoformat()
+    event = {
+        "action": "confirm",
+        "actor": actor,
+        "at": now,
+        "source": "cst_steward_map",
+        "import_job_id": import_job_id,
+    }
+    if same:
+        row = same[0]
+        if valid_from is not None and row.valid_from is not None and valid_from < row.valid_from:
+            blocked = any(
+                r is not row
+                and (r.valid_to is None or r.valid_to > valid_from)
+                and (r.valid_from is None or r.valid_from < row.valid_from)
+                for r in confirmed
+            )
+            if not blocked:
+                row.valid_from = valid_from
+                evidence = (
+                    dict(row.evidence_json or {}) if isinstance(row.evidence_json, dict) else {}
+                )
+                evidence["steward_events"] = [
+                    *(evidence.get("steward_events") or []),
+                    {**event, "action": "extend_from"},
+                ]
+                row.evidence_json = to_jsonable(evidence)
+                session.add(row)
+                return {**out, "outcome": "extended", "alias_id": int(row.id)}
+        return {**out, "outcome": "already_confirmed", "alias_id": int(row.id)}
+    if any(
+        int(r.product_id) == int(product_id)
+        and r.valid_to is not None
+        and _era_overlaps(r, valid_from)
+        for r in confirmed
+    ):
+        # A closed era for this product overlaps: an open era on top would break the era constraint.
+        return {
+            **out,
+            "outcome": "alias_conflict",
+            "existing_alias_ids": [int(r.id) for r in confirmed],
+        }
+    for r in rows:
+        if r.status == "proposed" and int(r.product_id) != int(product_id):
+            reject_customer_article_alias(
+                session,
+                alias_id=int(r.id),
+                actor=actor,
+                reason=f"steward mapped the token to product {int(product_id)}",
+            )
+    proposed = next(
+        (
+            r
+            for r in rows
+            if r.status in ("proposed", "rejected") and int(r.product_id) == int(product_id)
+        ),
+        None,
+    )
+    if proposed is not None:
+        proposed.valid_from = valid_from
+        proposed.valid_to = None
+        confirm_customer_article_alias(session, alias_id=int(proposed.id), actor=actor)
+        evidence = (
+            dict(proposed.evidence_json or {}) if isinstance(proposed.evidence_json, dict) else {}
+        )
+        evidence["source"] = "cst_steward_map"
+        evidence["import_job_id"] = import_job_id
+        proposed.evidence_json = to_jsonable(evidence)
+        session.flush()
+        return {**out, "outcome": "confirmed_proposed", "alias_id": int(proposed.id)}
+    row = CustomerArticleAlias(
+        tenant_id=tid,
+        customer_id=int(customer_id),
+        article_no_normalized=key,
+        product_id=int(product_id),
+        status="confirmed",
+        valid_from=valid_from,
+        valid_to=None,
+        evidence_json=to_jsonable(
+            {"source": "cst_steward_map", "import_job_id": import_job_id, "steward_events": [event]}
+        ),
+    )
+    session.add(row)
+    session.flush()
+    return {**out, "outcome": "created", "alias_id": int(row.id)}
+
+
 def monday_of_week(d: date) -> date:
     """Tenant default week convention: Mon–Sun (ISO weekday Monday=0)."""
     return d - timedelta(days=d.weekday())

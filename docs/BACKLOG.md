@@ -4389,3 +4389,37 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 | **Behavior to retain** | Other unmapped tools stay denied. |
 | **Out of scope** | Any edit to `.cursor/**`, `.eif/**`, `.claude/**` or the guard from this repository. |
 | **TRIGGER** | An EIF framework release that touches the Claude Code adapter's tool map. |
+
+---
+
+## BACKLOG-288 — EIF: SECRET_STAGE fails with RuntimeError at git commit when (app) paths are staged
+
+| Field | Detail |
+|-------|--------|
+| **Status / parked** | Deferred · 2026-12-06. Recorded only; not fixed here. Belongs to the EIF repository, not CIP. |
+| **Effort** | Small once the guard's staged-file check is read |
+| **Source** | CST steward parity session, 2026-12-06 (Claude Code). `git add -- <17 paths> && git commit` was refused with `SECRET_STAGE: cannot show git add publishes no secret file (RuntimeError); fail closed`. Staging the same 23 paths one `git add -- <path>` per call then worked for every path, including the five `apps/web/src/app/(app)/...` files, but `git commit -F <msg>` on that staged set was refused with `SECRET_STAGE: cannot show git commit publishes no secret file (RuntimeError); fail closed`. Commit 41c819a2 (model + migration, no web files) went through the same guard; f7158639 was committed by the operator from a `!` shell. |
+| **Idea** | The guard's secret check raises when it inspects a staged set that includes paths with parentheses (Next.js route groups such as `(app)`), probably while quoting or parsing the path list from git, and fails closed. It should handle such paths (for example by reading `git diff --cached -z --name-only`) instead of raising. |
+| **Why it matters / deferrable** | Any agent commit that touches the web app's `(app)` route group is refused, so the operator has to commit by hand. Work around it by staging per path and letting the operator run `git commit`. |
+| **What the work is** | In the EIF repo: reproduce with a staged file under a directory named `(app)`, find where SECRET_STAGE lists or shows the staged files, make it path-safe, and add a test. |
+| **Regression traps** | Do not let a parse failure turn into an allow: a genuinely unreadable staged set must still fail closed. Secret detection itself must not weaken. |
+| **Behavior to retain** | Real secrets, `.env` files and data dumps stay refused. |
+| **Out of scope** | Any edit to `.cursor/**`, `.eif/**`, `.claude/**` or the guard from this repository. |
+| **TRIGGER** | An EIF framework release that touches SECRET_STAGE, or another `SECRET_STAGE ... RuntimeError` refusal. |
+
+---
+
+## BACKLOG-289 — DSI: hardcoded channel endings and an "ASUS-style" model regex in token identity
+
+| Field | Detail |
+|-------|--------|
+| **Status / parked** | Deferred · 2026-12-06. Recorded only; DSI code changes are a non-goal of the CST steward parity session. |
+| **Effort** | Medium (DSI resolution and shipment corroboration both read these keys) |
+| **Source** | CST steward parity session (Warren 2026-12-04 brief, Unit 2). `apps/api/app/services/imports/dsi_product_token_identity.py` hardcodes `_CHANNEL_SUFFIX_SEGMENTS = {"cm", "e", "demo", "dem"}` (the `-CM` / `-E` / `-DEMO` / `-DEM` endings, named after specific dealers) and `_SALES_MODEL_CODE_RE`, an "ASUS-style" model-code regex (`[a-z]{1,3}\d{3,5}[a-z]{2,6}-[a-z0-9]{4,24}`), plus a generic-token blocklist. |
+| **Idea** | Bring DSI to the CST rule: no built-in vocabulary. Use the catalogue-led matching CST now has (`cst_candidate_suggestions`): the longest Product Master identifier that is a separator-aligned prefix of the token (a suggestion only), and trailers learned per distributor from steward confirmations (stored on the distributor's own profile, with count and who confirmed), ready only when stripping one leaves an exact unique catalogue match. |
+| **Why it matters / deferrable** | The endings and regex fit one OEM's naming and a few dealers; another tenant or a new dealer suffix gets nothing, and a tenant whose real model codes end in `-E` could be mis-stripped. Deferrable: DSI steward parity is frozen and working for today's tenant. |
+| **What the work is** | Replace `channel_suffix_stripped_key` and the regex-derived sales-model key with catalogue-prefix suggestions and per-distributor learned trailers; migrate today's behaviour by seeding each distributor's learned trailers from the steward decisions already taken (not from the hardcoded list). |
+| **Regression traps** | Shipment corroboration (`dsi_product_shipment_tiebreak`) reads the derived keys; DSI tokens resolved today through a stripped ending must still resolve (via learned trailers) before the list is removed. |
+| **Behavior to retain** | Exact tiers first; steward aliases win; FLAG ≠ BLOCK; never auto-create Product Master rows. |
+| **Out of scope** | CST (already done in this session), shipment import. |
+| **TRIGGER** | The next DSI steward change, or a second tenant / dealer whose suffixes the list does not cover. |

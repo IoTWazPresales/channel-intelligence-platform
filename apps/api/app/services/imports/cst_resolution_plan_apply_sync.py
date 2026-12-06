@@ -79,6 +79,7 @@ def run_cst_resolution_plan_apply_orchestrator(
                     job_id,
                     cid,
                     int(row["suggested_target_id"]),
+                    actor=payload.get("actor"),
                 )
                 combined["applied"] += 1
                 combined["results"].append({"candidate_id": cid, "status": "applied"})

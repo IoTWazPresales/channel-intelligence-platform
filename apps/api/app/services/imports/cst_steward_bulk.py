@@ -149,6 +149,7 @@ def apply_cst_steward_bulk(
     action: str,
     candidate_ids: list[int],
     product_id: int | None = None,
+    actor: str | None = None,
 ) -> dict[str, Any]:
     preview = preview_cst_steward_bulk(
         session, job_id, action=action, candidate_ids=candidate_ids, product_id=product_id
@@ -166,7 +167,7 @@ def apply_cst_steward_bulk(
             if action == "ignore":
                 ignore_cst_candidate_sync(session, job_id, cid)
             elif action == "resolve_product":
-                resolve_cst_candidate_sync(session, job_id, cid, int(product_id or 0))
+                resolve_cst_candidate_sync(session, job_id, cid, int(product_id or 0), actor=actor)
             else:
                 raise CstCandidateOpError(400, f"Unsupported CST bulk action: {action}")
             applied += 1

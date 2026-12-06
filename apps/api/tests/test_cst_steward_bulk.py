@@ -41,7 +41,7 @@ def test_preview_resolve_product_ok_and_terminal_skip():
 def test_apply_resolve_calls_resolve_sync(monkeypatch):
     calls: list[tuple[int, int]] = []
 
-    def _resolve(_session, job_id, candidate_id, entity_id):
+    def _resolve(_session, job_id, candidate_id, entity_id, **_kw):
         calls.append((candidate_id, entity_id))
         return {"id": candidate_id}
 

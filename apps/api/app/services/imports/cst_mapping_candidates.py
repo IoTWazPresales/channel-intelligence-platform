@@ -12,6 +12,7 @@ Entity types:
 from __future__ import annotations
 
 import logging
+from datetime import date
 from typing import Any
 
 from sqlalchemy import func, select
@@ -21,8 +22,14 @@ from app.models.import_customer_sellthrough_staging import ImportCustomerSellthr
 from app.models.import_distributor_si import ImportEntityMappingCandidate
 from app.models.ingestion import ImportJob
 from app.services.imports.cst_candidate_suggestions import (
+    REASON_PREFIX,
     build_cst_suggestions_for_candidate,
     load_product_index,
+)
+from app.services.imports.cst_d1 import (
+    customer_learned_trailers,
+    record_learned_trailer,
+    remember_cst_product_mapping,
 )
 from app.services.imports.customer_sell_through import (
     line_identifier_tokens,
@@ -112,6 +119,7 @@ def enrich_cst_open_candidates(db: Session, job_id: int) -> None:
 
     customer_id = resolve_customer_id_for_job(db, job)
     product_index = load_product_index(db)
+    trailers = customer_learned_trailers(db, customer_id)
 
     open_candidates = list(
         db.scalars(
@@ -134,15 +142,31 @@ def enrich_cst_open_candidates(db: Session, job_id: int) -> None:
             product_index=product_index,
             customer_id=customer_id,
             sample_raw_values=samples,
+            learned_trailers=trailers,
+            as_of=_context_date(cand.context, "period_from"),
         )
         _apply_suggestions_to_candidate(cand, suggestions)
 
     db.flush()
 
 
+def _context_date(context: Any, key: str) -> date | None:
+    raw = context.get(key) if isinstance(context, dict) else None
+    try:
+        return date.fromisoformat(str(raw)[:10]) if raw else None
+    except ValueError:
+        return None
+
+
 def _identifier_context(context: Any, data: dict[str, Any]) -> dict[str, Any]:
-    """The candidate's context with the identifiers its rows carried (N-0111); other keys kept."""
+    """The candidate's context with the identifiers its rows carried (N-0111) and the first and last
+    period of those rows (twin ranking, evidence card); other keys kept."""
     ctx = dict(context) if isinstance(context, dict) else {}
+    for key in ("period_from", "period_to"):
+        if data.get(key) is not None:
+            ctx[key] = data[key].isoformat()
+        else:
+            ctx.pop(key, None)
     if data.get("identifier_rows"):
         ctx["identifier_rows"] = data["identifier_rows"]
     else:
@@ -177,9 +201,25 @@ def upsert_cst_mapping_candidates(db: Session, job_id: int) -> None:
             if key:
                 agg = product_agg.setdefault(
                     key,
-                    {"row_count": 0, "total_units": None, "samples": [], "identifier_rows": [], "conflict_rows": 0},
+                    {
+                        "row_count": 0,
+                        "total_units": None,
+                        "samples": [],
+                        "identifier_rows": [],
+                        "conflict_rows": 0,
+                        "period_from": None,
+                        "period_to": None,
+                    },
                 )
                 agg["row_count"] += 1
+                period = getattr(line, "period_start_date", None)
+                if period is not None:
+                    agg["period_from"] = (
+                        period if agg["period_from"] is None else min(agg["period_from"], period)
+                    )
+                    agg["period_to"] = (
+                        period if agg["period_to"] is None else max(agg["period_to"], period)
+                    )
                 if line.units_sold is not None:
                     agg["total_units"] = (agg["total_units"] or 0.0) + float(line.units_sold)
                 if len(agg["samples"]) < 5 and primary not in agg["samples"]:
@@ -424,19 +464,88 @@ def _patch_staging_for_resolved_candidate(
                 line.resolved_location_id = int(entity_id)
 
 
+def _job_first_period(session: Session, job_id: int) -> date | None:
+    return session.scalar(
+        select(func.min(ImportCustomerSellthroughStagingLine.period_start_date)).where(
+            ImportCustomerSellthroughStagingLine.import_job_id == job_id
+        )
+    )
+
+
+def _confirmed_prefix(cand: ImportEntityMappingCandidate, entity_id: int) -> dict[str, Any] | None:
+    """The catalogue-prefix suggestion the steward just confirmed (same product), if any."""
+    ctx = cand.context if isinstance(cand.context, dict) else {}
+    for sug in ctx.get("suggestions") or []:
+        if (
+            isinstance(sug, dict)
+            and str(sug.get("reason") or "").startswith(REASON_PREFIX)
+            and int(sug.get("dim_id") or 0) == int(entity_id)
+            and sug.get("leftover")
+        ):
+            return sug
+    return None
+
+
+def _remember_product_mapping(
+    session: Session, cand: ImportEntityMappingCandidate, entity_id: int, actor: str | None
+) -> dict[str, Any]:
+    """Steward memory (Warren 2026-12-04): the mapping becomes this customer's CONFIRMED article
+    alias from the job's first period, and a confirmed catalogue prefix teaches the customer its trailer."""
+    job = session.get(ImportJob, int(cand.import_job_id))
+    customer_id = resolve_customer_id_for_job(session, job) if job is not None else None
+    if customer_id is None:
+        return {"alias": {"outcome": "no_customer"}}
+    memory: dict[str, Any] = {
+        "alias": remember_cst_product_mapping(
+            session,
+            customer_id=int(customer_id),
+            token=str(cand.normalized_key),
+            product_id=int(entity_id),
+            valid_from=_job_first_period(session, int(cand.import_job_id)),
+            actor=actor,
+            import_job_id=int(cand.import_job_id),
+        )
+    }
+    prefix = _confirmed_prefix(cand, entity_id)
+    if prefix is not None:
+        memory["learned_trailer"] = record_learned_trailer(
+            session,
+            customer_id=int(customer_id),
+            trailer=str(prefix["leftover"]),
+            actor=actor,
+            product_id=int(entity_id),
+            token=str(cand.normalized_key),
+            import_job_id=int(cand.import_job_id),
+        )
+    return memory
+
+
 def resolve_cst_candidate_sync(
     session: Session,
     job_id: int,
     candidate_id: int,
     entity_id: int,
+    *,
+    actor: str | None = None,
 ) -> dict[str, Any]:
+    """Map a candidate (steward). A product mapping is also remembered for the customer: a CONFIRMED
+    article alias and, when the steward confirmed a catalogue prefix, a learned trailer."""
     cand = _get_cst_candidate_or_raise(session, job_id, candidate_id)
+    memory = (
+        _remember_product_mapping(session, cand, int(entity_id), actor)
+        if cand.entity_type == CST_PRODUCT_ENTITY
+        else None
+    )
     cand.status = "resolved"
     cand.suggested_entity_id = int(entity_id)
     cand.match_reason = "steward_resolve"
     cand.confidence_score = 1.0
     ctx = dict(cand.context) if isinstance(cand.context, dict) else {}
     ctx["steward_resolved_entity_id"] = int(entity_id)
+    if actor:
+        ctx["steward_resolved_by"] = actor
+    if memory is not None:
+        ctx["steward_memory"] = memory
     cand.context = to_jsonable(ctx)
     _patch_staging_for_resolved_candidate(session, cand)
     session.flush()

@@ -19,6 +19,7 @@ from app.core.security import Role, get_current_user, get_optional_current_user,
 from app.core.tenant_scope import tenant_id_from_user, where_tenant
 from app.db.session_sync import SessionLocal
 from app.ingestion.pipeline import process_import_job_sync
+from app.services.platform_audit import actor_label_for
 from app.services.steward_audit import record_steward_audit_sync
 from app.services.imports.cst_mapping_candidates import (
     CstCandidateOpError,
@@ -2198,7 +2199,7 @@ async def resolve_cst_candidate(
     with SessionLocal() as sync_db:
         try:
             result = resolve_cst_candidate_sync(
-                sync_db, job_id, candidate_id, body.entity_id
+                sync_db, job_id, candidate_id, body.entity_id, actor=actor_label_for(user)
             )
             sync_db.commit()
         except CstCandidateOpError as exc:
@@ -2351,6 +2352,7 @@ def cst_steward_bulk_apply(
                 action=body.action,
                 candidate_ids=body.candidate_ids,
                 product_id=body.product_id,
+                actor=actor_label_for(user),
             )
             sync_db.commit()
         except CstCandidateOpError as exc:
@@ -2595,13 +2597,17 @@ def cst_resolution_plan_compute_async(
 def cst_resolution_plan_apply_async(
     job_id: int,
     body: CstResolutionPlanApplyBody,
+    user: dict = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Apply ready CST resolution-plan rows — per-candidate own target (never bulk single-target)."""
     with SessionLocal() as s:
         job = _get_cst_job_sync(s, job_id)
         _assert_cst_resolution_plan_dispatch_allowed(job)
 
-    payload = {"candidate_ids": [int(x) for x in body.candidate_ids]}
+    payload = {
+        "candidate_ids": [int(x) for x in body.candidate_ids],
+        "actor": actor_label_for(user),
+    }
     from app.services.imports.cst_resolution_plan_enqueue import (
         TASK_CST_RESOLUTION_PLAN_APPLY,
         enqueue_cst_resolution_plan_task,
