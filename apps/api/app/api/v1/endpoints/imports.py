@@ -1216,29 +1216,39 @@ async def cst_batch_propose(
     for f in files:
         raw = await f.read()
         payload.append((f.filename or "upload", raw))
-    groups = propose_cst_batch_groups(payload)
-    job_groups = [g for g in groups if g.signature == CST_CAPABLE_GROUP_SIGNATURE]
-    out: dict[str, Any] = {
-        "group_count": len(job_groups),
-        "file_count": len(payload),
-        "groups": batch_groups_preview_to_dict(groups),
-    }
-    if customer_id is not None:
-        from app.services.imports.cst_layouts import (
-            inspect_files_for_customer,
-            is_reporting_customer,
-            mapping_targets,
-        )
-        from app.services.merge_redirect import follow_customer_merge_redirect_sync
 
-        with SessionLocal() as sync_db:
-            cid = follow_customer_merge_redirect_sync(sync_db, int(customer_id)) or int(customer_id)
-            if not is_reporting_customer(sync_db, cid):
-                raise HTTPException(status_code=400, detail="This customer is not ticked as a reporting customer")
-            out["customer_id"] = cid
-            out["files"] = inspect_files_for_customer(sync_db, cid, payload)
-        out["targets"] = mapping_targets()
-    return out
+    def _propose() -> dict[str, Any]:
+        # Reading the files and the DB is sync work: it runs off the event loop
+        # (6 Dec 2026, job 1702).
+        groups = propose_cst_batch_groups(payload)
+        job_groups = [g for g in groups if g.signature == CST_CAPABLE_GROUP_SIGNATURE]
+        out: dict[str, Any] = {
+            "group_count": len(job_groups),
+            "file_count": len(payload),
+            "groups": batch_groups_preview_to_dict(groups),
+        }
+        if customer_id is not None:
+            from app.services.imports.cst_layouts import (
+                inspect_files_for_customer,
+                is_reporting_customer,
+                mapping_targets,
+            )
+            from app.services.merge_redirect import follow_customer_merge_redirect_sync
+
+            with SessionLocal() as sync_db:
+                cid = follow_customer_merge_redirect_sync(sync_db, int(customer_id))
+                cid = cid or int(customer_id)
+                if not is_reporting_customer(sync_db, cid):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="This customer is not ticked as a reporting customer",
+                    )
+                out["customer_id"] = cid
+                out["files"] = inspect_files_for_customer(sync_db, cid, payload)
+            out["targets"] = mapping_targets()
+        return out
+
+    return await asyncio.to_thread(_propose)
 
 
 class CstConfirmYearBody(BaseModel):
@@ -1277,6 +1287,50 @@ def cst_confirm_year(job_id: int, body: CstConfirmYearBody):
         }
 
 
+def _dispatch_cst_upload_job(job_id: int) -> dict[str, Any]:
+    """Hand a stored CST upload job to the worker (``imports.process_job``).
+
+    Sync: call it off the event loop. Same claim, enqueue and task slot as ``/jobs/{id}/retry``.
+    When the broker is down the shared helper runs the pipeline inline (in the calling thread), so
+    the upload still completes. A dispatch that fails after the claim marks the job failed, so it
+    is never left ``running`` with no task.
+    """
+    from app.ingestion.pipeline import STAGE_FAILED
+    from app.services.imports.import_job_background_metadata import (
+        clear_background_task_metadata_on_job,
+        job_db_indicates_pipeline_finished,
+    )
+
+    task_id: str | None = None
+    try:
+        claim_import_pipeline_dispatch(job_id)
+        _dispatched, task_id = _enqueue_import_pipeline_job(
+            job_id, log_label="CST upload", in_process_thread_name=f"cst-upload-{job_id}"
+        )
+        _persist_pipeline_celery_task_id(job_id, task_id)
+    except Exception as exc:  # noqa: BLE001 - reported on the outcome, the other jobs still go
+        logger.exception("CST upload: could not start the load job_id=%s", job_id)
+        reason = getattr(exc, "detail", exc)
+        message = f"The file was stored but its load could not be started: {reason}"[:500]
+        with SessionLocal() as db:
+            job = db.get(ImportJob, job_id)
+            if job is not None and not job_db_indicates_pipeline_finished(job):
+                clear_background_task_metadata_on_job(job)
+                job.status = "failed"
+                job.stage = STAGE_FAILED
+                job.error_summary = message
+                db.add(job)
+                db.commit()
+        return {"outcome": "error", "error": message, "status": "failed", "stage": STAGE_FAILED}
+    with SessionLocal() as db:
+        job = db.get(ImportJob, job_id)
+        return {
+            "status": job.status if job is not None else None,
+            "stage": job.stage if job is not None else None,
+            "task_id": task_id,
+        }
+
+
 @router.post("/cst/batch-jobs", dependencies=_STEWARD_WRITE)
 async def cst_batch_create_jobs(
     customer_id: int = Form(...),
@@ -1296,6 +1350,11 @@ async def cst_batch_create_jobs(
     placed returns an error outcome and is not attached to a job.
     N-0111: ``cst_stock_only`` loads on-hand without units; ``cst_confirmed_year`` is the year of
     week numbers that carry none (nothing with such numbers loads without it).
+
+    The request stores the files and the jobs and returns at once: each job is parsed, validated
+    and loaded by the worker (``imports.process_job``, the same ``process_import_job_sync`` as
+    before), so a large file no longer holds the API's event loop. Poll
+    ``/jobs/{id}/dsi-progress`` and ``/jobs/{id}``.
     """
     confirmed_year = _confirmed_year_form(cst_confirmed_year)
     from app.services.imports.cst_layouts import create_customer_upload_jobs
@@ -1317,9 +1376,9 @@ async def cst_batch_create_jobs(
         raw = await f.read()
         payload.append((f.filename or "upload", raw))
 
-    with SessionLocal() as sync_db:
-        try:
-            outcomes = create_customer_upload_jobs(
+    def _create_and_dispatch() -> list[dict[str, Any]]:
+        with SessionLocal() as sync_db:
+            created = create_customer_upload_jobs(
                 sync_db,
                 customer_id=customer_id,
                 filenames_and_bytes=payload,
@@ -1329,9 +1388,17 @@ async def cst_batch_create_jobs(
                 confirmed_year=confirmed_year,
                 # The import mode picked in the wizard: apply loads matched rows as the file is read.
                 import_mode="apply" if (import_mode or "").strip().lower() == "apply" else "validate",
+                process=False,
             )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+        for outcome in created:
+            if outcome.get("outcome") == "created":
+                outcome.update(_dispatch_cst_upload_job(int(outcome["import_job_id"])))
+        return created
+
+    try:
+        outcomes = await asyncio.to_thread(_create_and_dispatch)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     return {
         "group_count": sum(1 for o in outcomes if o.get("outcome") == "created"),
         "jobs": outcomes,

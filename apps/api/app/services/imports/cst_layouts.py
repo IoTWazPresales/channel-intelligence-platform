@@ -195,6 +195,14 @@ def cst_template_expected_columns(db: Session) -> dict[str, Any]:
     return normalize_cst_expected_columns(tpl.expected_columns if tpl and tpl.expected_columns else {})
 
 
+# Rows of each sheet read when only the columns are needed. Header detection looks at the first
+# ten rows, so the columns (and the layout they match) come out the same; a whole read of an 11 MB
+# workbook took 34 s in the upload request (6 Dec 2026, job 1702). Samples need the whole read: a
+# compiled file can leave a column blank for its first thousands of rows, so the mapping step still
+# reads everything.
+SNIFF_MAX_ROWS = 200
+
+
 def _fallback_header_row(raw: pd.DataFrame) -> int | None:
     """Row of the first ten with the most filled cells (a header the aliases do not recognise)."""
     best_row, best_count = None, 1
@@ -210,21 +218,24 @@ def sniff_columns(
     raw_bytes: bytes,
     expected_columns: dict[str, Any],
     field_mapping: dict[str, str] | None = None,
+    *,
+    max_rows: int | None = None,
 ) -> dict[str, Any] | None:
     """Columns the parser would read: the header row its alias match finds, else the fullest of the first rows.
 
     Returns ``{"columns": [...], "samples": {column: [first values]}}`` or ``None`` when the file
-    cannot be read or holds no header.
+    cannot be read or holds no header. ``max_rows`` (e.g. ``SNIFF_MAX_ROWS``) reads only the top of
+    each sheet: the same columns, but samples only from those rows. ``None`` reads every row.
     """
     expected = normalize_cst_expected_columns(expected_columns)
     alias_index = _build_alias_index(dict(field_mapping or {}), expected)
     try:
-        df, _first = _select_sheet_with_header(raw_bytes, filename, alias_index)
+        df, _first = _select_sheet_with_header(raw_bytes, filename, alias_index, max_rows=max_rows)
     except Exception:
         return None
     if df is None:
         try:
-            sheets = _read_workbook_sheets(raw_bytes, filename)
+            sheets = _read_workbook_sheets(raw_bytes, filename, max_rows=max_rows)
         except Exception:
             return None
         for _name, raw in sheets:
@@ -712,6 +723,7 @@ def create_customer_upload_jobs(
     stock_only: bool = False,
     confirmed_year: int | None = None,
     import_mode: str = "validate",
+    process: bool = True,
 ) -> list[dict[str, Any]]:
     """Upload files for one reporting customer.
 
@@ -719,6 +731,8 @@ def create_customer_upload_jobs(
     an entry in ``new_layouts`` (``signature``, ``name``, ``field_mapping``) from the column-mapping
     step, which is saved for the customer before the job is made. Files whose layouts share a report
     structure share one import job. Returns one outcome per job or failed file.
+    ``process=False`` stores the jobs without parsing them (see ``create_cst_batch_job_sync``); the
+    caller dispatches them.
     """
     from app.services.imports.cst_batch import create_cst_batch_job_sync
     from app.services.merge_redirect import follow_customer_merge_redirect_sync
@@ -733,7 +747,8 @@ def create_customer_upload_jobs(
     placed: list[tuple[str, bytes, CustomerSellthroughLayout]] = []
 
     for filename, raw in filenames_and_bytes:
-        info = sniff_columns(filename, raw, expected)
+        # Only the columns are used here (layout match and mapping check): read the top of the file.
+        info = sniff_columns(filename, raw, expected, max_rows=SNIFF_MAX_ROWS)
         if info is None:
             outcomes.append(
                 {"outcome": "error", "filenames": [filename], "error": "The file could not be read or has no header row"}
@@ -798,6 +813,7 @@ def create_customer_upload_jobs(
                 field_mapping=mapping,
                 layout_ids=[int(lay.id) for lay in layouts],
                 report_structure_type=structure,
+                process=process,
             )
         except Exception as exc:  # one failed group must not hide the others
             outcomes.append({"outcome": "error", "filenames": names, "error": str(exc)})
@@ -807,6 +823,7 @@ def create_customer_upload_jobs(
             {
                 "outcome": "created",
                 "import_job_id": int(job.id),
+                "status": job.status,
                 "stage": job.stage,
                 "filenames": names,
                 "file_count": len(items),

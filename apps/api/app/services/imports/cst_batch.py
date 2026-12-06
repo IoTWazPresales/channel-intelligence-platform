@@ -75,13 +75,15 @@ def normalized_cst_header_signature(
     filename: str, raw_bytes: bytes
 ) -> tuple[str, int, int, bool, str | None]:
     """Diagnose a file: header fingerprint + CST-mappable flag."""
+    from app.services.imports.cst_layouts import SNIFF_MAX_ROWS
     from app.services.imports.parsers.customer_sell_through_flat import (
         _normalize_text,
         _read_workbook_sheets,
     )
 
     try:
-        sheets = _read_workbook_sheets(raw_bytes, filename)
+        # Only the first row of each sheet and the sheet count are used: read the top of each sheet.
+        sheets = _read_workbook_sheets(raw_bytes, filename, max_rows=SNIFF_MAX_ROWS)
     except Exception:
         return ("unmappable", 0, 0, True, "parse_error")
 
@@ -172,9 +174,14 @@ def create_cst_batch_job_sync(
     field_mapping: dict[str, str] | None = None,
     layout_ids: list[int] | None = None,
     report_structure_type: str | None = None,
+    process: bool = True,
 ) -> ImportJob:
     """Create one CST import job with N raw files; run process sync.
 
+    ``process=False`` stores the files and the job (status ``pending``, stage ``uploaded``) and
+    returns without parsing: the upload endpoint then hands the job to the worker
+    (``imports.process_job``), which runs the same ``process_import_job_sync`` off the API's event
+    loop.
     ``sales_only`` (N-0110): the operator marked the upload as units without on-hand.
     ``stock_only`` (N-0111): on-hand without units sold; it never wipes sales.
     ``confirmed_year`` (N-0111): the year of week numbers that carry none.
@@ -250,6 +257,8 @@ def create_cst_batch_job_sync(
         )
     db.commit()
     db.refresh(job)
+    if not process:
+        return job
 
     from app.ingestion.pipeline import process_import_job_sync
 

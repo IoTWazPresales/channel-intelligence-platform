@@ -365,16 +365,23 @@ def _excel_engine_for_filename(filename: str) -> str | None:
     return None
 
 
-def _read_workbook_sheets(file_bytes: bytes, filename: str) -> list[tuple[str, pd.DataFrame]]:
+def _read_workbook_sheets(
+    file_bytes: bytes, filename: str, *, max_rows: int | None = None
+) -> list[tuple[str, pd.DataFrame]]:
+    """Every sheet as a raw grid (no header). ``max_rows`` reads only the top of each sheet.
+
+    The parse reads whole sheets (``max_rows=None``). Header sniffing passes ``max_rows``: header
+    detection looks at the first ten rows only, and a whole read of an 11 MB workbook takes ~35 s.
+    """
     lower = (filename or "").lower()
     bio = io.BytesIO(file_bytes)
     if lower.endswith(".csv"):
-        return [("Sheet1", pd.read_csv(bio, header=None, dtype=object))]
+        return [("Sheet1", pd.read_csv(bio, header=None, dtype=object, nrows=max_rows))]
     engine = _excel_engine_for_filename(filename)
     if engine is not None:
         book = pd.ExcelFile(bio, engine=engine)
         return [
-            (name, pd.read_excel(book, sheet_name=name, header=None, dtype=object))
+            (name, pd.read_excel(book, sheet_name=name, header=None, dtype=object, nrows=max_rows))
             for name in book.sheet_names
         ]
     raise ValueError("Unsupported file type; use .csv, .xlsx, .xlsm, or .xls")
@@ -513,8 +520,9 @@ def _select_sheet_with_header(
     *,
     feed_profile: dict[str, Any] | None = None,
     preferred_sheet_names: list[str] | None = None,
+    max_rows: int | None = None,
 ) -> tuple[pd.DataFrame, int] | tuple[None, None]:
-    sheets = _read_workbook_sheets(file_bytes, filename)
+    sheets = _read_workbook_sheets(file_bytes, filename, max_rows=max_rows)
     prefer = {str(n).strip().lower() for n in (preferred_sheet_names or []) if n}
     ordered = sheets
     if prefer:
