@@ -87,7 +87,7 @@ export function StewardBulkSection({
     setApplyAllConfirmOpen,
     applyResolutionPlan,
     readyPlanCandidateIds,
-    applyAllProvisionalStats,
+    applyAllProvisionalStats = { provisionalCustomerReady: 0, unassignedGeoReady: 0, fallbackGeoReady: 0 },
   } = plan;
 
   return (

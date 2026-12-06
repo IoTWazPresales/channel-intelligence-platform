@@ -1,7 +1,7 @@
 'use client';
 
 import { Alert, Box, Button, Chip, Stack, Typography } from '@mui/material';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
 import {
@@ -14,7 +14,14 @@ import { StewardEvidenceSummary } from '@/features/import-steward/StewardEvidenc
 import { StewardSuggestionCards } from '@/features/import-steward/StewardSuggestionCards';
 import { apiGet, safeDisplayError } from '@/lib/api';
 
-import type { CstCandidateSuggestion, CstEntityTabId, CstMappingCandidate } from './cstImportSteward.config';
+import { CstCandidateEvidenceCard, CstCandidateMatchSummary, matchReasonLabel } from './CstCandidateEvidenceCard';
+import type {
+  CstCandidateEvidence,
+  CstCandidateSuggestion,
+  CstEntityTabId,
+  CstMappingCandidate,
+} from './cstImportSteward.config';
+import { DsiEligibleProductPicker } from './dsi/DsiEligibleProductPicker';
 
 type DimPick = { id: number; label: string };
 
@@ -103,6 +110,28 @@ async function fetchLocationOptions(
     }));
 }
 
+/** The drawer's evidence (read only): the match, candidate products and this customer's shipments. */
+function useCandidateEvidence(candidate: CstMappingCandidate, enabled: boolean) {
+  const [evidence, setEvidence] = useState<CstCandidateEvidence | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const ctrl = new AbortController();
+    setEvidence(null);
+    setError(null);
+    apiGet<CstCandidateEvidence>(
+      `/api/v1/imports/jobs/${candidate.import_job_id}/cst-candidates/${candidate.id}/evidence`,
+      { signal: ctrl.signal }
+    )
+      .then((ev) => setEvidence(ev && Array.isArray(ev.products) ? ev : null))
+      .catch((e) => {
+        if (!ctrl.signal.aborted) setError(safeDisplayError(e));
+      });
+    return () => ctrl.abort();
+  }, [candidate.import_job_id, candidate.id, enabled]);
+  return { evidence, error };
+}
+
 export function CstCandidateStewardDrawer({
   candidate,
   entity,
@@ -124,6 +153,8 @@ export function CstCandidateStewardDrawer({
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [mappingDimId, setMappingDimId] = useState<number | null>(null);
+  const [pickedProductId, setPickedProductId] = useState<number | ''>('');
+  const { evidence, error: evidenceError } = useCandidateEvidence(candidate, entity === 'product');
 
   const fetchOptions = useCallback(
     (q: string, signal: AbortSignal) => {
@@ -172,7 +203,9 @@ export function CstCandidateStewardDrawer({
         targetId: s.dim_id,
         label: s.label,
         score: s.score,
-        reason: s.reason,
+        reason: [matchReasonLabel(s.reason) || s.reason, s.leftover ? `left over ${s.leftover}` : '']
+          .filter(Boolean)
+          .join(' · '),
         onMap: (dimId: number) => {
           void runResolve(dimId);
         },
@@ -212,8 +245,8 @@ export function CstCandidateStewardDrawer({
             />
           ) : null}
           {candidate.match_reason ? (
-            <Typography variant="caption" color="text.secondary">
-              {candidate.match_reason}
+            <Typography variant="caption" color="text.secondary" title={candidate.match_reason}>
+              {matchReasonLabel(candidate.match_reason)}
             </Typography>
           ) : null}
         </Stack>
@@ -226,6 +259,41 @@ export function CstCandidateStewardDrawer({
         />
 
         {entity === 'product' ? <CandidateIdentifiers context={candidate.context} /> : null}
+
+        {entity === 'product' && evidence ? <CstCandidateMatchSummary evidence={evidence} /> : null}
+
+        {entity === 'product' && evidence && evidence.products.length > 0 ? (
+          <Stack spacing={1.5} data-testid="cst-import-candidate-products">
+            <CstCandidateEvidenceCard evidence={evidence} />
+            {/* The picker's table is wider than a phone: it scrolls sideways here, leaving DSI's view as it is. */}
+            <Box sx={{ overflowX: 'auto' }} data-testid="cst-import-candidate-picker-scroll">
+              <DsiEligibleProductPicker
+                caption="Candidate products — choose one to map"
+                products={evidence.products}
+                selectedProductId={pickedProductId}
+                onSelectProductId={setPickedProductId}
+                disabled={Boolean(busy || pending)}
+              />
+            </Box>
+            <Box>
+              <Button
+                size="small"
+                variant="contained"
+                disabled={pickedProductId === '' || busy || pending}
+                onClick={() => pickedProductId !== '' && void runResolve(pickedProductId)}
+                data-testid="cst-import-map-picked"
+              >
+                Map to selected product
+              </Button>
+            </Box>
+          </Stack>
+        ) : null}
+
+        {entity === 'product' && evidenceError ? (
+          <Alert severity="warning" data-testid="cst-import-evidence-error">
+            Evidence could not be loaded: {evidenceError}
+          </Alert>
+        ) : null}
 
         <StewardSuggestionCards
           suggestions={suggestionItems}

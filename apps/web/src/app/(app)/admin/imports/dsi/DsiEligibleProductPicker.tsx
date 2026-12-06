@@ -22,6 +22,9 @@ export type DsiEligibleProductSnapshot = {
   sales_model_name?: string | null;
   is_active?: boolean;
   lifecycle_status?: string | null;
+  /** Optional (CST map drawer): shown in a Barcode column only when a product has one. */
+  ean?: string | null;
+  upc?: string | null;
 };
 
 export function DsiEligibleProductPicker({
@@ -30,20 +33,23 @@ export function DsiEligibleProductPicker({
   selectedProductId,
   onSelectProductId,
   disabled,
+  caption = 'Multiple eligible Product Master rows — choose one to resolve',
 }: {
   tier?: string | null;
   products: DsiEligibleProductSnapshot[];
   selectedProductId: number | '';
   onSelectProductId: (id: number | '') => void;
   disabled?: boolean;
+  caption?: string;
 }) {
   if (!products.length) return null;
+  const showBarcode = products.some((p) => Boolean(p.ean || p.upc));
 
   return (
     <Stack spacing={1.5} data-testid="dsi-eligible-product-picker">
       <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
         <Typography variant="caption" color="text.secondary">
-          Multiple eligible Product Master rows — choose one to resolve
+          {caption}
         </Typography>
         {tier ? <Chip size="small" variant="outlined" label={`Tier: ${tier}`} /> : null}
       </Stack>
@@ -76,6 +82,7 @@ export function DsiEligibleProductPicker({
             <TableCell>ID</TableCell>
             <TableCell>SKU</TableCell>
             <TableCell>Part / model</TableCell>
+            {showBarcode ? <TableCell>Barcode</TableCell> : null}
             <TableCell>Lifecycle</TableCell>
           </TableRow>
         </TableHead>
@@ -95,6 +102,9 @@ export function DsiEligibleProductPicker({
               <TableCell>
                 {[p.part_number, p.sales_model_name].filter(Boolean).join(' · ') || '—'}
               </TableCell>
+              {showBarcode ? (
+                <TableCell>{[p.ean, p.upc].filter(Boolean).join(' · ') || '—'}</TableCell>
+              ) : null}
               <TableCell>
                 {p.lifecycle_status || (p.is_active === false ? 'inactive' : 'active')}
               </TableCell>

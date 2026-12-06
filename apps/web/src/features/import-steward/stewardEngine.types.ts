@@ -183,12 +183,13 @@ export type StewardBulkEngineConfig = Pick<
   bulkPreviewPath: (importJobId: number) => string;
   bulkApplyPath: (importJobId: number) => string;
   bulkIgnoreAsyncPath: (importJobId: number) => string;
-  bulkProvisionalCustomersAsyncPath: (importJobId: number) => string;
+  /** Bulk "create provisional customers"; left out where it is not offered (CST, Warren 2026-12-04). */
+  bulkProvisionalCustomersAsyncPath?: (importJobId: number) => string;
 
   bulkIgnoreBackgroundKind: string;
-  bulkProvisionalBackgroundKind: string;
+  bulkProvisionalBackgroundKind?: string;
   bulkIgnoreBackgroundLabel: (importJobId: number) => string;
-  bulkProvisionalBackgroundLabel: (importJobId: number) => string;
+  bulkProvisionalBackgroundLabel?: (importJobId: number) => string;
 
   pollBulkProvisionalTask: (
     importJobId: number,
@@ -258,7 +259,8 @@ export type StewardBulkPlanSlice = {
   setApplyAllConfirmOpen: (open: boolean) => void;
   applyResolutionPlan: { isPending: boolean; mutateAsync: (ids: number[]) => Promise<unknown> };
   readyPlanCandidateIds: number[];
-  applyAllProvisionalStats: {
+  /** Provisional creates in the apply-all dialog; left out where none are offered (CST). */
+  applyAllProvisionalStats?: {
     provisionalCustomerReady: number;
     unassignedGeoReady: number;
     fallbackGeoReady: number;

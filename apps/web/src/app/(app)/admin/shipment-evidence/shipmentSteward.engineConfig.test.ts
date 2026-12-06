@@ -12,7 +12,7 @@ describe('shipmentSteward.engineConfig bulk binding', () => {
       '/api/v1/shipment-evidence/import-jobs/42/shipment-steward-bulk-apply'
     );
     expect(SHIPMENT_ENGINE_CONFIG.bulkIgnoreAsyncPath(42)).toContain('shipment-steward-bulk-ignore');
-    expect(SHIPMENT_ENGINE_CONFIG.bulkProvisionalCustomersAsyncPath(42)).toContain(
+    expect(SHIPMENT_ENGINE_CONFIG.bulkProvisionalCustomersAsyncPath?.(42)).toContain(
       'shipment-steward-bulk-provisional-customers'
     );
   });

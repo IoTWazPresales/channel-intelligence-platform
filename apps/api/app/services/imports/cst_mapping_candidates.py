@@ -649,3 +649,177 @@ def mark_steward_mapped_cst_lines_resolved(session: Session, job_id: int) -> int
     )
     session.flush()
     return int(res.rowcount or 0)
+
+
+# ---------------------------------------------------------- map drawer evidence (Warren 2026-12-04)
+
+_EVIDENCE_MAX_PRODUCTS = 10
+
+
+def _evidence_product_ids(cand: ImportEntityMappingCandidate) -> list[int]:
+    """Products the drawer shows: the suggestions, every twin they were ranked against, and the
+    products the rows' identifiers matched (ambiguous ones included), in that order."""
+    ctx = cand.context if isinstance(cand.context, dict) else {}
+    ids: list[int] = []
+
+    def add(raw: Any) -> None:
+        try:
+            pid = int(raw)
+        except (TypeError, ValueError):
+            return
+        if pid > 0 and pid not in ids:
+            ids.append(pid)
+
+    for sug in ctx.get("suggestions") or []:
+        if isinstance(sug, dict):
+            add(sug.get("dim_id"))
+            twin = sug.get("twin_evidence") if isinstance(sug.get("twin_evidence"), dict) else {}
+            for c in twin.get("sku_twin_candidates") or []:
+                if isinstance(c, dict):
+                    add(c.get("product_id"))
+    for row in ctx.get("identifier_rows") or []:
+        for m in (row.get("matched") or []) if isinstance(row, dict) else []:
+            for pid in (m.get("product_ids") or []) if isinstance(m, dict) else []:
+                add(pid)
+    return ids[:_EVIDENCE_MAX_PRODUCTS]
+
+
+def _current_in_period(
+    p: Any, period_from: date | None, period_to: date | None
+) -> tuple[bool | None, str]:
+    """Was the product current in the rows' periods, by its Product Master launch and retire dates?
+    None when Product Master has neither date (unknown, not "no")."""
+    launch, retired = getattr(p, "launch_date", None), getattr(p, "retired_date", None)
+    if launch is None and retired is None:
+        return None, "no launch or retire date in Product Master"
+    if period_from is None or period_to is None:
+        return None, "the rows have no period"
+    if launch is not None and launch > period_to:
+        return False, f"launched {launch.isoformat()}, after the rows"
+    if retired is not None and retired < period_from:
+        return False, f"retired {retired.isoformat()}, before the rows"
+    return True, "launched before and not retired before the rows"
+
+
+def _customer_shipments(
+    session: Session, customer_id: int, product_ids: list[int]
+) -> dict[int, dict[str, Any]]:
+    """Live inbound shipments resolved to this customer, per product: units by month, first and last
+    date (POD date, else ship-confirm date, as the twin ranking reads them)."""
+    from sqlalchemy import text
+
+    from app.services.shipment_live_line import live_line_sql
+
+    if not product_ids:
+        return {}
+    day = "coalesce(pod_date, ship_confirm_date)"
+    sql = f"""
+        SELECT product_id,
+               to_char(date_trunc('month', {day}), 'YYYY-MM') AS month,
+               coalesce(sum(quantity), 0) AS qty,
+               min({day}) AS first_date,
+               max({day}) AS last_date
+        FROM fact_inbound_shipment
+        WHERE product_id = ANY(:ids)
+          AND resolved_customer_id = :cid
+          AND {day} IS NOT NULL
+          AND {live_line_sql()}
+        GROUP BY product_id, 2
+        ORDER BY product_id, 2
+    """
+    out: dict[int, dict[str, Any]] = {}
+    params = {"ids": list(product_ids), "cid": int(customer_id)}
+    for row in session.execute(text(sql), params).mappings():
+        pid = int(row["product_id"])
+        entry = out.setdefault(
+            pid, {"by_month": {}, "first": None, "last": None, "total_units": 0.0}
+        )
+        qty = float(row["qty"] or 0)
+        entry["by_month"][str(row["month"])] = qty
+        entry["total_units"] += qty
+        first, last = row["first_date"], row["last_date"]
+        if entry["first"] is None or (first and first < entry["first"]):
+            entry["first"] = first
+        if entry["last"] is None or (last and last > entry["last"]):
+            entry["last"] = last
+    return out
+
+
+def cst_candidate_evidence_sync(
+    session: Session, job_id: int, candidate_id: int
+) -> dict[str, Any]:
+    """What the map drawer shows for one product candidate: the match (reason, matched
+    identifier, leftover) and, per candidate product, its identifiers and lifecycle, this
+    customer's shipments by month with the first and last, and whether it was current in the
+    rows' periods. Read only."""
+    from app.models.dimensions import DimCustomer, DimProduct
+
+    cand = _get_cst_candidate_or_raise(session, job_id, candidate_id)
+    if cand.entity_type != CST_PRODUCT_ENTITY:
+        raise CstCandidateOpError(400, "Evidence is for product candidates")
+    job = session.get(ImportJob, int(job_id))
+    customer_id = resolve_customer_id_for_job(session, job) if job is not None else None
+    customer = None if customer_id is None else session.get(DimCustomer, int(customer_id))
+    ctx = cand.context if isinstance(cand.context, dict) else {}
+    period_from, period_to = _context_date(ctx, "period_from"), _context_date(ctx, "period_to")
+    suggestions = [s for s in ctx.get("suggestions") or [] if isinstance(s, dict)]
+    by_sug = {int(s["dim_id"]): s for s in suggestions if s.get("dim_id") is not None}
+    top = suggestions[0] if suggestions else {}
+
+    ids = _evidence_product_ids(cand)
+    found = session.scalars(select(DimProduct).where(DimProduct.id.in_(ids or [-1])))
+    products = {int(p.id): p for p in found}
+    shipments = {} if customer_id is None else _customer_shipments(session, int(customer_id), ids)
+    rows: list[dict[str, Any]] = []
+    for pid in ids:
+        p = products.get(pid)
+        if p is None:
+            continue
+        current, why = _current_in_period(p, period_from, period_to)
+        ship = shipments.get(pid)
+        sug = by_sug.get(pid)
+        rows.append(
+            {
+                "product_id": pid,
+                "sku": p.sku,
+                "part_number": p.part_number,
+                "sales_model_name": p.sales_model_name,
+                "ean": p.ean,
+                "upc": p.upc,
+                "lifecycle_status": p.lifecycle_status,
+                "is_active": bool(p.is_active),
+                "launch_date": p.launch_date.isoformat() if p.launch_date else None,
+                "retired_date": p.retired_date.isoformat() if p.retired_date else None,
+                "suggested": sug is not None,
+                "suggestion_reason": sug.get("reason") if sug else None,
+                "shipments": {
+                    "by_month": ship["by_month"],
+                    "first": ship["first"].isoformat() if ship["first"] else None,
+                    "last": ship["last"].isoformat() if ship["last"] else None,
+                    "total_units": round(ship["total_units"], 4),
+                }
+                if ship
+                else {"by_month": {}, "first": None, "last": None, "total_units": 0.0},
+                "current_in_period": current,
+                "current_reason": why,
+            }
+        )
+    return {
+        "candidate_id": int(cand.id),
+        "token": cand.normalized_key,
+        "customer_id": customer_id,
+        "customer_name": customer.name if customer is not None else None,
+        "period_from": period_from.isoformat() if period_from else None,
+        "period_to": period_to.isoformat() if period_to else None,
+        "match": {
+            "reason": top.get("reason"),
+            "matched_identifier": top.get("matched_identifier"),
+            "matched_field": top.get("matched_field"),
+            "leftover": top.get("leftover"),
+            "learned_trailer": top.get("learned_trailer"),
+            "score": top.get("score"),
+        }
+        if top
+        else None,
+        "products": rows,
+    }

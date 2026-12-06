@@ -97,6 +97,30 @@ function pairTarget(targets: MoneyTarget[], field: string, basis: string): strin
   return targets.find((t) => t.field === field && t.basis === basis)?.value;
 }
 
+/** Below `sm` each row stacks: the file column and its unmap button, then figure, VAT basis and status. */
+const PHONE_STACKED_TABLE_SX = {
+  minWidth: { xs: 0, sm: 560 },
+  '& thead': { display: { xs: 'none', sm: 'table-header-group' } },
+  '& tbody tr': {
+    display: { xs: 'grid', sm: 'table-row' },
+    gridTemplateColumns: '1fr auto',
+    columnGap: 1,
+    rowGap: 1,
+    py: { xs: 1.25, sm: 0 },
+    borderBottom: { xs: 1, sm: 0 },
+    borderColor: 'divider',
+  },
+  '& tbody td': {
+    display: { xs: 'block', sm: 'table-cell' },
+    borderBottom: { xs: 'none' },
+    px: { xs: 0 },
+    py: { xs: 0 },
+  },
+  '& tbody td:nth-of-type(1)': { gridColumn: '1', gridRow: '1', alignSelf: 'center' },
+  '& tbody td:nth-of-type(5)': { gridColumn: '2', gridRow: '1' },
+  '& tbody td:nth-of-type(2), & tbody td:nth-of-type(3), & tbody td:nth-of-type(4)': { gridColumn: '1 / -1' },
+} as const;
+
 type RowProps = {
   layout: MoneyReviewLayout;
   column: string;
@@ -281,7 +305,7 @@ function LayoutCard({ layout, targets, fields, canWrite }: LayoutCardProps) {
 
       {rows.length ? (
         <TableContainer sx={{ mt: 1, overflowX: 'auto' }}>
-          <Table size="small" sx={{ minWidth: 560 }}>
+          <Table size="small" sx={PHONE_STACKED_TABLE_SX}>
             <TableHead>
               <TableRow>
                 <TableCell>File column</TableCell>

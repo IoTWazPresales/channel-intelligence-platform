@@ -81,7 +81,6 @@ _WRITE_MATRIX: dict[tuple[str, str], frozenset[Role]] = {
     ("POST", f"{_I}/jobs/{{job_id}}/cst-steward-bulk-apply"): _STEWARD,
     ("POST", f"{_I}/jobs/{{job_id}}/cst-load"): _STEWARD,
     ("POST", f"{_I}/jobs/{{job_id}}/cst-steward-bulk-ignore/apply-async"): _STEWARD,
-    ("POST", f"{_I}/jobs/{{job_id}}/cst-steward-bulk-provisional-customers/apply-async"): _STEWARD,
     ("POST", f"{_I}/jobs/{{job_id}}/cst-resolution-plan"): _STEWARD,
     ("POST", f"{_I}/jobs/{{job_id}}/cst-resolution-plan/compute-async"): _STEWARD,
     ("POST", f"{_I}/jobs/{{job_id}}/cst-resolution-plan/apply-async"): _STEWARD,

@@ -121,14 +121,9 @@ const CST_BULK_ENGINE_CONFIG: StewardBulkEngineConfig = {
   bulkApplyPath: (importJobId) => `/api/v1/imports/jobs/${importJobId}/cst-steward-bulk-apply`,
   bulkIgnoreAsyncPath: (importJobId) =>
     `/api/v1/imports/jobs/${importJobId}/cst-steward-bulk-ignore/apply-async`,
-  bulkProvisionalCustomersAsyncPath: (importJobId) =>
-    `/api/v1/imports/jobs/${importJobId}/cst-steward-bulk-provisional-customers/apply-async`,
 
   bulkIgnoreBackgroundKind: 'cst_bulk',
-  bulkProvisionalBackgroundKind: 'cst_bulk',
   bulkIgnoreBackgroundLabel: (importJobId) => `Ignoring sell-through candidates (job ${importJobId})`,
-  bulkProvisionalBackgroundLabel: (importJobId) =>
-    `Sell-through provisional (unsupported, job ${importJobId})`,
 
   pollBulkProvisionalTask: async (importJobId, taskId) =>
     pollCstBulkStewardTask<StewardBulkApplyResponse>(importJobId, taskId),

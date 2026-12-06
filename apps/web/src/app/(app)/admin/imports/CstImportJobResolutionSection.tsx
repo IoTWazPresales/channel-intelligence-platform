@@ -723,41 +723,40 @@ export function CstImportJobResolutionSection({
         }
         drawer={
           effectiveDetailCandidate ? (
-            <Box sx={{ p: 1.5, borderLeft: { md: '1px solid' }, borderColor: 'divider' }}>
-              <CstCandidateStewardDrawer
-                candidate={{
-                  id: effectiveDetailCandidate.id,
-                  import_job_id: importJobId,
-                  entity_type: effectiveDetailCandidate.entity_type,
-                  normalized_key: effectiveDetailCandidate.normalized_key,
-                  row_count: effectiveDetailCandidate.row_count,
-                  total_units: effectiveDetailCandidate.total_units,
-                  sample_raw_values: effectiveDetailCandidate.sample_raw_values,
-                  match_reason: effectiveDetailCandidate.match_reason,
-                  confidence_score: effectiveDetailCandidate.confidence_score,
-                  status: effectiveDetailCandidate.status,
-                  plan_class: effectiveDetailCandidate.plan_class,
-                  ready: effectiveDetailCandidate.ready,
-                  context: effectiveDetailCandidate.context,
-                  suggestions: effectiveDetailCandidate.suggestions,
-                }}
-                entity={activeTab}
-                customerId={customerId}
-                busy={busy}
-                onClose={() => setDetailCandidate(null)}
-                onResolve={async (entityId) => {
-                  await resolveMutation.mutateAsync({
-                    candidateId: effectiveDetailCandidate.id,
-                    entityId,
-                  });
-                  setDetailCandidate(null);
-                }}
-                onIgnore={async () => {
-                  await ignoreMutation.mutateAsync(effectiveDetailCandidate.id);
-                  setDetailCandidate(null);
-                }}
-              />
-            </Box>
+            // The drawer chrome sizes itself (40% of the row, min 320px), as in DSI and shipments.
+            <CstCandidateStewardDrawer
+              candidate={{
+                id: effectiveDetailCandidate.id,
+                import_job_id: importJobId,
+                entity_type: effectiveDetailCandidate.entity_type,
+                normalized_key: effectiveDetailCandidate.normalized_key,
+                row_count: effectiveDetailCandidate.row_count,
+                total_units: effectiveDetailCandidate.total_units,
+                sample_raw_values: effectiveDetailCandidate.sample_raw_values,
+                match_reason: effectiveDetailCandidate.match_reason,
+                confidence_score: effectiveDetailCandidate.confidence_score,
+                status: effectiveDetailCandidate.status,
+                plan_class: effectiveDetailCandidate.plan_class,
+                ready: effectiveDetailCandidate.ready,
+                context: effectiveDetailCandidate.context,
+                suggestions: effectiveDetailCandidate.suggestions,
+              }}
+              entity={activeTab}
+              customerId={customerId}
+              busy={busy}
+              onClose={() => setDetailCandidate(null)}
+              onResolve={async (entityId) => {
+                await resolveMutation.mutateAsync({
+                  candidateId: effectiveDetailCandidate.id,
+                  entityId,
+                });
+                setDetailCandidate(null);
+              }}
+              onIgnore={async () => {
+                await ignoreMutation.mutateAsync(effectiveDetailCandidate.id);
+                setDetailCandidate(null);
+              }}
+            />
           ) : (
             <Box sx={{ p: 2 }} data-testid="cst-import-drawer-empty">
               <Typography variant="body2" color="text.secondary">
@@ -775,11 +774,6 @@ export function CstImportJobResolutionSection({
           setApplyAllConfirmOpen: plan.setApplyAllConfirmOpen,
           readyPlanCandidateIds: plan.readyPlanCandidateIds,
           applyResolutionPlan: plan.applyResolutionPlan,
-          applyAllProvisionalStats: {
-            provisionalCustomerReady: 0,
-            unassignedGeoReady: 0,
-            fallbackGeoReady: 0,
-          },
         }}
         testIds={CST_IMPORT_ENGINE_CONFIG.bulkTestIds}
         formatProposedLabel={CST_IMPORT_ENGINE_CONFIG.formatBulkProposedLabel}

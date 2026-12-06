@@ -260,18 +260,17 @@ export function useStewardBulkSteward({
         }
       }
       if (bulkAction === 'create_provisional_customer') {
+        const provisionalPath = config.bulkProvisionalCustomersAsyncPath;
+        if (!provisionalPath) throw new Error('Provisional customers are not offered for this import');
         let taskId: string | undefined;
         try {
-          const enqueued = await apiPost<StewardBulkAsyncEnqueueResponse>(
-            config.bulkProvisionalCustomersAsyncPath(importJobId),
-            body
-          );
+          const enqueued = await apiPost<StewardBulkAsyncEnqueueResponse>(provisionalPath(importJobId), body);
           taskId = enqueued.task_id;
           registerClientBackgroundTask({
             taskId: enqueued.task_id,
             importJobId,
-            kind: config.bulkProvisionalBackgroundKind as never,
-            label: config.bulkProvisionalBackgroundLabel(importJobId),
+            kind: (config.bulkProvisionalBackgroundKind ?? config.bulkIgnoreBackgroundKind) as never,
+            label: config.bulkProvisionalBackgroundLabel?.(importJobId) ?? `Provisional customers (job ${importJobId})`,
           });
           void qc.invalidateQueries({ queryKey: ['background-tasks-active'] });
           return config.pollBulkProvisionalTask(importJobId, enqueued.task_id, {

@@ -2185,6 +2185,19 @@ async def list_cst_candidates(
     return result
 
 
+@router.get("/jobs/{job_id}/cst-candidates/{candidate_id}/evidence")
+def cst_candidate_evidence(job_id: int, candidate_id: int) -> dict[str, Any]:
+    """Map drawer evidence (read only): the match and leftover, and per candidate product its
+    identifiers, lifecycle, this customer's shipments by month and whether it was current."""
+    from app.services.imports.cst_mapping_candidates import cst_candidate_evidence_sync
+
+    with SessionLocal() as sync_db:
+        try:
+            return cst_candidate_evidence_sync(sync_db, job_id, candidate_id)
+        except CstCandidateOpError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
 class CstResolveCandidateBody(BaseModel):
     entity_id: int = Field(..., ge=1)
 
@@ -2410,21 +2423,6 @@ def cst_steward_bulk_ignore_apply_async(
         payload={"candidate_count": len(body.candidate_ids), "task_id": task_id},
     )
     return {"import_job_id": job_id, "task_id": task_id, "async_poll": async_poll, "async": True}
-
-
-@router.post(
-    "/jobs/{job_id}/cst-steward-bulk-provisional-customers/apply-async",
-    status_code=400,
-    dependencies=_STEWARD_WRITE,
-)
-def cst_steward_bulk_provisional_not_supported(job_id: int) -> dict[str, Any]:
-    raise HTTPException(
-        status_code=400,
-        detail={
-            "message": "CST import steward does not create provisional masters from bulk actions",
-            "code": "cst_bulk_provisional_unsupported",
-        },
-    )
 
 
 @router.get("/jobs/{job_id}/cst-steward-bulk-task/{task_id}", status_code=200)

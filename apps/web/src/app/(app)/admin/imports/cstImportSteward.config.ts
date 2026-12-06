@@ -9,6 +9,48 @@ export type CstCandidateSuggestion = {
   label: string;
   score: number;
   reason: string;
+  /** Catalogue prefix / learned trailer (Warren 2026-12-04): the identifier matched and what was left. */
+  matched_identifier?: string | null;
+  matched_field?: string | null;
+  leftover?: string | null;
+  learned_trailer?: string | null;
+};
+
+/** GET /imports/jobs/{job}/cst-candidates/{id}/evidence: the map drawer's evidence (read only). */
+export type CstCandidateEvidenceProduct = {
+  product_id: number;
+  sku?: string | null;
+  part_number?: string | null;
+  sales_model_name?: string | null;
+  ean?: string | null;
+  upc?: string | null;
+  lifecycle_status?: string | null;
+  is_active?: boolean;
+  launch_date?: string | null;
+  retired_date?: string | null;
+  suggested?: boolean;
+  suggestion_reason?: string | null;
+  shipments: { by_month: Record<string, number>; first: string | null; last: string | null; total_units: number };
+  current_in_period: boolean | null;
+  current_reason: string;
+};
+
+export type CstCandidateEvidence = {
+  candidate_id: number;
+  token: string;
+  customer_id: number | null;
+  customer_name: string | null;
+  period_from: string | null;
+  period_to: string | null;
+  match: {
+    reason?: string | null;
+    matched_identifier?: string | null;
+    matched_field?: string | null;
+    leftover?: string | null;
+    learned_trailer?: string | null;
+    score?: number | null;
+  } | null;
+  products: CstCandidateEvidenceProduct[];
 };
 
 export type CstMappingCandidate = {
