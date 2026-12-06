@@ -4423,3 +4423,20 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 | **Behavior to retain** | Exact tiers first; steward aliases win; FLAG ≠ BLOCK; never auto-create Product Master rows. |
 | **Out of scope** | CST (already done in this session), shipment import. |
 | **TRIGGER** | The next DSI steward change, or a second tenant / dealer whose suffixes the list does not cover. |
+
+---
+
+## BACKLOG-290 — EIF: session_grant only works from one pinned checkout
+
+| Field | Detail |
+|-------|--------|
+| **Status / parked** | Deferred · 2026-12-06. Recorded only; not fixed here. Belongs to the EIF repository, not CIP. |
+| **Effort** | Small to medium (packaging of the operator tool) |
+| **Source** | CST steward parity session, 2026-12-06, STOP 1 (Claude Code). The guard denied the cip migration with `PROTECTED_DATABASE_WRITE` and named `python tools/session_grant.py <project> grant --session-key … --minutes 60 --reason "…"`, run "from the EIF checkout". The operator could grant only from `C:\AI\eif-grant-f8a1127`: the `eif-lean` checkout refuses with `runtime manifest inventory differs from required shipped inventory`, and the main EIF checkout's current branch has no `tools/session_grant.py`. |
+| **Idea** | The grant tool should be runnable from the installed runtime, or from any EIF checkout compatible with the project's installed manifest, and the denial should name the exact checkout or command that will work for this project. |
+| **Why it matters / deferrable** | Every protected-database write (each STOP point) depends on the operator finding the one checkout that still works; if that pinned folder is removed or moved, grants stop working. Work around it by granting from `C:\AI\eif-grant-f8a1127`. |
+| **What the work is** | In the EIF repo: decide where `session_grant.py` ships (installed runtime vs checkout), make `eif-lean` accept the project's installed inventory or explain the mismatch, restore the tool on the main branch, and make the guard's denial text point at a location that works. |
+| **Regression traps** | A grant must still be operator-only, scoped to the named session key and time-limited; loosening the inventory check must not let a mismatched runtime issue grants. |
+| **Behavior to retain** | `PROTECTED_DATABASE_WRITE` fails closed without a grant. |
+| **Out of scope** | Any edit to `.cursor/**`, `.eif/**`, `.claude/**` or the guard from this repository. |
+| **TRIGGER** | The next EIF framework release, or the next grant that fails from the documented checkout. |
