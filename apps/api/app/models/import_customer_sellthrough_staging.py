@@ -62,6 +62,10 @@ class ImportCustomerSellthroughStagingLine(Base, TimestampMixin):
     on_order_units: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
     site_label: Mapped[str | None] = mapped_column(String(256), nullable=True)
     vat_basis: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Promo, on ``vat_basis`` (see FactCustomerSellthrough).
+    unit_promo_price: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
+    realised_unit_price: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
+    on_promo: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     raw_article_token: Mapped[str | None] = mapped_column(String(256), nullable=True)
     listing_external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     listing_marketplace: Mapped[str | None] = mapped_column(String(32), nullable=True)

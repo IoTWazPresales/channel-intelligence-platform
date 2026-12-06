@@ -56,6 +56,12 @@ class FactCustomerSellthrough(Base, TimestampMixin):
     on_order_units: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
     site_label: Mapped[str | None] = mapped_column(String(256), nullable=True)
     vat_basis: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Promo (Warren 2026-12-04), all on the row's ``vat_basis``. ``unit_sell_price`` is the regular
+    # selling price; ``unit_promo_price`` the promo price the file gave; ``realised_unit_price`` is
+    # revenue / units when the file gave both; ``on_promo`` is NULL when the data cannot tell.
+    unit_promo_price: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
+    realised_unit_price: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
+    on_promo: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     import_job_id: Mapped[int | None] = mapped_column(
         ForeignKey("import_job.id", ondelete="SET NULL"), nullable=True
     )
