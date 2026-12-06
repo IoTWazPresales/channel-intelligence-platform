@@ -365,3 +365,59 @@ def test_source_migration_keeps_applied_mappings_as_layouts_hides_every_source_a
     # The migrated layout is what the next upload matches.
     info = inspect_files_for_customer(session, real, [("week 3.csv", _week_file(prods, "2026-03-16", (1, 2)))])[0]
     assert info["layout"] is not None and info["layout"]["name"].startswith("Imported layout")
+
+
+# ---------------------------------------------------------------- money column review (Warren 2026-12-04)
+
+
+def test_money_review_carries_saved_layouts_over_and_saves_through_the_layout_service(session: Session) -> None:
+    from app.services.imports.cst_layouts import money_review, save_layout, update_layout_money_mapping
+
+    cid = _customer(session, "CSTMONEY-REV", reporting=True)
+    cfg = session.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == cid))
+    cfg.feed_profile_json = {"vat_basis": "inc_vat"}
+    session.flush()
+    columns = ["Artikel", "Stuks", "Sales R TY", "Promo Prys", "Koste"]
+    lay, created = save_layout(
+        session,
+        customer_id=cid,
+        name="Week layout",
+        columns=columns,
+        field_mapping={"Artikel": "raw_article_token", "Stuks": "units_sold", "Sales R TY": "total_sell_amount", "Koste": "unit_cost"},
+    )
+    assert created
+    session.flush()
+
+    review = money_review(session)
+    mine = next(x for x in review["layouts"] if x["layout_id"] == lay.id)
+    assert mine["customer_vat_basis"] == "inc_vat"
+    assert [(r["column"], r["target"], r["carried_over"]) for r in mine["money_columns"]] == [
+        ("Sales R TY", "total_sell_amount_inc_vat", True),
+        ("Koste", "unit_cost_inc_vat", True),
+    ]
+    # Reading the review writes nothing.
+    assert lay.field_mapping["Sales R TY"] == "total_sell_amount"
+    assert mine["unmapped_headers"] == ["promo prys"]
+
+    # Switch cost to ex VAT and map the promo column; the carried-over revenue is stored with its basis.
+    update_layout_money_mapping(session, lay, {"Koste": "unit_cost_ex_vat", "promo prys": "unit_promo_price_inc_vat"})
+    session.flush()
+    session.refresh(lay)
+    assert lay.field_mapping == {
+        "Artikel": "raw_article_token",
+        "Stuks": "units_sold",
+        "Sales R TY": "total_sell_amount_inc_vat",
+        "Koste": "unit_cost_ex_vat",
+        "promo prys": "unit_promo_price_inc_vat",
+    }
+    with pytest.raises(ValueError, match="VAT basis"):
+        update_layout_money_mapping(session, lay, {"Koste": "unit_cost"})
+    with pytest.raises(ValueError, match="non-money"):
+        update_layout_money_mapping(session, lay, {"Stuks": "unit_cost_ex_vat"})
+    with pytest.raises(ValueError, match="not one of this layout"):
+        update_layout_money_mapping(session, lay, {"Elsewhere": "unit_cost_ex_vat"})
+    # Unmap a money column.
+    update_layout_money_mapping(session, lay, {"promo prys": None})
+    session.flush()
+    session.refresh(lay)
+    assert "promo prys" not in lay.field_mapping

@@ -31,6 +31,7 @@ from app.services.imports.product_resolution_standard import (
     resolve_product_id_single_match,
 )
 from app.services.imports.cst_d1 import (
+    DEFAULT_VAT_BASIS,
     apply_listing_seed_fields,
     corroborate_period,
     feed_profile_vat_basis,
@@ -49,6 +50,7 @@ from app.services.imports.parsers.customer_sell_through_flat import (
     EXPECTED_COLUMNS_META_KEY,
     parse_flat_report,
 )
+from app.services.imports.parsers.customer_sell_through_measures import finalize_cst_money
 from app.services.imports.parsers.customer_sell_through_mtd_delta import (
     parse_mtd_delta_report,
 )
@@ -490,9 +492,14 @@ def _build_parse_mapping(
     job: ImportJob,
     mapping: dict[str, str],
     template: ImportTemplate | None,
-) -> tuple[dict, list[str]]:
+    *,
+    customer_basis: str | None = None,
+) -> tuple[dict, dict[str, Any]]:
+    """``(parse mapping, money spec)``: money targets with the VAT basis in the name are split into
+    the basis-less field each parser reads plus the basis it is on (``split_money_mapping``)."""
     from app.ingestion.pipeline import effective_mapping_template
     from app.services.imports.parsers.customer_sell_through_flat import normalize_cst_expected_columns
+    from app.services.imports.parsers.customer_sell_through_measures import split_money_mapping
 
     expected = effective_mapping_template(job.source) if job.source else {}
     if template and template.expected_columns:
@@ -500,9 +507,35 @@ def _build_parse_mapping(
             if isinstance(v, dict):
                 expected.setdefault(k, {"aliases": list(v.get("aliases", []))})
 
-    parse_mapping = dict(mapping or {})
+    parse_mapping, money_spec = split_money_mapping(dict(mapping or {}), customer_basis or DEFAULT_VAT_BASIS)
     parse_mapping[EXPECTED_COLUMNS_META_KEY] = normalize_cst_expected_columns(expected)
-    return parse_mapping, []
+    return parse_mapping, money_spec
+
+
+def cst_vat_rate_for_customer(db: Session, customer_id: int, job: ImportJob | None = None) -> float | None:
+    """The tenant VAT rate for a customer's data (the customer's country rate, else the tenant rate).
+
+    None when not configured: money on the other basis is then never converted.
+    """
+    from app.services import commercial_tenant_profile
+
+    cust = db.get(DimCustomer, int(customer_id))
+    tenant = getattr(job, "tenant_id", None) or getattr(cust, "tenant_id", None) or "default"
+    return commercial_tenant_profile.vat_rate_for_data(str(tenant), getattr(cust, "country_code", None))
+
+
+def _money_flag_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
+    from app.services.imports.parsers.customer_sell_through_measures import MONEY_AUDIT_KEY
+
+    counts: dict[str, int] = {}
+    for row in rows:
+        payload = row.get("raw_row_payload") if isinstance(row, dict) else None
+        audit = payload.get(MONEY_AUDIT_KEY) if isinstance(payload, dict) else None
+        for flag in (audit or {}).get("flags") or []:
+            counts[flag] = counts.get(flag, 0) + 1
+        if row.get("on_promo"):
+            counts["on_promo"] = counts.get("on_promo", 0) + 1
+    return counts
 
 
 def _sniff_file_headers(file_bytes: bytes, filename: str) -> list[str]:
@@ -773,6 +806,7 @@ def _ingest_parse_result(
     summary_key: str,
     drift_warnings: list[str] | None = None,
     on_progress: Any = None,
+    money_spec: dict[str, Any] | None = None,
 ) -> int:
     if result.error:
         _write_parse_failed(job, result.error)
@@ -826,10 +860,12 @@ def _ingest_parse_result(
     if on_progress is not None:
         on_progress("resolving_tokens", "Resolving CST tokens", 0, total_rows or 1)
 
+    vat_rate = cst_vat_rate_for_customer(db, customer_id, job)
     for idx, row in enumerate(result.rows):
         if isinstance(row, dict):
             apply_listing_seed_fields(row, feed_profile, session=db, customer_id=customer_id)
             stamp_period_grain(row, week_calendar)
+            finalize_cst_money(row, money_spec=money_spec or {"customer_basis": vat_basis}, vat_rate=vat_rate)
         line = ImportCustomerSellthroughStagingLine(**row)
         line.resolved_customer_id = customer_id
         # D1: site_label first-class (verbatim); siteless reports stay NULL.
@@ -1005,6 +1041,8 @@ def _ingest_parse_result(
         "unresolved": unresolved_n,
         "warnings": warnings,
         "vat_basis": vat_basis,
+        "money_flags": _money_flag_counts([r for r in result.rows if isinstance(r, dict)]),
+        "vat_rate_configured": vat_rate is not None,
     }
     if ai_assist_used[0]:
         summary["ai_assist_used"] = True
@@ -1064,7 +1102,10 @@ def _run_structure_handler(
         _write_parse_failed(job, err or "Missing file bytes")
         return 1
 
-    parse_mapping, _ = _build_parse_mapping(db, job, mapping, template)
+    cfg = db.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == customer_id))
+    parse_mapping, money_spec = _build_parse_mapping(
+        db, job, mapping, template, customer_basis=feed_profile_vat_basis(cfg)
+    )
     if structure_type == STRUCTURE_MTD_DELTA:
         parse_mapping["__customer_id__"] = customer_id
 
@@ -1085,6 +1126,7 @@ def _run_structure_handler(
         summary_key=summary_key,
         drift_warnings=drift_warnings,
         on_progress=on_progress,
+        money_spec=money_spec,
     )
 
 
@@ -1119,10 +1161,12 @@ def _handle_flat(
     excluded = get_cst_excluded_filenames(job)
     period_stamps = get_cst_file_period_stamps(job)
     storage = get_storage_backend()
-    parse_mapping, _ = _build_parse_mapping(db, job, mapping, template)
     cfg = db.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == customer_id))
     feed_profile = _job_feed_profile(cfg, job)
     vat_basis = feed_profile_vat_basis(cfg)
+    parse_mapping, money_spec = _build_parse_mapping(db, job, mapping, template, customer_basis=vat_basis)
+    vat_rate = cst_vat_rate_for_customer(db, customer_id, job)
+    money_flags: dict[str, int] = {}
     from app.services.imports.parsers.customer_sell_through_grain import (
         stamp_period_grain,
         suggest_year_from_names,
@@ -1331,6 +1375,9 @@ def _handle_flat(
                     row["period_start_date"] = row.get("period_start_date") or effective_period
             stamp_period_grain(row, week_calendar)
             apply_listing_seed_fields(row, feed_profile, session=db, customer_id=customer_id)
+            finalize_cst_money(row, money_spec=money_spec, vat_rate=vat_rate)
+            for flag, n in _money_flag_counts([row]).items():
+                money_flags[flag] = money_flags.get(flag, 0) + n
 
             line = ImportCustomerSellthroughStagingLine(**row)
             line.resolved_customer_id = customer_id
@@ -1437,6 +1484,8 @@ def _handle_flat(
             "unresolved": unresolved_n,
             "warnings": all_warnings + ([f"file_errors: {parse_errors}"] if parse_errors else []),
             "vat_basis": vat_basis,
+            "money_flags": money_flags,
+            "vat_rate_configured": vat_rate is not None,
             "file_count": len(raws),
         }
     )

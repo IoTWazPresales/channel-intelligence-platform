@@ -231,6 +231,8 @@ def test_all_output_rows_contain_required_keys() -> None:
         "raw_mtd_units",
         "is_mtd_estimate",
         "unit_sell_price",
+        # Warren 2026-12-04: the promo price the file gave (None when not mapped).
+        "unit_promo_price",
         "unit_cost",
         "unit_mac",
         "reported_soh",

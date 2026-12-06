@@ -17,6 +17,7 @@ import pytest
 from app.services.imports.cst_layouts import (
     CANONICAL_LABELS,
     LEGACY_PRODUCT_TARGET,
+    MONEY_LABELS,
     _union_mapping,
     detect_mapping,
     layout_signature,
@@ -26,6 +27,7 @@ from app.services.imports.cst_layouts import (
     validate_field_mapping,
 )
 from app.services.imports.parsers.customer_sell_through_flat import CANONICAL_FIELDS
+from app.services.imports.parsers.customer_sell_through_measures import MONEY_FIELDS
 
 EXPECTED = {
     "units_sold": {"aliases": ["units", "qty"], "required": True},
@@ -128,12 +130,14 @@ def test_validate_field_mapping_refuses_gaps(mapping: dict, message: str) -> Non
 
 
 def test_every_standard_column_has_a_label_in_the_mapping_step() -> None:
-    # The older single product column is not offered for a new mapping; every other column is.
-    assert set(CANONICAL_LABELS) | {LEGACY_PRODUCT_TARGET} == set(CANONICAL_FIELDS)
+    # The older single product column is not offered for a new mapping; money figures are offered
+    # as pairs with their VAT basis (Warren 2026-12-04); every other column is offered as itself.
+    assert set(CANONICAL_LABELS) | {LEGACY_PRODUCT_TARGET} | set(MONEY_FIELDS) == set(CANONICAL_FIELDS)
+    assert set(MONEY_LABELS) == set(MONEY_FIELDS)
 
 
 def test_the_mapping_step_offers_warrens_columns_main_list_then_more_columns() -> None:
-    assert list(CANONICAL_LABELS.values())[:13] == [
+    assert list(CANONICAL_LABELS.values())[:9] == [
         "Period (sale date, week or month)",
         "Sales model / marketing name",
         "Part number",
@@ -141,20 +145,44 @@ def test_the_mapping_step_offers_warrens_columns_main_list_then_more_columns() -
         "Customer product code",
         "Units sold",
         "On-hand (stock)",
-        "Unit cost",
-        "Unit sell price",
-        "Total line cost",
-        "Total revenue",
         "Store / site",
         "Listing ID (website listing, e.g. ASIN/TSIN)",
     ]
     targets = {t["value"]: t for t in mapping_targets()}
     more = sorted(t["label"] for t in targets.values() if t["group"] == "more" and not t.get("legacy"))
-    assert more == sorted(["Unit MAC", "Marketplace", "On-hand value", "In-transit units", "On-order units"])
+    assert more == sorted(["Marketplace", "In-transit units", "On-order units"])
     # "Customer article code" is renamed in the UI only: the stored column keeps its name.
     assert targets["raw_article_token"]["label"] == "Customer product code"
     assert "Customer article code" not in CANONICAL_LABELS.values()
     assert targets[LEGACY_PRODUCT_TARGET]["legacy"] is True
+
+
+def test_money_targets_come_in_pairs_with_the_vat_basis_in_the_name() -> None:
+    money = [t for t in mapping_targets() if t["group"] == "money"]
+    assert [t["label"] for t in money] == [
+        "Unit cost ex VAT", "Unit cost incl VAT",
+        "Unit selling price ex VAT", "Unit selling price incl VAT",
+        "Unit promo price ex VAT", "Unit promo price incl VAT",
+        "Total cost ex VAT", "Total cost incl VAT",
+        "Total revenue ex VAT", "Total revenue incl VAT",
+        "Inventory value (on hand) ex VAT", "Inventory value (on hand) incl VAT",
+        "Unit MAC ex VAT", "Unit MAC incl VAT",
+    ]
+    offered = {t["value"] for t in mapping_targets()}
+    # The basis-less money targets are no longer offered, and a new mapping cannot use them.
+    assert not offered & set(MONEY_FIELDS)
+    with pytest.raises(ValueError, match="VAT basis"):
+        validate_field_mapping(["Item Code", "Qty Sold", "Cost"], {"Item Code": "raw_product_token", "Qty Sold": "units_sold", "Cost": "unit_cost"})
+    clean = validate_field_mapping(
+        ["Item Code", "Revenue"], {"Item Code": "raw_product_token", "Revenue": "total_sell_amount_inc_vat"}
+    )
+    assert clean["Revenue"] == "total_sell_amount_inc_vat"
+
+
+def test_detected_money_columns_take_the_customers_basis_not_the_header_text() -> None:
+    expected = {"unit_cost": {"aliases": ["cost price"]}, "units_sold": {"aliases": ["units"]}}
+    assert detect_mapping(["Cost Price", "Units"], expected, "inc_vat")["Cost Price"] == "unit_cost_inc_vat"
+    assert detect_mapping(["Cost Price", "Units"], expected, "ex_vat")["Cost Price"] == "unit_cost_ex_vat"
 
 
 @pytest.mark.parametrize(

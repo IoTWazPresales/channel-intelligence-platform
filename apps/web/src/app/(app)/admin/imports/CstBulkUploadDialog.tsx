@@ -145,7 +145,11 @@ const REQUIRED_GROUPS: CanonicalRequiredGroup[] = [
       LEGACY_PRODUCT_TARGET,
     ],
   },
-  { id: 'figure', label: 'Units sold or on-hand', anyOf: ['units_sold', 'reported_soh', 'total_sell_amount'] },
+  {
+    id: 'figure',
+    label: 'Units sold or on-hand',
+    anyOf: ['units_sold', 'reported_soh', 'total_sell_amount_ex_vat', 'total_sell_amount_inc_vat'],
+  },
 ];
 
 function extOk(name: string): boolean {

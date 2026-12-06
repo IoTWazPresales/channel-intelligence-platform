@@ -1128,23 +1128,41 @@ def cst_list_layouts(
     include_hidden: bool = Query(default=False),
     user: dict = Depends(get_current_user),
 ):
-    """A customer's saved column layouts."""
-    from app.services.imports.cst_layouts import layout_to_dict, list_layouts
+    """A customer's saved column layouts (money columns carried over to the customer's VAT basis)."""
+    from app.services.imports.cst_layouts import customer_vat_basis, layout_to_dict, list_layouts
 
     with SessionLocal() as sync_db:
-        return [layout_to_dict(lay) for lay in list_layouts(sync_db, customer_id, include_hidden=include_hidden)]
+        basis = customer_vat_basis(sync_db, customer_id)
+        return [
+            layout_to_dict(lay, basis)
+            for lay in list_layouts(sync_db, customer_id, include_hidden=include_hidden)
+        ]
+
+
+@router.get("/cst/layouts/money-review")
+def cst_layout_money_review(
+    include_hidden: bool = Query(default=False),
+    user: dict = Depends(get_current_user),
+):
+    """Every saved layout's money columns, carried over to the customer's VAT basis (read only)."""
+    from app.services.imports.cst_layouts import money_review
+
+    with SessionLocal() as sync_db:
+        return money_review(sync_db, include_hidden=include_hidden)
 
 
 class CstLayoutPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=240)
     is_hidden: bool | None = None
+    # {file column: money target with its VAT basis, or null to unmap}; see update_layout_money_mapping.
+    money_mapping: dict[str, str | None] | None = None
 
 
 @router.patch("/cst/layouts/{layout_id}", dependencies=_STEWARD_WRITE)
 def cst_patch_layout(layout_id: int, body: CstLayoutPatch):
-    """Rename a saved layout, or hide / bring back it (soft; nothing is deleted)."""
+    """Rename a saved layout, hide / bring back it (soft; nothing is deleted), or set its money columns."""
     from app.models.customer_sellthrough_layout import CustomerSellthroughLayout
-    from app.services.imports.cst_layouts import layout_to_dict
+    from app.services.imports.cst_layouts import customer_vat_basis, layout_to_dict, update_layout_money_mapping
 
     with SessionLocal() as sync_db:
         lay = sync_db.get(CustomerSellthroughLayout, int(layout_id))
@@ -1163,10 +1181,15 @@ def cst_patch_layout(layout_id: int, body: CstLayoutPatch):
             lay.name = body.name.strip()
         if body.is_hidden is not None:
             lay.is_hidden = bool(body.is_hidden)
+        if body.money_mapping is not None:
+            try:
+                update_layout_money_mapping(sync_db, lay, body.money_mapping)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         sync_db.add(lay)
         sync_db.commit()
         sync_db.refresh(lay)
-        return layout_to_dict(lay)
+        return layout_to_dict(lay, customer_vat_basis(sync_db, int(lay.customer_id)))
 
 
 @router.post("/cst/batch-propose", dependencies=_STEWARD_WRITE)

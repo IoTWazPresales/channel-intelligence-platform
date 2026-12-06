@@ -36,7 +36,7 @@ from app.models.customer_report_config import (
     CustomerReportConfig,
 )
 from app.models.dimensions import DimCustomer, DimProduct
-from app.models.fact_customer_sellthrough import FactCustomerSellthrough
+from app.models.fact_customer_sellthrough import FactCustomerSellthrough, sold_unit_price
 from app.services.business_calendar import Bucket, BusinessCalendar
 from app.services.customer_reporting import (
     is_reporting,
@@ -227,7 +227,9 @@ def load_observations(
     vat_rate: float | None,
 ) -> list[Obs]:
     s = FactCustomerSellthrough
-    priced = s.unit_sell_price.is_not(None)
+    # Value at the price sold at: realised (revenue / units) when given, else the selling price.
+    sold = sold_unit_price()
+    priced = sold.is_not(None)
     stmt = (
         select(
             s.customer_id,
@@ -237,7 +239,7 @@ def load_observations(
             s.period_type,
             s.vat_basis,
             func.sum(s.units_sold).label("units"),
-            func.sum(s.units_sold * s.unit_sell_price).filter(priced).label("value"),
+            func.sum(s.units_sold * sold).filter(priced).label("value"),
             func.sum(s.units_sold).filter(priced).label("priced_units"),
             func.sum(s.reported_soh).filter(s.reported_soh.is_not(None)).label("soh"),
             func.count(s.reported_soh).label("soh_rows"),

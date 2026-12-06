@@ -50,6 +50,10 @@ _CONFLICT_SET = {
     "unit_sell_price": text(f"COALESCE(EXCLUDED.unit_sell_price, {_T}.unit_sell_price)"),
     "unit_cost": text(f"COALESCE(EXCLUDED.unit_cost, {_T}.unit_cost)"),
     "unit_mac": text(f"COALESCE(EXCLUDED.unit_mac, {_T}.unit_mac)"),
+    # Promo (Warren 2026-12-04), kept like the prices when the incoming row has none.
+    "unit_promo_price": text(f"COALESCE(EXCLUDED.unit_promo_price, {_T}.unit_promo_price)"),
+    "realised_unit_price": text(f"COALESCE(EXCLUDED.realised_unit_price, {_T}.realised_unit_price)"),
+    "on_promo": text(f"COALESCE(EXCLUDED.on_promo, {_T}.on_promo)"),
     "reported_soh": _figure_update("reported_soh"),
     "figure_import_jobs": text(f"{_STORED_FIGURE_JOBS} || EXCLUDED.figure_import_jobs"),
     "period_grain": text("EXCLUDED.period_grain"),
@@ -128,10 +132,13 @@ def _merge_into(group: dict[str, Any], values: dict[str, Any]) -> None:
             merged[key] = seen[0]
         else:
             merged[key] = sum(seen)
-    # Prices and the source payload: the later row's, as before.
-    for key in ("unit_sell_price", "unit_cost", "unit_mac", "raw_source_row"):
+    # Prices and the source payload: the later row's, as before. Promo: the later row's prices; the
+    # key is on promo when any of its rows was.
+    for key in ("unit_sell_price", "unit_cost", "unit_mac", "unit_promo_price", "realised_unit_price", "raw_source_row"):
         if values.get(key) is not None:
             merged[key] = values[key]
+    if values.get("on_promo") is not None:
+        merged["on_promo"] = bool(merged.get("on_promo")) or bool(values["on_promo"])
 
 logger = logging.getLogger(__name__)
 
@@ -560,6 +567,9 @@ def apply_customer_sellthrough_staging(
             "unit_sell_price": line.unit_sell_price,
             "unit_cost": line.unit_cost,
             "unit_mac": getattr(line, "unit_mac", None),
+            "unit_promo_price": getattr(line, "unit_promo_price", None),
+            "realised_unit_price": getattr(line, "realised_unit_price", None),
+            "on_promo": getattr(line, "on_promo", None),
             "reported_soh": line.reported_soh,
             "period_grain": getattr(line, "period_grain", None),
             "period_week": getattr(line, "period_week", None),

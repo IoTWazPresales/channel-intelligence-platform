@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.dimensions import DimCustomer, DimProduct
-from app.models.fact_customer_sellthrough import FactCustomerSellthrough
+from app.models.fact_customer_sellthrough import FactCustomerSellthrough, sold_unit_price
 from app.services.channel_intelligence.sell_through_overview import (
     LOOKBACK_WEEKS,
     OverviewFilters,
@@ -52,9 +52,10 @@ def product_detail(
             s.period_type,
             s.vat_basis,
             func.sum(s.units_sold).label("units"),
-            func.sum(s.units_sold * s.unit_sell_price).filter(s.unit_sell_price.is_not(None)).label("value"),
-            func.sum(s.units_sold).filter(s.unit_sell_price.is_not(None)).label("priced_units"),
-            func.avg(s.unit_sell_price).label("avg_price"),
+            # The price sold at: realised (revenue / units) when given, else the selling price.
+            func.sum(s.units_sold * sold_unit_price()).filter(sold_unit_price().is_not(None)).label("value"),
+            func.sum(s.units_sold).filter(sold_unit_price().is_not(None)).label("priced_units"),
+            func.avg(sold_unit_price()).label("avg_price"),
         )
         .where(
             s.tenant_id == tenant_id,

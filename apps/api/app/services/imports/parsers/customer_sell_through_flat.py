@@ -40,6 +40,7 @@ CANONICAL_FIELDS = (
     "raw_period_ref",
     "units_sold",
     "unit_sell_price",
+    "unit_promo_price",
     "unit_cost",
     "unit_mac",
     "reported_soh",
@@ -589,17 +590,56 @@ def _first_matching_column(col_lower: dict[str, str], alias_names: list[str]) ->
     return None
 
 
+# What a companion sheet can fill, by row field: the feed profile's list for it (its key), and any
+# header the layout maps to the field. There are no built-in header names (Warren 2026-12-04).
+_COMPANION_FIELDS: tuple[tuple[str, str], ...] = (
+    ("unit_cost", "soh_cost_columns"),
+    ("unit_sell_price", "soh_sell_price_columns"),
+    ("unit_promo_price", ""),
+    ("unit_mac", ""),
+    ("reported_soh", "soh_qty_columns"),
+    ("total_sell_amount", "soh_sell_total_columns"),
+    ("total_soh_value", "soh_cost_total_columns"),
+)
+# Row identifiers a companion sheet joins on, in order.
+_COMPANION_ROW_KEYS = (
+    "raw_product_token",
+    "raw_barcode_token",
+    "raw_part_number_token",
+    "raw_sales_model_token",
+    "raw_article_token",
+)
+
+
+def _profile_names(feed_profile: dict[str, Any], key: str) -> list[str]:
+    if not key:
+        return []
+    raw = feed_profile.get(key)
+    return [str(n) for n in raw if n] if isinstance(raw, list) else []
+
+
+def _mapped_headers(field_mapping: dict[str, Any] | None, targets: set[str]) -> list[str]:
+    return [
+        str(h)
+        for h, t in (field_mapping or {}).items()
+        if h != EXPECTED_COLUMNS_META_KEY and isinstance(t, str) and t in targets
+    ]
+
+
 def enrich_flat_rows_from_companion_soh(
     file_bytes: bytes,
     filename: str,
     rows: list[dict[str, Any]],
     feed_profile: dict[str, Any] | None,
     warnings: list[str],
+    field_mapping: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Fill missing sell/cost/SOH from a companion SOH sheet described by feed_profile.
+    """Fill missing price / cost / on-hand from a companion sheet named in the feed profile.
 
-    WEEK workbooks carry qty on the sales sheet and prices/SOH on ``soh``.
-    Join key defaults to barcode (override via ``soh_join_columns``).
+    WEEK workbooks carry qty on the sales sheet and prices / on-hand on another sheet
+    (``feed_profile.soh_sheet_names``). Its columns come from the customer's configuration only:
+    the feed profile's lists (``soh_join_columns``, ``soh_cost_columns``, ...) and the headers the
+    layout maps to each field. The join column defaults to the layout's identifier headers.
     """
     if not rows or not isinstance(feed_profile, dict):
         return rows
@@ -611,31 +651,16 @@ def enrich_flat_rows_from_companion_soh(
     if not soh_names:
         return rows
 
-    join_names = [
-        str(n)
-        for n in (
-            feed_profile.get("soh_join_columns")
-            or ["barcode", "ean/upc", "ean", "article"]
-        )
-        if n
-    ]
-    cost_names = [
-        str(n)
-        for n in (feed_profile.get("soh_cost_columns") or ["Cost Price", "Weighted Average Cost Price"])
-        if n
-    ]
-    sell_names = [
-        str(n)
-        for n in (feed_profile.get("soh_sell_price_columns") or ["Selling Price Inc", "List Price Inc"])
-        if n
-    ]
-    soh_qty_names = [
-        str(n)
-        for n in (feed_profile.get("soh_qty_columns") or ["Qty Sellable", "total_sellable_soh", "soh"])
-        if n
-    ]
-    soh_cost_total_names = [str(n) for n in (feed_profile.get("soh_cost_total_columns") or []) if n]
-    soh_sell_total_names = [str(n) for n in (feed_profile.get("soh_sell_total_columns") or []) if n]
+    join_names = _profile_names(feed_profile, "soh_join_columns") or _mapped_headers(
+        field_mapping, set(_COMPANION_ROW_KEYS)
+    )
+    field_names: dict[str, list[str]] = {
+        fld: list(dict.fromkeys(_profile_names(feed_profile, key) + _mapped_headers(field_mapping, {fld})))
+        for fld, key in _COMPANION_FIELDS
+    }
+    if not join_names:
+        warnings.append("Companion SOH enrichment skipped: no join column configured or mapped")
+        return rows
     dual = bool(feed_profile.get("dual_header_merge"))
 
     soh_body: pd.DataFrame | None = None
@@ -676,11 +701,7 @@ def enrich_flat_rows_from_companion_soh(
     if join_col is None:
         warnings.append("Companion SOH enrichment skipped: join column not found")
         return rows
-    cost_col = _first_matching_column(col_lower, cost_names)
-    sell_col = _first_matching_column(col_lower, sell_names)
-    soh_col = _first_matching_column(col_lower, soh_qty_names)
-    cost_total_col = _first_matching_column(col_lower, soh_cost_total_names) if soh_cost_total_names else None
-    sell_total_col = _first_matching_column(col_lower, soh_sell_total_names) if soh_sell_total_names else None
+    cols = {fld: _first_matching_column(col_lower, names) if names else None for fld, names in field_names.items()}
 
     by_token: dict[str, dict[str, float | None]] = {}
     for pos in range(len(soh_body)):
@@ -691,16 +712,7 @@ def enrich_flat_rows_from_companion_soh(
         key = tok.strip().lower()
         if key in by_token:
             continue
-        hit: dict[str, float | None] = {
-            "unit_cost": _parse_decimal(series.get(cost_col)) if cost_col else None,
-            "unit_sell_price": _parse_decimal(series.get(sell_col)) if sell_col else None,
-            "reported_soh": _parse_decimal(series.get(soh_col)) if soh_col else None,
-            # Sales-line totals only — not SOH sheet value (that would divide by sell qty).
-            "total_cost_amount": None,
-            "total_sell_amount": _parse_decimal(series.get(sell_total_col)) if sell_total_col else None,
-            "total_soh_value": _parse_decimal(series.get(cost_total_col)) if cost_total_col else None,
-        }
-        by_token[key] = hit
+        by_token[key] = {fld: (_parse_decimal(series.get(col)) if col else None) for fld, col in cols.items()}
 
     if not by_token:
         warnings.append("Companion SOH enrichment found no join keys")
@@ -708,43 +720,20 @@ def enrich_flat_rows_from_companion_soh(
 
     filled = 0
     for row in rows:
-        candidates: list[str] = []
-        for slot in ("raw_product_token", "raw_barcode_token"):
+        hit = None
+        for slot in _COMPANION_ROW_KEYS:
             tok = _normalize_text(row.get(slot))
             if tok:
-                candidates.append(tok.strip().lower())
-        payload = row.get("raw_row_payload")
-        if isinstance(payload, dict):
-            for key in ("Barcode", "barcode", "EAN", "ean", "EAN/UPC"):
-                alt = _normalize_text(payload.get(key))
-                if alt:
-                    candidates.append(alt.strip().lower())
-        hit = None
-        for key in candidates:
-            hit = by_token.get(key)
-            if hit:
-                break
+                hit = by_token.get(tok.strip().lower())
+                if hit:
+                    break
         if not hit:
             continue
         changed = False
-        if row.get("unit_cost") is None and hit.get("unit_cost") is not None:
-            row["unit_cost"] = hit["unit_cost"]
-            changed = True
-        if row.get("unit_sell_price") is None and hit.get("unit_sell_price") is not None:
-            row["unit_sell_price"] = hit["unit_sell_price"]
-            changed = True
-        if row.get("reported_soh") is None and hit.get("reported_soh") is not None:
-            row["reported_soh"] = hit["reported_soh"]
-            changed = True
-        if row.get("total_cost_amount") is None and hit.get("total_cost_amount") is not None:
-            row["total_cost_amount"] = hit["total_cost_amount"]
-            changed = True
-        if row.get("total_sell_amount") is None and hit.get("total_sell_amount") is not None:
-            row["total_sell_amount"] = hit["total_sell_amount"]
-            changed = True
-        if row.get("total_soh_value") is None and hit.get("total_soh_value") is not None:
-            row["total_soh_value"] = hit["total_soh_value"]
-            changed = True
+        for fld, value in hit.items():
+            if value is not None and row.get(fld) is None:
+                row[fld] = value
+                changed = True
         if changed:
             filled += 1
 
@@ -986,6 +975,7 @@ def parse_flat_report(
             week_calendar=week_calendar,
             file_fields=file_fields,
             identifier_extra=identifier_extra,
+            field_mapping=fm,
         )
 
     # N-0111: a stock-only file (on-hand, no units column) parses; its rows carry no units and
@@ -1067,6 +1057,9 @@ def parse_flat_report(
             "unit_sell_price": _parse_decimal(series.get(col_map["unit_sell_price"]))
             if col_map["unit_sell_price"]
             else None,
+            "unit_promo_price": _parse_decimal(series.get(col_map["unit_promo_price"]))
+            if col_map.get("unit_promo_price")
+            else None,
             "unit_cost": _parse_decimal(series.get(col_map["unit_cost"])) if col_map["unit_cost"] else None,
             "unit_mac": _parse_decimal(series.get(col_map["unit_mac"])) if col_map.get("unit_mac") else None,
             "reported_soh": _parse_decimal(series.get(col_map["reported_soh"]))
@@ -1132,6 +1125,7 @@ def parse_flat_report(
         rows,
         feed_profile,
         warnings,
+        fm,
     )
     # After companion SOH may attach totals/MAC — derive unit↔total once.
     rows = apply_unit_total_derivation_many(rows)
@@ -1160,6 +1154,7 @@ def _parse_flat_wide_week_unpivot(
     week_calendar: dict[str, Any] | None = None,
     file_fields: dict[str, Any] | None = None,
     identifier_extra: dict[str, list[str]] | None = None,
+    field_mapping: dict[str, Any] | None = None,
 ) -> ParseResult:
     """Emit one staging row per product×week when dual-header exposes multiple unit weeks."""
     from app.services.imports.parsers.customer_sell_through_grain import fields_from_token
@@ -1194,6 +1189,9 @@ def _parse_flat_wide_week_unpivot(
         unit_mac = _parse_decimal(series.get(col_map["unit_mac"])) if col_map.get("unit_mac") else None
         unit_sell = (
             _parse_decimal(series.get(col_map["unit_sell_price"])) if col_map["unit_sell_price"] else None
+        )
+        unit_promo = (
+            _parse_decimal(series.get(col_map["unit_promo_price"])) if col_map.get("unit_promo_price") else None
         )
         soh_val = _parse_decimal(series.get(col_map["reported_soh"])) if col_map["reported_soh"] else None
         total_sell = (
@@ -1261,6 +1259,7 @@ def _parse_flat_wide_week_unpivot(
                 "raw_mtd_units": None,
                 "is_mtd_estimate": False,
                 "unit_sell_price": unit_sell,
+                "unit_promo_price": unit_promo,
                 "unit_cost": unit_cost,
                 "unit_mac": unit_mac,
                 "reported_soh": reported_soh,
@@ -1293,6 +1292,7 @@ def _parse_flat_wide_week_unpivot(
         rows,
         feed_profile,
         warnings,
+        field_mapping,
     )
     rows = apply_unit_total_derivation_many(rows)
 

@@ -35,7 +35,7 @@ from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
-from app.models.fact_customer_sellthrough import FactCustomerSellthrough
+from app.models.fact_customer_sellthrough import FactCustomerSellthrough, sold_unit_price
 from app.models.facts import FactInboundShipment, FactInventoryDistributor
 
 OUTLOOK_WEEKS = 26
@@ -195,12 +195,17 @@ def forward_cover(
 
 
 def _latest_prices(session: Session, tenant_id: str, products: Iterable[int], since: date, vat: str, vat_rate: float | None) -> dict[tuple[int, int], list[tuple[date, float]]]:
-    """Reported sell price per (customer, product) and period, in the requested VAT basis."""
+    """Price sold at per (customer, product) and period, in the requested VAT basis.
+
+    The realised unit price (revenue / units) when the file gave it, else the reported selling price
+    (``sold_unit_price``), so a promo week shows the price it actually sold at.
+    """
     s = FactCustomerSellthrough
+    sold = sold_unit_price()
     out: dict[tuple[int, int], list[tuple[date, float]]] = defaultdict(list)
     rows = session.execute(
-        select(s.customer_id, s.product_id, s.period_start_date, s.vat_basis, func.avg(s.unit_sell_price).label("p"))
-        .where(s.tenant_id == tenant_id, s.product_id.in_(list(products)), s.period_start_date >= since, s.unit_sell_price.is_not(None))
+        select(s.customer_id, s.product_id, s.period_start_date, s.vat_basis, func.avg(sold).label("p"))
+        .where(s.tenant_id == tenant_id, s.product_id.in_(list(products)), s.period_start_date >= since, sold.is_not(None))
         .group_by(s.customer_id, s.product_id, s.period_start_date, s.vat_basis)
     )
     from app.services.channel_intelligence.sell_through_overview import convert_reported_money

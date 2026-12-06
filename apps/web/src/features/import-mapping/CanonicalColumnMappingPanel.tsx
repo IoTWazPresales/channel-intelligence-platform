@@ -40,7 +40,10 @@ export type CanonicalTargetOption = {
   value: string;
   label: string;
   description?: string;
-  /** `more` lists the target under "More columns" instead of the main list. */
+  /**
+   * `more` lists the target under "More columns" instead of the main list; `money` lists it under
+   * "Prices & values", in the order given (each ex VAT / incl VAT pair side by side).
+   */
   group?: string;
 };
 
@@ -105,13 +108,14 @@ const UNMAPPED_OPTION: CanonicalTargetOption = { value: '', label: '— Unmapped
  * Sections are dynamic (depend on what is already mapped + which requirements are
  * still open), mirroring Product Master's status-aware target grouping.
  */
-type SectionedOption = CanonicalTargetOption & { sectionLabel: string; sortTier: number };
+type SectionedOption = CanonicalTargetOption & { sectionLabel: string; sortTier: number; order: number };
 
 const SECTION = {
   CLEAR: { label: 'Clear mapping', tier: -10 },
   SELECTED: { label: 'Selected for this column', tier: 0 },
   STILL_NEEDED: { label: 'Still needed', tier: 10 },
   AVAILABLE: { label: 'Available to map', tier: 50 },
+  MONEY: { label: 'Prices & values', tier: 55 },
   MORE: { label: 'More columns', tier: 60 },
   ALREADY_MAPPED: { label: 'Already mapped in this file', tier: 90 },
 } as const;
@@ -194,17 +198,25 @@ export function CanonicalColumnMappingPanel({
   const buildRowOptions = (header: string): SectionedOption[] => {
     const current = draft[header] ?? '';
     const opts: SectionedOption[] = [
-      { ...UNMAPPED_OPTION, sectionLabel: SECTION.CLEAR.label, sortTier: SECTION.CLEAR.tier },
+      { ...UNMAPPED_OPTION, sectionLabel: SECTION.CLEAR.label, sortTier: SECTION.CLEAR.tier, order: -1 },
     ];
-    for (const t of targetOptions) {
+    targetOptions.forEach((t, order) => {
       const usedByOthers = (headersByTarget[t.value] ?? []).some((x) => x !== header);
-      let section: { label: string; tier: number } = t.group === 'more' ? SECTION.MORE : SECTION.AVAILABLE;
+      let section: { label: string; tier: number } =
+        t.group === 'more' ? SECTION.MORE : t.group === 'money' ? SECTION.MONEY : SECTION.AVAILABLE;
       if (t.value === current) section = SECTION.SELECTED;
       else if (usedByOthers) section = SECTION.ALREADY_MAPPED;
       else if (stillNeededTargets.has(t.value)) section = SECTION.STILL_NEEDED;
-      opts.push({ ...t, sectionLabel: section.label, sortTier: section.tier });
-    }
-    return opts.sort((a, b) => (a.sortTier !== b.sortTier ? a.sortTier - b.sortTier : a.label.localeCompare(b.label)));
+      opts.push({ ...t, sectionLabel: section.label, sortTier: section.tier, order });
+    });
+    // "Prices & values" keeps the given order so each ex / incl VAT pair stays side by side.
+    return opts.sort((a, b) =>
+      a.sortTier !== b.sortTier
+        ? a.sortTier - b.sortTier
+        : a.sortTier === SECTION.MONEY.tier
+          ? a.order - b.order
+          : a.label.localeCompare(b.label)
+    );
   };
 
   const visibleHeaders = useMemo(() => {

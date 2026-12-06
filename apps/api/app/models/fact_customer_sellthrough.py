@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from sqlalchemy import Boolean, Date, ForeignKey, Index, Integer, Numeric, SmallInteger, String, Text, text
+from sqlalchemy import Boolean, Date, ForeignKey, Index, Integer, Numeric, SmallInteger, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -71,3 +71,10 @@ class FactCustomerSellthrough(Base, TimestampMixin):
     figure_import_jobs: Mapped[dict] = mapped_column(
         JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )
+
+
+def sold_unit_price():
+    """The price a row sold at: the realised unit price (revenue / units) when the file gave it, else
+    the reported selling price. For readers that value or average what was sold; a reader that needs
+    the regular shelf price (SRP) reads ``unit_sell_price`` itself. On the row's ``vat_basis``."""
+    return func.coalesce(FactCustomerSellthrough.realised_unit_price, FactCustomerSellthrough.unit_sell_price)

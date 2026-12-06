@@ -24,6 +24,15 @@ from app.models.customer_report_config import CustomerReportConfig
 from app.models.customer_sellthrough_layout import CustomerSellthroughLayout
 from app.models.ingestion import ImportTemplate, SourceDefinition
 from app.services.customer_reporting import reporting_customer_clauses
+from app.services.imports.cst_d1 import feed_profile_vat_basis
+from app.services.imports.parsers.customer_sell_through_measures import (
+    MONEY_FIELDS,
+    PAIRED_MONEY_TARGETS,
+    VAT_BASES,
+    carry_over_money_targets,
+    money_target,
+    normalize_vat_basis,
+)
 from app.services.imports.parsers.customer_sell_through_flat import (
     CANONICAL_FIELDS,
     IDENTIFIER_SLOT_FIELDS,
@@ -52,22 +61,38 @@ CANONICAL_LABELS: dict[str, str] = {
     "raw_article_token": "Customer product code",
     "units_sold": "Units sold",
     "reported_soh": "On-hand (stock)",
-    "unit_cost": "Unit cost",
-    "unit_sell_price": "Unit sell price",
-    "total_cost_amount": "Total line cost",
-    "total_sell_amount": "Total revenue",
     "raw_location_token": "Store / site",
     "listing_external_id": "Listing ID (website listing, e.g. ASIN/TSIN)",
     # More columns
-    "unit_mac": "Unit MAC",
     "listing_marketplace": "Marketplace",
-    "total_soh_value": "On-hand value",
     "in_transit_units": "In-transit units",
     "on_order_units": "On-order units",
 }
-MORE_COLUMNS: frozenset[str] = frozenset(
-    {"unit_mac", "listing_marketplace", "total_soh_value", "in_transit_units", "on_order_units"}
-)
+MORE_COLUMNS: frozenset[str] = frozenset({"listing_marketplace", "in_transit_units", "on_order_units"})
+
+# "Prices & values" (Warren 2026-12-04): every money figure is offered as a pair, ex VAT and incl
+# VAT, side by side. The basis-less targets are no longer offered; a saved layout that still uses
+# one is carried over to the pair on the customer's VAT basis (``carry_over_money_targets``).
+MONEY_LABELS: dict[str, str] = {
+    "unit_cost": "Unit cost",
+    "unit_sell_price": "Unit selling price",
+    "unit_promo_price": "Unit promo price",
+    "total_cost_amount": "Total cost",
+    "total_sell_amount": "Total revenue",
+    "total_soh_value": "Inventory value (on hand)",
+    "unit_mac": "Unit MAC",
+}
+BASIS_LABELS: dict[str, str] = {"ex_vat": "ex VAT", "inc_vat": "incl VAT"}
+MONEY_GROUP = "money"
+# Every target a layout may name: the standard columns and the money pairs.
+MAPPABLE_TARGETS: frozenset[str] = frozenset(CANONICAL_FIELDS) | frozenset(PAIRED_MONEY_TARGETS)
+
+
+def money_target_label(target: str) -> str | None:
+    pair = PAIRED_MONEY_TARGETS.get(target)
+    if pair is None:
+        return None
+    return f"{MONEY_LABELS[pair[0]]} {BASIS_LABELS[pair[1]]}"
 LEGACY_PRODUCT_TARGET = "raw_product_token"
 LEGACY_PRODUCT_LABEL = "Product, any identifier (older layouts)"
 
@@ -93,8 +118,25 @@ def mapping_targets() -> list[dict[str, Any]]:
         {"value": k, "label": v, "group": "more" if k in MORE_COLUMNS else "main"}
         for k, v in CANONICAL_LABELS.items()
     ]
+    out.extend(money_mapping_targets())
     out.append({"value": LEGACY_PRODUCT_TARGET, "label": LEGACY_PRODUCT_LABEL, "group": "more", "legacy": True})
     return out
+
+
+def money_mapping_targets() -> list[dict[str, Any]]:
+    """The "Prices & values" targets, each figure's ex VAT and incl VAT side by side."""
+    return [
+        {
+            "value": money_target(field, basis),
+            "label": f"{MONEY_LABELS[field]} {BASIS_LABELS[basis]}",
+            "group": MONEY_GROUP,
+            "field": field,
+            "field_label": MONEY_LABELS[field],
+            "basis": basis,
+        }
+        for field in MONEY_FIELDS
+        for basis in VAT_BASES
+    ]
 
 
 _UNNAMED_RE = re.compile(r"^(unnamed:\s*\d+|col_\d+)$")
@@ -215,7 +257,9 @@ def sniff_columns(
     return {"columns": columns, "samples": samples}
 
 
-def detect_mapping(columns: list[str], expected_columns: dict[str, Any]) -> dict[str, str]:
+def detect_mapping(
+    columns: list[str], expected_columns: dict[str, Any], customer_basis: str | None = None
+) -> dict[str, str]:
     """Header -> standard column, as the parser would resolve this file with no saved layout.
 
     The mapping step starts from this. Product columns are suggested by name only where the name says
@@ -235,7 +279,9 @@ def detect_mapping(columns: list[str], expected_columns: dict[str, Any]) -> dict
                 out[col] = slot
                 taken.add(slot)
                 break
-    return out
+    # A money column found by the template's aliases is suggested on the customer's VAT basis; the
+    # header text never decides ex or incl VAT.
+    return carry_over_money_targets(out, customer_basis or "ex_vat")
 
 
 def validate_field_mapping(columns: list[str], field_mapping: dict[str, str]) -> dict[str, str]:
@@ -245,7 +291,11 @@ def validate_field_mapping(columns: list[str], field_mapping: dict[str, str]) ->
     for header, target in (field_mapping or {}).items():
         if not target:
             continue
-        if target not in CANONICAL_FIELDS:
+        if target in MONEY_FIELDS:
+            raise ValueError(
+                f"'{target}' needs its VAT basis: map the column to the ex VAT or the incl VAT target"
+            )
+        if target not in MAPPABLE_TARGETS:
             raise ValueError(f"'{target}' is not a standard sell-through column")
         file_header = by_norm.get(normalize_header(header))
         if file_header is None:
@@ -256,7 +306,8 @@ def validate_field_mapping(columns: list[str], field_mapping: dict[str, str]) ->
         raise ValueError(
             "Map at least one product identifier (part number, barcode, sales model or customer product code) before uploading"
         )
-    if not targets & {"units_sold", "reported_soh", "total_sell_amount"}:
+    revenue = {money_target("total_sell_amount", b) for b in VAT_BASES}
+    if not targets & ({"units_sold", "reported_soh"} | revenue):
         raise ValueError("Map at least units sold or on-hand before uploading")
     return clean
 
@@ -308,14 +359,21 @@ def uses_legacy_product_slot(field_mapping: dict[str, str] | None) -> bool:
     return LEGACY_PRODUCT_TARGET in targets and not targets & set(IDENTIFIER_SLOT_FIELDS)
 
 
-def layout_to_dict(layout: CustomerSellthroughLayout) -> dict[str, Any]:
+def customer_vat_basis(db: Session, customer_id: int) -> str:
+    """The customer's feed VAT basis (``feed_profile_json.vat_basis``, else ex VAT)."""
+    cfg = db.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == int(customer_id)))
+    return normalize_vat_basis(feed_profile_vat_basis(cfg)) or "ex_vat"
+
+
+def layout_to_dict(layout: CustomerSellthroughLayout, customer_basis: str | None = None) -> dict[str, Any]:
+    mapping = dict(layout.field_mapping or {})
     return {
         "id": int(layout.id),
         "customer_id": int(layout.customer_id),
         "name": layout.name,
         "header_signature": layout.header_signature,
         "headers": list(layout.headers or []),
-        "field_mapping": dict(layout.field_mapping or {}),
+        "field_mapping": carry_over_money_targets(mapping, customer_basis) if customer_basis else mapping,
         "report_structure_type": layout.report_structure_type or DEFAULT_STRUCTURE,
         "origin": layout.origin,
         "is_hidden": bool(layout.is_hidden),
@@ -417,6 +475,114 @@ def save_layout(
     return layout, True
 
 
+# ---------------------------------------------------------------- money column review (2026-12-04)
+
+def _layout_money_rows(layout: CustomerSellthroughLayout, basis: str) -> list[dict[str, Any]]:
+    """Each money column of a layout: its file column, the stored target and the carried-over one."""
+    rows: list[dict[str, Any]] = []
+    for header, target in (layout.field_mapping or {}).items():
+        if target in MONEY_FIELDS:
+            carried = money_target(target, basis)
+            rows.append(
+                {"column": header, "stored_target": target, "target": carried,
+                 "target_label": money_target_label(carried), "carried_over": True}
+            )
+        elif target in PAIRED_MONEY_TARGETS:
+            rows.append(
+                {"column": header, "stored_target": target, "target": target,
+                 "target_label": money_target_label(target), "carried_over": False}
+            )
+    return rows
+
+
+def _unmapped_headers(layout: CustomerSellthroughLayout) -> list[str]:
+    """The layout's stored headers that no column of its mapping names (period-named ones left out)."""
+    mapped = {normalize_header(h) for h in (layout.field_mapping or {})}
+    out: list[str] = []
+    for h in layout.headers or []:
+        n = normalize_header(h)
+        if n and n not in mapped and _signature_token(n) == n and n not in out:
+            out.append(n)
+    return out
+
+
+def money_review(db: Session, *, include_hidden: bool = False) -> dict[str, Any]:
+    """Every saved layout's money columns, carried over to the customer's VAT basis, for review.
+
+    Read only: a carried-over target is what the layout loads as today; saving it is the steward's
+    call (``update_layout_money_mapping``).
+    """
+    stmt = select(CustomerSellthroughLayout, DimCustomer.name).join(
+        DimCustomer, DimCustomer.id == CustomerSellthroughLayout.customer_id
+    )
+    if not include_hidden:
+        stmt = stmt.where(CustomerSellthroughLayout.is_hidden.is_(False))
+    layouts: list[dict[str, Any]] = []
+    bases: dict[int, str] = {}
+    for lay, cust_name in db.execute(stmt.order_by(DimCustomer.name, CustomerSellthroughLayout.id)).all():
+        cid = int(lay.customer_id)
+        if cid not in bases:
+            bases[cid] = customer_vat_basis(db, cid)
+        layouts.append(
+            {
+                "layout_id": int(lay.id),
+                "layout_name": lay.name,
+                "customer_id": cid,
+                "customer_name": cust_name,
+                "customer_vat_basis": bases[cid],
+                "report_structure_type": lay.report_structure_type or DEFAULT_STRUCTURE,
+                "is_hidden": bool(lay.is_hidden),
+                "money_columns": _layout_money_rows(lay, bases[cid]),
+                "unmapped_headers": _unmapped_headers(lay),
+            }
+        )
+    return {
+        "layouts": layouts,
+        "targets": money_mapping_targets(),
+        "money_column_count": sum(len(x["money_columns"]) for x in layouts),
+        "layouts_with_money": sum(1 for x in layouts if x["money_columns"]),
+    }
+
+
+def update_layout_money_mapping(
+    db: Session,
+    layout: CustomerSellthroughLayout,
+    changes: dict[str, str | None],
+) -> CustomerSellthroughLayout:
+    """Save a layout's money columns: re-point one, switch its basis, or map an unmapped header.
+
+    ``changes`` is ``{file column: money target or None}``; None unmaps a money column. Every money
+    column of the layout is stored with its basis in the name (the carried-over ones included).
+    Only money targets are written here; other columns of the layout stay as they are.
+    """
+    basis = customer_vat_basis(db, int(layout.customer_id))
+    mapping = carry_over_money_targets(dict(layout.field_mapping or {}), basis)
+    by_norm = {normalize_header(h): h for h in mapping}
+    allowed = {normalize_header(h) for h in (layout.headers or [])} | set(by_norm)
+    for header, target in (changes or {}).items():
+        key = normalize_header(header)
+        if not key:
+            continue
+        if key not in allowed:
+            raise ValueError(f"Column '{header}' is not one of this layout's columns")
+        existing = by_norm.get(key)
+        if existing is not None and mapping.get(existing) not in PAIRED_MONEY_TARGETS:
+            raise ValueError(f"Column '{header}' is mapped to a non-money column; change it in the upload mapping")
+        if target is None or target == "":
+            if existing is not None:
+                mapping.pop(existing)
+                by_norm.pop(key, None)
+            continue
+        if target not in PAIRED_MONEY_TARGETS:
+            raise ValueError(f"'{target}' is not a money target with its VAT basis")
+        mapping[existing if existing is not None else header] = target
+        by_norm[key] = existing if existing is not None else header
+    layout.field_mapping = mapping
+    db.add(layout)
+    db.flush()
+    return layout
+
+
 # ---------------------------------------------------------------- the one internal source
 
 def get_or_create_anchor_source(db: Session) -> SourceDefinition:
@@ -456,6 +622,7 @@ def inspect_files_for_customer(
 ) -> list[dict[str, Any]]:
     """Per file: its columns, the saved layout of this customer that matches them, else a detected mapping."""
     expected = cst_template_expected_columns(db)
+    basis = customer_vat_basis(db, customer_id)
     out: list[dict[str, Any]] = []
     for filename, raw in files:
         info = sniff_columns(filename, raw, expected)
@@ -479,14 +646,14 @@ def inspect_files_for_customer(
         similar = None
         layout_info = None
         if layout is None:
-            detected = detect_mapping(columns, expected)
+            detected = detect_mapping(columns, expected, basis)
             similar = closest_layout(db, customer_id, columns)
             if similar is not None:
                 by_norm = {normalize_header(c): c for c in columns}
-                for header, target in (similar.field_mapping or {}).items():
+                for header, target in carry_over_money_targets(similar.field_mapping, basis).items():
                     present = by_norm.get(normalize_header(header))
                     # A new layout names each identifier itself; the older single column is not carried over.
-                    if present is not None and target in CANONICAL_FIELDS and target != LEGACY_PRODUCT_TARGET:
+                    if present is not None and target in MAPPABLE_TARGETS and target != LEGACY_PRODUCT_TARGET:
                         detected[present] = target
         else:
             by_norm = {normalize_header(c): c for c in columns}
@@ -498,8 +665,8 @@ def inspect_files_for_customer(
                 "legacy_product_slot": uses_legacy_product_slot(layout.field_mapping),
                 "mapping": {
                     by_norm[normalize_header(h)]: t
-                    for h, t in (layout.field_mapping or {}).items()
-                    if normalize_header(h) in by_norm and t in CANONICAL_FIELDS
+                    for h, t in carry_over_money_targets(layout.field_mapping, basis).items()
+                    if normalize_header(h) in by_norm and t in MAPPABLE_TARGETS
                 },
             }
         out.append(

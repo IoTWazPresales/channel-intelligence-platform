@@ -4372,3 +4372,20 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 | **Behavior to retain** | Decisions for well-formed URLs unchanged. |
 | **Out of scope** | Any edit to `.cursor/**`, `.eif/**` or the guard from this repository. |
 | **TRIGGER** | An EIF framework release that touches the guard's URL parsing, or another `Invalid IPv6 URL` hook error. |
+
+---
+
+## BACKLOG-287 — EIF: TaskStop is refused with SHIM_TOOL_UNMAPPED
+
+| Field | Detail |
+|-------|--------|
+| **Status / parked** | Deferred · 2026-12-06. Recorded only; not fixed here. Belongs to the EIF repository, not CIP. |
+| **Effort** | Small |
+| **Source** | CST steward parity session, 2026-12-05 (Claude Code). Stopping a read-only background `grep` with the `TaskStop` tool was refused before running: `EIF claude-code adapter fault SHIM_TOOL_UNMAPPED: no verified guard adapter mapping for Claude Code tool 'TaskStop'`. |
+| **Idea** | The Claude Code adapter has no mapping for `TaskStop`, so it denies it as an opaque side effect. Stopping a task the session itself started should have a deliberate mapping (in `NO_SIDE_EFFECT_TOOLS` or `DIRECT_TOOL_MAP` of `eif_claude_adapter.py`). |
+| **Why it matters / deferrable** | A runaway or unneeded background command cannot be stopped from the session; it runs to completion or is reaped by Claude Code. Work around it by running long reads in the foreground with a narrower scope. |
+| **What the work is** | In the EIF repo: decide how `TaskStop` is classified, add the mapping, and add a test. |
+| **Regression traps** | Do not let the mapping authorise stopping processes the session did not start. |
+| **Behavior to retain** | Other unmapped tools stay denied. |
+| **Out of scope** | Any edit to `.cursor/**`, `.eif/**`, `.claude/**` or the guard from this repository. |
+| **TRIGGER** | An EIF framework release that touches the Claude Code adapter's tool map. |

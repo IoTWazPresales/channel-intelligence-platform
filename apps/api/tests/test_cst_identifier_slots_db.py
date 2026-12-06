@@ -299,8 +299,9 @@ def test_totals_only_pricing_derives_the_unit_figures_and_marks_them(session: Se
         "Stuks": "units_sold",
         "Voorraad": "reported_soh",
         "Verkoopdatum": "raw_period_ref",
-        "Omset": "total_sell_amount",
-        "Koste": "total_cost_amount",
+        # Warren 2026-12-04: money targets carry their VAT basis.
+        "Omset": "total_sell_amount_ex_vat",
+        "Koste": "total_cost_amount_ex_vat",
     }
     data = _csv(header, [[a.part_number, 4, 10, DAY, 400, 300], [b.part_number, 0, 10, DAY, 50, 30]])
     out = _upload(session, cid, data, mapping)
@@ -318,6 +319,9 @@ def test_totals_only_pricing_derives_the_unit_figures_and_marks_them(session: Se
     )
     assert (float(fact_a.unit_sell_price), float(fact_a.unit_cost)) == (100.0, 75.0)
     assert fact_a.raw_source_row["_cst_derived"]["unit_sell_price_from_total"] is True
+    # Revenue / units is also the realised price; with no regular price the data cannot call promo.
+    assert float(fact_a.realised_unit_price) == 100.0 and fact_a.on_promo is None
+    assert fact_a.vat_basis == "ex_vat"
 
 
 def test_a_file_read_through_an_older_layout_loads_exactly_as_before(session: Session) -> None:

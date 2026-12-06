@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimProduct
-from app.models.fact_customer_sellthrough import FactCustomerSellthrough
+from app.models.fact_customer_sellthrough import FactCustomerSellthrough, sold_unit_price
 from app.services.cpor.pivot import is_voided_line
 
 # Relative |cst_price - expected| / expected
@@ -171,7 +171,8 @@ def build_promo_load_recon(
             FactCustomerSellthrough.product_id,
             FactCustomerSellthrough.period_start_date,
             FactCustomerSellthrough.units_sold,
-            FactCustomerSellthrough.unit_sell_price,
+            # The price sold at in the window: realised (revenue / units) when given.
+            sold_unit_price(),
         ).where(
             FactCustomerSellthrough.customer_id == cid,
             FactCustomerSellthrough.product_id.in_(product_ids),

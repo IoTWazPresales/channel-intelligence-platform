@@ -71,6 +71,7 @@ import { mappingStateMatchesJob } from './importWizardMappingReset';
 import { BulkLineupBackfillDialog } from './BulkLineupBackfillDialog';
 import { DsiBulkUploadDialog } from './DsiBulkUploadDialog';
 import { CstBulkUploadDialog } from './CstBulkUploadDialog';
+import { CstLayoutMoneyReviewDialog } from './CstLayoutMoneyReviewDialog';
 import { CstFilePeriodStrip, type CstFilePeriodRow } from './CstFilePeriodStrip';
 import { DsiCoveragePanel } from './DsiCoveragePanel';
 import { DsiFileReviewStrip } from './DsiFileReviewStrip';
@@ -591,6 +592,8 @@ function AdminImportsPageContent() {
   const [dsiActiveLayoutSignature, setDsiActiveLayoutSignature] = useState<string | null>(null);
   const [dsiBulkUploadOpen, setDsiBulkUploadOpen] = useState(false);
   const [cstBulkUploadOpen, setCstBulkUploadOpen] = useState(false);
+  // ?review=money opens the money-column review straight away (no upload needed).
+  const [cstMoneyReviewOpen, setCstMoneyReviewOpen] = useState(() => searchParams.get('review') === 'money');
   const [jobsBulkSelectionMode, setJobsBulkSelectionMode] = useState<'normal' | 'selecting'>('normal');
   const [jobsSelectedCount, setJobsSelectedCount] = useState(0);
   const [jobsVisibleRowCount, setJobsVisibleRowCount] = useState(0);
@@ -3053,6 +3056,11 @@ function AdminImportsPageContent() {
           void qc.invalidateQueries({ queryKey: ['import-jobs'] });
         }}
       />
+      <CstLayoutMoneyReviewDialog
+        open={cstMoneyReviewOpen}
+        onClose={() => setCstMoneyReviewOpen(false)}
+        canWrite={stewardAccess.allowed}
+      />
       <BulkLineupBackfillDialog
         open={bulkLineupBackfillOpen}
         onClose={() => setBulkLineupBackfillOpen(false)}
@@ -3080,6 +3088,29 @@ function AdminImportsPageContent() {
             </Step>
           ))}
         </Stepper>
+
+        {isCst ? (
+          <Stack
+            direction={{ xs: 'column', sm: 'row' }}
+            spacing={1}
+            alignItems={{ sm: 'center' }}
+            justifyContent="space-between"
+            sx={{ mb: 2, p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1 }}
+            data-testid="cst-saved-layouts-bar"
+          >
+            <Typography variant="body2" color="text.secondary">
+              Saved column layouts for every reporting customer: check which money columns are ex or incl VAT.
+            </Typography>
+            <Button
+              variant="outlined"
+              onClick={() => setCstMoneyReviewOpen(true)}
+              data-testid="cst-money-review-open"
+              sx={{ flexShrink: 0 }}
+            >
+              Review money columns
+            </Button>
+          </Stack>
+        ) : null}
 
         {lastJobId != null ? (
           <Box sx={{ mb: 2 }}>
