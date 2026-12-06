@@ -75,6 +75,10 @@ describe('CstBulkUploadDialog (N-0111: pick a reporting customer, not a source)'
     apiGetMock.mockImplementation(async (path: string) => {
       if (path.startsWith('/api/v1/imports/cst/reporting-customers')) return CUSTOMERS;
       if (path.startsWith('/api/v1/imports/cst/layouts')) return [LAYOUT];
+      // The worker has already read the job: the first poll finds it finished.
+      if (/\/api\/v1\/imports\/jobs\/\d+\/dsi-progress$/.test(path)) return { phase: 'complete', status: 'complete' };
+      const job = /\/api\/v1\/imports\/jobs\/(\d+)$/.exec(path);
+      if (job) return { id: Number(job[1]), status: 'completed', stage: 'loaded', error_summary: null };
       throw new Error(`unexpected GET ${path}`);
     });
   });
@@ -348,6 +352,120 @@ describe('CstBulkUploadDialog (N-0111: pick a reporting customer, not a source)'
     await user.click(screen.getByTestId('cst-bulk-upload-submit'));
     await waitFor(() => expect(onJobsCreated).toHaveBeenCalledWith([58]));
     expect((apiPostMock.mock.calls[1][1] as FormData).has('layouts')).toBe(false);
+  });
+
+  const MATCHED_PROPOSE = {
+    group_count: 1,
+    file_count: 1,
+    customer_id: 20,
+    targets: TARGETS,
+    files: [
+      {
+        filename: 'week 1.csv',
+        readable: true,
+        columns: ['Barcode', 'sales'],
+        layout_signature: 'sig1',
+        layout: { id: 7, name: 'Weekly report' },
+        detected_mapping: {},
+        samples: {},
+      },
+    ],
+  };
+
+  async function uploadMatchedFile(user: ReturnType<typeof userEvent.setup>) {
+    await pickCustomer(user, 'Takealot');
+    await user.upload(document.querySelector('input[type="file"]') as HTMLInputElement, file());
+    await user.click(screen.getByTestId('cst-bulk-preview-groups'));
+    await screen.findByText(/Every file matches a saved layout/);
+    await user.click(screen.getByTestId('cst-bulk-upload-submit'));
+  }
+
+  it('the upload returns at once; the dialog follows the worker and carries on when the job is read', async () => {
+    apiPostMock.mockImplementation(async (path: string) =>
+      path.endsWith('/batch-propose')
+        ? MATCHED_PROPOSE
+        : {
+            group_count: 1,
+            jobs: [
+              {
+                outcome: 'created',
+                import_job_id: 61,
+                status: 'running',
+                stage: 'uploaded',
+                task_id: 't-61',
+                filenames: ['week 1.csv'],
+              },
+            ],
+          }
+    );
+    let polls = 0;
+    const base = apiGetMock.getMockImplementation()!;
+    apiGetMock.mockImplementation(async (path: string, ...rest: unknown[]) => {
+      if (path === '/api/v1/imports/jobs/61/dsi-progress') {
+        polls += 1;
+        return polls === 1
+          ? { phase: 'resolving_tokens', phase_label: 'Resolving CST tokens', current_row: 400, total_rows: 1000, pct: 40 }
+          : { phase: 'complete', status: 'complete', pct: 100 };
+      }
+      return (base as (p: string, ...r: unknown[]) => Promise<unknown>)(path, ...rest);
+    });
+    const { user, onJobsCreated, onClose } = renderDialog();
+    await uploadMatchedFile(user);
+
+    // While the worker reads the file: its progress, and the window can be closed.
+    expect(await screen.findByTestId('cst-bulk-job-progress')).toHaveTextContent(
+      'week 1.csv: Resolving CST tokens · 400 of 1,000 rows'
+    );
+    expect(screen.getByText(/You can close this window/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled();
+    expect(screen.getByTestId('cst-bulk-upload-submit')).toBeDisabled();
+    expect(onJobsCreated).not.toHaveBeenCalled();
+
+    // Read and loaded: the wizard carries on as before.
+    await waitFor(() => expect(onJobsCreated).toHaveBeenCalledWith([61]), { timeout: 5000 });
+    expect(onClose).toHaveBeenCalled();
+    expect(apiGetMock).toHaveBeenCalledWith('/api/v1/imports/jobs/61', expect.anything());
+  });
+
+  it('shows the reason when the worker fails the load and stays open', async () => {
+    apiPostMock.mockImplementation(async (path: string) =>
+      path.endsWith('/batch-propose')
+        ? MATCHED_PROPOSE
+        : { group_count: 1, jobs: [{ outcome: 'created', import_job_id: 62, status: 'running', filenames: ['week 1.csv'] }] }
+    );
+    const base = apiGetMock.getMockImplementation()!;
+    apiGetMock.mockImplementation(async (path: string, ...rest: unknown[]) => {
+      if (path === '/api/v1/imports/jobs/62/dsi-progress') return { phase: 'failed', phase_label: 'Failed' };
+      if (path === '/api/v1/imports/jobs/62')
+        return { id: 62, status: 'failed', stage: 'failed', error_summary: 'No header row in week 1.csv' };
+      return (base as (p: string, ...r: unknown[]) => Promise<unknown>)(path, ...rest);
+    });
+    const { user, onJobsCreated, onClose } = renderDialog();
+    await uploadMatchedFile(user);
+
+    expect(await screen.findByTestId('cst-bulk-job-failed')).toHaveTextContent(
+      'week 1.csv: No header row in week 1.csv'
+    );
+    expect(onJobsCreated).toHaveBeenCalledWith([62]);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('a file read with a sell-through error (completed with errors, stage failed) is shown, not swallowed', async () => {
+    apiPostMock.mockImplementation(async (path: string) =>
+      path.endsWith('/batch-propose')
+        ? MATCHED_PROPOSE
+        : { group_count: 1, jobs: [{ outcome: 'created', import_job_id: 63, status: 'running', filenames: ['week 1.csv'] }] }
+    );
+    const base = apiGetMock.getMockImplementation()!;
+    apiGetMock.mockImplementation(async (path: string, ...rest: unknown[]) => {
+      if (path === '/api/v1/imports/jobs/63')
+        return { id: 63, status: 'completed_with_errors', stage: 'failed', error_summary: 'Confirm the year first' };
+      return (base as (p: string, ...r: unknown[]) => Promise<unknown>)(path, ...rest);
+    });
+    const { user, onClose } = renderDialog();
+    await uploadMatchedFile(user);
+    expect(await screen.findByTestId('cst-bulk-job-failed')).toHaveTextContent('Confirm the year first');
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('keeps the dialog open and shows the reason when a file could not be placed', async () => {

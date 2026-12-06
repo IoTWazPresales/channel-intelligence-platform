@@ -67,7 +67,9 @@ function proxyFetchInitNeedsLongTimeout(method: string, pathSuffix: string): boo
     p.endsWith('/apply') ||
     p.includes('/apply/') ||
     p.includes('/dsi/batch-propose') ||
-    p.includes('/dsi/batch-jobs')
+    p.includes('/dsi/batch-jobs') ||
+    p.includes('/cst/batch-propose') ||
+    p.includes('/cst/batch-jobs')
   );
 }
 

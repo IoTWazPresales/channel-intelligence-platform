@@ -27,9 +27,11 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { fetchDsiImportPipelineProgress } from '@/features/background-tasks/fetchImportJobProgress';
+import type { ImportJobPipelineProgress } from '@/features/background-tasks/importJobProgress.types';
 import { apiGet, apiPatch, apiPostFormData, safeDisplayError } from '@/lib/api';
 import {
   CanonicalColumnMappingPanel,
@@ -95,7 +97,10 @@ type BatchProposeResponse = {
 type BatchJobResult = {
   outcome: 'created' | 'error';
   import_job_id?: number;
+  status?: string | null;
   stage?: string | null;
+  /** The worker task reading the job (the upload returns before the file is read). */
+  task_id?: string | null;
   filenames: string[];
   file_count?: number;
   layouts?: { id: number; name: string }[];
@@ -106,6 +111,33 @@ type BatchJobsResponse = {
   group_count: number;
   jobs: BatchJobResult[];
 };
+
+type UploadJobDetail = {
+  id: number;
+  status?: string | null;
+  stage?: string | null;
+  error_summary?: string | null;
+};
+
+/** Progress of one uploaded job; ``job`` is set once the worker has finished with it. */
+type UploadJobPoll = { progress: ImportJobPipelineProgress; job: UploadJobDetail | null };
+
+const UPLOAD_POLL_MS = 1500;
+
+/** The worker reads, checks and loads each job after the upload returns: follow it until it finishes. */
+async function pollUploadJob(jobId: number, signal?: AbortSignal): Promise<UploadJobPoll> {
+  const progress = await fetchDsiImportPipelineProgress(jobId, signal);
+  const phase = String(progress.phase ?? '').trim();
+  if (phase === 'complete' || phase === 'failed') {
+    const job = await apiGet<UploadJobDetail>(`/api/v1/imports/jobs/${jobId}`, { signal });
+    return { progress, job };
+  }
+  return { progress, job: null };
+}
+
+function uploadJobFailed(job: UploadJobDetail): boolean {
+  return (job.status ?? '').toLowerCase() === 'failed' || (job.stage ?? '').toLowerCase() === 'failed';
+}
 
 /** A column layout not yet saved, or a saved one being re-mapped: the file headers the mapping step is working on. */
 type NewLayoutDraft = {
@@ -271,6 +303,10 @@ export function CstBulkUploadDialog({
   const [layoutNames, setLayoutNames] = useState<Record<string, string>>({});
   /** Signatures of saved layouts the uploader chose to re-map into the separate identifier columns. */
   const [remapped, setRemapped] = useState<Record<string, boolean>>({});
+  /** Jobs the upload created; the worker reads them after the upload returns. */
+  const [processing, setProcessing] = useState<BatchJobResult[]>([]);
+  const finishedRef = useRef(false);
+  const qc = useQueryClient();
 
   const { data: customers, isLoading: customersLoading } = useQuery({
     queryKey: ['cst-reporting-customers'],
@@ -278,12 +314,25 @@ export function CstBulkUploadDialog({
     enabled: open,
   });
 
+  const polls = useQueries({
+    queries: processing.map((r) => ({
+      queryKey: ['cst-upload-job-progress', r.import_job_id],
+      queryFn: ({ signal }: { signal?: AbortSignal }) => pollUploadJob(r.import_job_id as number, signal),
+      enabled: open,
+      refetchOnWindowFocus: false,
+      refetchInterval: (q: { state: { data?: UploadJobPoll } }) => (q.state.data?.job ? false : UPLOAD_POLL_MS),
+    })),
+  });
+  const processingDone = processing.length > 0 && polls.every((q) => q.data?.job != null);
+  const processingBusy = processing.length > 0 && !processingDone;
+
   const resetPreview = useCallback(() => {
     setPreview(null);
     setResults(null);
     setDrafts({});
     setLayoutNames({});
     setRemapped({});
+    setProcessing([]);
   }, []);
 
   const addFiles = useCallback(
@@ -422,14 +471,30 @@ export function CstBulkUploadDialog({
     },
     onSuccess: (data) => {
       setResults(data);
-      const ids = data.jobs
-        .filter((j) => j.outcome === 'created' && j.import_job_id != null)
-        .map((j) => j.import_job_id as number);
-      if (ids.length) onJobsCreated(ids);
-      // Stay open when a file could not be placed, so the reason stays on screen.
-      if (ids.length && !data.jobs.some((j) => j.outcome === 'error')) onClose();
+      // The upload returns once the files are stored; the worker reads them. Follow each job below.
+      finishedRef.current = false;
+      setProcessing(data.jobs.filter((j) => j.outcome === 'created' && j.import_job_id != null));
     },
   });
+  const busy = upload.isPending || processingBusy;
+
+  const closeDialog = useCallback(() => {
+    // Closing while the worker reads the files leaves the load running; it shows under Import jobs.
+    if (processing.length) void qc.invalidateQueries({ queryKey: ['import-jobs'] });
+    setProcessing([]);
+    onClose();
+  }, [processing.length, qc, onClose]);
+
+  // When every job is read (as the inline upload used to return), carry on exactly as before.
+  useEffect(() => {
+    if (!processingDone || finishedRef.current) return;
+    finishedRef.current = true;
+    const ids = processing.map((r) => r.import_job_id as number);
+    onJobsCreated(ids);
+    const jobFailed = polls.some((q) => q.data?.job != null && uploadJobFailed(q.data.job));
+    // Stay open when a file could not be placed or a load failed, so the reason stays on screen.
+    if (!jobFailed && !(results?.jobs ?? []).some((j) => j.outcome === 'error')) closeDialog();
+  }, [processingDone, processing, polls, results, onJobsCreated, closeDialog]);
 
   const targets = preview?.targets ?? [];
   /** The older single product column is offered for a layout only while that layout still maps it. */
@@ -440,7 +505,7 @@ export function CstBulkUploadDialog({
   const failed = (results?.jobs ?? []).filter((r) => r.outcome === 'error');
 
   return (
-    <Dialog open={open} onClose={onClose} fullWidth maxWidth="md" data-testid="cst-bulk-upload-dialog">
+    <Dialog open={open} onClose={closeDialog} fullWidth maxWidth="md" data-testid="cst-bulk-upload-dialog">
       <DialogTitle>Upload customer sell-through</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ mt: 1 }}>
@@ -451,7 +516,7 @@ export function CstBulkUploadDialog({
             upload.
           </Typography>
 
-          <FormControl size="small" sx={{ maxWidth: 420 }} disabled={customersLoading || upload.isPending}>
+          <FormControl size="small" sx={{ maxWidth: 420 }} disabled={customersLoading || busy}>
             <InputLabel id="cst-customer-label">Reporting customer</InputLabel>
             <Select
               labelId="cst-customer-label"
@@ -480,7 +545,7 @@ export function CstBulkUploadDialog({
           <CstUploadOptionsFields
             value={options}
             onChange={setOptions}
-            disabled={upload.isPending}
+            disabled={busy}
             testIdPrefix="cst-bulk"
           />
 
@@ -501,7 +566,7 @@ export function CstBulkUploadDialog({
               size="small"
               variant="outlined"
               onClick={() => inputRef.current?.click()}
-              disabled={propose.isPending || upload.isPending}
+              disabled={propose.isPending || busy}
             >
               Choose files
             </Button>
@@ -553,7 +618,7 @@ export function CstBulkUploadDialog({
                           size="small"
                           aria-label={`remove ${f.name}`}
                           onClick={() => removeAt(i)}
-                          disabled={propose.isPending || upload.isPending}
+                          disabled={propose.isPending || busy}
                         >
                           <DeleteOutlineIcon fontSize="small" />
                         </IconButton>
@@ -669,7 +734,7 @@ export function CstBulkUploadDialog({
                         }
                         columnSamples={l.samples}
                         requiredGroups={REQUIRED_GROUPS}
-                        disabled={upload.isPending}
+                        disabled={busy}
                       />
                     </Stack>
                   </Box>
@@ -685,17 +750,68 @@ export function CstBulkUploadDialog({
               {r.filenames.join(', ')}: {r.error}
             </Alert>
           ))}
+          {processing.length ? (
+            <Stack spacing={1} data-testid="cst-bulk-processing">
+              {processing.map((r, i) => {
+                const poll = polls[i]?.data;
+                const job = poll?.job;
+                const label = r.filenames.join(', ');
+                if (job && uploadJobFailed(job)) {
+                  return (
+                    <Alert severity="error" key={r.import_job_id} data-testid="cst-bulk-job-failed">
+                      {label}: {job.error_summary || 'The load failed.'}
+                    </Alert>
+                  );
+                }
+                if (job) {
+                  return (
+                    <Alert severity="success" key={r.import_job_id} data-testid="cst-bulk-job-done">
+                      {label}: {job.stage === 'loaded' ? 'loaded' : 'read and checked'}
+                      {job.status === 'completed_with_errors' && job.error_summary ? ` (${job.error_summary})` : ''}
+                    </Alert>
+                  );
+                }
+                const progress = poll?.progress;
+                const pct = Number(progress?.pct ?? 0);
+                const total = Number(progress?.total_rows ?? 0);
+                return (
+                  <Box key={r.import_job_id} data-testid="cst-bulk-job-progress">
+                    <Typography variant="body2">
+                      {label}: {progress?.phase_label || 'Queued'}
+                      {total ? ` · ${Number(progress?.current_row ?? 0).toLocaleString()} of ${total.toLocaleString()} rows` : ''}
+                    </Typography>
+                    <LinearProgress
+                      variant={pct > 0 ? 'determinate' : 'indeterminate'}
+                      value={pct > 0 ? Math.min(100, pct) : undefined}
+                      aria-label={`Reading ${label}`}
+                    />
+                  </Box>
+                );
+              })}
+              {polls.find((q) => q.error)?.error ? (
+                <Alert severity="warning">
+                  Could not read the progress: {safeDisplayError(polls.find((q) => q.error)?.error)}. Trying again.
+                </Alert>
+              ) : null}
+              {processingBusy ? (
+                <Typography variant="caption" color="text.secondary">
+                  The files are stored and being read in the background. You can close this window; the load carries
+                  on and shows under Import jobs.
+                </Typography>
+              ) : null}
+            </Stack>
+          ) : null}
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} disabled={upload.isPending}>
+        <Button onClick={closeDialog} disabled={upload.isPending}>
           Close
         </Button>
         <Button
           variant="contained"
-          disabled={!canUpload || upload.isPending || propose.isPending}
+          disabled={!canUpload || busy || propose.isPending}
           onClick={() => void upload.mutateAsync()}
-          startIcon={upload.isPending ? <CircularProgress size={16} /> : undefined}
+          startIcon={busy ? <CircularProgress size={16} /> : undefined}
           data-testid="cst-bulk-upload-submit"
         >
           Upload files
