@@ -4440,3 +4440,33 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 | **Behavior to retain** | `PROTECTED_DATABASE_WRITE` fails closed without a grant. |
 | **Out of scope** | Any edit to `.cursor/**`, `.eif/**`, `.claude/**` or the guard from this repository. |
 | **TRIGGER** | The next EIF framework release, or the next grant that fails from the documented checkout. |
+
+## BACKLOG-291 — CST: mtd_delta, multi-sheet and wide-extract parsers do not read a promo price
+
+| Field | Detail |
+|-------|--------|
+| **Status / parked** | Deferred · 2026-12-06 (Warren: BACKLOG only). |
+| **Effort** | Small (per parser, the read the flat and pivoted parsers already do) |
+| **Source** | CST steward parity, Unit 5 (2026-12-06). The flat parser and, since `ad1c0106`, the pivoted parser read `unit_promo_price` from a mapped column; `customer_sell_through_mtd_delta`, `customer_sell_through_multi_sheet` and `customer_sell_through_wide_extract` never read it, so a promo column mapped in a layout of those structures is ignored. No current layout maps one (Game and Evetech map no promo column at all). |
+| **Idea** | Read `unit_promo_price` from the mapped column in each of the three parsers, as the flat parser does, and let `finalize_cst_money` set `on_promo` (a promo price of 0 or less is no promo, Warren 2026-12-06). |
+| **Why it matters / deferrable** | Deferrable while no customer of those structures sends a promo column; when one does, its promo weeks are silently not marked. |
+| **What the work is** | Add the promo read in the three parsers; parser tests per structure, including promo 0. |
+| **Regression traps** | The D1 row-key tests in `test_customer_sellthrough_parsers.py` pin each parser's row keys; add `unit_promo_price` there as the pivoted test does. |
+| **Behavior to retain** | No promo column mapped: `unit_promo_price` stays empty and `on_promo` follows the realised price when revenue is mapped. |
+| **Out of scope** | Guessing a promo column from header text. |
+| **TRIGGER** | A layout of one of those structures maps a promo column. |
+
+## BACKLOG-292 — Ops: clone_cip_db.py cannot clone cip (row-level security refuses the app role's dump)
+
+| Field | Detail |
+|-------|--------|
+| **Status / parked** | Deferred · 2026-12-06. Recorded only. |
+| **Effort** | Small |
+| **Source** | CST steward parity, Unit 5 rehearsal (2026-12-06). `scripts/ops/clone_cip_db.py --clone-db cip_u5_rehearsal --source-db cip` failed: pg_dump runs as `cip` and stops with `query would be affected by row-level security policy for table "budget_ledger_entry"`; restoring with `--role=cip` fails the same way (`listing_offer`, 268 errors). A dump and restore as the owner (`postgres`, no `--role`) cloned cleanly and kept cip's owners and grants. |
+| **Idea** | Dump and restore as the superuser the tool already uses for createdb (`SMOKE_ADMIN_USER`), keeping owners and grants, instead of the app role. |
+| **Why it matters / deferrable** | Every rehearsal on a copy of cip (BACKLOG-071) needs a working clone; until fixed, clone by hand as the owner. |
+| **What the work is** | Switch the pg_dump/pg_restore login to the admin role; drop `--role`; a dry-run test of the commands it builds. |
+| **Regression traps** | The restore target must never be `cip`; the source stays read-only. |
+| **Behavior to retain** | `--dry-run` and `--drop-after`. |
+| **Out of scope** | Changing row-level security policies. |
+| **TRIGGER** | The next clone of cip. |
