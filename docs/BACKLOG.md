@@ -4521,3 +4521,37 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 | **Behavior to retain** | File list order is the upload order (results are matched by position). |
 | **Out of scope** | Server-side handling (already by position). |
 | **TRIGGER** | A customer sends files with repeated names in different folders. |
+
+---
+
+## BACKLOG-296 — CST: a file with units and no on-hand is refused unless every upload is ticked Sales-only
+
+| Field | Detail |
+|-------|--------|
+| **Status / parked** | Deferred · 2026-12-07. Recorded only; not fixed here (Warren: FLAG ≠ BLOCK, a sales-only customer file is legitimate). |
+| **Effort** | Small to medium (where the setting lives, and the steward wording) |
+| **Source** | CST preview live check, 2026-12-07: jobs 25709 (Makro) and 25710 (Game) on cip_test ended `completed_with_errors`, stage `failed`, with "This file has units sold and no on-hand column...". Read of `apps/api/app/services/imports/customer_sell_through.py`: the message is `NO_ON_HAND_MESSAGE` (lines 713-716). Multi-file loop, lines 1270-1284: `if result.rows and not rows_carry_on_hand(result.rows) and not sales_only:` appends the error, counts every row read as refused (`_refuse("no_on_hand", file_rows_read)`), flags the file `no_on_hand` and `continue`s, so none of its rows are staged. Lines 1475-1477: `if parse_errors and total_rows == 0: _write_parse_failed(...)`, so a job whose only file is refused fails. Single-file path, lines 825-827: `if result.rows and not rows_carry_on_hand(result.rows) and not job_is_sales_only(job): _write_parse_failed(job, NO_ON_HAND_MESSAGE)`. `rows_carry_on_hand` (787-788) is true when any row has `reported_soh`, so a layout that maps no on-hand column always trips it. The only gate is per upload: `sales_only = job_is_sales_only(job)` (1189), which reads `staged_metadata["cst_sales_only"]` (738-741), set from the upload form field `cst_sales_only` (`imports.py` 1375 and 1428, `cst_batch.py` 247; the dialog's Sales-only toggle, `CstUploadOptions.tsx` 40). No layout, customer report config or tenant setting carries it (no such field in `app/models`). The twin rule for on-hand without units (`NO_UNITS_MESSAGE`, lines 719-722, 828-830 and 1286-1299, gated by the per-upload Stock-only tick) has the same shape. |
+| **Idea** | A file-level hard refusal, not a flag. Make it a FLAG: either remember Sales-only on the customer's layout (a layout that maps no on-hand column is sales-only by its own definition) so the steward does not tick it on every upload, or load the units and report "no on-hand in this file" as a file warning the steward sees, with stock left untouched (sales-only never wipes stock). The same for Stock-only. |
+| **Why it matters / deferrable** | A customer that never sends on-hand (sales-only by nature) has every upload refused until someone remembers the tick; the whole file is refused and must be uploaded again. Deferrable while the tick is a known step. |
+| **What the work is** | Decide (Warren): a layout attribute vs load-and-flag; then the parse paths above, the dialog (pre-tick from the layout or show the flag) and tests for both paths, including a multi-file job with one sales-only file. |
+| **Regression traps** | Sales-only must never wipe or zero stock positions (N-0110); a file whose layout does map on-hand but whose cells are all empty is a different case and should stay visible to the steward. |
+| **Behavior to retain** | The per-upload ticks keep working; the refusal message stays for the case the decision keeps as a refusal, if any. |
+| **Out of scope** | Inventing an on-hand figure. |
+| **TRIGGER** | The next sales-only customer upload refused with this message, or the Makro re-upload of job 1702 if its layout has no on-hand column. |
+
+---
+
+## BACKLOG-297 — Tests leave upload files in the shared storage folder
+
+| Field | Detail |
+|-------|--------|
+| **Status / parked** | Deferred · 2026-12-07. Recorded only. |
+| **Effort** | Small |
+| **Source** | CST preview session, 2026-12-07. API tests that create import jobs (for example `tests/test_cst_upload_async_db.py`, `create_cst_batch_job_sync` in `app/services/imports/cst_batch.py` lines 255-266) save the uploaded bytes through `get_storage_backend()` (`app/storage/local.py` 25-29), whose folder is `local_storage_path = "./storage/uploads"` (`app/core/config.py` 50): under `apps/api/`, the same `apps/api/storage/uploads/imports/` the live API reads. The DB rows are rolled back, the files stay. `tests/conftest.py` sets no storage folder. |
+| **Idea** | An autouse fixture in `tests/conftest.py` that points `LOCAL_STORAGE_PATH` (and the cached settings) at a pytest temp folder for the session, so tests never write to the live storage folder. |
+| **Why it matters / deferrable** | Orphan files accumulate in the live storage folder with no job to own them, and a test could overwrite or read a live file. Deferrable: keys are random UUID folders. |
+| **What the work is** | The fixture (clear `get_settings` cache before and after), a test that a created job's storage key resolves under the temp folder, and a one-off listing of orphan folders under `apps/api/storage/uploads/imports/` with no `raw_file_metadata` row (report only; deleting is a separate decision). |
+| **Regression traps** | Worker-task tests read back what the endpoint stored: both must see the same temp folder. |
+| **Behavior to retain** | Production and dev storage paths unchanged. |
+| **Out of scope** | Deleting existing files. |
+| **TRIGGER** | The next test-infrastructure change, or storage disk growth. |
