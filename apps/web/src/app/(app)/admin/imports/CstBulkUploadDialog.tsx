@@ -68,6 +68,8 @@ export type SavedLayout = {
 };
 
 type FileLayoutInfo = {
+  /** Position of the file in the upload (two files may share a name). */
+  index?: number;
   filename: string;
   readable: boolean;
   unreadable_reason?: string | null;
@@ -84,6 +86,12 @@ type FileLayoutInfo = {
   similar_layout?: { id: number; name: string } | null;
   detected_mapping: Record<string, string>;
   samples: Record<string, string[]>;
+  /** Rows of the file read for the examples (the read stops once every column has three, or at 50,000). */
+  sample_rows_scanned?: number | null;
+  /** The file ended within those rows. */
+  samples_whole_file?: boolean | null;
+  /** Columns with no value in the rows read. */
+  empty_sample_columns?: string[];
 };
 
 type BatchProposeResponse = {
@@ -147,8 +155,38 @@ type NewLayoutDraft = {
   filenames: string[];
   columns: string[];
   samples: Record<string, string[]>;
+  /** Columns with no value in any of the layout's files, as far as they were read. */
+  emptyColumns: string[];
+  /** Fewest rows read from any of the layout's files; null when the server did not say. */
+  rowsScanned: number | null;
+  /** Every file of the layout was read to its end. */
+  wholeFile: boolean;
   similar: { id: number; name: string } | null;
 };
+
+const LEGACY_PRODUCT_NOTE =
+  'Older single product column. Re-map it to Part number, Barcode, Sales model or Customer product code.';
+
+/** Notes under the file columns of a layout being mapped: empty columns, and the older product column. */
+function columnNotesFor(l: NewLayoutDraft, draft: Record<string, string>): Record<string, string> | undefined {
+  const notes: Record<string, string> = {};
+  const empty = emptyColumnNote(l.rowsScanned, l.wholeFile, l.filenames.length);
+  for (const c of l.emptyColumns) notes[c] = empty;
+  if (l.layoutId != null) {
+    for (const [h, t] of Object.entries(draft)) {
+      if (t === LEGACY_PRODUCT_TARGET) notes[h] = notes[h] ? `${notes[h]} ${LEGACY_PRODUCT_NOTE}` : LEGACY_PRODUCT_NOTE;
+    }
+  }
+  return Object.keys(notes).length ? notes : undefined;
+}
+
+/** The note under a column that showed no value in the rows read for the examples. */
+export function emptyColumnNote(rowsScanned: number | null, wholeFile: boolean, fileCount = 1): string {
+  const many = fileCount > 1;
+  if (wholeFile) return many ? 'No values in these files.' : 'No values in this file.';
+  if (rowsScanned == null) return 'No values found in the rows read.';
+  return `No values found in the first ${rowsScanned.toLocaleString()} rows${many ? ' of each file' : ''}.`;
+}
 
 export type CstBulkUploadDialogProps = {
   open: boolean;
@@ -399,15 +437,28 @@ export function CstBulkUploadDialog({
     for (const f of preview?.files ?? []) {
       if (!f.readable || !f.layout_signature) continue;
       if (f.layout && !remapped[f.layout_signature]) continue;
+      const empty = f.empty_sample_columns ?? f.columns.filter((c) => !f.samples[c]?.length);
+      const rows = f.sample_rows_scanned ?? null;
       const cur = bySig.get(f.layout_signature);
-      if (cur) cur.filenames.push(f.filename);
-      else
+      if (cur) {
+        cur.filenames.push(f.filename);
+        // A column empty in the first file takes its examples from the next file that has some.
+        for (const c of cur.columns) {
+          if (!cur.samples[c]?.length && f.samples[c]?.length) cur.samples = { ...cur.samples, [c]: f.samples[c] };
+        }
+        cur.emptyColumns = cur.emptyColumns.filter((c) => empty.includes(c));
+        cur.rowsScanned = cur.rowsScanned == null || rows == null ? null : Math.min(cur.rowsScanned, rows);
+        cur.wholeFile = cur.wholeFile && f.samples_whole_file === true;
+      } else
         bySig.set(f.layout_signature, {
           signature: f.layout_signature,
           layoutId: f.layout?.id,
           filenames: [f.filename],
           columns: f.columns,
           samples: f.samples,
+          emptyColumns: empty,
+          rowsScanned: rows,
+          wholeFile: f.samples_whole_file === true,
           similar: f.similar_layout ?? null,
         });
     }
@@ -593,7 +644,8 @@ export function CstBulkUploadDialog({
               </TableHead>
               <TableBody>
                 {files.map((f, i) => {
-                  const info = preview?.files?.find((x) => x.filename === f.name);
+                  // By position, never by name: two files may share a name.
+                  const info = preview?.files?.find((x) => x.index === i) ?? preview?.files?.[i];
                   return (
                     <TableRow key={`${f.name}-${i}`}>
                       <TableCell>{f.name}</TableCell>
@@ -646,8 +698,8 @@ export function CstBulkUploadDialog({
             <Stack spacing={2} data-testid="cst-bulk-group-preview">
               {(preview.files ?? [])
                 .filter((f) => !f.readable)
-                .map((f) => (
-                  <Alert key={f.filename} severity="error">
+                .map((f, i) => (
+                  <Alert key={`${f.index ?? i}-${f.filename}`} severity="error">
                     {f.filename}: {f.unreadable_reason ?? 'could not be read'}. It will be skipped.
                   </Alert>
                 ))}
@@ -697,8 +749,8 @@ export function CstBulkUploadDialog({
                         {l.filenames.length === 1 ? '' : 's'}
                       </Typography>
                       <Stack direction="row" flexWrap="wrap" gap={0.5}>
-                        {l.filenames.map((n) => (
-                          <Chip key={n} size="small" variant="outlined" label={n} />
+                        {l.filenames.map((n, i) => (
+                          <Chip key={`${i}-${n}`} size="small" variant="outlined" label={n} />
                         ))}
                       </Stack>
                       {l.similar ? (
@@ -720,18 +772,7 @@ export function CstBulkUploadDialog({
                         draft={drafts[l.signature] ?? {}}
                         onChange={(next) => setDrafts((p) => ({ ...p, [l.signature]: next }))}
                         targetOptions={targetsFor(drafts[l.signature] ?? {})}
-                        columnNotes={
-                          l.layoutId != null
-                            ? Object.fromEntries(
-                                Object.entries(drafts[l.signature] ?? {})
-                                  .filter(([, t]) => t === LEGACY_PRODUCT_TARGET)
-                                  .map(([h]) => [
-                                    h,
-                                    'Older single product column. Re-map it to Part number, Barcode, Sales model or Customer product code.',
-                                  ])
-                              )
-                            : undefined
-                        }
+                        columnNotes={columnNotesFor(l, drafts[l.signature] ?? {})}
                         columnSamples={l.samples}
                         requiredGroups={REQUIRED_GROUPS}
                         disabled={busy}

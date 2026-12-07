@@ -210,6 +210,64 @@ describe('CstBulkUploadDialog (N-0111: pick a reporting customer, not a source)'
     ]);
   });
 
+  it('a column with no value in the rows read says so, with the number of rows read', async () => {
+    apiPostMock.mockImplementation(async (path: string) => {
+      if (path.endsWith('/batch-propose')) {
+        return {
+          group_count: 1,
+          file_count: 2,
+          customer_id: 299,
+          targets: TARGETS,
+          files: [
+            {
+              index: 0,
+              filename: 'makro w1.xlsx',
+              readable: true,
+              columns: ['Artikel Nr', 'Stuks', 'Promo'],
+              layout_signature: 'sigBIG',
+              layout: null,
+              detected_mapping: {},
+              samples: { 'Artikel Nr': ['A1'], Stuks: ['3'], Promo: [] },
+              sample_rows_scanned: 50000,
+              samples_whole_file: false,
+              empty_sample_columns: ['Promo'],
+            },
+            {
+              index: 1,
+              filename: 'game w1.csv',
+              readable: true,
+              columns: ['SKU', 'Units', 'Notes'],
+              layout_signature: 'sigSMALL',
+              layout: null,
+              detected_mapping: {},
+              samples: { SKU: ['G1'], Units: ['1'], Notes: [] },
+              sample_rows_scanned: 12,
+              samples_whole_file: true,
+              empty_sample_columns: ['Notes'],
+            },
+          ],
+        };
+      }
+      throw new Error(`unexpected POST ${path}`);
+    });
+    const { user } = renderDialog();
+    await pickCustomer(user, 'AMAZON COMMERCIAL SERVICES (SOUTH AFRICA)');
+    await user.upload(document.querySelector('input[type="file"]') as HTMLInputElement, [
+      file('makro w1.xlsx'),
+      file('game w1.csv'),
+    ]);
+    await user.click(screen.getByTestId('cst-bulk-preview-groups'));
+
+    const big = await screen.findByTestId('cst-new-layout-sigBIG');
+    expect(within(big).getByText('No values found in the first 50,000 rows.')).toBeInTheDocument();
+    expect(within(big).getAllByText(/No values/)).toHaveLength(1);
+    const small = screen.getByTestId('cst-new-layout-sigSMALL');
+    expect(within(small).getByText('No values in this file.')).toBeInTheDocument();
+    // Each file row shows its own preview, by position.
+    const list = screen.getByTestId('cst-bulk-file-list');
+    expect(within(list).getAllByText('New layout: map the columns')).toHaveLength(2);
+  });
+
   it('a layout that maps the older single product column keeps loading and is offered a re-map into the new slots', async () => {
     apiPostMock.mockImplementation(async (path: string) => {
       if (path.endsWith('/batch-propose')) {
