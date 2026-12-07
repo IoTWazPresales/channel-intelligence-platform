@@ -2154,8 +2154,26 @@ def _rooted_head_exists(cand, base):
     except OSError:
         return True
 
+def _policy_from_load(policy):
+    """Use a policy dict, or the mapping inside the load_policy result tuple.
+
+    load_policy returns (state, policy, path, message). Passing that tuple
+    straight in used to raise AttributeError on the first mapping lookup.
+    A missing mapping is not an empty allow.
+    """
+    if isinstance(policy, tuple):
+        policy = policy[1] if len(policy) >= 2 else None
+    return policy if isinstance(policy, dict) else None
+
+
 def shell_path_consequence(cmd, policy):
     """Defense-in-depth only. Does not contain arbitrary child processes."""
+    policy = _policy_from_load(policy)
+    if not isinstance(policy, dict):
+        return _shell_result(
+            False, "POLICY_INTEGRITY",
+            "shell path check requires the policy object returned by load_policy",
+        )
     programme_invoke = _programme_runtime_shell_invoke(cmd)
     closure_invoke = support('eif_session').verifier_command(cmd)
     for m in REDIRECT_TARGET.finditer(cmd):

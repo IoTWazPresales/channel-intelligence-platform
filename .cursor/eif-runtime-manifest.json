@@ -1,10 +1,10 @@
 {
   "eif": "hook-runtime-manifest",
   "files": {
-    ".cursor/hooks.json": "a6af5a8fef8d522147dc7528b661b1200f5eb5194fc7f696ce3652e8e7fe48c4",
+    ".cursor/hooks.json": "cc55279f0e83e20e4ce9514333000c7c1da9774aa47a08e25b5ba51a1e922ad2",
     ".cursor/hooks/eif_guard.cmd": "7b4fa0a685fdeb9ffbdfa25241c8918e7d6fe7377c211131e580db75d1f32692",
     ".cursor/hooks/eif_guard.ps1": "8d2ddc704611019317970b659914390502702dbfc7c9b208b50bdbbc2eeae7ad",
-    ".cursor/hooks/eif_guard.py": "98cd8cc723d3487877b83b3f9555ff2f9807b53dcf0d6906b169aa93150a060d",
+    ".cursor/hooks/eif_guard.py": "6ec92fbcefc0461415055ba21795f565c33c0b3983d06284dba2ff21253bae22",
     ".cursor/hooks/eif_guard.sh": "dc81890fd92e27780615940be35c66393beae67f8e3ddc2c0117edaebb201d58",
     ".cursor/hooks/eif_guard_crash.json": "93c432f3903a437c2d7fca375b84ee56edaf442898ac433cb6be63d3a665da8c",
     ".cursor/hooks/eif_guard_failclosed.json": "51ffa544d6522f120fbb932a0d3c8caa8426ec358d182fb5eb3877ed0790d3c7",

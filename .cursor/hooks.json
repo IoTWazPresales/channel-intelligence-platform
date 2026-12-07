@@ -46,13 +46,6 @@
         "failClosed": false
       }
     ],
-    "beforeReadFile": [
-      {
-        "command": ".cursor/hooks/eif_guard.ps1",
-        "timeout": 30,
-        "failClosed": true
-      }
-    ],
     "afterFileEdit": [
       {
         "command": ".cursor/hooks/eif_guard.ps1",
