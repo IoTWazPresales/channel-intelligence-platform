@@ -34,7 +34,7 @@ import time
 HOOK_MANIFEST_REL = '.cursor/eif-runtime-manifest.json'
 RUNTIME_LOCK_REL = '.eif/runtime-upgrade.lock'
 HOOK_NAMES = (
-    'eif_guard.py', 'eif_guard.cmd', 'eif_guard.sh', 'eif_guard_crash.json',
+    'eif_guard.py', 'eif_guard.cmd', 'eif_guard.ps1', 'eif_guard.sh', 'eif_guard_crash.json',
     'eif_guard_failclosed.json', 'eif_integrity.py', 'eif_reason_codes.py',
     'eif_session.py', 'eif_state.py',
 )

@@ -4,8 +4,10 @@ Every guard denial, permanent or transient, is pre-execution: the action never
 ran, so it creates no debt. A Windows PowerShell 5 parser rejection is also
 pre-execution. Only an executed mutating failure becomes UNRESOLVED: a Shell
 command that ran and failed (exit code != 0, timeout or interrupt after start),
-or a failed Write/Delete. It is retired only by the exact action succeeding or by
-the external operator resolver; nothing here fabricates success. Historical (v1)
+or a failed Write/Delete. It is retired by the exact action succeeding, by a
+later stop of a process this session started, or by the operator
+`--acknowledge` command. Nothing here fabricates success. A read-only command
+that exits non-zero is not debt. Historical (v1)
 denial queues in `retry` are quarantined on the session's next hook and audited
 (reviews.jsonl); they are never re-admitted and never treated as success.
 
@@ -38,7 +40,6 @@ import math
 import os
 from pathlib import Path
 import re
-import shlex
 import signal
 import subprocess
 import sys
@@ -46,7 +47,6 @@ import tempfile
 import time
 import uuid
 
-import eif_state
 from eif_state import atomic_json, contained, file_lock, remaining_timeout
 
 LEDGER = ('.eif/program/PROGRAM.yaml', '.eif/program/PROGRAM_LOG.ndjson')
@@ -73,15 +73,15 @@ RECOVERY_COMMAND = re.compile(
 # in the quarantine record of legacy v1 queue entries.
 NON_RETRYABLE_CODES = frozenset('''
 FOREIGN_PATH FOREIGN_READ OUT_OF_OBSERVATION_SCOPE OUT_OF_CHANGE_SCOPE
-CONTROL_PLANE_PROTECTED PROTECTED_PATH PROGRAMME_PATH_PROTECTED
+CONTROL_PLANE_PROTECTED PROTECTED_PATH PROTECTED_DATABASE_WRITE
+PROTECTED_DATABASE_FLAG PROTECTED_BRANCH PROGRAMME_PATH_PROTECTED
 PROGRAMME_GIT_WORKTREE PROGRAMME_GIT_STAGE SENSITIVE_READ SENSITIVE_TOOL_READ
-SECRET_IN_READ SECRET_PREWRITE TOOL_UNSUPPORTED NO_PROGRESS
+SECRET_IN_READ SECRET_PREWRITE TOOL_UNSUPPORTED TASK_NOT_OWNED NO_PROGRESS
 MCP_DENY MCP_NOT_GRANTED MCP_OUTPUT_PATH BROWSER_OBSERVE_ONLY BROWSER_UNSAFE
 ACTION_INFRASTRUCTURE ACTION_IDENTITY_MUTATION ACTION_FORCE_VCS ACTION_REMOTE_PUSH
 ACTION_DESTRUCTIVE_DATA ACTION_DEPENDENCY ACTION_NETWORK NETWORK_DESTINATION
 ACTION_ARTIFACT_WRITE ACTION_WRITE ACTION_DELETE SHELL_DENY
 MCP_DESTRUCTIVE BROWSER_PUBLIC_MUTATE POST_EDIT_SECRET
-PROTECTED_DATABASE_WRITE DESTRUCTIVE_LINKED_TREE SECRET_STAGE PROTECTED_BRANCH_PUSH SHIM_TOOL_UNMAPPED
 POLICY_INTEGRITY SHELL_POLICY_REQUIRED MCP_POLICY_REQUIRED BOOTSTRAP BOOTSTRAP_MCP
 IDENTITY_READ IDENTITY_SHELL IDENTITY_MCP IDENTITY_TOOL IDENTITY_MISMATCH IDENTITY_UNVERIFIED
 HOOK_INPUT_INVALID UNKNOWN_REASON_CODE RUNTIME_INTEGRITY
@@ -97,38 +97,6 @@ IDENTITY_GIT_FAILURE RUNTIME_LOCK_FAILURE BUDGET_EXHAUSTED BROWSER_INTERACT_ORIG
 # tracked by prefix (MCP:<tool>), gated by eif_executed_mutation like Shell.
 FAILURE_TRACKED_TOOLS = frozenset({'Write', 'Delete', 'Shell'})
 MCP_EVENTS = frozenset({'beforeMCPExecution', 'afterMCPExecution'})
-
-
-# Operator session grants (tools/session_grant.py). A grant is an audited,
-# time-limited admission for ONE session of one lean BLOCK class; it is written
-# only by the operator tool from the separate EIF checkout, never by a hook.
-GRANT_CLASSES = frozenset({'db_write'})
-GRANT_MAX_SEC = 24 * 3600
-
-
-def valid_grant(state, grant_class, session_key, now):
-    """Newest unrevoked, unexpired grant of grant_class bound to session_key, else None."""
-    grants = state.get('grants') if isinstance(state, dict) else None
-    if not isinstance(grants, list) or grant_class not in GRANT_CLASSES:
-        return None
-    best = None
-    for grant in grants:
-        if not isinstance(grant, dict) or grant.get('class') != grant_class or grant.get('revoked_at'):
-            continue
-        if grant.get('session_key') != session_key:
-            continue
-        issued, expires = grant.get('issued_at'), grant.get('expires_at')
-        if (not isinstance(issued, (int, float)) or not isinstance(expires, (int, float))
-                or isinstance(issued, bool) or isinstance(expires, bool)
-                or not math.isfinite(issued) or not math.isfinite(expires)):
-            continue
-        if issued > now + 60 or now >= expires or expires - issued > GRANT_MAX_SEC:
-            continue
-        if not isinstance(grant.get('reason'), str) or not grant['reason'].strip() or not grant.get('actor'):
-            continue
-        if best is None or issued > best['issued_at']:
-            best = grant
-    return best
 
 
 def failure_tracked(tool):
@@ -148,145 +116,8 @@ def verifier_command(command):
     return isinstance(command, str) and re.fullmatch(VERIFY_COMMAND, command) is not None
 
 
-# BACKLOG-232. Cursor Project helpers on Windows send empty conversation_id and
-# session_id but a transcript_path (IDENTITY_TOOL denial, ts 1794688772). When
-# both ids are empty, a non-empty ABSOLUTE transcript_path identifies the
-# session: 'tp-' + sha256(normalised path)[:32]. The raw path (it contains the
-# user's profile directory) is never a key, a log value or a message.
-# tool_use_id, model, cwd, workspace_roots and user_email are never identity;
-# generation_id only through the lean fallback below. Anything else keeps
-# 'unknown' (IDENTITY_TOOL for mutations).
-_WINDOWS_ABSOLUTE = re.compile(r'^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)')
-
-
-def transcript_session_key(data):
-    """'tp-<32 hex>' from an absolute transcript_path, else None. Host independent:
-    a Windows path is normalised the Windows way (case and separators folded)."""
-    raw = data.get('transcript_path') if isinstance(data, dict) else None
-    if not isinstance(raw, str):
-        return None
-    text = raw.strip()
-    if not text or '\x00' in text:
-        return None
-    if _WINDOWS_ABSOLUTE.match(text):
-        import ntpath
-        norm = ntpath.normcase(ntpath.normpath(text))
-    elif text.startswith('/'):
-        import posixpath
-        norm = posixpath.normpath(text)
-    else:
-        return None
-    return 'tp-' + hashlib.sha256(norm.encode('utf-8')).hexdigest()[:32]
-
-
-# BACKLOG-232 decision (Warren, 2026-11-15): Cursor Project helpers on this PC
-# send conversation_id "", empty session_id and transcript_path null on tool
-# hooks (ts 1794735005). Under the LEAN profile ONLY, when both ids are empty
-# and transcript_path is missing, empty or null, a non-empty generation_id
-# identifies the session: 'gen-' + sha256(generation_id)[:32]. The guard sets
-# LEAN_IDENTITY_FALLBACK per hook from the loaded, valid policy; it is False by
-# default, so strict and any unloaded policy keep IDENTITY_TOOL. A
-# generation_id session never holds an operator grant (see lean_db_grant and
-# tools/session_grant.py). The raw generation_id is never a log value.
-#
-# Second decision (Warren, 2026-11-15): the probe showed generation_id empty
-# too (Cursor bug: tool-execution hooks can arrive with every id blank). Under
-# the LEAN profile ONLY, when conversation_id, session_id, transcript_path and
-# generation_id are all empty, null or non-string, the call joins one shared
-# session ANON_POOL_KEY (identity_source anonymous_pool). Every hard block
-# still applies; the guard makes closure and retry debt advisory for the pool
-# and the pool never holds an operator grant. A real id always wins.
-LEAN_IDENTITY_FALLBACK = False
-ANON_POOL_KEY = 'anon-lean'
-NO_GRANT_SOURCES = frozenset({'generation_id', 'anonymous_pool'})
-POOL_ID_FIELDS = ('conversation_id', 'session_id', 'transcript_path', 'generation_id')
-
-
-def _blank(value):
-    return value is None or (isinstance(value, str) and not value.strip())
-
-
-def generation_session_key(data):
-    """'gen-<32 hex>' under the lean fallback, else None."""
-    if not LEAN_IDENTITY_FALLBACK or not isinstance(data, dict):
-        return None
-    if not _blank(data.get('transcript_path')):
-        return None
-    raw = data.get('generation_id')
-    if not isinstance(raw, str):
-        return None
-    text = raw.strip()
-    if not text or '\x00' in text:
-        return None
-    return 'gen-' + hashlib.sha256(text.encode('utf-8')).hexdigest()[:32]
-
-
-def anonymous_pool_session(data):
-    """True under the lean fallback when every id field is empty, null or non-string."""
-    if not LEAN_IDENTITY_FALLBACK or not isinstance(data, dict):
-        return False
-    if data.get('conversation_id') or data.get('session_id'):
-        return False
-    return all(not isinstance(data.get(name), str) or not data.get(name).strip() for name in POOL_ID_FIELDS)
-
-
-def identity_source(data):
-    """Which payload field names the session: conversation_id, session_id,
-    transcript_path, generation_id, anonymous_pool, or None ('unknown')."""
-    if not isinstance(data, dict):
-        return None
-    if data.get('conversation_id'):
-        return 'conversation_id'
-    if data.get('session_id'):
-        return 'session_id'
-    if transcript_session_key(data):
-        return 'transcript_path'
-    if generation_session_key(data):
-        return 'generation_id'
-    if anonymous_pool_session(data):
-        return 'anonymous_pool'
-    return None
-
-
-def no_grant_session(data):
-    """A generation_id or anonymous-pool session never holds an operator grant."""
-    return identity_source(data) in NO_GRANT_SOURCES
-
-
-def pool_session(data):
-    return identity_source(data) == 'anonymous_pool'
-
-
-POOL_STATE_KEY = hashlib.sha256(ANON_POOL_KEY.encode('utf-8')).hexdigest()
-
-
-def pool_state(key, state):
-    """The verifier's view of the anonymous lean pool: its state file, under a
-    valid lean policy, recorded by a pool boundary. Its retry debt is advisory
-    (BACKLOG-232); every other session keeps the strict check."""
-    return (LEAN_IDENTITY_FALLBACK and key == POOL_STATE_KEY
-            and state.get('identity_source') == 'anonymous_pool')
-
-
 def conversation(data):
-    explicit = data.get('conversation_id') or data.get('session_id')
-    if explicit:
-        return str(explicit)
-    return (transcript_session_key(data) or generation_session_key(data)
-            or (ANON_POOL_KEY if anonymous_pool_session(data) else 'unknown'))
-
-
-def identity_log_fields(data):
-    """Log fields for a session identified by transcript_path or generation_id,
-    else {}. The key prefix (12 hex) lets the operator read per-helper stability."""
-    source = identity_source(data)
-    if source == 'transcript_path':
-        return {'identity_source': source, 'identity_key_prefix': transcript_session_key(data)[3:15]}
-    if source == 'generation_id':
-        return {'identity_source': source, 'identity_key_prefix': generation_session_key(data)[4:16]}
-    if source == 'anonymous_pool':
-        return {'identity_source': source}
-    return {}
+    return str(data.get('conversation_id') or data.get('session_id') or 'unknown')
 
 
 def state_path(root, data):
@@ -433,113 +264,9 @@ def recovery_action(data):
     command = inp.get('command', '')
     if verifier_command(command):
         return True
-    if not isinstance(command, str):
-        return False
-    if read_only_shell(command):
-        return True
-    if RECOVERY_UNSAFE.search(command):
+    if not isinstance(command, str) or RECOVERY_UNSAFE.search(command):
         return False
     return RECOVERY_COMMAND.fullmatch(command) is not None
-
-
-# Read-only shell passes the closure gate the same way the Read tool does
-# ("reads remain available"). Workflow exception only: the guard's shell policy
-# (identity, control plane, scopes, lean B1-B5) still decides afterwards.
-# Deliberately narrow: only text that is provably plain words, on every shell.
-# The command may use ASCII letters, digits, space, tab, quotes and
-# _ . / \ : = + ~ * ? - plus the separators ; | && ||. Anything else is refused,
-# quoted or not: redirection and process substitution (< >), every PowerShell or
-# bash expression form (( ) { } [ ] @( $( $ , % ! ^ # and backticks: grouping,
-# subexpressions, arrays, script blocks, ForEach-Object's `%`, history), a
-# single & (call operator or background), newlines, and non-ASCII (PowerShell
-# reads typographic dashes and quotes as operators). Every simple command must
-# also be a listed program, so dot-sourcing (`. x.ps1`), Invoke-Expression/iex
-# and ForEach-Object are refused, and so is a -ArgumentList style parameter.
-READ_ONLY_SHELL_PLAIN = re.compile(r'''[A-Za-z0-9 \t_./\\:=+~*?'";|&-]*''')
-READ_ONLY_SHELL_SPLIT = re.compile(r'&&|\|\||[;|]')
-READ_ONLY_PROGRAMS = frozenset('''
-pwd ls dir cat head tail wc grep egrep fgrep rg echo stat du df uname whoami id
-basename dirname realpath readlink true which
-get-location gl get-content gc get-childitem gci test-path resolve-path get-item gi select-string sls
-'''.split())
-READ_ONLY_RG_EXEC = frozenset({'--pre', '--hostname-bin'})
-READ_ONLY_FIND_WRITERS = frozenset({'-delete', '-exec', '-execdir', '-ok', '-okdir',
-                                    '-fprint', '-fprint0', '-fprintf', '-fls'})
-READ_ONLY_GIT = frozenset('''status diff log show rev-parse ls-files ls-tree cat-file blame
-show-ref for-each-ref describe shortlog grep'''.split())
-# Options that write a file or run a program from an otherwise read-only git command.
-READ_ONLY_GIT_WRITERS = ('--output', '-O', '--open-files-in-pager', '--ext-diff', '--exec')
-READ_ONLY_GIT_BRANCH = frozenset({'-a', '-r', '-v', '-vv', '--all', '--remotes', '--verbose',
-                                  '--list', '--show-current', '--no-color'})
-READ_ONLY_GIT_CONFIG = frozenset({'--get', '--get-all', '--get-regexp', '--list', '-l'})
-
-
-def read_only_git(words):
-    i = 1
-    while i < len(words) and words[i].startswith('-'):
-        if words[i] == '-C' and i + 1 < len(words):
-            i += 2
-        elif words[i] == '--no-pager':
-            i += 1
-        else:
-            return False  # -c/--git-dir/--exec-path and the like can run code.
-    if i >= len(words):
-        return False
-    sub, args = words[i].casefold(), words[i + 1:]
-    if sub in READ_ONLY_GIT:
-        return not any(a.startswith(READ_ONLY_GIT_WRITERS) for a in args)
-    if sub == 'remote':
-        return (all(a in {'-v', '--verbose'} for a in args)
-                or (bool(args) and args[0] == 'get-url' and len([a for a in args[1:] if not a.startswith('-')]) <= 1
-                    and all(a in {'--push', '--all'} for a in args[1:] if a.startswith('-'))))
-    if sub == 'branch':
-        return all(a in READ_ONLY_GIT_BRANCH for a in args)
-    if sub == 'config':
-        return bool(args) and args[0] in READ_ONLY_GIT_CONFIG and len(args) <= 2
-    return False
-
-
-def _script_parameter(word):
-    """-ArgumentList (any unambiguous prefix, as PowerShell accepts) or -Args."""
-    name = word.casefold()
-    return name == '-args' or (len(name) >= 4 and name.startswith('-') and 'argumentlist'.startswith(name[1:]))
-
-
-def read_only_shell(command):
-    """True only for shell text made of listed read-only simple commands."""
-    if not isinstance(command, str) or not command.strip() or not READ_ONLY_SHELL_PLAIN.fullmatch(command):
-        return False
-    for segment in READ_ONLY_SHELL_SPLIT.split(command):
-        if '&' in segment:
-            return False  # A single &: PowerShell's call operator, or background.
-        try:
-            words = shlex.split(segment, posix=True)
-        except ValueError:
-            return False
-        if not words or words[0] in {'.', 'source'}:
-            return False
-        if any(_script_parameter(w) for w in words[1:]):
-            return False
-        # A path-qualified program (./scripts/ls, .\scripts\cat.ps1, /usr/bin/ls)
-        # runs whatever is at that path, not the listed command. Read the raw
-        # token: POSIX shlex drops backslashes.
-        if re.search(r'[\\/]', segment.split(None, 1)[0]):
-            return False
-        program = words[0].casefold().removesuffix('.exe')
-        if program == 'git':
-            if not read_only_git(words):
-                return False
-        elif program == 'find':
-            if any(w.casefold() in READ_ONLY_FIND_WRITERS for w in words[1:]):
-                return False
-        elif program == 'rg':
-            # --pre runs a program on every file; --hostname-bin runs one to
-            # get the hostname for hyperlinks.
-            if any(w.split('=', 1)[0] in READ_ONLY_RG_EXEC for w in words[1:]):
-                return False
-        elif program not in READ_ONLY_PROGRAMS:
-            return False
-    return True
 
 
 def record_block(root, data, code, outside_boundary=False):
@@ -610,12 +337,140 @@ def _mcp_failure(root, data, tool, event):
     return _record_unresolved(root, data, tool)
 
 
+# Same shapes the guard uses to refuse secret-like file content. Stored command
+# text is redacted with these before it is truncated; the value never lands
+# in the session file.
+_RECORD_SECRET_PATTERNS = [
+    re.compile(r'-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----'),
+    re.compile(r'\bAKIA[0-9A-Z]{16}\b'),
+    re.compile(r'\b(?:sk|rk|pk)-(?:live|prod|test)?[-_A-Za-z0-9]{20,}\b', re.I),
+    re.compile(r'(?im)^\s*(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key)\s*[:=]\s*["\']?([^\s"\']{8,})'),
+]
+_STOP_PID_RES = (
+    re.compile(r'(?i)\btaskkill\b(?:\s+/\w+)*\s+/PID\s+(\d+)\b'),
+    re.compile(r'(?i)\bStop-Process\b.*?\s+-Id\s+(\d+)\b'),
+    re.compile(r'(?i)(?:^|[\s;&|])kill\s+(?:-\S+\s+)*(\d+)\b'),
+)
+COMMAND_TEXT_LIMIT = 500
+
+
+def redact_command(text, limit=COMMAND_TEXT_LIMIT):
+    """Secret-like substrings become [SECRET]; the result is at most `limit` characters."""
+    text = str(text or '')
+    for pattern in _RECORD_SECRET_PATTERNS:
+        text = pattern.sub('[SECRET]', text)
+    if len(text) > limit:
+        text = text[:limit]
+    return text
+
+
+def command_label(data, tool):
+    _, inp = action(data)
+    if isinstance(inp, dict) and isinstance(inp.get('command'), str):
+        return inp['command']
+    if isinstance(inp, dict):
+        target = inp.get('file_path') or inp.get('path') or inp.get('target_file') or ''
+        return f'{tool} {target}'.strip()
+    return str(tool or '')
+
+
+def stop_pids(command):
+    """Process ids a command explicitly stops. Other commands stop nothing."""
+    if not isinstance(command, str) or not command.strip():
+        return set()
+    found = set()
+    for pattern in _STOP_PID_RES:
+        for match in pattern.finditer(command):
+            found.add(match.group(1))
+    return found
+
+
+def process_ids(data):
+    """Ids a started shell or task reported, as (kind, text) pairs."""
+    found = []
+    result = output(data)
+    if isinstance(result, dict):
+        for key in ('pid', 'shell_id', 'task_id', 'agent_id'):
+            value = result.get(key)
+            if isinstance(value, bool) or value is None:
+                continue
+            text = str(value).strip()
+            if key == 'pid':
+                if text.isdigit() and int(text) > 0:
+                    found.append(('pid', text))
+            elif text:
+                found.append((key, text))
+    _, inp = action(data)
+    if isinstance(inp, dict):
+        for key in ('task_id', 'shell_id', 'agent_id', 'id'):
+            value = inp.get(key)
+            if isinstance(value, bool) or value is None:
+                continue
+            text = str(value).strip()
+            if text:
+                found.append((key if key != 'id' else 'task_id', text))
+    return found
+
+
+def task_stop_target(inp):
+    if not isinstance(inp, dict):
+        return None
+    for key in ('task_id', 'shell_id', 'agent_id', 'id'):
+        value = inp.get(key)
+        if isinstance(value, bool) or value is None:
+            continue
+        text = str(value).strip()
+        if text and not (key == 'id' and not text):
+            return text
+    return None
+
+
+def _process_list(state):
+    procs = state.get('processes')
+    if not isinstance(procs, list):
+        procs = []
+        state['processes'] = procs
+    return procs
+
+
+def _suppress_stopped_failure(state, data):
+    """A failure of a process this session already stopped is not new debt.
+
+    A later run of the same command is recorded once that run has its own
+    process id that is not stopped. A failure that names a stopped pid is
+    the death of that process.
+    """
+    fp = fingerprint(data)
+    ids = {ident for _, ident in process_ids(data)}
+    procs = _process_list(state)
+    if ids and any(p.get('stopped') and str(p.get('id')) in ids for p in procs if isinstance(p, dict)):
+        return True
+    same = [p for p in procs if isinstance(p, dict) and p.get('fingerprint') == fp]
+    return bool(same) and all(p.get('stopped') for p in same) and not ids
+
+
+def _retire_fingerprint(root, path, state, fp, resolution, detail):
+    if not fp:
+        return False
+    changed = False
+    for item in state.get('unresolved', []):
+        if item.get('fingerprint') == fp and not item.get('retired'):
+            item['retired'] = True
+            item['resolution'] = resolution
+            log_resolution(root, path, item, resolution, detail)
+            changed = True
+    return changed
+
+
 def _record_unresolved(root, data, tool):
     path = state_path(root, data)
     with file_lock(path.with_suffix('.lock')):
         state = read_state(path)
+        if _suppress_stopped_failure(state, data):
+            return False
         item = {'fingerprint': fingerprint(data), 'tool': tool,
                 'reason_code': 'POST_TOOL_FAILURE', 'kind': 'EXECUTED_MUTATION_ATTEMPT',
+                'command': redact_command(command_label(data, tool)),
                 'attempts': 1, 'at': int(time.time())}
         state.setdefault('unresolved', [])
         # One live obligation per action; retired history stays as evidence.
@@ -707,48 +562,151 @@ def unresolved(root, data):
     return [item for item in state.get('unresolved', []) if not item.get('retired')]
 
 
-def unresolved_report(root):
-    # Explicit all-session read-only report, never admitted as a foreign gate.
+def _session_selected(path, session_key):
+    if session_key is None:
+        return True
+    key = str(session_key)
+    stem = path.stem
+    if stem == key or stem == hashlib.sha256(key.encode('utf-8')).hexdigest():
+        return True
+    return False
+
+
+def unresolved_report(root, session_key=None):
+    """Live unresolved entries, newest first.
+
+    `session_key` is either the conversation id or the session file stem
+    (sha256 of that id). Omit it to read every session. This is a report,
+    never a gate.
+    """
     rows = []
-    for path in contained(root, '.eif/runtime-session').glob('*.json'):
+    directory = contained(root, '.eif/runtime-session')
+    if not directory.is_dir():
+        return rows
+    for path in directory.glob('*.json'):
+        if path.name.endswith('.lock'):
+            continue
+        if not _session_selected(path, session_key):
+            continue
         with file_lock(path.with_suffix('.lock')):
             state = read_state(path)
         for item in state.get('unresolved', []):
             if not item.get('retired'):
                 rows.append(dict(session_file=path.name, **item))
+    rows.sort(key=lambda row: row.get('at') or 0, reverse=True)
     return rows
 
 
+def session_started(root, data, ident):
+    """True when this session recorded `ident` as a process or task it started."""
+    if not ident:
+        return False
+    path = state_path(root, data)
+    if not path.exists():
+        return False
+    with file_lock(path.with_suffix('.lock')):
+        state = read_state(path)
+    return any(isinstance(item, dict) and str(item.get('id')) == str(ident)
+               for item in state.get('processes') or [])
+
+
+def note_processes(root, data):
+    """Remember a shell/task this session started, and retire debt when it is stopped.
+
+    A stop is a successful taskkill /PID, Stop-Process -Id, kill, or TaskStop
+    of an id recorded for this session. The operator's --acknowledge path is
+    separate and does not run here.
+    """
+    event = str(data.get('hook_event_name') or '').casefold()
+    if event not in {'posttooluse', 'posttoolusefailure', 'aftermcpexecution'}:
+        return
+    tool = action(data)[0]
+    path = state_path(root, data)
+    with file_lock(path.with_suffix('.lock')):
+        state = read_state(path)
+        changed = False
+        if tool in {'Shell', 'Task'}:
+            procs = _process_list(state)
+            fp = fingerprint(data)
+            for kind, ident in process_ids(data):
+                if any(isinstance(item, dict) and item.get('kind') == kind and item.get('id') == ident
+                       for item in procs):
+                    continue
+                procs.append({'kind': kind, 'id': ident, 'fingerprint': fp, 'tool': tool,
+                              'stopped': False, 'at': int(time.time())})
+                changed = True
+            if len(procs) > 200:
+                del procs[:-200]
+                changed = True
+        if event == 'posttooluse' and tool == 'Shell' and successful_output(tool, data):
+            _, inp = action(data)
+            pids = stop_pids(inp.get('command') if isinstance(inp, dict) else '')
+            for proc in _process_list(state):
+                if not isinstance(proc, dict) or proc.get('stopped') or proc.get('kind') != 'pid':
+                    continue
+                if proc.get('id') in pids:
+                    proc['stopped'] = True
+                    _retire_fingerprint(root, path, state, proc.get('fingerprint'), 'STOPPED',
+                                        f'process {proc.get("id")} stopped by this session')
+                    changed = True
+        if event == 'posttooluse' and tool == 'TaskStop' and not reported_error(data):
+            ident = task_stop_target(action(data)[1])
+            if ident:
+                for proc in _process_list(state):
+                    if isinstance(proc, dict) and not proc.get('stopped') and str(proc.get('id')) == ident:
+                        proc['stopped'] = True
+                        _retire_fingerprint(root, path, state, proc.get('fingerprint'), 'STOPPED',
+                                            f'task {ident} stopped by this session')
+                        changed = True
+        if changed:
+            atomic_json(path, state)
+
+
+def acknowledge(root, fp, reason):
+    """Retire one unresolved entry. Caller is the operator CLI, never the hook."""
+    if not re.fullmatch(r'[0-9a-f]{64}', str(fp or '')):
+        return 'INVALID_FINGERPRINT'
+    reason = redact_command(reason)
+    if not reason.strip():
+        return 'REASON_REQUIRED'
+    directory = contained(root, '.eif/runtime-session')
+    if not directory.is_dir():
+        return 'NO_MATCHING_OBLIGATION'
+    matches = []
+    for path in directory.glob('*.json'):
+        if not path.is_file() or path.name.endswith('.lock'):
+            continue
+        state = read_state(path)
+        live = [item for item in state.get('unresolved', [])
+                if item.get('fingerprint') == fp and not item.get('retired')]
+        if live:
+            matches.append(path)
+    if not matches:
+        return 'NO_MATCHING_OBLIGATION'
+    if len(matches) != 1:
+        return 'NO_UNIQUE_MATCHING_OBLIGATION'
+    path = matches[0]
+    with file_lock(path.with_suffix('.lock')):
+        state = read_state(path)
+        live = [item for item in state.get('unresolved', [])
+                if item.get('fingerprint') == fp and not item.get('retired')]
+        if len(live) != 1:
+            return 'NO_MATCHING_OBLIGATION'
+        item = live[0]
+        item['retired'] = True
+        item['resolution'] = 'OPERATOR_ACKNOWLEDGED'
+        item['acknowledge_reason'] = reason
+        log_resolution(root, path, item, 'OPERATOR_ACKNOWLEDGED', reason)
+        atomic_json(path, state)
+    return 'ACKNOWLEDGED'
+
+
 def git(root, *args, allowed=(0,)):
-    started = time.perf_counter()
-    try:
-        result = subprocess.run(['git', '--no-optional-locks', '-C', str(root), *args],
-                                capture_output=True, encoding='utf-8', errors='strict', timeout=remaining_timeout())
-    finally:
-        eif_state._metric('git', (time.perf_counter() - started) * 1000)
+    result = subprocess.run(['git', '--no-optional-locks', '-C', str(root), *args],
+                            capture_output=True, encoding='utf-8', errors='strict', timeout=remaining_timeout())
     if result.returncode not in allowed:
         raise RuntimeError(f'git {args[0]} exited {result.returncode}: {result.stderr.strip()[:240]}')
     return result
-
-
-_URL_USERINFO = re.compile(r'^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@')
-NO_UPSTREAM_MESSAGE = ('No upstream branch and no single project remote to check. Push your own branch with an '
-                       'upstream (git push -u origin <your-branch>); local refs are not remote evidence.')
-NOT_ON_REMOTE_MESSAGE = ('The programme ledger commit is not in any branch of {remote}. Push your own branch '
-                         '(git push -u {remote} <your-branch>), then rerun the verifier.')
-REMOTE_HEADS_CAP = 256
-
-
-def url_without_userinfo(url):
-    return _URL_USERINFO.sub(r'\1', url.strip())
-
-
-def sole_remote(root):
-    """The remote a branch without upstream is proven against: the only one, else origin."""
-    names = git(root, 'remote').stdout.split()
-    if len(names) == 1:
-        return names[0]
-    return 'origin' if 'origin' in names else ''
 
 
 def closure_context(root):
@@ -762,24 +720,16 @@ def closure_context(root):
     if not commit:
         return None, (False, 'SESSION_COMMIT_REQUIRED', 'Programme ledger has no committed history.')
     branch = git(root, 'symbolic-ref', '--short', 'HEAD', allowed=(0, 1)).stdout.strip()
-    remote = remote_ref = ''
-    if branch:
-        remote = git(root, 'config', '--get', f'branch.{branch}.remote', allowed=(0, 1)).stdout.strip()
-        remote_ref = git(root, 'config', '--get', f'branch.{branch}.merge', allowed=(0, 1)).stdout.strip()
+    if not branch:
+        return None, (False, 'SESSION_PUSH_REQUIRED', 'Detached HEAD has no verifiable upstream closure.')
+    remote = git(root, 'config', '--get', f'branch.{branch}.remote', allowed=(0, 1)).stdout.strip()
+    remote_ref = git(root, 'config', '--get', f'branch.{branch}.merge', allowed=(0, 1)).stdout.strip()
     if not remote or remote == '.' or not remote_ref.startswith('refs/heads/'):
-        # No upstream: a fresh cloud branch, or a detached HEAD. The verifier
-        # then asks the project's remote itself (ls-remote, off-hook) whether
-        # the ledger commit is already in one of its branches. Local
-        # remote-tracking refs are still never evidence.
-        remote, remote_ref = sole_remote(root), None
-        if not remote:
-            return None, (False, 'SESSION_PUSH_REQUIRED', NO_UPSTREAM_MESSAGE)
+        return None, (False, 'SESSION_PUSH_REQUIRED', 'Set and push an authorised upstream branch; local refs are not remote evidence.')
     url = git(root, 'remote', 'get-url', remote).stdout.strip()
     context = dict(root=os.path.normcase(str(Path(root).resolve())), ledger_commit=commit,
-                   branch=branch or None, remote=remote, remote_ref=remote_ref,
-                   # Userinfo (a cloud host's rotating access token) is not
-                   # part of the remote's identity and must not change it.
-                   remote_url_sha256=hashlib.sha256(url_without_userinfo(url).encode()).hexdigest())
+                   branch=branch, remote=remote, remote_ref=remote_ref,
+                   remote_url_sha256=hashlib.sha256(url.encode()).hexdigest())
     for name in ('.cursor/eif-runtime-policy.json', '.cursor/eif-runtime-manifest.json'):
         path = contained(root, name)
         context[name] = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
@@ -898,44 +848,6 @@ def network_git(root, *args):
         return raw.decode('utf-8', errors='strict')
 
 
-def _closure_check_any_branch(root, context):
-    """No upstream: the ledger commit must be in a branch the remote reports now.
-
-    Evidence is the remote's own answer (ls-remote, off-hook, bounded), never a
-    local remote-tracking ref. A remote head counts only when its commit is
-    present locally and the ledger commit is its ancestor; the remote's default
-    branch (HEAD) is tried first. A fresh clone of a pushed commit passes
-    without any push. New ledger commits are on no remote branch until the
-    agent pushes them, so closure after new work still needs a real push.
-    """
-    # Only HEAD and branches: tags (or any other ref namespace) are neither
-    # asked for nor counted, and cannot fill the bounded response.
-    output = network_git(root, 'ls-remote', '--', context['remote'], 'HEAD', 'refs/heads/*')
-    heads, default = [], []
-    for line in output.splitlines():
-        parts = line.split()
-        if len(parts) != 2 or not re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', parts[0]):
-            continue
-        if parts[1] == 'HEAD':
-            default.append(parts[0])
-        elif parts[1].startswith('refs/heads/'):
-            heads.append(parts[0])
-    seen = set()
-    for sha in default + heads:
-        if sha in seen:
-            continue
-        seen.add(sha)
-        if len(seen) > REMOTE_HEADS_CAP:
-            break
-        # 0: ancestor; 1: not an ancestor; 128: commit unknown locally (no proof).
-        if git(root, 'merge-base', '--is-ancestor', context['ledger_commit'], sha, allowed=(0, 1, 128)).returncode == 0:
-            current, failure = closure_context(root)
-            if failure or current != context:
-                return False, 'SESSION_CLOSURE_REQUIRED', 'Git or runtime context changed during verification; request a new proof.'
-            return True, 'SESSION_CLOSURE_OK', f'ledger_commit={context["ledger_commit"]}; verified_remote_head={sha}; no upstream'
-    return False, 'SESSION_PUSH_REQUIRED', NOT_ON_REMOTE_MESSAGE.format(remote=context['remote'])
-
-
 def closure_check(root, context=None):
     """Explicit off-hook proof; remote-tracking refs are never push evidence."""
     try:
@@ -943,8 +855,6 @@ def closure_check(root, context=None):
             context, result = closure_context(root)
             if result:
                 return result
-        if context['remote_ref'] is None:
-            return _closure_check_any_branch(root, context)
         output = network_git(root, 'ls-remote', '--exit-code', '--', context['remote'], context['remote_ref'])
         matches = [line.split()[0] for line in output.splitlines()
                    if len(line.split()) == 2 and line.split()[1] == context['remote_ref']]
@@ -1040,34 +950,19 @@ def pre_check(root, data):
     with file_lock(path.with_suffix('.lock')):
         state = read_state(path)
     if not state.get('started') or state.get('closure_protocol') != 2 or state['closure_required']:
-        if (pool_session(data) and state.get('started') and state.get('closure_protocol') == 2
-                and state.get('closure_request')):
-            # BACKLOG-236: the anonymous lean pool's closure gate is advisory, so
-            # re-inspecting Git (six git processes) on every pool call cannot
-            # change the decision; under parallel lanes it pushed hooks past the
-            # 10 s host timeout. Report the state recorded at the pool's last
-            # boundary; stop/sessionEnd still run the full boundary.
-            reason = state.get('closure_reason') or 'SESSION_CLOSURE_REQUIRED'
-            return False, reason, (f'{reason} recorded at the anonymous pool\'s last boundary; '
-                                   'not re-inspected per call (closure is advisory for the pool).')
-        result = boundary(root, data, quarantined=True)
+        result = boundary(root, data)
         if not result[0]:
             return result
     with file_lock(path.with_suffix('.lock')):
         state = read_state(path)
-        # Re-read under the lock; rewrite (fsync + replace) only when the flag
-        # actually changes. Equal state is not written again.
-        if state.get('closure_activity') is not True:
-            state['closure_activity'] = True
-            atomic_json(path, state)
+        state['closure_activity'] = True
+        atomic_json(path, state)
     return True, '', ''
 
 
-def boundary(root, data, quarantined=False):
-    """quarantined=True: the caller ran legacy_denials() for this event already."""
+def boundary(root, data):
     path = state_path(root, data)
-    if not quarantined:
-        legacy_denials(root, data)
+    legacy_denials(root, data)
     failed = unresolved(root, data)
     if failed and data.get('hook_event_name') in {'stop', 'sessionEnd'}:
         return False, 'SESSION_RETRY_REQUIRED', (
@@ -1080,10 +975,6 @@ def boundary(root, data, quarantined=False):
         context, result = None, (False, 'SESSION_GIT_FAILURE', 'Local Git closure inspection failed; repair Git and retry.')
     with file_lock(path.with_suffix('.lock')):
         state = read_state(path)
-        before = json.dumps(state, sort_keys=True)
-        if no_grant_session(data):
-            # tools/session_grant.py refuses a grant for this session.
-            state['identity_source'] = identity_source(data)
         phase = 'close' if data.get('hook_event_name') in {'stop', 'sessionEnd'} else state.get('closure_phase', 'start')
         if data.get('hook_event_name') == 'sessionStart':
             phase = 'start'
@@ -1117,8 +1008,7 @@ def boundary(root, data, quarantined=False):
         state['closure_protocol'] = 2
         state['closure_required'] = not result[0]
         state['closure_reason'] = result[1]
-        if json.dumps(state, sort_keys=True) != before or not path.exists():
-            atomic_json(path, state)
+        atomic_json(path, state)
     return result
 
 
@@ -1132,42 +1022,29 @@ def verify_request(root, key, request_id):
             with file_lock(path.with_suffix('.lock')):
                 state = read_state(path)
                 request = state.get('closure_request') or {}
-                open_debt = sum(1 for x in state.get('unresolved', []) if not x.get('retired'))
-                if open_debt and not pool_state(key, state):
+                if any(not x.get('retired') for x in state.get('unresolved', [])):
                     return False, 'SESSION_RETRY_REQUIRED', 'Executed mutation failure is unresolved; closure verification refused.'
-            result = _verify_held(root, path, state, request, request_id)
+            if request.get('id') != request_id or not request.get('context'):
+                return False, 'SESSION_CLOSURE_REQUIRED', 'Closure request is absent or superseded; retry the initiating hook.'
+            current, failure = closure_context(root)
+            if failure or current != request['context']:
+                return False, 'SESSION_CLOSURE_REQUIRED', 'Closure context changed; retry the initiating hook.'
+            receipt = state.get('closure_receipt') or {}
+            if receipt.get('request') == request_id and receipt.get('context') == current:
+                return True, 'SESSION_CLOSURE_OK', receipt['message']
+            result = closure_check(root, current)
+            with file_lock(path.with_suffix('.lock')):
+                state = read_state(path)
+                if (state.get('closure_request') or {}).get('id') != request_id:
+                    return False, 'SESSION_CLOSURE_REQUIRED', 'Closure request superseded during verification.'
+                state['closure_verification'] = dict(code=result[1], at=time.time())
+                if result[0]:
+                    state['closure_receipt'] = dict(request=request_id, context=current,
+                                                   verified_at=time.time(), message=result[2])
+                # Only the hook consuming a matching receipt clears the gate.
+                atomic_json(path, state)
+            return result
     except TimeoutError:
         return False, 'SESSION_CLOSURE_REQUIRED', 'Closure verifier or state is busy; retry later. Reads remain available.'
-    if open_debt:
-        # Only the pool reaches here with debt (BACKLOG-232): reported, never refused.
-        result = (result[0], result[1], result[2] + (
-            f' Advisory: {open_debt} executed-mutation failure(s) unresolved in the shared '
-            'anonymous lean pool are reported, not enforced (BACKLOG-232); this proves Git '
-            'closure only, not that those commands left no partial change.'))
-    return result
-
-
-def _verify_held(root, path, state, request, request_id):
-    """The rest of verify_request, after the debt check; the caller holds the verifier lock."""
-    if request.get('id') != request_id or not request.get('context'):
-        return False, 'SESSION_CLOSURE_REQUIRED', 'Closure request is absent or superseded; retry the initiating hook.'
-    current, failure = closure_context(root)
-    if failure or current != request['context']:
-        return False, 'SESSION_CLOSURE_REQUIRED', 'Closure context changed; retry the initiating hook.'
-    receipt = state.get('closure_receipt') or {}
-    if receipt.get('request') == request_id and receipt.get('context') == current:
-        return True, 'SESSION_CLOSURE_OK', receipt['message']
-    result = closure_check(root, current)
-    with file_lock(path.with_suffix('.lock')):
-        state = read_state(path)
-        if (state.get('closure_request') or {}).get('id') != request_id:
-            return False, 'SESSION_CLOSURE_REQUIRED', 'Closure request superseded during verification.'
-        state['closure_verification'] = dict(code=result[1], at=time.time())
-        if result[0]:
-            state['closure_receipt'] = dict(request=request_id, context=current,
-                                           verified_at=time.time(), message=result[2])
-        # Only the hook consuming a matching receipt clears the gate.
-        atomic_json(path, state)
-    return result
 
 
