@@ -10,7 +10,9 @@ proxy answered 502.
 - a load that cannot be started marks the job failed and says so (never ``running`` with no task);
 - the request's file and DB work runs in a worker thread, never on the event loop (upload and
   preview);
-- the upload reads only the top of each file to match its layout: the same columns as a whole read.
+- the upload reads only the top of each file to match its layout: the same columns as a whole read;
+- preview and upload read the files in child processes and keep one result per file by position:
+  two files with one name each keep their own, and a file whose read fails is reported on its own.
 
 DB tests run in one rolled-back transaction on cip_test: every ``SessionLocal`` (endpoint, dispatch
 claim, task ledger, worker task, pipeline) is bound to it. Celery uses the in-memory broker that
@@ -349,10 +351,14 @@ def test_upload_and_preview_work_never_runs_on_the_event_loop(
         calls.append("create")
         return [{"outcome": "error", "filenames": ["a.csv"], "error": "stub"}]
 
-    def _fake_propose(_files):
+    def _fake_propose(_files, **_kw):
         _assert_off_event_loop()
         calls.append("propose")
         return []
+
+    def _fake_expected():
+        _assert_off_event_loop()
+        return {}
 
     monkeypatch.setattr(cst_layouts, "create_customer_upload_jobs", _fake_create)
     monkeypatch.setattr(cst_batch, "propose_cst_batch_groups", _fake_propose)
@@ -360,6 +366,7 @@ def test_upload_and_preview_work_never_runs_on_the_event_loop(
     from app.api.v1.endpoints import imports as ep
 
     monkeypatch.setattr(ep, "SessionLocal", lambda: _NullSession())
+    monkeypatch.setattr(ep, "_cst_expected_columns", _fake_expected)
     f = ("files", ("a.csv", b"SKU,Units\nA1,1\n", "text/csv"))
     with TestClient(app) as client:
         r = client.post(
@@ -434,6 +441,95 @@ def test_propose_signature_reads_the_top_of_each_sheet(monkeypatch: pytest.Monke
     raw = b"SKU,Units\nA1,1\nA2,2\n"
     cst_batch.normalized_cst_header_signature("a.csv", raw)
     assert seen == [SNIFF_MAX_ROWS]
+
+
+def _fail_reads_of(monkeypatch: pytest.MonkeyPatch, bad_name: str) -> None:
+    """The child read of ``bad_name`` raises; every other file is read in a child as usual."""
+    from app.services.imports import cst_file_preview
+
+    real = cst_file_preview.run_in_child
+
+    async def _flaky(fn, path, name, expected):
+        if name == bad_name:
+            raise RuntimeError("cannot read this one")
+        return await real(fn, path, name, expected)
+
+    monkeypatch.setattr(cst_file_preview, "run_in_child", _flaky)
+
+
+def test_preview_keeps_same_named_files_apart_and_reports_a_bad_file_alone(
+    bound: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fail_reads_of(monkeypatch, "boom.csv")
+    cid = _customer(bound, "CSTASYNC-PREVIEW")
+    first = b"Artikel Nr,Stuks\nA1,1\n"
+    second = b"Barcode,Qty,Store\n600,2,S1\n"
+    files = [
+        ("files", ("week.csv", first, "text/csv")),
+        ("files", ("week.csv", second, "text/csv")),
+        ("files", ("broken.xlsx", b"not a workbook", "application/octet-stream")),
+        ("files", ("boom.csv", first, "text/csv")),
+    ]
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/v1/imports/cst/batch-propose",
+            data={"customer_id": str(cid)},
+            files=files,
+            headers=ADMIN,
+        )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    out = body["files"]
+    assert [f["index"] for f in out] == [0, 1, 2, 3]
+    assert [f["filename"] for f in out] == ["week.csv", "week.csv", "broken.xlsx", "boom.csv"]
+    assert out[0]["columns"] == ["Artikel Nr", "Stuks"]
+    assert out[1]["columns"] == ["Barcode", "Qty", "Store"]
+    assert out[0]["layout_signature"] != out[1]["layout_signature"]
+    assert out[2]["readable"] is False and "could not be read" in out[2]["unreadable_reason"]
+    assert out[3]["readable"] is False
+    assert out[3]["unreadable_reason"] == (
+        "The file could not be read: the reader failed (RuntimeError)"
+    )
+    # The examples' read is recorded for the mapping step's note.
+    assert out[0]["sample_rows_scanned"] == 2 and out[0]["samples_whole_file"] is True
+    assert body["file_count"] == 4
+
+
+def test_upload_keeps_same_named_files_apart_and_fails_a_bad_file_alone(
+    bound: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fail_reads_of(monkeypatch, "boom.csv")
+    prods = _products(bound, 2)
+    cid = _customer(bound, "CSTASYNC-UPLOADBAD")
+    data = _large_csv(prods[:2], target_bytes=10_000)
+    sig = inspect_files_for_customer(bound, cid, [("w.csv", data)])[0]["layout_signature"]
+    import json
+
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/v1/imports/cst/batch-jobs",
+            data={
+                "customer_id": str(cid),
+                "layouts": json.dumps(
+                    [{"signature": sig, "name": "Weekly report", "field_mapping": MAPPING}]
+                ),
+            },
+            files=[
+                ("files", ("w.csv", data, "text/csv")),
+                ("files", ("w.csv", b"", "text/csv")),
+                ("files", ("boom.csv", data, "text/csv")),
+            ],
+            headers=ADMIN,
+        )
+    assert r.status_code == 200, r.text
+    jobs = r.json()["jobs"]
+    created = [j for j in jobs if j["outcome"] == "created"]
+    errors = sorted((j["filenames"][0], j["error"]) for j in jobs if j["outcome"] == "error")
+    assert len(created) == 1 and created[0]["filenames"] == ["w.csv"]
+    assert errors == [
+        ("boom.csv", "The file could not be read: the reader failed (RuntimeError)"),
+        ("w.csv", "The file could not be read or has no header row"),
+    ]
 
 
 def test_cst_template_columns_are_read_for_the_sniff(bound: Session) -> None:

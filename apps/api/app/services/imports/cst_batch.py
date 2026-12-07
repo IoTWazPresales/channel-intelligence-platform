@@ -117,17 +117,26 @@ def normalized_cst_header_signature(
 
 def propose_cst_batch_groups(
     files: list[tuple[str, bytes]],
+    *,
+    signatures: list[tuple[str, int, int, bool, str | None]] | None = None,
 ) -> list[CstBatchGroupPreview]:
     """Group uploaded files by CST capability (read-only, no DB).
 
     All CST-capable files join one ``cst_capable`` group so one steward session covers
-    multi-week flat CST batches. Unmappable files are listed separately.
+    multi-week flat CST batches. Unmappable files are listed separately. ``signatures`` (one
+    ``normalized_cst_header_signature`` result per file, in the order of ``files``, read
+    elsewhere) skips reading here.
     """
+    if signatures is not None and len(signatures) != len(files):
+        raise ValueError(f"{len(signatures)} signatures for {len(files)} files")
     previews: list[CstFilePreview] = []
-    for filename, raw_bytes in files:
-        sig, col_count, sheet_count, unmappable, reason = normalized_cst_header_signature(
-            filename, raw_bytes
-        )
+    for index, (filename, raw_bytes) in enumerate(files):
+        if signatures is not None:
+            sig, col_count, sheet_count, unmappable, reason = signatures[index]
+        else:
+            sig, col_count, sheet_count, unmappable, reason = normalized_cst_header_signature(
+                filename, raw_bytes
+            )
         previews.append(
             CstFilePreview(
                 filename=filename,

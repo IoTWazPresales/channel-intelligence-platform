@@ -1209,6 +1209,13 @@ async def cst_batch_propose(
         batch_groups_preview_to_dict,
         propose_cst_batch_groups,
     )
+    from app.services.imports.cst_file_preview import preview_file, read_in_child
+    from app.services.imports.cst_layouts import (
+        inspect_files_for_customer,
+        is_reporting_customer,
+        mapping_targets,
+    )
+    from app.services.merge_redirect import follow_customer_merge_redirect_sync
 
     if not files:
         raise HTTPException(status_code=400, detail="At least one file is required")
@@ -1217,38 +1224,67 @@ async def cst_batch_propose(
         raw = await f.read()
         payload.append((f.filename or "upload", raw))
 
+    def _reporting_customer() -> int | None:
+        if customer_id is None:
+            return None
+        with SessionLocal() as sync_db:
+            cid = follow_customer_merge_redirect_sync(sync_db, int(customer_id)) or int(customer_id)
+            if not is_reporting_customer(sync_db, cid):
+                raise HTTPException(
+                    status_code=400, detail="This customer is not ticked as a reporting customer"
+                )
+            return cid
+
+    cid = await asyncio.to_thread(_reporting_customer)
+    # The files are read in a child process: parsing in this process, even in a thread, holds the
+    # API's GIL and stalled /health (6 Dec 2026, job 1702). Only headers and examples come back.
+    expected = await asyncio.to_thread(_cst_expected_columns)
+    read = await read_in_child(preview_file, payload, expected)
+    # One entry per uploaded file, by position: two files may share a name. A file whose read
+    # failed is reported unreadable on its own; the others are previewed.
+    signatures = [_preview_signature(r) for r in read]
+    sniffed = [_preview_sniff(r) for r in read]
+
     def _propose() -> dict[str, Any]:
-        # Reading the files and the DB is sync work: it runs off the event loop
-        # (6 Dec 2026, job 1702).
-        groups = propose_cst_batch_groups(payload)
+        groups = propose_cst_batch_groups(payload, signatures=signatures)
         job_groups = [g for g in groups if g.signature == CST_CAPABLE_GROUP_SIGNATURE]
         out: dict[str, Any] = {
             "group_count": len(job_groups),
             "file_count": len(payload),
             "groups": batch_groups_preview_to_dict(groups),
         }
-        if customer_id is not None:
-            from app.services.imports.cst_layouts import (
-                inspect_files_for_customer,
-                is_reporting_customer,
-                mapping_targets,
-            )
-            from app.services.merge_redirect import follow_customer_merge_redirect_sync
-
+        if cid is not None:
             with SessionLocal() as sync_db:
-                cid = follow_customer_merge_redirect_sync(sync_db, int(customer_id))
-                cid = cid or int(customer_id)
-                if not is_reporting_customer(sync_db, cid):
-                    raise HTTPException(
-                        status_code=400,
-                        detail="This customer is not ticked as a reporting customer",
-                    )
                 out["customer_id"] = cid
-                out["files"] = inspect_files_for_customer(sync_db, cid, payload)
+                out["files"] = inspect_files_for_customer(sync_db, cid, payload, sniffed=sniffed)
             out["targets"] = mapping_targets()
         return out
 
     return await asyncio.to_thread(_propose)
+
+
+def _cst_expected_columns() -> dict[str, Any]:
+    from app.services.imports.cst_layouts import cst_template_expected_columns
+
+    with SessionLocal() as sync_db:
+        return cst_template_expected_columns(sync_db)
+
+
+def _preview_signature(read: dict[str, Any] | None) -> tuple[str, int, int, bool, str | None]:
+    """A file's grouping signature from its child read; a failed read groups as unmappable."""
+    if not read or "error" in read:
+        return ("unmappable", 0, 0, True, "parse_error")
+    sig, col_count, sheet_count, unmappable, reason = read["signature"]
+    return (str(sig), int(col_count), int(sheet_count), bool(unmappable), reason)
+
+
+def _preview_sniff(read: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A file's columns and examples from its child read; ``{"error": ...}`` if the read failed."""
+    if not read:
+        return None
+    if "error" in read:
+        return {"error": read["error"]}
+    return read["sniff"]
 
 
 class CstConfirmYearBody(BaseModel):
@@ -1376,6 +1412,12 @@ async def cst_batch_create_jobs(
         raw = await f.read()
         payload.append((f.filename or "upload", raw))
 
+    # Headers are read in a child process (see cst_batch_propose); only the columns come back.
+    from app.services.imports.cst_file_preview import read_in_child, upload_columns
+
+    expected = await asyncio.to_thread(_cst_expected_columns)
+    sniffed = await read_in_child(upload_columns, payload, expected)
+
     def _create_and_dispatch() -> list[dict[str, Any]]:
         with SessionLocal() as sync_db:
             created = create_customer_upload_jobs(
@@ -1389,6 +1431,7 @@ async def cst_batch_create_jobs(
                 # The import mode picked in the wizard: apply loads matched rows as the file is read.
                 import_mode="apply" if (import_mode or "").strip().lower() == "apply" else "validate",
                 process=False,
+                sniffed=sniffed,
             )
         for outcome in created:
             if outcome.get("outcome") == "created":

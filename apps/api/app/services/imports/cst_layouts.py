@@ -12,7 +12,9 @@ mapping system.
 from __future__ import annotations
 
 import hashlib
+import io
 import re
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import pandas as pd
@@ -38,6 +40,7 @@ from app.services.imports.parsers.customer_sell_through_flat import (
     IDENTIFIER_SLOT_FIELDS,
     PRODUCT_IDENTIFIER_FIELDS,
     _build_alias_index,
+    _excel_engine_for_filename,
     _normalize_text,
     _read_workbook_sheets,
     _resolve_source_columns,
@@ -201,6 +204,13 @@ def cst_template_expected_columns(db: Session) -> dict[str, Any]:
 # compiled file can leave a column blank for its first thousands of rows, so the mapping step still
 # reads everything.
 SNIFF_MAX_ROWS = 200
+# The column-mapping preview reads on, once, row by row, until every column has
+# PREVIEW_SAMPLE_COUNT examples, and never past PREVIEW_ROW_CAP rows of the sheet. A column still
+# empty then is reported as such (``empty_sample_columns``), not left blank.
+PREVIEW_SAMPLE_COUNT = 3
+PREVIEW_ROW_CAP = 50_000
+# Excel error values: no example, as pandas reads them (NaN).
+_EXCEL_ERRORS = frozenset({"#N/A", "#VALUE!", "#REF!", "#DIV/0!", "#NUM!", "#NAME?", "#NULL!"})
 
 
 def _fallback_header_row(raw: pd.DataFrame) -> int | None:
@@ -232,38 +242,233 @@ def sniff_columns(
     try:
         # Read once: the alias match and the fallback below look at the same sheets.
         sheets = _read_workbook_sheets(raw_bytes, filename, max_rows=max_rows)
-        df, _first = _select_sheet_with_header(raw_bytes, filename, alias_index, sheets=sheets)
+        found = _header_frame(raw_bytes, filename, alias_index, sheets)
     except Exception:
         return None
-    if df is None:
-        for _name, raw in sheets:
-            if raw is None or raw.empty:
-                continue
-            row = _fallback_header_row(raw)
-            if row is None:
-                continue
-            headers = [_normalize_text(c) or f"col_{i}" for i, c in enumerate(raw.iloc[row].tolist())]
-            df = raw.iloc[row + 1 :].copy()
-            df.columns = headers
-            df = df.reset_index(drop=True)
-            break
-    if df is None:
+    if found is None:
         return None
+    _sheet, df = found
     columns = [str(c) for c in df.columns]
+    samples = _first_samples(df, columns)
+    return {"columns": columns, "samples": samples}
+
+
+def _header_frame(
+    raw_bytes: bytes,
+    filename: str,
+    alias_index: dict[str, set[str]],
+    sheets: list[tuple[str, pd.DataFrame]],
+) -> tuple[str, pd.DataFrame] | None:
+    """The sheet the parser would read and its rows under the header (the header as column names).
+
+    The alias match first (the parser's own, sheet by sheet in file order), else the fullest of the
+    first rows of the first sheet that has one. Column ``i`` of the frame is column ``i`` of the
+    sheet.
+    """
+    for name, raw in sheets:
+        df, _first = _select_sheet_with_header(
+            raw_bytes, filename, alias_index, sheets=[(name, raw)]
+        )
+        if df is not None:
+            return name, df
+    for name, raw in sheets:
+        if raw is None or raw.empty:
+            continue
+        row = _fallback_header_row(raw)
+        if row is None:
+            continue
+        headers = [_normalize_text(c) or f"col_{i}" for i, c in enumerate(raw.iloc[row].tolist())]
+        df = raw.iloc[row + 1 :].copy()
+        df.columns = headers
+        return name, df.reset_index(drop=True)
+    return None
+
+
+def _first_positions(columns: list[str]) -> dict[str, int]:
+    """Column name -> its first position (a repeated header takes its first column's values)."""
+    out: dict[str, int] = {}
+    for i, c in enumerate(columns):
+        out.setdefault(c, i)
+    return out
+
+
+def _first_samples(df: pd.DataFrame, columns: list[str]) -> dict[str, list[str]]:
     samples: dict[str, list[str]] = {}
-    for col in columns:
+    for col, pos in _first_positions(columns).items():
         vals: list[str] = []
-        series = df[col]
-        if isinstance(series, pd.DataFrame):  # duplicate header names
-            series = series.iloc[:, 0]
-        for v in series.tolist():
-            text = _normalize_text(v)
+        for v in df.iloc[:, pos].tolist():
+            text = _sample_text(v)
             if text:
-                vals.append(text[:60])
-            if len(vals) >= 3:
+                vals.append(text)
+            if len(vals) >= PREVIEW_SAMPLE_COUNT:
                 break
         samples[col] = vals
-    return {"columns": columns, "samples": samples}
+    return samples
+
+
+def _sample_text(value: Any) -> str | None:
+    """A cell as an example, as pandas reads it (whole numbers without ``.0``); 60 characters."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    text = _normalize_text(value)
+    if not text or text in _EXCEL_ERRORS:
+        return None
+    return text[:60]
+
+
+def _open_for_preview(filename: str, raw_bytes: bytes, head_rows: int) -> tuple[
+    list[tuple[str, pd.DataFrame]], Callable[[str], Iterator[Sequence[Any]]], Callable[[], None]
+]:
+    """Open a file once: the top ``head_rows`` of every sheet as ``_read_workbook_sheets`` reads
+    them, and the rows below that of one sheet, one by one, from the same open file.
+
+    Returns ``(heads, rest, close)``. ``rest(sheet)`` yields each further row of the sheet as a
+    tuple (position ``i`` = column ``i``), from row ``head_rows + 1`` on, until the sheet ends.
+    """
+    lower = (filename or "").lower()
+    bio = io.BytesIO(raw_bytes)
+    if lower.endswith(".csv"):
+        reader = pd.read_csv(bio, header=None, dtype=object, iterator=True)
+        try:
+            head = reader.get_chunk(head_rows)
+        except StopIteration:
+            head = pd.DataFrame()
+
+        def rest_csv(_sheet: str) -> Iterator[Sequence[Any]]:
+            while True:
+                try:
+                    chunk = reader.get_chunk(5_000)
+                except StopIteration:
+                    return
+                yield from chunk.itertuples(index=False, name=None)
+
+        return [("Sheet1", head)], rest_csv, reader.close
+    engine = _excel_engine_for_filename(filename)
+    if engine == "openpyxl":
+        from openpyxl import load_workbook
+
+        # The options pandas itself opens a workbook with: read only, cached values.
+        wb = load_workbook(bio, read_only=True, data_only=True, keep_links=False)
+        book = pd.ExcelFile(wb, engine="openpyxl")
+        heads = [
+            (n, pd.read_excel(book, sheet_name=n, header=None, dtype=object, nrows=head_rows))
+            for n in book.sheet_names
+        ]
+
+        def rest_xlsx(sheet: str) -> Iterator[Sequence[Any]]:
+            ws = wb[sheet]
+            ws.reset_dimensions()  # no padding rows past the sheet's real end
+            yield from ws.iter_rows(min_row=head_rows + 1, values_only=True)
+
+        return heads, rest_xlsx, wb.close
+    if engine == "xlrd":
+        import xlrd
+
+        xbook = xlrd.open_workbook(file_contents=raw_bytes)
+        book = pd.ExcelFile(xbook, engine="xlrd")
+        heads = [
+            (n, pd.read_excel(book, sheet_name=n, header=None, dtype=object, nrows=head_rows))
+            for n in book.sheet_names
+        ]
+
+        def rest_xls(sheet: str) -> Iterator[Sequence[Any]]:
+            sh = xbook.sheet_by_name(sheet)
+            for r in range(head_rows, sh.nrows):
+                yield tuple(_xls_value(c, xbook.datemode) for c in sh.row(r))
+
+        return heads, rest_xls, xbook.release_resources
+    raise ValueError("Unsupported file type; use .csv, .xlsx, .xlsm, or .xls")
+
+
+def _xls_value(cell: Any, datemode: int) -> Any:
+    """An .xls cell as pandas reads it: dates as datetimes, errors as no value."""
+    import xlrd
+
+    if cell.ctype == xlrd.XL_CELL_DATE:
+        try:
+            return xlrd.xldate.xldate_as_datetime(cell.value, datemode)
+        except Exception:  # noqa: BLE001 - an odd date is still shown as its number
+            return cell.value
+    if cell.ctype == xlrd.XL_CELL_ERROR:
+        return None
+    return cell.value
+
+
+def sniff_preview(
+    filename: str,
+    raw_bytes: bytes,
+    expected_columns: dict[str, Any],
+    *,
+    row_cap: int = PREVIEW_ROW_CAP,
+    head_rows: int = SNIFF_MAX_ROWS,
+) -> dict[str, Any] | None:
+    """``sniff_columns`` for the column-mapping preview, in one pass that stops early.
+
+    The columns come from the top ``head_rows`` rows, exactly as the upload reads them (so the
+    layout signature is the same). Examples are then read on, row by row from the same open file,
+    only while some column has fewer than ``PREVIEW_SAMPLE_COUNT``; the read stops at ``row_cap``
+    rows of the sheet. Adds ``rows_scanned`` (rows of the sheet read), ``whole_file`` (the sheet
+    ended within them) and ``empty_sample_columns`` (columns with no value in those rows).
+    """
+    expected = normalize_cst_expected_columns(expected_columns)
+    alias_index = _build_alias_index({}, expected)
+    close: Callable[[], None] | None = None
+    rows: Iterator[Sequence[Any]] | None = None
+    try:
+        heads, rest, close = _open_for_preview(filename, raw_bytes, head_rows)
+        found = _header_frame(raw_bytes, filename, alias_index, heads)
+        if found is None:
+            return None
+        sheet, df = found
+        columns = [str(c) for c in df.columns]
+        samples = _first_samples(df, columns)
+        head_len = len(dict(heads)[sheet])
+        rows_scanned = head_len
+        whole_file = head_len < head_rows
+        wanting = {
+            col: pos
+            for col, pos in _first_positions(columns).items()
+            if len(samples[col]) < PREVIEW_SAMPLE_COUNT
+        }
+        if wanting:
+            # Read on even when the head looks short: pandas drops a sheet's trailing blank rows.
+            whole_file = True
+            rows = rest(sheet)
+            try:
+                for row in rows:
+                    if rows_scanned < head_rows:
+                        rows_scanned = head_rows  # the stream starts below the head
+                    if rows_scanned >= row_cap:
+                        whole_file = False
+                        break
+                    rows_scanned += 1
+                    for col, pos in list(wanting.items()):
+                        text = _sample_text(row[pos]) if pos < len(row) else None
+                        if text:
+                            samples[col].append(text)
+                            if len(samples[col]) >= PREVIEW_SAMPLE_COUNT:
+                                del wanting[col]
+                    if not wanting:
+                        whole_file = False
+                        break
+            except Exception:  # noqa: BLE001 - a bad row further down ends the examples, not the preview
+                whole_file = False
+    except Exception:
+        return None
+    finally:
+        for closer in (getattr(rows, "close", None), close):
+            if closer is not None:
+                try:
+                    closer()
+                except Exception:  # noqa: BLE001 - closing a read-only file
+                    pass
+    return {
+        "columns": columns,
+        "samples": samples,
+        "rows_scanned": int(rows_scanned),
+        "whole_file": bool(whole_file),
+        "empty_sample_columns": [c for c in columns if not samples.get(c)],
+    }
 
 
 def detect_mapping(
@@ -627,20 +832,31 @@ def get_or_create_anchor_source(db: Session) -> SourceDefinition:
 # ---------------------------------------------------------------- upload: inspect and create
 
 def inspect_files_for_customer(
-    db: Session, customer_id: int, files: list[tuple[str, bytes]]
+    db: Session,
+    customer_id: int,
+    files: list[tuple[str, bytes]],
+    *,
+    sniffed: list[dict[str, Any] | None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Per file: its columns, the saved layout of this customer that matches them, else a detected mapping."""
+    """Per file: its columns, the customer's saved layout that matches them, else a detected mapping.
+
+    ``sniffed`` (one ``sniff_preview`` result per file, in the order of ``files``, read elsewhere,
+    e.g. in a child process) skips reading the files here. An entry ``{"error": reason}`` marks a
+    file whose read failed; that file alone is reported unreadable.
+    """
     expected = cst_template_expected_columns(db)
     basis = customer_vat_basis(db, customer_id)
+    infos = _sniffed_by_position(files, sniffed)
     out: list[dict[str, Any]] = []
-    for filename, raw in files:
-        info = sniff_columns(filename, raw, expected)
-        if info is None:
+    for index, (filename, raw) in enumerate(files):
+        info = infos[index] if infos is not None else sniff_preview(filename, raw, expected)
+        if info is None or "error" in info:
             out.append(
                 {
+                    "index": index,
                     "filename": filename,
                     "readable": False,
-                    "unreadable_reason": "The file could not be read or has no header row",
+                    "unreadable_reason": _unreadable_reason(info),
                     "columns": [],
                     "layout_signature": None,
                     "layout": None,
@@ -680,6 +896,7 @@ def inspect_files_for_customer(
             }
         out.append(
             {
+                "index": index,
                 "filename": filename,
                 "readable": True,
                 "unreadable_reason": None,
@@ -689,9 +906,35 @@ def inspect_files_for_customer(
                 "similar_layout": {"id": int(similar.id), "name": similar.name} if similar else None,
                 "detected_mapping": detected,
                 "samples": info["samples"],
+                # Rows read for the examples, and columns with no value in them (shown as such).
+                "sample_rows_scanned": info.get("rows_scanned"),
+                "samples_whole_file": info.get("whole_file"),
+                "empty_sample_columns": info.get(
+                    "empty_sample_columns", [c for c in columns if not info["samples"].get(c)]
+                ),
             }
         )
     return out
+
+
+UNREADABLE_FILE = "The file could not be read or has no header row"
+
+
+def _unreadable_reason(info: dict[str, Any] | None) -> str:
+    if info and info.get("error"):
+        return f"The file could not be read: {info['error']}"
+    return UNREADABLE_FILE
+
+
+def _sniffed_by_position(
+    files: list[tuple[str, bytes]], sniffed: list[dict[str, Any] | None] | None
+) -> list[dict[str, Any] | None] | None:
+    """``sniffed`` checked against ``files``: one entry per file, by position (never by name)."""
+    if sniffed is None:
+        return None
+    if len(sniffed) != len(files):
+        raise ValueError(f"{len(sniffed)} file reads for {len(files)} files")
+    return list(sniffed)
 
 
 def _union_mapping(layouts: list[CustomerSellthroughLayout]) -> dict[str, str]:
@@ -722,6 +965,7 @@ def create_customer_upload_jobs(
     confirmed_year: int | None = None,
     import_mode: str = "validate",
     process: bool = True,
+    sniffed: list[dict[str, Any] | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Upload files for one reporting customer.
 
@@ -730,7 +974,9 @@ def create_customer_upload_jobs(
     step, which is saved for the customer before the job is made. Files whose layouts share a report
     structure share one import job. Returns one outcome per job or failed file.
     ``process=False`` stores the jobs without parsing them (see ``create_cst_batch_job_sync``); the
-    caller dispatches them.
+    caller dispatches them. ``sniffed`` (one ``sniff_columns`` result per file, in the order of
+    ``filenames_and_bytes``, read elsewhere, e.g. in a child process) skips reading the files'
+    headers here; an entry ``{"error": reason}`` fails that file alone.
     """
     from app.services.imports.cst_batch import create_cst_batch_job_sync
     from app.services.merge_redirect import follow_customer_merge_redirect_sync
@@ -744,12 +990,16 @@ def create_customer_upload_jobs(
     outcomes: list[dict[str, Any]] = []
     placed: list[tuple[str, bytes, CustomerSellthroughLayout]] = []
 
-    for filename, raw in filenames_and_bytes:
+    infos = _sniffed_by_position(filenames_and_bytes, sniffed)
+    for index, (filename, raw) in enumerate(filenames_and_bytes):
         # Only the columns are used here (layout match and mapping check): read the top of the file.
-        info = sniff_columns(filename, raw, expected, max_rows=SNIFF_MAX_ROWS)
-        if info is None:
+        if infos is not None:
+            info = infos[index]
+        else:
+            info = sniff_columns(filename, raw, expected, max_rows=SNIFF_MAX_ROWS)
+        if info is None or "error" in info:
             outcomes.append(
-                {"outcome": "error", "filenames": [filename], "error": "The file could not be read or has no header row"}
+                {"outcome": "error", "filenames": [filename], "error": _unreadable_reason(info)}
             )
             continue
         columns = info["columns"]
