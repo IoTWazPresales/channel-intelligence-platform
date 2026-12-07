@@ -4470,3 +4470,54 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 | **Behavior to retain** | `--dry-run` and `--drop-after`. |
 | **Out of scope** | Changing row-level security policies. |
 | **TRIGGER** | The next clone of cip. |
+
+---
+
+## BACKLOG-293 — EIF: failed-command debt is recorded by hash only and can never be waived
+
+| Field | Detail |
+|-------|--------|
+| **Status / parked** | Deferred · 2026-12-07. Recorded only; not fixed here. Belongs to the EIF repository, not CIP (an EIF repair, like BACKLOG-287). |
+| **Effort** | Medium (session record format, verifier and an operator command) |
+| **Source** | CST preview session, 2026-12-07 (Warren). The previous session was abandoned because its guard closure could not be cleared. The guard records a failed command (non-zero exit, timeout, interrupt; `SESSION_RETRY_REQUIRED`) by hash only, with no command text, and the only way to clear one is the identical command later succeeding. There is no operator waive. Intentional kills, long-running servers stopped on purpose and abandoned commands can therefore never be cleared: Warren counts about 380 such entries across about 90 sessions. |
+| **Idea** | Store the command text (secrets masked, as the guard already masks them elsewhere) with each failure in the session record, so the operator's `--report` shows what failed; add an operator-only "acknowledge with reason" path that clears a named failure and records who cleared it, when and why. |
+| **Why it matters / deferrable** | One unclearable entry blocks closure of the whole session, so sessions are abandoned and their state is carried by hand; agents also avoid ordinary diagnostics (a `grep` with no match exits 1) to keep debt at zero. Work around it by never killing processes (stop files for long-running servers) and avoiding commands that may exit non-zero. |
+| **What the work is** | In the EIF repo: add the command text to the failure record; show it in `--report`; add an operator acknowledge command (operator-only, reason required, audited); decide whether read-only commands with a non-zero exit (`grep` no match, `test -f`) owe anything; tests for each. |
+| **Regression traps** | An agent must not be able to acknowledge its own failures; a write that failed partway must stay visible until repaired or acknowledged; masking must not leak secrets into the record. |
+| **Behavior to retain** | A real failed write still blocks closure until repaired or acknowledged by the operator. |
+| **Out of scope** | Any edit to `.cursor/**`, `.eif/**`, `.claude/**` or the guard from this repository. |
+| **TRIGGER** | The next EIF framework release, or the next session whose closure cannot be cleared. |
+
+---
+
+## BACKLOG-294 — CST preview: a timed-out child read keeps its process slot
+
+| Field | Detail |
+|-------|--------|
+| **Status / parked** | Deferred · 2026-12-07 (Warren: BACKLOG, not now). |
+| **Effort** | Small to medium |
+| **Source** | CST preview in child processes (`app/services/imports/cst_file_preview.py`, 2026-12-07). `run_in_child` stops waiting after `PREVIEW_TIMEOUT_S` (600 s) and the file gets its own error, but `asyncio.wait_for` cannot stop the child: it keeps reading and holds one of the two pool slots (`PREVIEW_PROCESSES`) until it finishes. On Windows its temporary file stays locked, so the temporary folder may also be left behind. |
+| **Idea** | On timeout, end that child and replace the pool (as a `BrokenProcessPool` already does), or run each read in its own process with a hard deadline; remove the temporary folder once the child is gone. |
+| **Why it matters / deferrable** | Two runaway reads would leave no slot, and later previews and uploads would wait. Deferrable: the 50,000-row cap keeps the real files' reads to seconds (Makro 11.4 MB: 13 s for the whole file). |
+| **What the work is** | Terminate on timeout; test with a reader that never returns; check the slot is free and the folder removed afterwards. |
+| **Regression traps** | Other files in the same request keep their results; the API process itself must never be stopped. |
+| **Behavior to retain** | One result per file by position; a failed file is reported alone. |
+| **Out of scope** | The worker's whole-file parse. |
+| **TRIGGER** | A preview or upload that waits on a busy pool, or a timeout in the API log (`cst_file_preview: reading ... failed: TimeoutError`). |
+
+---
+
+## BACKLOG-295 — CST upload dialog drops a second file with the same name
+
+| Field | Detail |
+|-------|--------|
+| **Status / parked** | Deferred · 2026-12-07. Recorded only. |
+| **Effort** | Small |
+| **Source** | CST preview session, 2026-12-07. The server now keeps one preview and upload result per file by position, so two files with one name work. The dialog (`CstBulkUploadDialog.tsx`, file picker) still skips any file whose name, ignoring case, is already listed, without saying so: the same file name from two folders (for example `Week 12.xlsx` of two stores) uploads only the first. |
+| **Idea** | Keep both, show the folder (`webkitRelativePath`) where names repeat, and drop only a true duplicate (same name, size and modified time), saying so. |
+| **Why it matters / deferrable** | A silently skipped file is a missing week. Deferrable while customers send uniquely named files. |
+| **What the work is** | Change the add-files rule, show folder names for repeated names, vitest for both cases. |
+| **Regression traps** | Picking the same file twice must still add it once. |
+| **Behavior to retain** | File list order is the upload order (results are matched by position). |
+| **Out of scope** | Server-side handling (already by position). |
+| **TRIGGER** | A customer sends files with repeated names in different folders. |
