@@ -230,14 +230,12 @@ def sniff_columns(
     expected = normalize_cst_expected_columns(expected_columns)
     alias_index = _build_alias_index(dict(field_mapping or {}), expected)
     try:
-        df, _first = _select_sheet_with_header(raw_bytes, filename, alias_index, max_rows=max_rows)
+        # Read once: the alias match and the fallback below look at the same sheets.
+        sheets = _read_workbook_sheets(raw_bytes, filename, max_rows=max_rows)
+        df, _first = _select_sheet_with_header(raw_bytes, filename, alias_index, sheets=sheets)
     except Exception:
         return None
     if df is None:
-        try:
-            sheets = _read_workbook_sheets(raw_bytes, filename, max_rows=max_rows)
-        except Exception:
-            return None
         for _name, raw in sheets:
             if raw is None or raw.empty:
                 continue

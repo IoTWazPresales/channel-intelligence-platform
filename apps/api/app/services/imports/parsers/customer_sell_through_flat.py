@@ -521,8 +521,10 @@ def _select_sheet_with_header(
     feed_profile: dict[str, Any] | None = None,
     preferred_sheet_names: list[str] | None = None,
     max_rows: int | None = None,
+    sheets: list[tuple[str, pd.DataFrame]] | None = None,
 ) -> tuple[pd.DataFrame, int] | tuple[None, None]:
-    sheets = _read_workbook_sheets(file_bytes, filename, max_rows=max_rows)
+    if sheets is None:
+        sheets = _read_workbook_sheets(file_bytes, filename, max_rows=max_rows)
     prefer = {str(n).strip().lower() for n in (preferred_sheet_names or []) if n}
     ordered = sheets
     if prefer:
