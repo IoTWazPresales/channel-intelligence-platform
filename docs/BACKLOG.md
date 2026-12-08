@@ -4555,3 +4555,11 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 | **Behavior to retain** | Production and dev storage paths unchanged. |
 | **Out of scope** | Deleting existing files. |
 | **TRIGGER** | The next test-infrastructure change, or storage disk growth. |
+
+---
+
+## BACKLOG-298 — Compare identifiers in legacy CST parsers
+
+Older CST layouts and the non-flat parser path still use first-match product resolution in `resolve_product_id_for_sellthrough`. The flat path with separate identifier columns now compares those identifiers and records when the barcode overrides a retailer article. Adapting legacy inputs needs explicit column evidence and parity tests for each affected parser.
+
+**TRIGGER** — A non-flat CST report needs barcode precedence, or a legacy layout is offered separate identifier columns.

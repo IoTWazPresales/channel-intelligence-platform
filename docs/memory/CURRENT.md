@@ -1,10 +1,19 @@
 # CURRENT state
 
-**Last updated:** 2026-12-06 19:56 SAST (customer sell-through steward parity, Units 1-5, STOP 1 and STOP 2 done; deployed).
-**Branch:** `fix/cst-steward-parity-20261204` from `fix/home-dashboard-restyle-20261203` at `85d6b3c0` (pushed; not merged; `main` not promoted).
-**Ledger:** no EIF ledger mutations in this run (programme events deferred).
-**Live checkout:** `781cb21f` on `fix/cst-steward-parity-20261204` (code = `ad1c0106`; `781cb21f` adds BACKLOG-291/292), matching `origin`. Web BUILD_ID `t7zRvBirdnMm4BaWm_IPb`.
-**Database:** live `cip` `20261204_0068` (applied at STOP 1 from `20261127_0067`, owner login, Warren's OK and grant). STOP 2 data run on `cip` with Warren's OK and grant. Tests on `cip_test` only. Profit margins untouched.
+**Last updated:** 2026-12-08 (Makro CST preview and operator workflow).
+**Branch:** `fix/cst-upload-async-20261206`, with the CST product changes committed and awaiting deployment.
+**Deployed:** `981227dd` from 7 Dec, web BUILD_ID `kGAqrnK1ocLsbHiFGqTp6`. Later pushed EIF updates are separate from the deployed product.
+**Database:** live `cip` at `20261204_0068`. The new CST code was tested on `cip_test`. Live Makro checks used read-only transactions.
+
+## Makro CST upload and steward follow-up (7–8 Dec 2026)
+
+- Job 1702 stalled in the former inline upload path. The asynchronous upload was deployed and job 1703 loaded 35,972 of 47,633 staged rows across 168 weeks. Its active receipt metadata still shows 9 Jan 2023 and needs a user-confirmed repair.
+- CST flat files use a unique barcode over a disagreeing model or retailer article, record the override, and keep incompatible OEM part numbers for review. Multi-week receipt tracking uses the weeks in the rows, and the job page refreshes steward candidates when processing completes.
+- Verified: 374 backend tests on `cip_test`, 53 focused web tests, typecheck and isolated browser smoke. The speed-only benchmark of the Makro workbook went from 192 s to 95 s with identical staging fingerprints. The read-only resolver run would match 7,666 held rows and leave 3,995 unmatched.
+- Source review verified all 46 flagged compiled quantities against Makro's store, barcode, article and week. Of these, 31 were changes between reports for the same identifiers. The other 15 compared older facts assigned to the same product even though their barcodes name different Product Master variants. All 15 compiled lines are staged and held on job 1703.
+- The loaded-job page now offers **Preview held rows**. Its read-only preview shows fact changes, report dates and the remaining product tokens. **Confirm changes** sends the reviewed preview to the existing CST apply worker. The worker checks it again, writes the confirmed changes in one transaction and refreshes the steward queue. Verified with 528 backend tests on `cip_test`, focused web tests, and the confirmation flow in an isolated browser. Warren owns the live confirmation and any remaining mapping.
+- Read-only trial on `cip` for Makro job 1703 projected 7,666 inserts, 324 older facts moving to supersession history, and 3,995 rows held across 66 product tokens. Checked all 324 by store and week against the compiled job. Of these, 295 had the same product and the other 29 had the same raw barcode assigned to a different Product Master variant. Report bookkeeping would mark 162 more weeks received and move the file period and last-received date to 30 Nov 2026.
+- The existing deployment still runs the 7 Dec build. The deploy script requires a clean primary checkout. The uncommitted EIF hook configuration makes the Write hook fail open and has a corresponding manifest change. Resolve that separately before deploying CST.
 
 ## Customer sell-through steward parity (4-6 Dec 2026, branch `fix/cst-steward-parity-20261204`)
 
