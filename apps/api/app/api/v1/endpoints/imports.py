@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, joinedload
@@ -2345,7 +2345,8 @@ def cst_recheck_preview(job_id: int, user: dict = Depends(get_current_user)) -> 
     from app.services.imports.cst_residual_recheck import CstRecheckError, build_cst_residual_preview
 
     with SessionLocal() as db:
-        db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        # The session's after_begin listener runs a query to bind product-line permissions.
+        db.connection(execution_options={"isolation_level": "REPEATABLE READ", "postgresql_readonly": True})
         job = _get_cst_job_sync(db, job_id)
         if job.tenant_id != tenant_id_from_user(user):
             raise HTTPException(status_code=404, detail="Import job not found")

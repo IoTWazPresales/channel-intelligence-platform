@@ -513,6 +513,48 @@ def test_stale_cst_recheck_preview_cannot_change_staging_or_facts(session: Sessi
     assert cfg.last_report_received == date(2026, 3, 2)
 
 
+def test_cst_recheck_preview_uses_a_scoped_read_only_snapshot(session: Session, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.api.v1.endpoints import imports
+    from app.core.product_line_scope import (
+        request_editable_product_lines,
+        request_product_lines,
+        request_role,
+    )
+    from app.services.imports import cst_residual_recheck
+
+    async def signed_in_steward() -> dict:
+        request_product_lines.set(frozenset({"FIXTURE"}))
+        request_editable_product_lines.set(frozenset())
+        request_role.set("steward")
+        return {"tenant_id": "default", "role": "steward"}
+
+    def check_snapshot(db: Session, job: ImportJob) -> SimpleNamespace:
+        statement = text(
+            "SELECT current_database(), current_setting('transaction_isolation'), "
+            "current_setting('transaction_read_only'), current_setting('cip.product_lines'), "
+            "current_setting('cip.request_role')"
+        )
+        state = db.execute(statement).one()
+        assert tuple(state) == ("cip_test", "repeatable read", "on", "FIXTURE", "steward")
+        return SimpleNamespace(preview={"job_id": job.id, "rows_to_load": 0})
+
+    job = ImportJob(id=1, tenant_id="default", status="completed")
+    monkeypatch.setattr(imports, "_get_cst_job_sync", lambda db, job_id: job)
+    monkeypatch.setattr(cst_residual_recheck, "build_cst_residual_preview", check_snapshot)
+    app = FastAPI()
+    app.include_router(imports.router)
+    app.dependency_overrides[imports.get_current_user] = signed_in_steward
+    with TestClient(app) as client:
+        response = client.get("/jobs/1/cst-recheck-preview")
+    assert response.status_code == 200
+    assert response.json() == {"job_id": 1, "rows_to_load": 0}
+
+
 def test_confirm_dispatches_only_the_preview_and_duplicate_delivery_keeps_the_result(
     session: Session, monkeypatch
 ) -> None:
