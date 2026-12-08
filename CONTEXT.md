@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-08 — `605f8f3a` restored fail-closed Cursor hooks through the EIF installer and verified checkout hashes and protected-action denials. Large Windows Write payloads remain open. Makro deployment awaits authorization.
 - 2026-12-08 — `ac6fd0cf` added loaded-job **Preview held rows** and **Confirm changes** through the existing CST worker. Read-only Makro job 1703 preview projected 7,666 inserts, 324 older facts moving to history and 3,995 rows held. The 7 Dec build remains live.
 - 2026-12-08 — Read-only Makro source check verified all 46 compiled quantities previously flagged: 31 same-barcode updates across Dispo reports and 15 comparisons across different Product Master variants whose staged barcode lines remain held on job 1703.
 - 2026-12-08 — Makro CST follow-up on `fix/cst-upload-async-20261206`: local barcode precedence and lookup optimization, multi-week receipt handling and completion refresh tested on `cip_test` and in an isolated browser. Read-only checks found 46 unit differences across 1,399 replacements and projected 7,666 new matches on job 1703. The 7 Dec async upload build remains deployed.
