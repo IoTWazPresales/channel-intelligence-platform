@@ -1,8 +1,8 @@
 # CURRENT state
 
-**Last updated:** 2026-12-08 (Makro CST preview and fail-closed EIF runtime recovery).
-**Branch:** `fix/cst-upload-async-20261206`, with the CST product changes committed and awaiting deployment.
-**Deployed:** `981227dd` from 7 Dec, web BUILD_ID `kGAqrnK1ocLsbHiFGqTp6`. Later pushed EIF updates are separate from the deployed product.
+**Last updated:** 2026-12-08 (Makro CST deployment and operator handoff).
+**Branch:** `fix/cst-upload-async-20261206`, deployed locally at `0218193b`.
+**Deployed:** 8 Dec at 17:19, web BUILD_ID `r6CdAI8P-KbLb6e8dEukZ`. API readiness and two local web checks returned 200, the worker heartbeat was fresh, and Celery replied. Both listeners belonged to the restarted supervisor processes. Deploy record `deploy-20261208-171920.json`.
 **Database:** live `cip` at `20261204_0068`. The new CST code was tested on `cip_test`. Live Makro checks used read-only transactions.
 
 ## Makro CST upload and steward follow-up (7–8 Dec 2026)
@@ -14,7 +14,7 @@
 - The loaded-job page now offers **Preview held rows**. Its read-only preview shows fact changes, report dates and the remaining product tokens. **Confirm changes** sends the reviewed preview to the existing CST apply worker. The worker checks it again, writes the confirmed changes in one transaction and refreshes the steward queue. Verified with 528 backend tests on `cip_test`, focused web tests, and the confirmation flow in an isolated browser. Warren owns the live confirmation and any remaining mapping.
 - Read-only trial on `cip` for Makro job 1703 projected 7,666 inserts, 324 older facts moving to supersession history, and 3,995 rows held across 66 product tokens. Checked all 324 by store and week against the compiled job. Of these, 295 had the same product and the other 29 had the same raw barcode assigned to a different Product Master variant. Report bookkeeping would mark 162 more weeks received and move the file period and last-received date to 30 Nov 2026.
 - Reinstalled the fail-closed Cursor guard from EIF `7406e7d` through the installer. The CIP commit `605f8f3a` records the regenerated manifests and pins the PowerShell launcher to LF. All 33 runtime files matched both Git checkout settings. The installed launcher denied a protected database write, a push to `main`, the dev database flag and a control-plane edit in hook-input tests. The unfinished EIF experiment is preserved. Large writes in real Cursor still require a separate transport fix (BACKLOG-285).
-- The existing deployment still runs the 7 Dec build. The Makro release requires explicit deployment authorization. Warren owns the in-app confirmation after the release.
+- Deployment ran without a migration. The local browser reached CIP sign-in from the job 1703 link. An authenticated browser preview has yet to be observed. A post-deploy read-only check against `cip` reproduced the preview figures. Warren should open `/admin/imports?job=1703`, select **Preview held rows** and review the result before selecting **Confirm changes**. The public tunnel was already blocked and local CIP passed the release checks.
 
 ## Customer sell-through steward parity (4-6 Dec 2026, branch `fix/cst-steward-parity-20261204`)
 
