@@ -167,7 +167,9 @@ def shipment_apply_task(self, job_id: int) -> dict:
 
 
 @celery_app.task(name="imports.cst_apply", bind=True, ack_late=True)
-def cst_apply_task(self, job_id: int) -> dict:
+def cst_apply_task(
+    self, job_id: int, preview_token: str | None = None, preview_task_id: str | None = None
+) -> dict:
     """Background apply for a ``customer_sell_through`` job (N-0111; mirrors ``imports.shipment_apply``)."""
     from app.db.session_sync import SessionLocal
     from app.services.imports.cst_apply_sync import record_cst_apply_failure, run_cst_apply_sync
@@ -189,10 +191,13 @@ def cst_apply_task(self, job_id: int) -> dict:
 
     try:
         with SessionLocal() as db:
-            return run_cst_apply_sync(db, job_id, on_progress=_on_progress)
+            return run_cst_apply_sync(
+                db, job_id, on_progress=_on_progress,
+                preview_token=preview_token, preview_task_id=preview_task_id,
+            )
     except Exception as exc:
         logger.exception("cst_apply_task failed job_id=%s — recording failure", job_id)
-        return record_cst_apply_failure(job_id, exc)
+        return record_cst_apply_failure(job_id, exc, expected_task_id=preview_task_id)
 
 
 def _shipment_bulk_progress(self, phase: str, phase_label: str):

@@ -66,6 +66,15 @@ describe('ImportJobLoadReportView (N-0111)', () => {
     expect(screen.queryByRole('list')).toBeNull();
   });
 
+  it('shows the number of loaded rows whose barcode overrode the retailer article', () => {
+    renderWithProviders(
+      <ImportJobLoadReportView data={{ ...base, report: { ...base.report!, rows_loaded_with_article_barcode_override: 2 } }} />
+    );
+    expect(screen.getByTestId('import-load-report')).toHaveTextContent('Rows read 10 · loaded 10 · not loaded 0');
+    expect(screen.getByText(/2 rows matched by barcode where the retailer’s article number pointed at another product/))
+      .toBeInTheDocument();
+  });
+
   it('renders nothing for a job with no report', () => {
     renderWithProviders(<ImportJobLoadReportView data={{ ...base, report: null }} />);
     expect(screen.queryByTestId('import-load-report')).toBeNull();

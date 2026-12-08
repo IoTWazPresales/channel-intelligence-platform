@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, joinedload
@@ -2340,8 +2340,31 @@ async def resolve_cst_candidate(
     return result
 
 
+@router.get("/jobs/{job_id}/cst-recheck-preview")
+def cst_recheck_preview(job_id: int, user: dict = Depends(get_current_user)) -> dict[str, Any]:
+    from app.services.imports.cst_residual_recheck import CstRecheckError, build_cst_residual_preview
+
+    with SessionLocal() as db:
+        db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        job = _get_cst_job_sync(db, job_id)
+        if job.tenant_id != tenant_id_from_user(user):
+            raise HTTPException(status_code=404, detail="Import job not found")
+        if job.status == "running":
+            raise HTTPException(status_code=409, detail="This import is already running.")
+        try:
+            return build_cst_residual_preview(db, job).preview
+        except CstRecheckError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+class CstLoadBody(BaseModel):
+    preview_token: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
 @router.post("/jobs/{job_id}/cst-load", status_code=200, dependencies=_STEWARD_WRITE)
-def cst_load_matched_rows(job_id: int, user: dict = Depends(get_current_user)) -> dict[str, Any]:
+def cst_load_matched_rows(
+    job_id: int, body: CstLoadBody | None = None, user: dict = Depends(get_current_user)
+) -> dict[str, Any]:
     """The sell-through wizard's Apply step (N-0111), dispatched as shipment / DSI apply are.
 
     Marks the job running, hands ``imports.cst_apply`` to the worker and returns ``{async, task_id}``
@@ -2350,11 +2373,17 @@ def cst_load_matched_rows(job_id: int, user: dict = Depends(get_current_user)) -
     applied again: only rows matched since are written.
     """
     from app.services.imports.cst_apply_sync import run_cst_apply_sync
-    from app.services.imports.import_dispatch import enqueue_import_worker_task
     from app.services.imports.import_job_background_metadata import persist_pipeline_queued_at
 
+    preview_token = body.preview_token if body else None
+    recheck_task_id = str(uuid.uuid4()) if preview_token else None
     with SessionLocal() as sync_db:
-        job = _get_cst_job_sync(sync_db, job_id)
+        job = sync_db.scalar(
+            select(ImportJob).where(ImportJob.id == job_id, where_tenant(ImportJob.tenant_id, user))
+            .with_for_update()
+        )
+        if job is None or job.template_slug != CST_TEMPLATE_SLUG:
+            raise HTTPException(status_code=404, detail="Import job not found")
         if (job.status or "").strip().lower() == "running":
             raise HTTPException(
                 status_code=409,
@@ -2368,25 +2397,40 @@ def cst_load_matched_rows(job_id: int, user: dict = Depends(get_current_user)) -
                     "message": f"Job must be validated to apply; current stage is {job.stage!r}.",
                 },
             )
+        if preview_token and job.stage != "loaded":
+            raise HTTPException(status_code=409, detail="Re-check is available for a loaded sell-through job.")
         job.status = "running"
         persist_pipeline_queued_at(sync_db, job)
+        if recheck_task_id:
+            set_task_slot_on_job(job, SLOT_MAIN, task_id=recheck_task_id)
         sync_db.commit()
+
+    dispatch_options = {}
+    if recheck_task_id:
+        dispatch_options = {"task_args": (preview_token, recheck_task_id), "task_id": recheck_task_id}
+
+    def run_apply(db: Session, jid: int) -> dict[str, Any]:
+        if recheck_task_id:
+            return run_cst_apply_sync(db, jid, preview_token=preview_token, preview_task_id=recheck_task_id)
+        return run_cst_apply_sync(db, jid)
 
     dispatched, task_id = enqueue_import_worker_task(
         job_id,
         task_name="imports.cst_apply",
         log_label="CST apply",
         in_process_thread_name=f"cst-apply-{job_id}",
-        sync_work=run_cst_apply_sync,
+        sync_work=run_apply if recheck_task_id else run_cst_apply_sync,
+        **dispatch_options,
     )
-    if dispatched and task_id:
+    if dispatched and task_id and not recheck_task_id:
         with SessionLocal() as meta_db:
             j_meta = meta_db.get(ImportJob, job_id)
             if j_meta is not None:
                 set_task_slot_on_job(j_meta, SLOT_MAIN, task_id=task_id)
                 meta_db.commit()
     record_steward_audit_sync(
-        user, action="cst_apply", importer="cst", import_job_id=job_id, payload={"task_id": task_id}
+        user, action="cst_recheck_apply" if recheck_task_id else "cst_apply",
+        importer="cst", import_job_id=job_id, payload={"task_id": task_id}
     )
     with SessionLocal() as sync_db:
         j = sync_db.get(ImportJob, job_id)

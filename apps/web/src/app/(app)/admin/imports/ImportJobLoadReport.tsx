@@ -22,6 +22,7 @@ export type ImportLoadReport = {
   rows_loaded: number;
   rows_partly_loaded: number;
   rows_not_loaded: number;
+  rows_loaded_with_article_barcode_override?: number;
   identical_copies_counted_once: number;
   not_loaded: ImportLoadReportReason[];
   files_not_read: Array<{ filename: string; reason: string; error?: string }>;
@@ -37,10 +38,17 @@ export type ImportLoadReportResponse = {
 
 export const importJobLoadReportQueryKey = (jobId: number) => ['import-job-load-report', jobId] as const;
 
+export function cstArticleBarcodeOverrideNote(report: ImportLoadReport | null | undefined) {
+  const count = report?.rows_loaded_with_article_barcode_override ?? 0;
+  if (!count) return null;
+  return `${count.toLocaleString()} ${count === 1 ? 'row matched' : 'rows matched'} by barcode where the retailer’s article number pointed at another product.`;
+}
+
 export function ImportJobLoadReportView({ data }: { data: ImportLoadReportResponse }) {
   const r = data.report;
   if (!r) return null;
   const short = r.rows_not_loaded + r.rows_partly_loaded;
+  const articleBarcodeOverrideNote = cstArticleBarcodeOverrideNote(r);
   const severity = short > 0 || r.files_not_read.length > 0 ? 'warning' : 'success';
   return (
     <Alert severity={severity} data-testid="import-load-report" sx={{ '& .MuiAlert-message': { width: '100%' } }}>
@@ -50,6 +58,9 @@ export function ImportJobLoadReportView({ data }: { data: ImportLoadReportRespon
         {r.rows_not_loaded.toLocaleString()}
         {r.rows_partly_loaded > 0 ? ` · partly loaded ${r.rows_partly_loaded.toLocaleString()}` : ''}
       </Typography>
+      {articleBarcodeOverrideNote ? (
+        <Typography variant="body2" sx={{ mt: 0.5 }}>{articleBarcodeOverrideNote}</Typography>
+      ) : null}
       {r.not_loaded.length > 0 ? (
         <Box component="ul" sx={{ m: 0, mt: 0.5, pl: 2.5 }} aria-label="Rows not loaded, by reason">
           {r.not_loaded.map((item) => (

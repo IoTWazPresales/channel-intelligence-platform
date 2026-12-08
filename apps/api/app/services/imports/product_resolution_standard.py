@@ -7,13 +7,9 @@ DSI steward / shipment evidence use ``distributor_sales_inventory._resolve_produ
 (full lifecycle, shipment tie-break, steward-alias precedence). Do not route DSI through
 this module — behaviour there is intentionally richer and frozen for steward parity.
 
-N-0111 (Warren 2026-10-19): a file may carry each product identifier in its own column.
-``resolve_product_by_identifiers`` resolves such a row over the same index and the same token keys
-(``_product_token_key``), one identifier slot at a time in the platform order
-Part number → Barcode → Sales model, then the customer's own product code through the customer's
-aliases. Exact / normalised-exact only, never fuzzy; a slot wins only when it matches exactly one
-Product Master row; identifiers that point at different products are reported as a conflict, never
-guessed. Barcode matches Product Master EAN **or** UPC, as DSI and shipment evidence do.
+The CST flat importer checks each identifier column over the Product Master index. A barcode matches
+EAN or UPC and takes precedence over model and customer article. An incompatible OEM part number
+remains a conflict. Files without a barcode keep the existing agreement check.
 """
 
 from __future__ import annotations
@@ -81,6 +77,7 @@ RESULT_AMBIGUOUS = "ambiguous"
 RESULT_UNMATCHED = "unmatched"
 
 TIER_CONFLICT = "identifier_conflict"
+TIER_BARCODE_OVERRIDE = "barcode_override"
 
 
 @dataclass(frozen=True)
@@ -105,20 +102,25 @@ class IdentifierOutcome:
 
 @dataclass(frozen=True)
 class ProductIdentifierMatch:
-    """The result for one row: the product (only when the identifiers agree) and why."""
+    """The resolution and the evidence used for it."""
 
     result: str
     product_id: int | None
     tier: str | None
     outcomes: tuple[IdentifierOutcome, ...] = field(default_factory=tuple)
+    overridden_slots: tuple[IdentifierOutcome, ...] = field(default_factory=tuple)
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        result = {
             "result": self.result,
             "product_id": self.product_id,
             "tier": self.tier,
             "outcomes": [o.to_json() for o in self.outcomes],
         }
+        if self.overridden_slots:
+            result["override"] = SLOT_BARCODE
+            result["overridden_slots"] = [o.to_json() for o in self.overridden_slots]
+        return result
 
 
 def _tier_ids(idx: ProductResolutionIndex, tier: str, key: str) -> tuple[int, ...]:
@@ -161,21 +163,45 @@ def _match_slot(idx: ProductResolutionIndex, slot: str, token: str) -> Identifie
     return IdentifierOutcome(slot, token, STATUS_NO_MATCH)
 
 
+def _resolve_barcode(
+    outcomes: tuple[IdentifierOutcome, ...], barcode: IdentifierOutcome
+) -> ProductIdentifierMatch:
+    if barcode.status == STATUS_NO_MATCH:
+        return ProductIdentifierMatch(RESULT_UNMATCHED, None, None, outcomes)
+    tier = barcode.tier
+    if barcode.status == STATUS_UNIQUE:
+        winner = barcode.product_ids[0]
+    else:
+        model = next((outcome for outcome in outcomes if outcome.slot == SLOT_SALES_MODEL), None)
+        if model is None or model.status != STATUS_UNIQUE:
+            return ProductIdentifierMatch(RESULT_AMBIGUOUS, None, None, outcomes)
+        winner = model.product_ids[0]
+        if winner not in barcode.product_ids:
+            return ProductIdentifierMatch(RESULT_CONFLICT, None, TIER_CONFLICT, outcomes)
+        tier = model.tier
+
+    overridden = []
+    for outcome in outcomes:
+        if outcome.product_ids and winner not in outcome.product_ids:
+            if outcome.slot in (SLOT_PART_NUMBER, SLOT_ANY):
+                return ProductIdentifierMatch(RESULT_CONFLICT, None, TIER_CONFLICT, outcomes)
+            overridden.append(outcome)
+        if outcome.slot == SLOT_PART_NUMBER and outcome.product_ids == (winner,):
+            tier = outcome.tier
+    if overridden:
+        return ProductIdentifierMatch(
+            RESULT_RESOLVED, winner, TIER_BARCODE_OVERRIDE, outcomes, tuple(overridden)
+        )
+    return ProductIdentifierMatch(RESULT_RESOLVED, winner, tier, outcomes)
+
+
 def resolve_product_by_identifiers(
     idx: ProductResolutionIndex,
     identifiers: Mapping[str, str | None],
     *,
     customer_code_alias: Callable[[str], int | None] | None = None,
 ) -> ProductIdentifierMatch:
-    """Resolve a row from every identifier it carries (``identifiers`` maps slot -> raw cell text).
-
-    The product is the first slot, in ``SLOT_ORDER``, that matches exactly one Product Master row,
-    provided no other identifier on the row points at a different product. A slot that matches more
-    than one product is ambiguous: it is passed over, and if another slot picks a product outside its
-    matches that is a disagreement too. Identifiers that disagree give no product (``conflict``); the
-    steward decides. ``customer_code_alias`` maps the customer's own product code to a product through
-    the customer's confirmed aliases (None when the customer has none).
-    """
+    """Resolve a CST row by barcode, or check agreement when the file supplies no barcode."""
     outcomes: list[IdentifierOutcome] = []
     for slot in SLOT_ORDER:
         token = identifiers.get(slot)
@@ -190,6 +216,10 @@ def resolve_product_by_identifiers(
                 outcomes.append(IdentifierOutcome(slot, token, STATUS_UNIQUE, "customer_alias", (int(pid),)))
             continue
         outcomes.append(_match_slot(idx, slot, token))
+
+    barcode = next((outcome for outcome in outcomes if outcome.slot == SLOT_BARCODE), None)
+    if barcode is not None:
+        return _resolve_barcode(tuple(outcomes), barcode)
 
     unique = [o for o in outcomes if o.status == STATUS_UNIQUE]
     winners = {o.product_ids[0] for o in unique}

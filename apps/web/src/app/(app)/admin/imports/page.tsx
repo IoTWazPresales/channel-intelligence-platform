@@ -109,7 +109,14 @@ import { ShowJobLogButton } from '@/features/ops-logs/ShowJobLogButton';
 import { canRunImportTemplate, useStewardWriteAccess } from '@/features/shell/stewardAccess';
 
 import { CstImportJobResolutionSection } from './CstImportJobResolutionSection';
-import { ImportJobLoadReport, importJobLoadReportQueryKey, useImportJobLoadReport } from './ImportJobLoadReport';
+import { CstResidualRecheckDialog } from './CstResidualRecheckDialog';
+import { invalidateCstImportStewardQueries } from './cstImportSteward.config';
+import {
+  cstArticleBarcodeOverrideNote,
+  ImportJobLoadReport,
+  importJobLoadReportQueryKey,
+  useImportJobLoadReport,
+} from './ImportJobLoadReport';
 import { DsiImportJobResolutionSection } from './DsiImportJobResolutionSection';
 import { DsiIntelligenceStatusPanel, type DsiIntelligenceState } from './DsiIntelligenceStatusPanel';
 import { ImportJobValidateProgressPanel } from '@/features/import-steward/ImportJobValidateProgressPanel';
@@ -761,13 +768,25 @@ function AdminImportsPageContent() {
   });
   const cstJobRunning = (cstJobDetail?.status ?? '').trim().toLowerCase() === 'running';
   const cstJobLoaded = importJobApplyIsLoaded(cstJobDetail?.stage ?? '', cstJobDetail?.status ?? '');
+  const cstJobMode = cstJobDetail?.import_mode?.trim().toLowerCase();
+  const { data: cstProgress } = useImportJobProgressQuery(lastJobId, { enabled: cstJobRunning });
+  const cstProgressLabel = cstProgress?.phase_label ?? cstJobDetail?.stage?.replace(/_/g, ' ');
+  const cstRunningReport = (
+    <Alert severity="info" role="status">
+      Loading — results appear when the job finishes.
+      {cstProgressLabel ? ` Current stage: ${cstProgressLabel}.` : ''}
+    </Alert>
+  );
   const cstJobCustomerId = Number(cstJobDetail?.staged_metadata?.customer_id) || null;
   const { data: cstLoadReport } = useImportJobLoadReport(
     lastJobId != null && selectedSlug === 'customer_sell_through' ? lastJobId : null
   );
-  const cstLoadedSummary = cstLoadReport?.report
+  const cstRowsWritten = cstLoadReport?.report
     ? `${cstLoadReport.report.rows_loaded.toLocaleString()} of ${cstLoadReport.report.rows_read.toLocaleString()} rows were written to customer sell-through.`
     : 'Matched rows were written to customer sell-through.';
+  const cstLoadedSummary = [cstRowsWritten, cstArticleBarcodeOverrideNote(cstLoadReport?.report)]
+    .filter(Boolean)
+    .join(' ');
   // Rows a steward matched after the job was loaded (Warren 2026-12-04): Apply loads only those.
   const cstMatchedSince =
     (cstLoadReport?.report?.not_loaded ?? []).find((r) => r.reason === 'waiting_to_apply')?.rows ?? 0;
@@ -778,18 +797,19 @@ function AdminImportsPageContent() {
       }.`
   );
 
-  const cstWasRunningRef = useRef(false);
+  const cstRunningJobRef = useRef<number | null>(null);
   useEffect(() => {
     if (cstJobRunning) {
-      cstWasRunningRef.current = true;
+      cstRunningJobRef.current = lastJobId;
       return;
     }
-    if (!cstWasRunningRef.current || lastJobId == null) return;
-    cstWasRunningRef.current = false;
+    if (cstRunningJobRef.current !== lastJobId || lastJobId == null || !cstJobDetail) return;
+    cstRunningJobRef.current = null;
+    invalidateCstImportStewardQueries(qc, lastJobId);
     void qc.invalidateQueries({ queryKey: importJobLoadReportQueryKey(lastJobId) });
     void qc.invalidateQueries({ queryKey: ['import-jobs'] });
     void qc.invalidateQueries({ queryKey: ['background-tasks-active'] });
-  }, [cstJobRunning, lastJobId, qc]);
+  }, [cstJobDetail, cstJobRunning, lastJobId, qc]);
 
   /** Job whose opening wizard step was set from ?job= (sell-through), so it is set once, not on every render. */
   const cstOpeningStepJobRef = useRef<number | null>(null);
@@ -4856,7 +4876,7 @@ function AdminImportsPageContent() {
         {activeStep === 5 && isCst && selectedTemplate && lastJobId != null ? (
           <Stack spacing={2} data-testid="cst-step-resolve">
             <Typography variant="subtitle2">Validate &amp; resolve</Typography>
-            <ImportJobLoadReport importJobId={lastJobId} />
+            {cstJobRunning ? cstRunningReport : <ImportJobLoadReport importJobId={lastJobId} />}
             <CstFilePeriodStrip
               files={
                 (Array.isArray(
@@ -4866,10 +4886,17 @@ function AdminImportsPageContent() {
                   : []) as CstFilePeriodRow[]
               }
             />
-            <Alert severity="info">
-              Map or ignore the product tokens below, then continue to Apply. Nothing reaches sell-through until you
-              apply.
-            </Alert>
+            {!cstJobRunning && cstJobMode === 'validate' ? (
+              <Alert severity="info">
+                Map or ignore the product tokens below, then continue to Apply. Nothing reaches sell-through until you
+                apply.
+              </Alert>
+            ) : null}
+            {!cstJobRunning && cstJobMode === 'apply' && cstJobLoaded ? (
+              <Alert severity="info">
+                Matched rows have loaded. Map remaining product tokens here, then load the newly matched rows in Apply.
+              </Alert>
+            ) : null}
             <CstImportJobResolutionSection
               importJobId={lastJobId}
               onInvalidate={() => {
@@ -4917,17 +4944,18 @@ function AdminImportsPageContent() {
               />
             ) : (
               <>
-                <ImportJobLoadReport importJobId={lastJobId} />
-                <Alert severity="warning">
-                  Applying writes the matched rows to customer sell-through. A newer file replaces only the figures
-                  it carries for the same customer, product and period. Unmatched and ignored rows are not loaded.
-                </Alert>
+                {cstJobRunning ? (
+                  cstRunningReport
+                ) : (
+                  <>
+                    <ImportJobLoadReport importJobId={lastJobId} />
+                    <Alert severity="warning">
+                      Applying writes the matched rows to customer sell-through. A newer file replaces only the figures
+                      it carries for the same customer, product and period. Unmatched and ignored rows are not loaded.
+                    </Alert>
+                  </>
+                )}
                 {cstApply.isError ? <Alert severity="error">{safeDisplayError(cstApply.error)}</Alert> : null}
-                {!cstJobRunning && (cstJobDetail?.error_summary ?? '').startsWith('Apply failed') ? (
-                  <Alert severity="error" data-testid="cst-apply-error">
-                    {cstJobDetail?.error_summary}
-                  </Alert>
-                ) : null}
                 {cstApply.isPending || cstJobRunning ? (
                   <>
                     <LinearProgress data-testid="cst-apply-running" />
@@ -4939,8 +4967,27 @@ function AdminImportsPageContent() {
                 ) : null}
               </>
             )}
+            {!cstJobRunning && (cstJobDetail?.error_summary ?? '').startsWith('Apply failed') ? (
+              <Alert severity="error" data-testid="cst-apply-error">
+                {cstJobDetail?.error_summary}
+              </Alert>
+            ) : null}
             <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
               <Button onClick={() => setActiveStep(5)}>Back to validate &amp; resolve</Button>
+              {cstJobLoaded && !cstJobRunning ? (
+                <CstResidualRecheckDialog
+                  key={lastJobId}
+                  jobId={lastJobId}
+                  disabled={cstApply.isPending || !wizardWriteAllowed}
+                  onQueued={() => {
+                    void qc.invalidateQueries({ queryKey: ['import-job', lastJobId, 'cst'] });
+                    void qc.invalidateQueries({ queryKey: importJobLoadReportQueryKey(lastJobId) });
+                    void qc.invalidateQueries({ queryKey: ['import-jobs'] });
+                    void qc.invalidateQueries({ queryKey: ['background-tasks-active'] });
+                    invalidateCstImportStewardQueries(qc, lastJobId);
+                  }}
+                />
+              ) : null}
               {cstJobLoaded && !cstJobRunning ? (
                 cstMatchedSince > 0 ? (
                   <Button

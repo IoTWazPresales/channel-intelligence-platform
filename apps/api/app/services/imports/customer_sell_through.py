@@ -12,6 +12,7 @@ import pandas as pd
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
+from app.models.customer_article_alias import CustomerArticleAlias
 from app.models.customer_report_config import CustomerReportConfig
 from app.models.dimensions import CustomerLocation, DimCustomer
 from app.models.import_customer_sellthrough_staging import ImportCustomerSellthroughStagingLine
@@ -36,7 +37,9 @@ from app.services.imports.cst_d1 import (
     apply_listing_seed_fields,
     corroborate_period,
     feed_profile_vat_basis,
+    load_customer_article_aliases,
     mark_cst_report_slot_received,
+    monday_of_week,
     propose_customer_article_alias,
     resolve_customer_article_alias,
     upsert_cst_listing_seed,
@@ -414,13 +417,12 @@ def resolve_line_product(
     session: Session | None,
     customer_id: int | None,
     alias_cache: dict[tuple[str, date | None], int | None] | None = None,
+    article_aliases: dict[str, list[CustomerArticleAlias]] | None = None,
 ) -> tuple[int | None, str | None, dict[str, Any] | None]:
     """``(product_id, match tier, per-identifier check)`` for a staged row.
 
-    A row from an older layout resolves as before (``resolve_product_id_for_sellthrough``). A row with
-    identifier columns resolves through the shared resolver in the platform order, with the customer's
-    own product code looked up in that customer's confirmed aliases; identifiers that disagree give no
-    product (``identifier_conflict``) and the check records what each one matched.
+    Older layouts use ``resolve_product_id_for_sellthrough``. Separate identifier columns use CST
+    barcode precedence and confirmed aliases, with evidence for overrides and remaining conflicts.
     """
     as_of = line.get("period_start_date") if isinstance(line, dict) else getattr(line, "period_start_date", None)
     payload = line.get("raw_row_payload") if isinstance(line, dict) else getattr(line, "raw_row_payload", None)
@@ -444,12 +446,21 @@ def resolve_line_product(
         key = (_product_token_key(token), as_of)
         if key not in cache:
             cache[key] = resolve_customer_article_alias(
-                session, customer_id=customer_id, article_token=token, as_of=as_of
+                session,
+                customer_id=customer_id,
+                article_token=token,
+                as_of=as_of,
+                aliases=article_aliases,
             )
         return cache[key]
 
-    match = resolve_product_by_identifiers(idx, line_identifier_tokens(line), customer_code_alias=customer_alias)
-    if match.product_id is None and match.result != RESULT_CONFLICT:
+    identifiers = line_identifier_tokens(line)
+    match = resolve_product_by_identifiers(idx, identifiers, customer_code_alias=customer_alias)
+    if (
+        match.product_id is None
+        and match.result != RESULT_CONFLICT
+        and SLOT_BARCODE not in identifiers
+    ):
         # Steward memory (Warren 2026-12-04): a token the steward mapped is this customer's
         # confirmed alias (exact key, as of the row's period), whichever identifier column it came in. A row
         # whose identifiers disagree stays with the steward.
@@ -486,12 +497,19 @@ def _upsert_customer_report_config(
     period_start_date: date | None,
     report_structure_type: str,
 ) -> None:
-    cfg = db.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == customer_id))
+    cfg = db.scalar(
+        select(CustomerReportConfig)
+        .where(CustomerReportConfig.customer_id == customer_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if cfg is None:
         cfg = customer_report_config_defaults(customer_id=customer_id)
         cfg.report_structure_type = report_structure_type
         db.add(cfg)
-    if period_start_date is not None:
+    if period_start_date is not None and (
+        cfg.last_report_received is None or period_start_date > cfg.last_report_received
+    ):
         cfg.last_report_received = period_start_date
     if not cfg.report_structure_type:
         cfg.report_structure_type = report_structure_type
@@ -807,6 +825,14 @@ def _period_fields_for(grain: str | None, eff: date, week_calendar: dict[str, An
     return fields
 
 
+def _reported_weeks(rows: list[dict[str, Any]]) -> set[date]:
+    return {
+        monday_of_week(row["period_start_date"])
+        for row in rows
+        if row.get("period_start_date") is not None and row.get("period_grain") != "month"
+    }
+
+
 def _ingest_parse_result(
     db: Session,
     job: ImportJob,
@@ -1004,7 +1030,9 @@ def _ingest_parse_result(
         file_inferred=result.period_start_date,
         filename=getattr(job, "original_filename", None),
     )
-    if period_report["flags"]:
+    report_weeks = _reported_weeks(result.rows)
+    multi_week = len(report_weeks) >= 2
+    if not multi_week and period_report["flags"]:
         warnings.extend(period_report["flags"])
     if period_report["period_start_date"] is not None:
         # Prefer corroborated/steward choice for config last_report_received.
@@ -1044,8 +1072,16 @@ def _ingest_parse_result(
             )
         db.flush()
 
+    report_period = max(report_weeks) if multi_week else effective_period
+    if multi_week:
+        period_report.update(
+            period_start_date=report_period,
+            file_inferred=report_period.isoformat(),
+            source="row_periods",
+            flags=[],
+        )
     summary: dict[str, Any] = {
-        "period_start_date": str(effective_period) if effective_period else None,
+        "period_start_date": report_period.isoformat() if report_period else None,
         "period_corroboration": to_jsonable(period_report),
         "total_rows": len(result.rows),
         "resolved": resolved_n,
@@ -1067,15 +1103,13 @@ def _ingest_parse_result(
     _upsert_customer_report_config(
         db,
         customer_id=customer_id,
-        period_start_date=effective_period,
+        period_start_date=report_period,
         report_structure_type=structure_type,
     )
-    mark_cst_report_slot_received(
-        db,
-        customer_id=customer_id,
-        period_start_date=effective_period,
-        import_job_id=job.id,
-    )
+    for report_week in sorted(report_weeks) if multi_week else [report_period]:
+        mark_cst_report_slot_received(
+            db, customer_id=customer_id, period_start_date=report_week, import_job_id=job.id
+        )
 
     if (job.import_mode or "").strip().lower() == "apply":
         from app.services.imports.customer_sell_through_apply import apply_customer_sellthrough_staging
@@ -1216,6 +1250,8 @@ def _handle_flat(
     resolved_products, resolved_locations = load_resolved_cst_candidates(db, job.id)
     prod_idx = _load_product_resolution_index(db)
     alias_cache: dict[tuple[str, date | None], int | None] = {}
+    article_aliases = load_customer_article_aliases(db, customer_id=customer_id)
+    location_ids: dict[str, int | None] = {}
     resolved_n = 0
     unresolved_n = 0
     all_warnings: list[str] = []
@@ -1342,29 +1378,29 @@ def _handle_flat(
             filename=fname,
         )
         effective_period = period_report["period_start_date"] or result.period_start_date
-        if period_report["flags"]:
-            all_warnings.extend(f"{fname}: {f}" for f in period_report["flags"])
+        row_periods = {
+            r["period_start_date"] for r in result.rows if r.get("period_start_date") is not None
+        }
+        report_weeks = _reported_weeks(result.rows)
+        multi_week = len(report_weeks) >= 2
+        file_period = max(report_weeks) if multi_week else effective_period
+        file_inferred = file_period if multi_week else result.period_start_date
+        file_flags = [] if multi_week else list(period_report["flags"])
+        all_warnings.extend(f"{fname}: {flag}" for flag in file_flags)
 
         file_period_reports.append(
             {
                 "filename": fname,
                 "excluded": False,
-                "period_start_date": str(effective_period) if effective_period else None,
-                "file_inferred": (
-                    result.period_start_date.isoformat() if result.period_start_date else None
-                ),
-                "source": period_report.get("source"),
-                "flags": list(period_report.get("flags") or []),
+                "period_start_date": file_period.isoformat() if file_period else None,
+                "file_inferred": file_inferred.isoformat() if file_inferred else None,
+                "source": "row_periods" if multi_week else period_report.get("source"),
+                "flags": file_flags,
             }
         )
 
         # Wide-week unpivot emits multiple period dates — keep them. Single-period
         # files guess a week's year from the receive date; steward/corroborated wins.
-        row_periods = {
-            r.get("period_start_date")
-            for r in result.rows
-            if r.get("period_start_date") is not None
-        }
         is_wide_week = len(row_periods) >= 2
 
         for row in result.rows:
@@ -1402,7 +1438,12 @@ def _handle_flat(
             payload_dict = line.raw_row_payload if isinstance(line.raw_row_payload, dict) else None
             if line.raw_product_token or payload_dict or line_identifier_tokens(line):
                 pid, tier, check = resolve_line_product(
-                    prod_idx, line, session=db, customer_id=customer_id, alias_cache=alias_cache
+                    prod_idx,
+                    line,
+                    session=db,
+                    customer_id=customer_id,
+                    alias_cache=alias_cache,
+                    article_aliases=article_aliases,
                 )
                 line.product_identifier_check = check
                 if pid is None:
@@ -1413,23 +1454,34 @@ def _handle_flat(
                     product_ok = True
                 line.product_match_tier = tier
 
-            if line.raw_location_token:
-                loc_id = db.scalar(
-                    select(CustomerLocation.id).where(
-                        CustomerLocation.customer_id == customer_id,
-                        CustomerLocation.location_code == line.raw_location_token,
+            if token := line.raw_location_token:
+                if token not in location_ids:
+                    loc_id = db.scalar(
+                        select(CustomerLocation.id).where(
+                            CustomerLocation.customer_id == customer_id,
+                            CustomerLocation.location_code == token,
+                        )
                     )
-                )
-                if loc_id is None:
-                    loc_key = (line.raw_location_token or "").strip().lower()
-                    loc_id = resolved_locations.get(loc_key)
-                if loc_id is not None:
-                    line.resolved_location_id = int(loc_id)
+                    location_ids[token] = (
+                        int(loc_id)
+                        if loc_id is not None
+                        else resolved_locations.get(token.strip().lower())
+                    )
+                line.resolved_location_id = location_ids[token]
 
             if product_ok:
                 line.resolution_status = "resolved"
                 resolved_n += 1
-                if article_tok and line.resolved_product_id is not None and line.product_match_tier != "customer_alias":
+                article_disagreed = any(
+                    o["slot"] == SLOT_CUSTOMER_CODE
+                    for o in (line.product_identifier_check or {}).get("overridden_slots", ())
+                )
+                if (
+                    article_tok
+                    and line.resolved_product_id is not None
+                    and line.product_match_tier != "customer_alias"
+                    and not article_disagreed
+                ):
                     propose_customer_article_alias(
                         db,
                         customer_id=customer_id,
@@ -1439,6 +1491,7 @@ def _handle_flat(
                             "co_occurred_with": line.raw_product_token or line_primary_token(line),
                             "import_job_id": job.id,
                         },
+                        aliases=article_aliases,
                     )
             else:
                 line.resolution_status = "unresolved"
@@ -1460,14 +1513,10 @@ def _handle_flat(
             if on_progress is not None and total_rows % 50 == 0:
                 on_progress("resolving_tokens", "Resolving CST tokens", total_rows, max(total_rows, 1))
 
-        if effective_period is not None and effective_period not in periods_marked:
-            mark_cst_report_slot_received(
-                db,
-                customer_id=customer_id,
-                period_start_date=effective_period,
-                import_job_id=job.id,
-            )
-            periods_marked.add(effective_period)
+        if multi_week:
+            periods_marked.update(report_weeks)
+        elif effective_period is not None:
+            periods_marked.add(monday_of_week(effective_period))
 
     if year_required:
         _mark_year_required(job, year_required)
@@ -1513,6 +1562,10 @@ def _handle_flat(
         period_start_date=primary_period,
         report_structure_type=STRUCTURE_FLAT,
     )
+    for report_week in sorted(periods_marked):
+        mark_cst_report_slot_received(
+            db, customer_id=customer_id, period_start_date=report_week, import_job_id=job.id
+        )
 
     if (job.import_mode or "").strip().lower() == "apply":
         from app.services.imports.customer_sell_through_apply import apply_customer_sellthrough_staging

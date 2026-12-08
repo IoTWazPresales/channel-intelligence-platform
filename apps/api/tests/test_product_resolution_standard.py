@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
-from app.services.imports.product_resolution_standard import resolve_product_id_single_match
+from app.services.imports.product_resolution_standard import (
+    resolve_product_by_identifiers,
+    resolve_product_id_single_match,
+)
 
 
 def _idx(**kwargs) -> ProductResolutionIndex:
@@ -47,3 +50,31 @@ def test_ean_excel_float_suffix_matches_clean_index_key() -> None:
     idx = _idx(ean_to_ids={_product_token_key("4711636287296.0"): (2972,)})
     assert resolve_product_id_single_match(idx, "4711636287296") == 2972
     assert resolve_product_id_single_match(idx, "4711636287296.0") == 2972
+
+
+def test_unique_barcode_wins_with_a_disagreeing_model() -> None:
+    idx = _idx(ean_to_ids={"barcode": (1,)}, sales_model_name_to_ids={"model": (2,)})
+    match = resolve_product_by_identifiers(idx, {"barcode": "barcode", "sales_model": "model"})
+    assert (match.product_id, match.tier) == (1, "barcode_override")
+    assert [(o.slot, o.product_ids) for o in match.overridden_slots] == [("sales_model", (2,))]
+
+
+def test_ambiguous_barcode_requires_a_model_that_matches_one_of_its_products() -> None:
+    idx = _idx(ean_to_ids={"barcode": (1,)}, upc_to_ids={"barcode": (2,)},
+               sales_model_name_to_ids={"model": (2,), "unrelated": (3,)})
+    for model, result, product_id in [(None, "ambiguous", None), ("model", "resolved", 2),
+                                      ("unrelated", "conflict", None)]:
+        match = resolve_product_by_identifiers(
+            idx, {"barcode": "barcode", "sales_model": model, "customer_code": "article"},
+            customer_code_alias=lambda _: 1,
+        )
+        assert (match.result, match.product_id) == (result, product_id)
+
+
+def test_supplied_unmatched_barcode_cannot_fall_back_to_article_or_model() -> None:
+    idx = _idx(sales_model_name_to_ids={"model": (1,)})
+    match = resolve_product_by_identifiers(
+        idx, {"barcode": "unmatched", "sales_model": "model", "customer_code": "article"},
+        customer_code_alias=lambda _: 1,
+    )
+    assert (match.product_id, match.result) == (None, "unmatched")

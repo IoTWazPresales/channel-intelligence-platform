@@ -23,6 +23,8 @@ def enqueue_import_worker_task(
     log_label: str,
     in_process_thread_name: str,
     sync_work: Callable[[Session, int], Any],
+    task_args: tuple[Any, ...] = (),
+    task_id: str | None = None,
 ) -> tuple[bool, str | None]:
     """Publish ``task_name`` to the Celery broker; mirror upload/validate fallback semantics.
 
@@ -50,7 +52,10 @@ def enqueue_import_worker_task(
 
     settings = get_settings()
     try:
-        result = celery_app.send_task(task_name, args=[job_id], ignore_result=True)
+        send_options = {"task_id": task_id} if task_id is not None else {}
+        result = celery_app.send_task(
+            task_name, args=[job_id, *task_args], ignore_result=True, **send_options
+        )
         task_run_id = str(result.id)
         create_queued_task_run(
             task_run_id=task_run_id,

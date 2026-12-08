@@ -13,6 +13,10 @@ aliases). One rolled-back transaction; cip_test only.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from datetime import UTC, date, datetime
+from pathlib import Path
+
 import pytest
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import Session
@@ -20,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.db.sync_url import sqlalchemy_sync_engine_url
 from app.models.customer_article_alias import CustomerArticleAlias
+from app.models.customer_cst_report_slot import CustomerCstReportSlot
 from app.models.customer_report_config import CustomerReportConfig
 from app.models.customer_sellthrough_layout import CustomerSellthroughLayout
 from app.models.dimensions import DimCustomer, DimProduct
@@ -27,14 +32,17 @@ from app.models.fact_customer_sellthrough import FactCustomerSellthrough
 from app.models.import_customer_sellthrough_staging import ImportCustomerSellthroughStagingLine
 from app.models.import_distributor_si import ImportEntityMappingCandidate
 from app.models.ingestion import ImportJob
+from app.services.imports.cst_batch import create_cst_batch_job_sync
 from app.services.imports.cst_layouts import (
     create_customer_upload_jobs,
     find_matching_layout,
+    get_or_create_anchor_source,
     inspect_files_for_customer,
 )
 from app.services.imports.cst_mapping_candidates import resolve_cst_candidate_sync
 from app.services.imports.customer_sell_through import resolve_product_id_for_sellthrough
 from app.services.imports.distributor_sales_inventory import _load_product_resolution_index
+from app.services.imports.import_load_report import load_report_sync
 from app.services.imports.product_resolution_index_cache import invalidate_product_resolution_index_cache
 
 
@@ -236,7 +244,9 @@ def test_identifiers_that_disagree_are_flagged_and_not_loaded_as_a_guess(session
 
     # The steward chooses A; reprocessing the job then loads the row.
     from app.ingestion.pipeline import process_import_job_sync
+    from app.services.imports.cst_resolution_plan import build_cst_resolution_plan_sync
 
+    assert build_cst_resolution_plan_sync(session, job_id)["summary"]["ready"] == 0
     resolve_cst_candidate_sync(session, job_id, int(cand.id), int(a.id))
     process_import_job_sync(session, job_id)
     lines = _lines(session, job_id)
@@ -270,7 +280,9 @@ def test_the_customers_own_product_code_resolves_only_through_the_customers_alia
     assert _fact_products(session, cid) == [a.id]
 
 
-def test_a_customer_code_alias_that_disagrees_with_the_barcode_is_a_conflict(session: Session) -> None:
+def test_barcode_override_loads_and_preserves_the_confirmed_alias(
+    session: Session, monkeypatch
+) -> None:
     a, b = _two_products(session)
     cid = _customer(session, "N0111M-CODE-CONFLICT")
     session.add(CustomerArticleAlias(customer_id=cid, article_no_normalized="art-77", product_id=a.id, status="confirmed"))
@@ -283,11 +295,267 @@ def test_a_customer_code_alias_that_disagrees_with_the_barcode_is_a_conflict(ses
         "Voorraad": "reported_soh",
         "Verkoopdatum": "raw_period_ref",
     }
+    proposals = []
+    from app.services.imports.customer_sell_through import propose_customer_article_alias
+
+    def record_proposal(*args, **kwargs):
+        proposals.append(kwargs["product_id"])
+        return propose_customer_article_alias(*args, **kwargs)
+
+    monkeypatch.setattr(
+        "app.services.imports.customer_sell_through.propose_customer_article_alias", record_proposal
+    )
     data = _csv(header, [[b.ean, "ART-77", 3, 20, DAY], [a.ean, "ART-77", 2, 20, DAY]])
     out = _upload(session, cid, data, mapping)
-    bad, good = _lines(session, out["import_job_id"])
-    assert bad.product_match_tier == "identifier_conflict" and bad.resolved_product_id is None
+    job = session.get(ImportJob, out["import_job_id"])
+    override, good = _lines(session, job.id)
+    assert (override.resolved_product_id, override.product_match_tier) == (b.id, "barcode_override")
+    assert override.product_identifier_check["override"] == "barcode"
+    overridden = override.product_identifier_check["overridden_slots"]
+    assert [(o["slot"], o["product_ids"]) for o in overridden] == [
+        ("customer_code", [a.id]),
+    ]
     assert (good.resolved_product_id, good.product_match_tier) == (a.id, "ean")
+    assert _fact_products(session, cid) == sorted([a.id, b.id])
+    assert proposals == [a.id]
+    aliases = session.scalars(
+        select(CustomerArticleAlias).where(CustomerArticleAlias.customer_id == cid)
+    ).all()
+    assert [(alias.product_id, alias.status) for alias in aliases] == [(a.id, "confirmed")]
+    report = load_report_sync(session, job)
+    assert report["rows_loaded"] == 2 and report["rows_not_loaded"] == 0
+    assert report["rows_loaded_with_article_barcode_override"] == 1
+
+
+def test_multi_week_file_records_each_week_and_older_file_keeps_last_report_date(
+    session: Session,
+) -> None:
+    a, _ = _two_products(session)
+    cid = _customer(session, "N0111M-REPORT-WEEKS")
+    period = "Week Start (Mon)"
+    header = [*HEADER[:-1], period]
+    mapping = {name: field for name, field in SLOTS.items() if name != "Verkoopdatum"}
+    mapping[period] = "raw_period_ref"
+    dates = [date(2026, 3, 2), date(2026, 3, 16)]
+    data = _csv(header, [[None, a.ean, None, 2, 10, day] for day in dates])
+    out = _upload(session, cid, data, mapping)
+    job = session.get(ImportJob, out["import_job_id"])
+    file_period, = job.staged_metadata["cst_file_periods"]
+    assert (file_period["period_start_date"], file_period["source"], file_period["flags"]) == (
+        dates[-1].isoformat(), "row_periods", [],
+    )
+    flat = job.staged_metadata["customer_sellthrough_flat"]
+    assert flat["period_start_date"] == dates[-1].isoformat()
+    assert [line.period_start_date for line in _lines(session, job.id)] == dates
+    slots = select(CustomerCstReportSlot).where(CustomerCstReportSlot.customer_id == cid)
+    assert {slot.week_start_date: slot.status for slot in session.scalars(slots)} == {
+        day: "received" for day in dates
+    }
+    older = date(2026, 3, 9)
+    result, = create_customer_upload_jobs(
+        session, customer_id=cid,
+        filenames_and_bytes=[("older.csv", _csv(header, [[None, a.ean, None, 1, 5, older]]))],
+        import_mode="validate",
+    )
+    older_job = session.get(ImportJob, result["import_job_id"])
+    older_period, = older_job.staged_metadata["cst_file_periods"]
+    assert older_period["period_start_date"] == older.isoformat()
+    assert older_period["flags"] == ["period_steward_missing"]
+    assert {slot.week_start_date for slot in session.scalars(slots)} == {*dates, older}
+    cfg = session.scalar(
+        select(CustomerReportConfig).where(CustomerReportConfig.customer_id == cid)
+    )
+    assert cfg.last_report_received == dates[-1]
+
+
+def test_pivoted_weekly_report_records_receipt_for_each_week(session: Session) -> None:
+    cid = _customer(session, "N0111M-PIVOTED-RECEIPTS")
+    fixture = Path(__file__).parent / "fixtures" / "customer_reports" / "pivoted_weekly.xlsx"
+    job = create_cst_batch_job_sync(
+        session,
+        customer_id=cid,
+        filenames_and_bytes=[(fixture.name, fixture.read_bytes())],
+        report_structure_type="pivoted",
+        field_mapping={
+            "SKU": "raw_product_token", "Store": "raw_location_token", "SOH": "reported_soh"
+        },
+    )
+    assert job.stage == "validated"
+    weeks = {line.period_start_date for line in _lines(session, job.id)}
+    assert len(weeks) >= 3
+    summary = job.staged_metadata["customer_sellthrough_pivoted"]
+    assert summary["period_start_date"] == max(weeks).isoformat()
+    assert "period_steward_missing" not in summary["warnings"]
+    receipt_weeks = session.scalars(
+        select(CustomerCstReportSlot.week_start_date)
+        .where(CustomerCstReportSlot.customer_id == cid)
+    ).all()
+    assert set(receipt_weeks) == weeks
+
+
+def _residual_fixture(session: Session):
+    from app.services.imports.customer_sell_through import customer_sellthrough_source_key
+
+    a, b = _two_products(session)
+    ignored_product = _product(session, "C", 3)
+    cid = _customer(session, "CST-RECHECK")
+    first, latest = date(2026, 3, 2), date(2026, 3, 9)
+    source = get_or_create_anchor_source(session)
+    cfg = session.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == cid))
+    cfg.last_report_received = first
+    older = ImportJob(
+        source_id=source.id, template_slug="customer_sell_through", file_name="prior.csv",
+        created_at=datetime(2026, 3, 20, tzinfo=UTC), stage="loaded", status="completed",
+    )
+    job = ImportJob(
+        source_id=source.id, template_slug="customer_sell_through", file_name="compiled.csv",
+        created_at=datetime(2026, 3, 23, tzinfo=UTC), stage="loaded", status="completed",
+        staged_metadata={
+            "customer_id": cid,
+            "cst_file_periods": [{
+                "filename": "compiled.csv", "period_start_date": first.isoformat(),
+                "flags": ["period_steward_missing"],
+            }],
+            "customer_sellthrough_flat": {
+                "period_start_date": first.isoformat(),
+                "warnings": ["compiled.csv: period_steward_missing"],
+            },
+        },
+    )
+    session.add_all([older, job])
+    session.flush()
+
+    def fact(owner, p, when, site, units, stock=None):
+        return FactCustomerSellthrough(
+            source_key=customer_sellthrough_source_key(
+                customer_id=cid, product_id=p.id, period_start_date=when,
+                customer_location_id=None, site_label=site,
+            ),
+            import_job_id=owner.id, customer_id=cid, product_id=p.id, period_start_date=when,
+            period_type="weekly", period_grain="week", units_sold=units, reported_soh=stock,
+            site_label=site,
+        )
+
+    def line(n, p, when, status="unresolved", units=31):
+        return ImportCustomerSellthroughStagingLine(
+            import_job_id=job.id, source_row_number=n, raw_row_payload={"SKU": p.sku},
+            resolved_customer_id=cid, raw_barcode_token=p.ean, period_start_date=when,
+            period_type="weekly", period_grain="week", units_sold=units, site_label="Store One",
+            resolution_status=status, resolved_product_id=p.id if status == "resolved" else None,
+        )
+
+    current_fact = fact(job, a, latest, "Store One", 11)
+    same_key = fact(older, b, first, "Store One", 3, stock=6)
+    chain = fact(older, b, first, None, 4)
+    held = line(1, b, first)
+    blocked = line(2, a, latest)
+    ignored = line(3, ignored_product, latest)
+    manual_match = line(4, a, first, status="resolved")
+    ignore_candidate = ImportEntityMappingCandidate(
+        import_job_id=job.id, entity_type="cst_product_token", normalized_key=ignored_product.ean,
+        status="ignored", row_count=1,
+    )
+    session.add_all([current_fact, same_key, chain, held, blocked, ignored, manual_match, ignore_candidate])
+    session.flush()
+    return job, cfg, held, blocked, ignored, manual_match, same_key, chain
+
+
+def test_cst_recheck_preview_and_confirm_share_the_same_fact_changes(session: Session) -> None:
+    from app.services.imports.cst_residual_recheck import (
+        apply_confirmed_cst_residual_preview,
+        build_cst_residual_preview,
+    )
+
+    job, cfg, held, blocked, ignored, manual_match, same_key, chain = _residual_fixture(session)
+    plan = build_cst_residual_preview(session, job)
+    assert len(session.dirty) == 0 and held.resolved_product_id is None
+    assert cfg.last_report_received == date(2026, 3, 2)
+    assert plan.preview["rows_to_load"] == 1
+    assert plan.preview["rows_matching_but_blocked"] == 1
+    assert plan.preview["rows_with_steward_decisions"] == 1
+    assert [(r["action"], r["fact_id"]) for r in plan.preview["fact_changes"]] == [
+        ("retire", chain.id), ("update", same_key.id),
+    ]
+    assert plan.preview["file_period_changes"] == [{
+        "filename": "compiled.csv", "before": "2026-03-02", "after": "2026-03-09",
+    }]
+    summary = apply_confirmed_cst_residual_preview(session, job, plan.preview["token"])
+    assert (summary.applied, summary.superseded_rows) == (1, 1)
+    session.refresh(same_key)
+    assert (same_key.units_sold, same_key.reported_soh) == (31, 6)
+    assert held.apply_status == "applied"
+    assert all(line.apply_status is None for line in (blocked, ignored, manual_match))
+    assert blocked.resolved_product_id is None and ignored.resolved_product_id is None
+    assert cfg.last_report_received == date(2026, 3, 9)
+    assert job.staged_metadata["cst_file_periods"][0]["period_start_date"] == "2026-03-09"
+    session.flush()
+    rerun = build_cst_residual_preview(session, job).preview
+    assert rerun["rows_to_load"] == 0
+    assert rerun["report_weeks_to_mark_received"] == []
+    assert rerun["file_period_changes"] == []
+
+
+def test_stale_cst_recheck_preview_cannot_change_staging_or_facts(session: Session) -> None:
+    from app.services.imports.cst_residual_recheck import (
+        CstRecheckError,
+        apply_confirmed_cst_residual_preview,
+        build_cst_residual_preview,
+    )
+
+    job, cfg, held, _, _, _, same_key, _ = _residual_fixture(session)
+    plan = build_cst_residual_preview(session, job)
+    same_key.units_sold = 7
+    session.flush()
+    with pytest.raises(CstRecheckError, match="Open a fresh preview"):
+        apply_confirmed_cst_residual_preview(session, job, plan.preview["token"])
+    assert same_key.units_sold == 7
+    assert held.resolved_product_id is None
+    assert cfg.last_report_received == date(2026, 3, 2)
+
+
+def test_confirm_dispatches_only_the_preview_and_duplicate_delivery_keeps_the_result(
+    session: Session, monkeypatch
+) -> None:
+    from app.api.v1.endpoints import imports
+    from app.services.imports.cst_apply_sync import run_cst_apply_sync
+    from app.services.imports.cst_residual_recheck import build_cst_residual_preview
+
+    job, _, held, _, _, manual_match, _, _ = _residual_fixture(session)
+    token = build_cst_residual_preview(session, job).preview["token"]
+    queued = {}
+
+    @contextmanager
+    def isolated_session():
+        yield session
+
+    def enqueue(jid, **options):
+        queued.update(options)
+        assert jid == job.id
+        return True, options["task_id"]
+
+    monkeypatch.setattr(imports, "SessionLocal", isolated_session)
+    monkeypatch.setattr(imports, "enqueue_import_worker_task", enqueue)
+    monkeypatch.setattr(imports, "record_steward_audit_sync", lambda *args, **kwargs: None)
+    result = imports.cst_load_matched_rows(
+        job.id, imports.CstLoadBody(preview_token=token), {"tenant_id": "default"}
+    )
+    task_id = result["task_id"]
+    assert queued["task_name"] == "imports.cst_apply"
+    assert queued["task_args"] == (token, task_id)
+    assert result["status"] == "running" and held.resolved_product_id is None
+
+    # This fixture already owns its outer transaction. The production worker sets its isolation
+    # before the first statement on its own connection.
+    bound = session.connection()
+    monkeypatch.setattr(session, "connection", lambda **kwargs: bound)
+    done = run_cst_apply_sync(session, job.id, preview_token=token, preview_task_id=task_id)
+    assert done["outcome"] == "loaded"
+    assert held.apply_status == "applied" and manual_match.apply_status is None
+    assert job.status == "completed"
+    assert "celery_task_id" not in job.staged_metadata
+    again = run_cst_apply_sync(session, job.id, preview_token=token, preview_task_id=task_id)
+    assert again["outcome"] == "already_finished"
+    assert job.status == "completed"
 
 
 def test_totals_only_pricing_derives_the_unit_figures_and_marks_them(session: Session) -> None:

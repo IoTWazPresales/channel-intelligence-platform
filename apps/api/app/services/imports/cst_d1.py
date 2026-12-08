@@ -33,12 +33,30 @@ def normalize_article_token(raw: str | None) -> str:
     return t if t and t != "nan" else ""
 
 
+def load_customer_article_aliases(
+    session: Session, *, customer_id: int
+) -> dict[str, list[CustomerArticleAlias]]:
+    """Load the customer's article eras and proposals for a single import transaction."""
+    cust = session.get(DimCustomer, customer_id)
+    tenant_id = effective_tenant_id(getattr(cust, "tenant_id", None))
+    aliases: dict[str, list[CustomerArticleAlias]] = {}
+    for row in session.scalars(
+        select(CustomerArticleAlias).where(
+            CustomerArticleAlias.customer_id == customer_id,
+            tenant_scope_predicate(CustomerArticleAlias, tenant_id),
+        )
+    ):
+        aliases.setdefault(row.article_no_normalized, []).append(row)
+    return aliases
+
+
 def resolve_customer_article_alias(
     session: Session,
     *,
     customer_id: int,
     article_token: str | None,
     as_of: date | None = None,
+    aliases: dict[str, list[CustomerArticleAlias]] | None = None,
 ) -> int | None:
     """Exact-key lookup of steward-confirmed article aliases. Never fuzzy.
 
@@ -50,18 +68,21 @@ def resolve_customer_article_alias(
     key = normalize_article_token(article_token)
     if not key:
         return None
-    cust = session.get(DimCustomer, int(customer_id))
-    tid = effective_tenant_id(getattr(cust, "tenant_id", None) if cust is not None else None)
-    rows = list(
-        session.scalars(
-            select(CustomerArticleAlias).where(
-                CustomerArticleAlias.customer_id == customer_id,
-                CustomerArticleAlias.article_no_normalized == key,
-                CustomerArticleAlias.status.in_(CONFIRMED_ALIAS_STATUSES),
-                tenant_scope_predicate(CustomerArticleAlias, tid),
-            )
-        ).all()
-    )
+    if aliases is not None:
+        rows = [row for row in aliases.get(key, ()) if row.status in CONFIRMED_ALIAS_STATUSES]
+    else:
+        cust = session.get(DimCustomer, int(customer_id))
+        tid = effective_tenant_id(getattr(cust, "tenant_id", None))
+        rows = list(
+            session.scalars(
+                select(CustomerArticleAlias).where(
+                    CustomerArticleAlias.customer_id == customer_id,
+                    CustomerArticleAlias.article_no_normalized == key,
+                    CustomerArticleAlias.status.in_(CONFIRMED_ALIAS_STATUSES),
+                    tenant_scope_predicate(CustomerArticleAlias, tid),
+                )
+            ).all()
+        )
     if not rows:
         return None
 
@@ -99,6 +120,7 @@ def propose_customer_article_alias(
     article_token: str | None,
     product_id: int,
     evidence: dict[str, Any] | None = None,
+    aliases: dict[str, list[CustomerArticleAlias]] | None = None,
 ) -> CustomerArticleAlias | None:
     """Learn co-occurrence as status=proposed. Never silent-confirm.
 
@@ -109,15 +131,19 @@ def propose_customer_article_alias(
     key = normalize_article_token(article_token)
     if not key:
         return None
+    if aliases is not None and key in aliases:
+        return aliases[key][0]
     cust = session.get(DimCustomer, int(customer_id))
-    tid = effective_tenant_id(getattr(cust, "tenant_id", None) if cust is not None else None)
-    existing = session.scalar(
-        select(CustomerArticleAlias).where(
-            CustomerArticleAlias.customer_id == customer_id,
-            CustomerArticleAlias.article_no_normalized == key,
-            tenant_scope_predicate(CustomerArticleAlias, tid),
+    tid = effective_tenant_id(getattr(cust, "tenant_id", None))
+    existing = None
+    if aliases is None:
+        existing = session.scalar(
+            select(CustomerArticleAlias).where(
+                CustomerArticleAlias.customer_id == customer_id,
+                CustomerArticleAlias.article_no_normalized == key,
+                tenant_scope_predicate(CustomerArticleAlias, tid),
+            )
         )
-    )
     if existing is not None:
         return existing
     # Pending inserts are invisible to the SELECT above until flush.
@@ -127,6 +153,8 @@ def propose_customer_article_alias(
             and int(obj.customer_id) == int(customer_id)
             and obj.article_no_normalized == key
         ):
+            if aliases is not None:
+                aliases[key] = [obj]
             return obj
     row = CustomerArticleAlias(
         tenant_id=tid,
@@ -137,6 +165,8 @@ def propose_customer_article_alias(
         evidence_json=to_jsonable(evidence or {}),
     )
     session.add(row)
+    if aliases is not None:
+        aliases[key] = [row]
     return row
 
 

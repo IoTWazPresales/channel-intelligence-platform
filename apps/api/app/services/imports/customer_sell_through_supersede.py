@@ -259,21 +259,21 @@ def record_same_key_replacements(
     return summary
 
 
-def supersede_restated_rows(
+def plan_restated_rows(
     db: Session,
     *,
     job_id: int,
     tenant_id: str,
     written_keys: set[str],
     restated: list[dict[str, Any]],
-) -> SupersedeSummary:
-    """Supersede the figures of older rows this load restated under other keys.
+) -> tuple[dict[int, list[str]], dict[int, tuple[list[str], dict[str, int], float]]]:
+    """Find the stored facts and figures the load would supersede under other keys.
 
     ``restated`` are the fact values this load wrote (customer_id, product_id, period fields and
     the figures, ``None`` where the source line carried none).
     """
     if not written_keys or not restated:
-        return SupersedeSummary()
+        return {}, {}
     this_job = db.get(ImportJob, int(job_id))
     this_created = getattr(this_job, "created_at", None)
 
@@ -351,6 +351,20 @@ def supersede_restated_rows(
         else:
             whole[int(row.id)] = sorted(gone, key=FIGURES.index)
 
+    return whole, partial
+
+
+def supersede_restated_rows(
+    db: Session,
+    *,
+    job_id: int,
+    tenant_id: str,
+    written_keys: set[str],
+    restated: list[dict[str, Any]],
+) -> SupersedeSummary:
+    whole, partial = plan_restated_rows(
+        db, job_id=job_id, tenant_id=tenant_id, written_keys=written_keys, restated=restated,
+    )
     summary = move_to_superseded(db, whole, by_job_id=int(job_id), reason=REASON_RESTATED, figures=whole)
     for figs in whole.values():
         _count(summary, figs)

@@ -241,6 +241,100 @@ class ApplySummary:
     skipped_dated_after_upload: int = 0
 
 
+def group_cst_fact_rows(
+    lines: Iterable[ImportCustomerSellthroughStagingLine],
+    *,
+    job_id: int,
+    tid: str,
+    uploaded_on: Any,
+    summary: ApplySummary,
+    resolved_product_ids: dict[int, int] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Group eligible staging lines for apply or a read-only residual preview."""
+    from app.services.imports.customer_sell_through import customer_sellthrough_source_key
+
+    now = datetime.now(timezone.utc)
+    # Group by source_key (D-0091): differing lines are summed, identical copies count once. Every
+    # line in the group is remembered so it is marked and pointed at the resulting fact id.
+    grouped: dict[str, dict[str, Any]] = {}
+    for line in lines:
+        product_id = (
+            line.resolved_product_id if resolved_product_ids is None else resolved_product_ids[line.id]
+        )
+        if (
+            line.resolved_customer_id is None
+            or product_id is None
+            or line.period_start_date is None
+            or (line.units_sold is None and all(getattr(line, k, None) is None for k in _STOCK_FIELDS))
+        ):
+            summary.skipped_unresolved += 1
+            continue
+        if dated_after(line.period_start_date, uploaded_on):
+            summary.skipped_dated_after_upload += 1
+            continue
+        cust_id = int(line.resolved_customer_id)
+        prod_id = int(product_id)
+        loc_id = int(line.resolved_location_id) if line.resolved_location_id is not None else None
+        period = line.period_start_date
+        # site_label: prefer explicit staging column; fall back to raw location token (verbatim).
+        site_label = _line_site_label(line)
+        sk = customer_sellthrough_source_key(
+            customer_id=cust_id,
+            customer_location_id=loc_id,
+            product_id=prod_id,
+            period_start_date=period,
+            site_label=site_label,
+        )
+        values = {
+            "source_key": sk,
+            "customer_id": cust_id,
+            "customer_location_id": loc_id,
+            "product_id": prod_id,
+            "period_start_date": period,
+            "period_type": line.period_type or "weekly",
+            "units_sold": float(line.units_sold) if line.units_sold is not None else None,
+            "raw_mtd_units": line.raw_mtd_units,
+            "is_mtd_estimate": bool(line.is_mtd_estimate),
+            "unit_sell_price": line.unit_sell_price,
+            "unit_cost": line.unit_cost,
+            "unit_mac": getattr(line, "unit_mac", None),
+            "unit_promo_price": getattr(line, "unit_promo_price", None),
+            "realised_unit_price": getattr(line, "realised_unit_price", None),
+            "on_promo": getattr(line, "on_promo", None),
+            "reported_soh": line.reported_soh,
+            "period_grain": getattr(line, "period_grain", None),
+            "period_week": getattr(line, "period_week", None),
+            "period_year": getattr(line, "period_year", None),
+            "week_start_date": getattr(line, "week_start_date", None),
+            "in_transit_units": getattr(line, "in_transit_units", None),
+            "on_order_units": getattr(line, "on_order_units", None),
+            "site_label": site_label,
+            "vat_basis": getattr(line, "vat_basis", None) or "ex_vat",
+            "import_job_id": job_id,
+            "raw_source_row": line.raw_row_payload,
+            "tenant_id": tid,
+            "updated_at": now,
+        }
+        ident = _source_identity(line)
+        if sk in grouped:
+            group = grouped[sk]
+            if ident in group["idents"]:
+                group["duplicates"].append(line)
+            else:
+                group["idents"].add(ident)
+                _merge_into(group, values)
+                group["lines"].append(line)
+        else:
+            grouped[sk] = {
+                "values": values,
+                "lines": [line],
+                "duplicates": [],
+                "idents": {ident},
+                "stock": {k: [values[k]] for k in _STOCK_FIELDS},
+            }
+    return grouped
+
+
 def _retire_rewritten_chain_facts(
     db: Session,
     *,
@@ -313,6 +407,7 @@ def apply_customer_sellthrough_staging(
     on_progress: Callable[[int, int], None] | None = None,
     chunk_size: int = _APPLY_CHUNK_SIZE,
     recompute_stock_gap: bool = True,
+    only_line_ids: set[int] | None = None,
 ) -> ApplySummary:
     """Upsert fact rows for resolved staging lines.
 
@@ -411,7 +506,7 @@ def apply_customer_sellthrough_staging(
     )
     candidate_fact_ids: set[int] = set()
     # Cheap count first: a first apply (nothing stored yet) never runs the id read.
-    if int(db.scalar(select(func.count()).select_from(candidate_select.subquery())) or 0):
+    if only_line_ids is None and int(db.scalar(select(func.count()).select_from(candidate_select.subquery())) or 0):
         candidate_fact_ids = {int(fid) for fid in db.scalars(candidate_select).all()}
     # Every staging line for *this job* that points at those facts, including one this run will
     # not select. The fact moves aside only when this run rewrote all of them for this job (other
@@ -503,15 +598,18 @@ def apply_customer_sellthrough_staging(
                 == any_(bindparam("n0118_rekey_ids", value=sorted(rekey_fact_ids), type_=ARRAY(Integer))),
             ),
         )
-    lines = list(
-        db.scalars(
-            select(stg)
-            .where(stg.import_job_id == job_id)
-            .where(stg.resolution_status == "resolved")
-            .where(pending_filter)
-            .order_by(stg.source_row_number, stg.id)
-        ).all()
+    rows = (
+        select(stg)
+        .where(stg.import_job_id == job_id)
+        .where(stg.resolution_status == "resolved")
+        .where(pending_filter)
+        .order_by(stg.source_row_number, stg.id)
     )
+    if only_line_ids is not None:
+        rows = rows.where(
+            stg.id == any_(bindparam("cst_confirmed_line_ids", value=sorted(only_line_ids), type_=ARRAY(Integer)))
+        )
+    lines = list(db.scalars(rows).all())
 
     summary.skipped_unresolved = int(
         db.scalar(
@@ -523,85 +621,10 @@ def apply_customer_sellthrough_staging(
         or 0
     )
 
-    now = datetime.now(timezone.utc)
-
-    # Group by source_key (D-0091): differing lines are summed, identical copies count once. Every
-    # line in the group is remembered so it is marked and pointed at the resulting fact id.
-    grouped: dict[str, dict[str, Any]] = {}
-    order: list[str] = []
-    for line in lines:
-        if (
-            line.resolved_customer_id is None
-            or line.resolved_product_id is None
-            or line.period_start_date is None
-            or (line.units_sold is None and all(getattr(line, k, None) is None for k in _STOCK_FIELDS))
-        ):
-            summary.skipped_unresolved += 1
-            continue
-        if dated_after(line.period_start_date, uploaded_on):
-            summary.skipped_dated_after_upload += 1
-            continue
-        cust_id = int(line.resolved_customer_id)
-        prod_id = int(line.resolved_product_id)
-        loc_id = int(line.resolved_location_id) if line.resolved_location_id is not None else None
-        period = line.period_start_date
-        # site_label: prefer explicit staging column; fall back to raw location token (verbatim).
-        site_label = _line_site_label(line)
-        sk = customer_sellthrough_source_key(
-            customer_id=cust_id,
-            customer_location_id=loc_id,
-            product_id=prod_id,
-            period_start_date=period,
-            site_label=site_label,
-        )
-        values = {
-            "source_key": sk,
-            "customer_id": cust_id,
-            "customer_location_id": loc_id,
-            "product_id": prod_id,
-            "period_start_date": period,
-            "period_type": line.period_type or "weekly",
-            "units_sold": float(line.units_sold) if line.units_sold is not None else None,
-            "raw_mtd_units": line.raw_mtd_units,
-            "is_mtd_estimate": bool(line.is_mtd_estimate),
-            "unit_sell_price": line.unit_sell_price,
-            "unit_cost": line.unit_cost,
-            "unit_mac": getattr(line, "unit_mac", None),
-            "unit_promo_price": getattr(line, "unit_promo_price", None),
-            "realised_unit_price": getattr(line, "realised_unit_price", None),
-            "on_promo": getattr(line, "on_promo", None),
-            "reported_soh": line.reported_soh,
-            "period_grain": getattr(line, "period_grain", None),
-            "period_week": getattr(line, "period_week", None),
-            "period_year": getattr(line, "period_year", None),
-            "week_start_date": getattr(line, "week_start_date", None),
-            "in_transit_units": getattr(line, "in_transit_units", None),
-            "on_order_units": getattr(line, "on_order_units", None),
-            "site_label": site_label,
-            "vat_basis": getattr(line, "vat_basis", None) or "ex_vat",
-            "import_job_id": job_id,
-            "raw_source_row": line.raw_row_payload,
-            "tenant_id": tid,
-            "updated_at": now,
-        }
-        ident = _source_identity(line)
-        if sk in grouped:
-            group = grouped[sk]
-            if ident in group["idents"]:
-                group["duplicates"].append(line)
-            else:
-                group["idents"].add(ident)
-                _merge_into(group, values)
-                group["lines"].append(line)
-        else:
-            grouped[sk] = {
-                "values": values,
-                "lines": [line],
-                "duplicates": [],
-                "idents": {ident},
-                "stock": {k: [values[k]] for k in _STOCK_FIELDS},
-            }
-            order.append(sk)
+    grouped = group_cst_fact_rows(
+        lines, job_id=job_id, tid=tid, uploaded_on=uploaded_on, summary=summary
+    )
+    order = list(grouped)
 
     def _row_for_insert(values: dict[str, Any]) -> dict[str, Any]:
         # N-0111: the figures this row carries, and which load set them. Units not carried are

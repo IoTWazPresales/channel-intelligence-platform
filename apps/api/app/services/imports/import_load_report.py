@@ -66,8 +66,13 @@ LABELS: dict[str, str] = {
 }
 PARTLY = frozenset(k for k in LABELS if k.startswith("partly_"))
 
+_CST_ARTICLE_OVERRIDE = (
+    """s.product_identifier_check -> 'overridden_slots' @> '[{"slot": "customer_code"}]'::jsonb"""
+)
 _CST_SQL = f"""
 SELECT s.import_job_id, CASE
+    WHEN s.apply_status = 'applied' AND {_CST_ARTICLE_OVERRIDE} THEN 'loaded_article_override'
+    WHEN s.apply_status = 'duplicate' AND {_CST_ARTICLE_OVERRIDE} THEN 'duplicate_article_override'
     WHEN s.apply_status = 'applied' THEN 'loaded'
     WHEN s.apply_status = 'duplicate' THEN 'duplicate'
     WHEN s.resolution_status <> 'resolved' OR s.resolved_product_id IS NULL THEN 'product_not_matched'
@@ -137,8 +142,10 @@ def build_report(kind: str, reasons: dict[str, int], parse: dict[str, Any] | Non
         for reason, n in (parse.get(key) or {}).items():
             if int(n or 0):
                 counts[str(reason)] += int(n)
-    loaded = counts.pop("loaded", 0)
-    duplicates = counts.pop("duplicate", 0)
+    overrides_loaded = counts.pop("loaded_article_override", 0)
+    overrides_duplicate = counts.pop("duplicate_article_override", 0)
+    loaded = counts.pop("loaded", 0) + overrides_loaded
+    duplicates = counts.pop("duplicate", 0) + overrides_duplicate
     partly = {k: n for k, n in counts.items() if k in PARTLY}
     not_loaded = {k: n for k, n in counts.items() if k not in PARTLY}
     rows_read = loaded + duplicates + sum(partly.values()) + sum(not_loaded.values())
@@ -149,7 +156,7 @@ def build_report(kind: str, reasons: dict[str, int], parse: dict[str, Any] | Non
             for k, n in sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))
         ]
 
-    return {
+    report = {
         "kind": kind,
         "rows_read": int(rows_read),
         "rows_loaded": int(loaded + duplicates),
@@ -160,6 +167,9 @@ def build_report(kind: str, reasons: dict[str, int], parse: dict[str, Any] | Non
         "files_not_read": list(parse.get("files_not_read") or []),
         "files_excluded": int(parse.get("files_excluded") or 0),
     }
+    if overrides_loaded or overrides_duplicate:
+        report["rows_loaded_with_article_barcode_override"] = overrides_loaded + overrides_duplicate
+    return report
 
 
 def _kind(template_slug: str | None) -> str | None:

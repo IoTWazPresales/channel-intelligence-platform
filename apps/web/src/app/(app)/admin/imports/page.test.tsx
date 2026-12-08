@@ -1,6 +1,6 @@
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -199,6 +199,9 @@ vi.mock('@/lib/api', async (importOriginal) => {
       }
       if (url === '/api/v1/imports/jobs/42') return mockState.jobDetail;
       if (url === '/api/v1/imports/jobs/77') return mockState.cstJobDetail;
+      if (url === '/api/v1/imports/jobs/77/dsi-progress') {
+        return { phase: 'resolving_tokens', phase_label: 'Resolving CST tokens', status: 'running' };
+      }
       if (url === '/api/v1/imports/jobs/42/rows') return mockState.jobRows;
       if (url === '/api/v1/imports/jobs/50') return mockState.hlValidateJobDetail;
       if (url === '/api/v1/imports/jobs/50/rows') return mockState.hlValidateJobRows;
@@ -230,7 +233,8 @@ vi.mock('./CstImportJobResolutionSection', () => ({
   CstImportJobResolutionSection: () => <div data-testid="cst-steward-stub" />,
 }));
 
-vi.mock('./ImportJobLoadReport', () => ({
+vi.mock('./ImportJobLoadReport', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./ImportJobLoadReport')>(),
   ImportJobLoadReport: () => <div data-testid="load-report-stub" />,
   importJobLoadReportQueryKey: (id: number) => ['import-job-load-report', id],
   useImportJobLoadReport: () => ({
@@ -1473,6 +1477,7 @@ describe('AdminImportsPage customer sell-through finishes like the other importe
     const { user } = renderPage();
     const resolve = await screen.findByTestId('cst-step-resolve');
     expect(within(resolve).getByTestId('cst-steward-stub')).toBeInTheDocument();
+    expect(await within(resolve).findByText(/Nothing reaches sell-through until you apply/)).toBeInTheDocument();
     expect(screen.getAllByText('Validate & resolve').length).toBeGreaterThan(0);
 
     await user.click(screen.getByTestId('cst-continue-apply'));
@@ -1555,5 +1560,35 @@ describe('AdminImportsPage customer sell-through Apply runs in the worker (impor
     );
     expect(await screen.findByTestId('cst-apply-running')).toBeInTheDocument();
     expect(screen.getByTestId('cst-apply-import')).toBeDisabled();
+  });
+
+  it('shows the worker phase and refreshes the candidate counts and lists on completion', async () => {
+    mockState.cstJobDetail = {
+      id: 77,
+      template_slug: 'customer_sell_through',
+      stage: 'uploaded',
+      status: 'running',
+      import_mode: 'apply',
+    };
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidate = vi.spyOn(qc, 'invalidateQueries');
+    renderWithProviders(
+      <QueryClientProvider client={qc}>
+        <AdminImportsPage />
+      </QueryClientProvider>
+    );
+    const resolve = await screen.findByTestId('cst-step-resolve');
+    expect(await within(resolve).findByText(/Current stage: Resolving CST tokens/)).toBeInTheDocument();
+    expect(within(resolve).queryByTestId('load-report-stub')).toBeNull();
+
+    mockState.cstJobDetail = { ...mockState.cstJobDetail, stage: 'loaded', status: 'completed' };
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: ['import-job', 77, 'cst'] });
+    });
+    expect(await within(resolve).findByText(/Matched rows have loaded/)).toBeInTheDocument();
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['imports', 'cst-candidates', 77] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['imports', 'cst-candidate-counts', 77] });
+    expect(within(resolve).getByTestId('load-report-stub')).toBeInTheDocument();
+    expect(within(resolve).queryByText(/Nothing reaches sell-through until you apply/)).toBeNull();
   });
 });

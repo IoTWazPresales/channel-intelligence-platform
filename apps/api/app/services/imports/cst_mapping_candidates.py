@@ -58,6 +58,9 @@ def classify_cst_candidate_plan_class(cand: dict[str, Any]) -> tuple[str, bool]:
     status = str(cand.get("status") or "")
     if status in _CST_TERMINAL_STATUSES:
         return "needs_review", False
+    context = cand.get("context")
+    if isinstance(context, dict) and context.get("identifier_conflict_rows"):
+        return "needs_review", False
 
     suggestions = cand.get("suggestions") or []
     if not suggestions:
