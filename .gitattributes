@@ -1,11 +1,12 @@
 * text=auto
 *.sh text eol=lf
 
-# Cursor hook Python/JSON/sh on LF so Windows checkout is not a permanent
-# CRLF-only dirty tree (BACKLOG-163). cmd stays CRLF.
+# Cursor hook Python/JSON/sh/PowerShell use LF for stable runtime hashes.
+# Windows batch launchers use CRLF (BACKLOG-163).
 .cursor/hooks/*.py text eol=lf
 .cursor/hooks/*.json text eol=lf
 .cursor/hooks/*.sh text eol=lf
+.cursor/hooks/*.ps1 text eol=lf
 .cursor/hooks/*.cmd text eol=crlf
 
 # >>> EIF hashed runtime files: one byte form on every OS (managed by the EIF installer; do not edit) >>>

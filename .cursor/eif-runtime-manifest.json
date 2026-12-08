@@ -5,13 +5,13 @@
     ".cursor/hooks/eif_guard.cmd": "7b4fa0a685fdeb9ffbdfa25241c8918e7d6fe7377c211131e580db75d1f32692",
     ".cursor/hooks/eif_guard.ps1": "8d2ddc704611019317970b659914390502702dbfc7c9b208b50bdbbc2eeae7ad",
     ".cursor/hooks/eif_guard.py": "6ec92fbcefc0461415055ba21795f565c33c0b3983d06284dba2ff21253bae22",
-    ".cursor/hooks/eif_guard.sh": "dc81890fd92e27780615940be35c66393beae67f8e3ddc2c0117edaebb201d58",
-    ".cursor/hooks/eif_guard_crash.json": "93c432f3903a437c2d7fca375b84ee56edaf442898ac433cb6be63d3a665da8c",
-    ".cursor/hooks/eif_guard_failclosed.json": "51ffa544d6522f120fbb932a0d3c8caa8426ec358d182fb5eb3877ed0790d3c7",
-    ".cursor/hooks/eif_integrity.py": "cf2f5ea3680986ca247509fa41bbbf47a316728661bb77a9b94a387a343d2d56",
-    ".cursor/hooks/eif_reason_codes.py": "1e6656ff111fd6745b7aebee4f76e257dc845ba8aa0dc700bdaedc7a14157ab2",
-    ".cursor/hooks/eif_session.py": "297a814af1a070e395823df490421b0917ab5f6e59dde3280b5e775b5b958a4c",
-    ".cursor/hooks/eif_state.py": "f77573227207eca98432c06272662c049659f6de4c0cc570e40d5eb10ce16858"
+    ".cursor/hooks/eif_guard.sh": "228ed8d88af7362332b562f5a7f1c96d851d545b8ffc69195d83d99799f5df60",
+    ".cursor/hooks/eif_guard_crash.json": "00d7f2cdaee97215a9d7a6ccd3a12cf352cc34bd7418be4f2a1410e6e1099a4f",
+    ".cursor/hooks/eif_guard_failclosed.json": "b8a84d7b95a7da709f8f26449c96ef636d7796ff82bc7416af70d9b8bfe522f4",
+    ".cursor/hooks/eif_integrity.py": "42e0b273fdc2fc6f57380fffda3422ee9cced0e6f65da516b7be52ac9f5ca497",
+    ".cursor/hooks/eif_reason_codes.py": "3b589c27f49910263a19effe268c4d5db589fee5f98bde855906d216572b729e",
+    ".cursor/hooks/eif_session.py": "e73faab747b430e9d0e4bc03d14a42d8fc1fe2410e888a201ffa6933ebc48e86",
+    ".cursor/hooks/eif_state.py": "4b164c8107196571002341ebe56b0c81839c773427103bcda6b70c5c8bfa4b6a"
   },
   "product_version": "0.7.0-draft"
 }
