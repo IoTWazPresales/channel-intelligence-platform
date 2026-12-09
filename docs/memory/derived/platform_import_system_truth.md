@@ -21,9 +21,9 @@
 
 ## Group customer sell-through (verified 2026-12-09)
 
-- The group form of `/imports/cst/batch-jobs` stores the workbook once and queues `imports.process_job`. The worker samples the headers and reads the selected detail sheet into staging. A saved layout for the feed resolves future worksheet and heading choices.
+- The group form of `/imports/cst/batch-jobs` stores the workbook once and queues `imports.process_job` to list its worksheets. After the operator chooses a sheet, the upload dialog checks a bounded sample through `cst-group-columns` and uses the shared column mapper. Confirming the layout queues full staging of the selected sheet. A saved layout for the feed supplies worksheet and field defaults.
 - Each distinct customer name becomes a candidate in the existing CST steward. Blank names can be ignored. Approved mappings are scoped to the named feed and tenant.
-- The existing CST Apply worker creates and validates the customer jobs. The group job preserves the original source and links to those jobs for their Product and Location review. Only an Apply on a customer job writes facts through the existing CST writer.
+- The existing CST Apply worker validates the linked customer jobs. Their product and location candidates appear in the same group steward as the customer candidates. An explicit group Apply calls the existing writer for each customer job. The original workbook, worksheet and physical row remain available in the import record.
 
 ## Persistence behavior
 - Validation pass writes staging snapshot (`staged_metadata`) and messages in `import_row_result`.
