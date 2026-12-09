@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import {
   Alert,
   Button,
@@ -35,6 +35,7 @@ const figureLabels = {
   unit_mac: 'MAC',
 };
 type Figures = Record<keyof typeof figureLabels, number | null>;
+type FactDetails = 'existing' | 'new';
 const actions = {
   insert: 'Add',
   update: 'Update',
@@ -101,6 +102,8 @@ export function CstResidualRecheckDialog({
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(10);
+  const [factDetails, setFactDetails] = useState<FactDetails | null>(null);
+  const factTableId = useId();
   const preview = useMutation({
     mutationFn: () => apiGet<ResidualPreview>(`/api/v1/imports/jobs/${jobId}/cst-recheck-preview`),
   });
@@ -112,6 +115,18 @@ export function CstResidualRecheckDialog({
     },
   });
   const result = preview.data;
+  const factTotals = result ? [
+    { label: 'New facts', count: result.facts_to_insert },
+    { label: 'Existing facts to update', count: result.facts_to_update },
+    { label: 'Older facts moving to history', count: result.older_facts_to_retire },
+    { label: 'Older facts partly replaced', count: result.older_facts_to_partly_replace },
+  ].filter(({ count }) => count > 0) : [];
+  const existingFactCount = result
+    ? result.facts_to_update + result.older_facts_to_retire + result.older_facts_to_partly_replace
+    : 0;
+  const detailRows = result && factDetails
+    ? result.fact_changes.filter(({ action }) => (action === 'insert') === (factDetails === 'new'))
+    : [];
   const freshnessChanges = result?.previous_last_report_received !== result?.last_report_received;
   const canApply = result && (
     result.rows_to_load > 0 || freshnessChanges || result.report_weeks_to_mark_received.length > 0 ||
@@ -119,9 +134,15 @@ export function CstResidualRecheckDialog({
   );
 
   function runPreview() {
+    setFactDetails(null);
     setPage(0);
     confirm.reset();
     preview.mutate();
+  }
+
+  function toggleFactDetails(kind: FactDetails) {
+    setFactDetails((current) => current === kind ? null : kind);
+    setPage(0);
   }
 
   return (
@@ -136,7 +157,12 @@ export function CstResidualRecheckDialog({
       >
         Preview held rows
       </Button>
-      <Dialog open={open} onClose={confirm.isPending ? undefined : () => setOpen(false)} fullWidth maxWidth="lg">
+      <Dialog
+        open={open}
+        onClose={confirm.isPending ? undefined : () => setOpen(false)}
+        fullWidth
+        maxWidth={factDetails ? 'lg' : 'sm'}
+      >
         <DialogTitle>Re-check held sell-through rows</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
@@ -160,55 +186,14 @@ export function CstResidualRecheckDialog({
                     {result.rows_with_steward_decisions.toLocaleString()} held rows already have a steward decision.
                   </Typography>
                 ) : null}
-                <Typography variant="body2">
-                  Facts: {result.facts_to_insert.toLocaleString()} added · {result.facts_to_update.toLocaleString()}{' '}
-                  updated · {result.older_facts_to_retire.toLocaleString()} older facts replaced ·{' '}
-                  {result.older_facts_to_partly_replace.toLocaleString()} older facts partly replaced
-                </Typography>
-                {result.fact_changes.length ? (
-                  <>
-                    <TableContainer sx={{ maxHeight: 360 }}>
-                      <Table size="small" stickyHeader aria-label="Proposed fact changes">
-                        <TableHead>
-                          <TableRow>
-                            {['Change', 'Store', 'Product', 'Week', 'Figures before and after'].map((header) => (
-                              <TableCell key={header}>{header}</TableCell>
-                            ))}
-                          </TableRow>
-                        </TableHead>
-                        <TableBody>
-                          {result.fact_changes.slice(page * pageSize, (page + 1) * pageSize).map((change) => (
-                            <TableRow key={change.key}>
-                              <TableCell>{actions[change.action]}</TableCell>
-                              <TableCell>{change.site ?? 'All stores'}</TableCell>
-                              <TableCell>{change.product ?? change.product_id}</TableCell>
-                              <TableCell>{change.week}</TableCell>
-                              <TableCell>
-                                {figureText(change.before, change.after) || 'Figures unchanged'}
-                                {change.previous_vat_basis !== change.vat_basis ? (
-                                  <Typography variant="caption" display="block">
-                                    VAT basis: {vatBasisText(change.previous_vat_basis)} → {vatBasisText(change.vat_basis)}
-                                  </Typography>
-                                ) : change.vat_basis ? ` (${vatBasisText(change.vat_basis)})` : ''}
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </TableContainer>
-                    <TablePagination
-                      component="div"
-                      count={result.fact_changes.length}
-                      page={page}
-                      rowsPerPage={pageSize}
-                      rowsPerPageOptions={[10, 25, 50]}
-                      onPageChange={(_, next) => setPage(next)}
-                      onRowsPerPageChange={(event) => {
-                        setPageSize(Number(event.target.value));
-                        setPage(0);
-                      }}
-                    />
-                  </>
+                {factTotals.length ? (
+                  <Stack component="ul" spacing={0.5} sx={{ m: 0, pl: 2.5 }}>
+                    {factTotals.map(({ label, count }) => (
+                      <Typography component="li" variant="body2" key={label}>
+                        {label} <strong>{count.toLocaleString()}</strong>
+                      </Typography>
+                    ))}
+                  </Stack>
                 ) : null}
                 {freshnessChanges ? (
                   <Typography variant="body2">
@@ -235,6 +220,80 @@ export function CstResidualRecheckDialog({
                       ))}
                     </ul>
                   </details>
+                ) : null}
+                {result.fact_changes.length ? (
+                  <Stack spacing={0.5}>
+                    <Typography variant="body2" color="text.secondary">
+                      Review the totals and report dates above. Open details if you need to inspect individual facts.
+                    </Typography>
+                    <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                      {existingFactCount ? (
+                        <Button
+                          size="small"
+                          aria-expanded={factDetails === 'existing'}
+                          aria-controls={factDetails === 'existing' ? factTableId : undefined}
+                          onClick={() => toggleFactDetails('existing')}
+                        >
+                          Existing fact details ({existingFactCount.toLocaleString()})
+                        </Button>
+                      ) : null}
+                      {result.facts_to_insert ? (
+                        <Button
+                          size="small"
+                          aria-expanded={factDetails === 'new'}
+                          aria-controls={factDetails === 'new' ? factTableId : undefined}
+                          onClick={() => toggleFactDetails('new')}
+                        >
+                          New fact details ({result.facts_to_insert.toLocaleString()})
+                        </Button>
+                      ) : null}
+                    </Stack>
+                  </Stack>
+                ) : null}
+                {detailRows.length ? (
+                  <>
+                    <TableContainer id={factTableId} sx={{ maxHeight: 360 }}>
+                      <Table size="small" stickyHeader aria-label="Proposed fact changes">
+                        <TableHead>
+                          <TableRow>
+                            {['Change', 'Store', 'Product', 'Week', 'Figures before and after'].map((header) => (
+                              <TableCell key={header}>{header}</TableCell>
+                            ))}
+                          </TableRow>
+                        </TableHead>
+                        <TableBody>
+                          {detailRows.slice(page * pageSize, (page + 1) * pageSize).map((change) => (
+                            <TableRow key={change.key}>
+                              <TableCell>{actions[change.action]}</TableCell>
+                              <TableCell>{change.site ?? 'All stores'}</TableCell>
+                              <TableCell>{change.product ?? change.product_id}</TableCell>
+                              <TableCell>{change.week}</TableCell>
+                              <TableCell>
+                                {figureText(change.before, change.after) || 'Figures unchanged'}
+                                {change.previous_vat_basis !== change.vat_basis ? (
+                                  <Typography variant="caption" display="block">
+                                    VAT basis: {vatBasisText(change.previous_vat_basis)} → {vatBasisText(change.vat_basis)}
+                                  </Typography>
+                                ) : change.vat_basis ? ` (${vatBasisText(change.vat_basis)})` : ''}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </TableContainer>
+                    <TablePagination
+                      component="div"
+                      count={detailRows.length}
+                      page={page}
+                      rowsPerPage={pageSize}
+                      rowsPerPageOptions={[10, 25, 50]}
+                      onPageChange={(_, next) => setPage(next)}
+                      onRowsPerPageChange={(event) => {
+                        setPageSize(Number(event.target.value));
+                        setPage(0);
+                      }}
+                    />
+                  </>
                 ) : null}
               </>
             ) : null}
