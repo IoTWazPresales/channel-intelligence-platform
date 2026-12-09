@@ -565,6 +565,24 @@ def is_reporting_customer(db: Session, customer_id: int) -> bool:
     return any(c["id"] == int(customer_id) for c in list_reporting_customers(db))
 
 
+def upload_customer_query(tenant_id: str):
+    return select(DimCustomer).where(
+        DimCustomer.tenant_id == tenant_id,
+        DimCustomer.merged_into_customer_id.is_(None),
+        DimCustomer.customer_status == "active",
+    )
+
+
+def upload_customer(db: Session, customer_id: int, tenant_id: str) -> DimCustomer:
+    from app.services.merge_redirect import follow_customer_merge_redirect_sync
+
+    canonical = follow_customer_merge_redirect_sync(db, customer_id)
+    customer = db.scalar(upload_customer_query(tenant_id).where(DimCustomer.id == canonical))
+    if customer is None:
+        raise ValueError("Choose an active customer from Customer Master")
+    return customer
+
+
 # ---------------------------------------------------------------- layouts
 
 def uses_legacy_product_slot(field_mapping: dict[str, str] | None) -> bool:
@@ -799,7 +817,7 @@ def update_layout_money_mapping(
 
 # ---------------------------------------------------------------- the one internal source
 
-def get_or_create_anchor_source(db: Session) -> SourceDefinition:
+def get_or_create_anchor_source(db: Session, tenant_id: str = "default") -> SourceDefinition:
     """The single internal source every sell-through upload hangs its job on (never shown to users).
 
     A job needs a source row; the customer is carried on the job (``staged_metadata.customer_id``).
@@ -807,7 +825,7 @@ def get_or_create_anchor_source(db: Session) -> SourceDefinition:
     src = db.scalar(
         select(SourceDefinition)
         .options(joinedload(SourceDefinition.import_template))
-        .where(SourceDefinition.code == ANCHOR_SOURCE_CODE)
+        .where(SourceDefinition.code == ANCHOR_SOURCE_CODE, SourceDefinition.tenant_id == tenant_id)
     )
     if src is not None:
         return src
@@ -815,6 +833,7 @@ def get_or_create_anchor_source(db: Session) -> SourceDefinition:
     if tpl is None:
         raise ValueError("The customer sell-through import template is missing")
     src = SourceDefinition(
+        tenant_id=tenant_id,
         import_template_id=tpl.id,
         code=ANCHOR_SOURCE_CODE,
         name=ANCHOR_SOURCE_NAME,
@@ -966,8 +985,9 @@ def create_customer_upload_jobs(
     import_mode: str = "validate",
     process: bool = True,
     sniffed: list[dict[str, Any] | None] | None = None,
+    tenant_id: str = "default",
 ) -> list[dict[str, Any]]:
-    """Upload files for one reporting customer.
+    """Upload files for one customer.
 
     Each file takes the customer's saved layout that matches its headers; a file with no match needs
     an entry in ``new_layouts`` (``signature``, ``name``, ``field_mapping``) from the column-mapping
@@ -979,11 +999,7 @@ def create_customer_upload_jobs(
     headers here; an entry ``{"error": reason}`` fails that file alone.
     """
     from app.services.imports.cst_batch import create_cst_batch_job_sync
-    from app.services.merge_redirect import follow_customer_merge_redirect_sync
-
-    cid = follow_customer_merge_redirect_sync(db, int(customer_id)) or int(customer_id)
-    if not is_reporting_customer(db, cid):
-        raise ValueError("This customer is not ticked as a reporting customer")
+    cid = int(upload_customer(db, customer_id, tenant_id).id)
 
     expected = cst_template_expected_columns(db)
     spec_by_sig = {str(s.get("signature")): s for s in (new_layouts or []) if isinstance(s, dict)}
@@ -1053,6 +1069,7 @@ def create_customer_upload_jobs(
             job = create_cst_batch_job_sync(
                 db,
                 customer_id=cid,
+                tenant_id=tenant_id,
                 filenames_and_bytes=[(it[0], it[1]) for it in items],
                 import_mode=import_mode,
                 sales_only=sales_only,

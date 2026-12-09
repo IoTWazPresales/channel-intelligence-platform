@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,6 +23,7 @@ const apiPostMock = vi.mocked(apiPostFormData);
 const CUSTOMERS = [
   { id: 20, name: 'Takealot', layout_count: 2 },
   { id: 299, name: 'AMAZON COMMERCIAL SERVICES (SOUTH AFRICA)', layout_count: 0 },
+  { id: 55, name: 'One-off customer' },
 ];
 const LEGACY_LABEL = 'Product, any identifier (older layouts)';
 const TARGETS = [
@@ -63,17 +64,17 @@ function renderDialog(onJobsCreated = vi.fn(), onClose = vi.fn()) {
 }
 
 async function pickCustomer(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await user.click(screen.getByRole('combobox', { name: 'Reporting customer' }));
+  await user.click(screen.getByRole('combobox', { name: 'Customer' }));
   await user.click(await screen.findByRole('option', { name }));
 }
 
-describe('CstBulkUploadDialog (N-0111: pick a reporting customer, not a source)', () => {
+describe('CstBulkUploadDialog', () => {
   beforeEach(() => {
     apiGetMock.mockReset();
     apiPatchMock.mockReset();
     apiPostMock.mockReset();
     apiGetMock.mockImplementation(async (path: string) => {
-      if (path.startsWith('/api/v1/imports/cst/reporting-customers')) return CUSTOMERS;
+      if (path.startsWith('/api/v1/imports/cst/upload-customers')) return CUSTOMERS;
       if (path.startsWith('/api/v1/imports/cst/layouts')) return [LAYOUT];
       // The worker has already read the job: the first poll finds it finished.
       if (/\/api\/v1\/imports\/jobs\/\d+\/dsi-progress$/.test(path)) return { phase: 'complete', status: 'complete' };
@@ -83,13 +84,70 @@ describe('CstBulkUploadDialog (N-0111: pick a reporting customer, not a source)'
     });
   });
 
-  it('lists only the reporting customers by name, with no source and no customer code', async () => {
+  it('includes one-off customers in the named customer picker', async () => {
     const { user } = renderDialog();
-    await user.click(await screen.findByRole('combobox', { name: 'Reporting customer' }));
+    await user.click(await screen.findByRole('combobox', { name: 'Customer' }));
     expect(await screen.findByRole('option', { name: 'Takealot' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'AMAZON COMMERCIAL SERVICES (SOUTH AFRICA)' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'One-off customer' })).toBeInTheDocument();
     expect(screen.queryByText(/source/i)).toBeNull();
     expect(apiGetMock.mock.calls.map((c) => c[0])).not.toContain('/api/v1/imports/sources');
+  });
+
+  it('checks a chosen worksheet and submits one confirmed group allocation', async () => {
+    const columns = ['Chain', 'EAN', 'Sales'];
+    const group = {
+      sheets: ['Overview', 'Detail'],
+      sheet: 'Detail',
+      columns,
+      header_row: 2,
+      digest: 'a'.repeat(64),
+      detected_mapping: { EAN: 'raw_barcode_token', Sales: 'units_sold' },
+    };
+    apiPostMock
+      .mockResolvedValueOnce({ group: { sheets: group.sheets }, targets: TARGETS })
+      .mockResolvedValueOnce({ group, targets: TARGETS })
+      .mockResolvedValueOnce({
+        group: {
+          ...group,
+          customer_column: 'Chain',
+          groups: [
+            { token: 'shop a', name: 'Shop A', rows: 4, customer_id: 20 },
+            { token: 'unassigned', name: 'Unassigned', rows: 2, customer_id: null },
+          ],
+        },
+        targets: TARGETS,
+      })
+      .mockResolvedValueOnce({ group_count: 1, jobs: [{ outcome: 'created', import_job_id: 72, filenames: ['Group.csv'] }] });
+    const { user, container } = renderDialog();
+    await user.click(screen.getByRole('combobox', { name: 'Assign customers' }));
+    await user.click(await screen.findByRole('option', { name: 'Customers from file' }));
+    await user.type(screen.getByRole('textbox', { name: 'Report feed name' }), 'Weekly group');
+    await user.upload(container.ownerDocument.querySelector('input[type="file"]')!, file('Group.csv'));
+    await user.click(screen.getByRole('button', { name: 'Check workbook' }));
+    await user.click(await screen.findByRole('combobox', { name: 'Detail worksheet' }));
+    await user.click(await screen.findByRole('option', { name: 'Detail' }));
+    await user.click(screen.getByRole('button', { name: 'Check worksheet' }));
+    await user.click(await screen.findByRole('combobox', { name: 'Customer column' }));
+    await user.click(await screen.findByRole('option', { name: 'Chain' }));
+    await user.click(screen.getByRole('button', { name: 'Preview customer allocation' }));
+    expect(await screen.findByText(/2 rows have no allocation/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Upload files' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Report week starting'), { target: { value: '2026-12-07' } });
+    await user.click(screen.getByRole('button', { name: 'Upload files' }));
+    expect(await screen.findByRole('link', { name: 'Group.csv' })).toHaveAttribute('href', '/admin/imports?job=72');
+    const form = apiPostMock.mock.calls.at(-1)?.[1] as FormData;
+    expect(form.get('customer_id')).toBeNull();
+    expect(JSON.parse(String(form.get('group')))).toEqual({
+      feed_name: 'Weekly group',
+      sheet: 'Detail',
+      header_row: 2,
+      customer_column: 'Chain',
+      digest: group.digest,
+      allocations: { 'shop a': 20 },
+      field_mapping: group.detected_mapping,
+      report_week: '2026-12-07',
+    });
   });
 
   it('shows the customer\'s saved layouts and renames one', async () => {

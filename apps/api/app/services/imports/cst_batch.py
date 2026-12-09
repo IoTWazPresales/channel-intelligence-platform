@@ -17,6 +17,7 @@ from app.utils.json_safe import to_jsonable
 CST_TEMPLATE_SLUG = "customer_sell_through"
 CST_CAPABLE_GROUP_SIGNATURE = "cst_capable"
 CST_UNMAPPABLE_GROUP_SIGNATURE = "unmappable"
+GROUP_SOURCE_ROW_COLUMN = "_cip_cst_source_row"
 
 # Header tokens that indicate a flat CST sales sheet (case-insensitive).
 _CST_SIGNAL_TOKENS = (
@@ -184,6 +185,9 @@ def create_cst_batch_job_sync(
     layout_ids: list[int] | None = None,
     report_structure_type: str | None = None,
     process: bool = True,
+    tenant_id: str = "default",
+    group: dict[str, Any] | None = None,
+    file_period_stamps: dict[str, str] | None = None,
 ) -> ImportJob:
     """Create one CST import job with N raw files; run process sync.
 
@@ -207,7 +211,7 @@ def create_cst_batch_job_sync(
             raise ValueError("create_cst_batch_job_sync needs a customer_id or a source_id")
         from app.services.imports.cst_layouts import get_or_create_anchor_source
 
-        source_id = int(get_or_create_anchor_source(db).id)
+        source_id = int(get_or_create_anchor_source(db, tenant_id).id)
     source = db.scalar(
         select(SourceDefinition)
         .options(joinedload(SourceDefinition.import_template))
@@ -222,6 +226,7 @@ def create_cst_batch_job_sync(
     filenames = [fn for fn, _ in filenames_and_bytes]
     # file_name must keep a real extension — pipeline read_tabular sniffs job.file_name.
     job = ImportJob(
+        tenant_id=source.tenant_id,
         source_id=source_id,
         template_slug=tpl.slug,
         import_mode=import_mode,
@@ -249,6 +254,11 @@ def create_cst_batch_job_sync(
         sm["cst_stock_only"] = True
     if confirmed_year:
         sm["cst_confirmed_year"] = int(confirmed_year)
+    if file_period_stamps:
+        sm["cst_file_period_stamps"] = file_period_stamps
+    if group is not None:
+        sm["cst_group_upload"] = group
+        sm["cst_batch_display_name"] = group["filename"]
     job.staged_metadata = to_jsonable(sm)
     db.add(job)
 
@@ -264,6 +274,13 @@ def create_cst_batch_job_sync(
                 checksum=None,
             )
         )
+    if group is not None:
+        db.add(RawFileMetadata(
+            job_id=job.id, storage_key=group["original_storage_key"],
+            byte_size=group["original_size"], checksum=group["digest"],
+        ))
+        db.flush()
+        return job
     db.commit()
     db.refresh(job)
     if not process:

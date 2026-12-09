@@ -134,7 +134,7 @@ def open_cst_candidate_suggestions(
         return []
 
     customer_id = resolve_customer_id_for_job(db, job)
-    product_index = load_product_index(db)
+    product_index = load_product_index(db, tenant_id=job.tenant_id)
     trailers = customer_learned_trailers(db, customer_id)
     out: list[tuple[ImportEntityMappingCandidate, list[dict[str, Any]]]] = []
     for cand in open_candidates:

@@ -3,10 +3,11 @@ import json
 import logging
 import threading
 import uuid
+from datetime import date
 from typing import Any, Callable
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1116,11 +1117,23 @@ async def dsi_batch_create_jobs(
 
 @router.get("/cst/reporting-customers")
 def cst_reporting_customers(user: dict = Depends(get_current_user)):
-    """Customers ticked as reporting customers - the only ones a sell-through upload can be for."""
+    """Customers with regular reports expected."""
     from app.services.imports.cst_layouts import list_reporting_customers
 
     with SessionLocal() as sync_db:
         return list_reporting_customers(sync_db)
+
+
+@router.get("/cst/upload-customers")
+def cst_upload_customers(user: dict = Depends(get_current_user)):
+    from app.models.dimensions import DimCustomer
+    from app.services.imports.cst_layouts import upload_customer_query
+
+    with SessionLocal() as sync_db:
+        query = upload_customer_query(tenant_id_from_user(user)).with_only_columns(
+            DimCustomer.id, DimCustomer.name, DimCustomer.code,
+        ).order_by(DimCustomer.name, DimCustomer.id)
+        return [dict(row) for row in sync_db.execute(query).mappings()]
 
 
 @router.get("/cst/layouts")
@@ -1193,14 +1206,54 @@ def cst_patch_layout(layout_id: int, body: CstLayoutPatch):
         return layout_to_dict(lay, customer_vat_basis(sync_db, int(lay.customer_id)))
 
 
+class CstGroupUploadForm(BaseModel):
+    feed_name: str = Field(min_length=1, max_length=200)
+    sheet: str | None = None
+    header_row: int | None = Field(default=None, ge=1)
+    customer_column: str | None = None
+    digest: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
+    report_week: date | None = None
+    allocations: dict[str, int] | None = None
+    field_mapping: dict[str, str] = Field(default_factory=dict)
+
+
+async def _read_cst_group_file(
+    files: list[tuple[str, bytes]], group: str, *, submit: bool = False,
+) -> tuple[CstGroupUploadForm, dict[str, Any]]:
+    from app.services.imports.cst_file_preview import read_in_child
+    from app.services.imports.cst_group_upload import inspect_group_file
+
+    if len(files) != 1:
+        raise HTTPException(status_code=400, detail="Choose one group report.")
+    try:
+        spec = CstGroupUploadForm.model_validate_json(group)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail="Check the group report options.") from exc
+    spec.feed_name = spec.feed_name.strip()
+    if not spec.feed_name:
+        raise HTTPException(status_code=400, detail="Enter a name for the report feed.")
+    if submit and not all((spec.sheet, spec.header_row, spec.customer_column, spec.digest, spec.allocations)):
+        raise HTTPException(status_code=400, detail="Check the worksheet and confirm its customer allocation.")
+    options = spec.model_dump(exclude_none=True, exclude={"field_mapping"})
+    if not submit:
+        options.pop("allocations", None)
+    options["expected"] = await asyncio.to_thread(_cst_expected_columns)
+    [report] = await read_in_child(inspect_group_file, files, options)
+    if report is None or "error" in report:
+        raise HTTPException(status_code=400, detail=(report or {}).get("error", "The group report could not be read."))
+    return spec, report
+
+
 @router.post("/cst/batch-propose", dependencies=_STEWARD_WRITE)
 async def cst_batch_propose(
     files: list[UploadFile] = File(...),
     customer_id: int | None = Form(default=None),
+    group: str = Form(default=""),
+    user: dict = Depends(get_current_user),
 ):
     """Preview a CST upload (no DB writes).
 
-    With ``customer_id`` (the upload picks a reporting customer): ``files`` lists, for each file, its
+    With ``customer_id``: ``files`` lists, for each file, its
     columns and either the customer's saved layout that matches them or the mapping the parser would
     detect, for the column-mapping step. Without it: the former capability grouping.
     """
@@ -1212,10 +1265,9 @@ async def cst_batch_propose(
     from app.services.imports.cst_file_preview import preview_file, read_in_child
     from app.services.imports.cst_layouts import (
         inspect_files_for_customer,
-        is_reporting_customer,
         mapping_targets,
+        upload_customer,
     )
-    from app.services.merge_redirect import follow_customer_merge_redirect_sync
 
     if not files:
         raise HTTPException(status_code=400, detail="At least one file is required")
@@ -1224,18 +1276,31 @@ async def cst_batch_propose(
         raw = await f.read()
         payload.append((f.filename or "upload", raw))
 
-    def _reporting_customer() -> int | None:
+    tenant_id = tenant_id_from_user(user)
+    if group:
+        from app.services.imports.cst_group_upload import preview_allocations
+
+        if customer_id is not None:
+            raise HTTPException(status_code=400, detail="Choose a single customer or a customer column.")
+        spec, report = await _read_cst_group_file(payload, group)
+
+        def _preview_group() -> dict[str, Any]:
+            with SessionLocal() as sync_db:
+                preview_allocations(sync_db, tenant_id, spec.feed_name, report)
+            return {"group": report, "targets": mapping_targets()}
+
+        return await asyncio.to_thread(_preview_group)
+
+    def _selected_customer() -> int | None:
         if customer_id is None:
             return None
         with SessionLocal() as sync_db:
-            cid = follow_customer_merge_redirect_sync(sync_db, int(customer_id)) or int(customer_id)
-            if not is_reporting_customer(sync_db, cid):
-                raise HTTPException(
-                    status_code=400, detail="This customer is not ticked as a reporting customer"
-                )
-            return cid
+            return int(upload_customer(sync_db, customer_id, tenant_id).id)
 
-    cid = await asyncio.to_thread(_reporting_customer)
+    try:
+        cid = await asyncio.to_thread(_selected_customer)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     # The files are read in a child process: parsing in this process, even in a thread, holds the
     # API's GIL and stalled /health (6 Dec 2026, job 1702). Only headers and examples come back.
     expected = await asyncio.to_thread(_cst_expected_columns)
@@ -1369,15 +1434,17 @@ def _dispatch_cst_upload_job(job_id: int) -> dict[str, Any]:
 
 @router.post("/cst/batch-jobs", dependencies=_STEWARD_WRITE)
 async def cst_batch_create_jobs(
-    customer_id: int = Form(...),
+    customer_id: int | None = Form(default=None),
     files: list[UploadFile] = File(...),
     layouts: str = Form(default=""),
     cst_sales_only: str = Form(default=""),
     cst_stock_only: str = Form(default=""),
     cst_confirmed_year: str = Form(default=""),
     import_mode: str = Form(default="validate"),
+    group: str = Form(default=""),
+    user: dict = Depends(get_current_user),
 ):
-    """Upload sell-through files for one reporting customer (N-0111, Warren 2026-10-16).
+    """Upload sell-through files for one customer or allocate one group file.
 
     Each file takes the customer's saved layout that matches its headers. A file with no match must
     come with a layout from the column-mapping step in ``layouts`` (JSON list of ``signature``,
@@ -1412,6 +1479,37 @@ async def cst_batch_create_jobs(
         raw = await f.read()
         payload.append((f.filename or "upload", raw))
 
+    tenant_id = tenant_id_from_user(user)
+    mode = "apply" if (import_mode or "").strip().lower() == "apply" else "validate"
+    if group:
+        from app.services.imports.cst_group_upload import create_group_jobs
+
+        if customer_id is not None:
+            raise HTTPException(status_code=400, detail="Choose a single customer or a customer column.")
+        spec, report = await _read_cst_group_file(payload, group, submit=True)
+        name, original = payload[0]
+        filename = name.replace("\\", "/").rsplit("/", 1)[-1]
+
+        def _create_group():
+            with SessionLocal() as sync_db:
+                result = create_group_jobs(
+                    sync_db, tenant_id=tenant_id, feed_name=spec.feed_name, filename=filename,
+                    original=original, report=report, allocations=spec.allocations or {},
+                    field_mapping=spec.field_mapping, import_mode=mode,
+                    sales_only=_truthy_form(cst_sales_only), stock_only=_truthy_form(cst_stock_only),
+                    confirmed_year=confirmed_year, report_week=spec.report_week,
+                )
+            for job in result["jobs"]:
+                job.update(_dispatch_cst_upload_job(int(job["import_job_id"])))
+            return result
+
+        try:
+            return await asyncio.to_thread(_create_group)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if customer_id is None:
+        raise HTTPException(status_code=400, detail="Choose a customer for this upload.")
+
     # Headers are read in a child process (see cst_batch_propose); only the columns come back.
     from app.services.imports.cst_file_preview import read_in_child, upload_columns
 
@@ -1423,13 +1521,14 @@ async def cst_batch_create_jobs(
             created = create_customer_upload_jobs(
                 sync_db,
                 customer_id=customer_id,
+                tenant_id=tenant_id,
                 filenames_and_bytes=payload,
                 new_layouts=new_layouts,
                 sales_only=_truthy_form(cst_sales_only),
                 stock_only=_truthy_form(cst_stock_only),
                 confirmed_year=confirmed_year,
                 # The import mode picked in the wizard: apply loads matched rows as the file is read.
-                import_mode="apply" if (import_mode or "").strip().lower() == "apply" else "validate",
+                import_mode=mode,
                 process=False,
                 sniffed=sniffed,
             )

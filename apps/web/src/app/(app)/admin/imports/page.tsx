@@ -391,11 +391,11 @@ const HL_APPLY_BLOCKING_CODES = new Set([
 
 const stepsDefault = ['Import type', 'Data provider', 'Template details', 'Import mode', 'Upload & preview'];
 
-/** Customer sell-through: the upload picks a reporting customer, there is no source (N-0111). */
+/** Customer sell-through assigns customers in the upload dialog. */
 /** Same finish as the distributor and shipment imports: validate & resolve in the steward, then Apply. */
 const stepsCst = [
   'Import type',
-  'Reporting customer',
+  'Customer assignment',
   'Template details',
   'Import mode',
   'Upload files',
@@ -3271,10 +3271,9 @@ function AdminImportsPageContent() {
             </Typography>
             {isCst ? (
               <Alert severity="info" data-testid="cst-no-source-note">
-                A customer sell-through upload is for a <strong>reporting customer</strong>; there is no source to
-                pick. You choose the customer when you upload, tick Sales-only or Stock-only if the file has only
-                one of them, and map the columns the first time a file has headers that customer has not used
-                before. The layout is remembered for the next upload.
+                When you upload, choose one customer or assign each row using customer names in the file.
+                Choose Sales-only or Stock-only if the file contains just one of them. CIP remembers the
+                column layout for the next upload.
               </Alert>
             ) : selectedTemplate?.requires_provider ? (
               <FormControl size="small" sx={{ maxWidth: 420 }}>
@@ -5020,9 +5019,8 @@ function AdminImportsPageContent() {
           <Stack spacing={2}>
             {isCst ? (
               <Typography variant="body2">
-                Upload for <strong>{selectedTemplate?.display_name}</strong>: pick the reporting customer, tick
-                Sales-only or Stock-only if the file has only one of them, then drop the files. Upload sales first,
-                then stock.
+                Choose one customer or assign customers from the file. If sales and stock come in separate
+                files, upload sales first and then stock.
               </Typography>
             ) : (
               <Typography variant="body2">

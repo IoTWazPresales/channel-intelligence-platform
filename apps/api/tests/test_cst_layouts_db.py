@@ -1,7 +1,6 @@
-"""N-0111 (Warren 2026-10-16): a sell-through upload picks a reporting customer; the column layout is the
-only per-customer configuration. One rolled-back transaction; cip_test only.
+"""Sell-through customer selection and layout memory on cip_test.
 
-- the picker lists only customers ticked as reporting customers (the list that opens the report slots);
+- report slots use the reporting list, while uploads accept any eligible customer;
 - an unrecognised layout needs the mapping step; once mapped it is saved for the customer;
 - a second file with the same headers matches the saved layout by itself and loads the same way;
 - uploading the same file again changes nothing;
@@ -10,6 +9,8 @@ only per-customer configuration. One rolled-back transaction; cip_test only.
 """
 
 from __future__ import annotations
+
+from datetime import date
 
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import Session
@@ -241,13 +242,80 @@ def test_a_mapping_without_a_product_column_is_refused_and_saves_nothing(session
     assert session.scalar(select(func.count(CustomerSellthroughLayout.id)).where(CustomerSellthroughLayout.customer_id == cid)) == 0
 
 
-def test_a_customer_that_is_not_ticked_cannot_be_uploaded_for(session: Session) -> None:
+def test_a_customer_that_is_not_ticked_can_upload_without_starting_a_reporting_schedule(session: Session) -> None:
     prods = _products(session)
     cid = _customer(session, "N0111L-NOTICK", reporting=False)
-    with pytest.raises(ValueError, match="not ticked as a reporting customer"):
-        create_customer_upload_jobs(
-            session, customer_id=cid, filenames_and_bytes=[("a.csv", _week_file(prods, "2026-03-02", (1, 1)))]
-        )
+    files = [("a.csv", _week_file(prods, "2026-03-02", (1, 1)))]
+    signature = inspect_files_for_customer(session, cid, files)[0]["layout_signature"]
+    [out] = create_customer_upload_jobs(
+        session, customer_id=cid, filenames_and_bytes=files, import_mode="apply",
+        new_layouts=[{"signature": signature, "name": "One-off report", "field_mapping": MAPPING}],
+    )
+    job = session.get(ImportJob, out["import_job_id"])
+    assert job.stage == "loaded"
+    assert _facts(session, cid) == (2, 2.0, 50.0)
+    assert not is_reporting_customer(session, cid)
+
+
+@pytest.mark.parametrize("report_week", [None, date(2026, 3, 2)])
+def test_group_file_partitions_and_remembers_approved_feed_names(
+    session: Session, tmp_path, monkeypatch, report_week: date | None,
+) -> None:
+    from app.ingestion.pipeline import process_import_job_sync
+    from app.models.import_customer_sellthrough_staging import ImportCustomerSellthroughStagingLine
+    from app.services.imports.cst_group_upload import create_group_jobs, preview_allocations, read_group_sheet
+
+    monkeypatch.setattr(get_settings(), "local_storage_path", str(tmp_path / "storage"))
+    first = _customer(session, "N0111L-GROUP-A", reporting=True)
+    second = _customer(session, "N0111L-GROUP-B", reporting=False)
+    product = _products(session)[0]
+    path = tmp_path / "group.csv"
+    data = _csv(
+        ["Account", *HEADER],
+        [
+            ["Chain A", product.sku, 3, 20, "2026-03-02"],
+            ["Unknown", product.sku, 100, 100, "2026-03-02"],
+            ["CHAIN B", product.sku, 5, 30, "2026-03-02"],
+        ],
+    )
+    path.write_bytes(data)
+    options = {"sheet": "Sheet1", "header_row": 1, "customer_column": "Account"}
+    preview = read_group_sheet(str(path), path.name, options)
+    preview_allocations(session, "default", "Retail weekly", preview)
+    assert [entry["customer_id"] for entry in preview["groups"]] == [None, None, None]
+
+    allocations = {"chain a": first, "chain b": second}
+    report = read_group_sheet(str(path), path.name, {**options, "allocations": allocations})
+    mapping = {name: value for name, value in MAPPING.items()
+               if report_week is None or value != "raw_period_ref"}
+    response = create_group_jobs(
+        session, tenant_id="default", feed_name="Retail weekly", filename=path.name, original=data,
+        report=report, allocations=allocations, field_mapping=mapping, import_mode="apply",
+        sales_only=False, stock_only=False, confirmed_year=None, report_week=report_week,
+    )
+    assert response["held_rows"] == 1
+    for outcome in response["jobs"]:
+        job = process_import_job_sync(session, outcome["import_job_id"])
+        assert job.stage == "loaded", job.error_summary
+        line = session.scalar(select(ImportCustomerSellthroughStagingLine).where(
+            ImportCustomerSellthroughStagingLine.import_job_id == job.id
+        ))
+        assert line is not None
+        assert line.period_start_date == date(2026, 3, 2)
+        if line.resolved_customer_id == first:
+            assert (line.source_row_number, line.raw_customer_token) == (2, "Chain A")
+        else:
+            assert line.resolved_customer_id == second
+            assert (line.source_row_number, line.raw_customer_token) == (4, "CHAIN B")
+        assert line.raw_row_payload["_cst_source_sheet"] == "Sheet1"
+    assert _facts(session, first) == (1, 3.0, 20.0)
+    assert _facts(session, second) == (1, 5.0, 30.0)
+    assert not is_reporting_customer(session, second)
+
+    preview_allocations(session, "default", "Retail weekly", preview)
+    assert [entry["customer_id"] for entry in preview["groups"]] == [first, second, None]
+    preview_allocations(session, "default", "Different feed", preview)
+    assert [entry["customer_id"] for entry in preview["groups"]] == [None, None, None]
 
 
 def test_a_hidden_layout_is_not_matched_and_a_hidden_source_is_not_offered(session: Session) -> None:

@@ -391,5 +391,5 @@ def build_cst_suggestions_for_candidate(
     return []
 
 
-def load_product_index(session: Session) -> ProductResolutionIndex:
-    return _load_product_resolution_index(session)
+def load_product_index(session: Session, *, tenant_id: str | None = None) -> ProductResolutionIndex:
+    return _load_product_resolution_index(session, tenant_id=tenant_id)

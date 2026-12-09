@@ -595,7 +595,11 @@ def _format_drift_warnings(job: ImportJob, current_headers: list[str]) -> list[s
 def _list_job_raw_files(db: Session, job: ImportJob) -> list[RawFileMetadata]:
     from app.services.imports.cst_batch import list_raw_files_for_job
 
-    return list_raw_files_for_job(db, int(job.id))
+    files = list_raw_files_for_job(db, int(job.id))
+    group = (job.staged_metadata or {}).get("cst_group_upload")
+    if group:
+        return [raw for raw in files if raw.storage_key != group["original_storage_key"]]
+    return files
 
 
 def _raw_display_name(raw: RawFileMetadata) -> str:
@@ -880,7 +884,7 @@ def _ingest_parse_result(
     )
 
     resolved_products, resolved_locations = load_resolved_cst_candidates(db, job.id)
-    prod_idx = _load_product_resolution_index(db)
+    prod_idx = _load_product_resolution_index(db, tenant_id=job.tenant_id)
     cfg = db.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == customer_id))
     vat_basis = feed_profile_vat_basis(cfg)
     feed_profile = _job_feed_profile(cfg, job)
@@ -1201,13 +1205,22 @@ def _handle_flat(
         _write_parse_failed(job, "No raw file metadata for this import job.")
         return 1
 
-    from app.services.imports.cst_batch import get_cst_excluded_filenames, get_cst_file_period_stamps
+    from app.services.imports.cst_batch import (
+        GROUP_SOURCE_ROW_COLUMN,
+        get_cst_excluded_filenames,
+        get_cst_file_period_stamps,
+    )
 
     excluded = get_cst_excluded_filenames(job)
     period_stamps = get_cst_file_period_stamps(job)
     storage = get_storage_backend()
     cfg = db.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == customer_id))
     feed_profile = _job_feed_profile(cfg, job)
+    group = (job.staged_metadata or {}).get("cst_group_upload")
+    if group:
+        # The uploaded detail sheet and customer allocation have already been selected.
+        for key in ("row_filters", "preferred_sheet_names", "sales_sheet_names", "dual_header_merge"):
+            feed_profile.pop(key, None)
     vat_basis = feed_profile_vat_basis(cfg)
     parse_mapping, money_spec = _build_parse_mapping(db, job, mapping, template, customer_basis=vat_basis)
     vat_rate = cst_vat_rate_for_customer(db, customer_id, job)
@@ -1248,7 +1261,7 @@ def _handle_flat(
     )
 
     resolved_products, resolved_locations = load_resolved_cst_candidates(db, job.id)
-    prod_idx = _load_product_resolution_index(db)
+    prod_idx = _load_product_resolution_index(db, tenant_id=job.tenant_id)
     alias_cache: dict[tuple[str, date | None], int | None] = {}
     article_aliases = load_customer_article_aliases(db, customer_id=customer_id)
     location_ids: dict[str, int | None] = {}
@@ -1267,7 +1280,8 @@ def _handle_flat(
         refused[reason] = int(refused.get(reason, 0)) + int(rows)
 
     for file_idx, raw in enumerate(raws):
-        fname = _raw_display_name(raw)
+        parse_filename = _raw_display_name(raw)
+        fname = group["filename"] if group else parse_filename
         if fname in excluded:
             load_parse["files_excluded"] += 1
             file_period_reports.append(
@@ -1284,7 +1298,7 @@ def _handle_flat(
         with year_guess_log() as guessed:
             result = parse_flat_report(
                 file_bytes,
-                fname,
+                parse_filename,
                 parse_mapping,
                 int(job.id),
                 feed_profile=feed_profile,
@@ -1426,6 +1440,11 @@ def _handle_flat(
             for flag, n in _money_flag_counts([row]).items():
                 money_flags[flag] = money_flags.get(flag, 0) + n
 
+            if group:
+                payload = row["raw_row_payload"]
+                row["source_row_number"] = int(payload.pop(GROUP_SOURCE_ROW_COLUMN))
+                row["raw_customer_token"] = str(payload[group["customer_column"]])[:256]
+                payload["_cst_source_sheet"] = group["sheet"]
             line = ImportCustomerSellthroughStagingLine(**row)
             line.resolved_customer_id = customer_id
             if not getattr(line, "site_label", None) and line.raw_location_token:

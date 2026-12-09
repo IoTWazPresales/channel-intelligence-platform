@@ -1412,9 +1412,9 @@ describe('AdminImportsPage customer sell-through (N-0111: a reporting customer, 
   it('offers no source to pick and goes on without one', async () => {
     const { user } = renderPage();
     await user.click(await screen.findByText('Customer sell-through'));
-    expect(await screen.findByTestId('cst-no-source-note')).toHaveTextContent(/reporting customer/i);
+    expect(await screen.findByTestId('cst-no-source-note')).toHaveTextContent(/customer names in the file/i);
     expect(screen.queryByLabelText(/Data provider/i)).not.toBeInTheDocument();
-    expect(screen.getAllByText('Reporting customer').length).toBeGreaterThan(0); // the step is named for the customer
+    expect(screen.getAllByText('Customer assignment').length).toBeGreaterThan(0);
     const next = screen.getByRole('button', { name: /^Next$/i });
     expect(next).toBeEnabled();
     await user.click(next);

@@ -4,20 +4,20 @@ import CloudUploadOutlinedIcon from '@mui/icons-material/CloudUploadOutlined';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import {
   Alert,
+  Autocomplete,
   Box,
   Button,
   Chip,
+  createFilterOptions,
   CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
-  FormControl,
   IconButton,
-  InputLabel,
   LinearProgress,
   MenuItem,
-  Select,
+  Link,
   Stack,
   Table,
   TableBody,
@@ -55,8 +55,14 @@ const ALLOWED_EXT = ['.csv', '.xlsx', '.xlsm', '.xls'];
 export type ReportingCustomer = {
   id: number;
   name: string;
-  layout_count: number;
+  code?: string;
+  layout_count?: number;
 };
+
+const filterCustomers = createFilterOptions<ReportingCustomer>({
+  limit: 50,
+  stringify: (customer) => [customer.name, customer.code].filter(Boolean).join(' '),
+});
 
 export type SavedLayout = {
   id: number;
@@ -100,6 +106,17 @@ type BatchProposeResponse = {
   customer_id?: number;
   files?: FileLayoutInfo[];
   targets?: CanonicalTargetOption[];
+  group?: {
+    sheets: string[];
+    sheet?: string;
+    header_row?: number;
+    customer_column?: string;
+    digest?: string;
+    columns?: string[];
+    samples?: Record<string, string[]>;
+    detected_mapping?: Record<string, string>;
+    groups?: { token: string; name: string; rows: number; customer_id: number | null }[];
+  };
 };
 
 type BatchJobResult = {
@@ -118,6 +135,7 @@ type BatchJobResult = {
 type BatchJobsResponse = {
   group_count: number;
   jobs: BatchJobResult[];
+  held_rows?: number;
 };
 
 type UploadJobDetail = {
@@ -328,6 +346,14 @@ export function CstBulkUploadDialog({
 }: CstBulkUploadDialogProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [customerId, setCustomerId] = useState<number | ''>('');
+  const [groupMode, setGroupMode] = useState(false);
+  const [feedName, setFeedName] = useState('');
+  const [sheet, setSheet] = useState('');
+  const [headerRow, setHeaderRow] = useState('');
+  const [customerColumn, setCustomerColumn] = useState('');
+  const [allocations, setAllocations] = useState<Record<string, number>>({});
+  const [groupDraft, setGroupDraft] = useState<Record<string, string>>({});
+  const [reportWeek, setReportWeek] = useState('');
   // A "missing report" link from the Sell-through tab opens the upload for that customer.
   useEffect(() => {
     if (open && initialCustomerId != null) setCustomerId((c) => (c === '' ? initialCustomerId : c));
@@ -347,8 +373,8 @@ export function CstBulkUploadDialog({
   const qc = useQueryClient();
 
   const { data: customers, isLoading: customersLoading } = useQuery({
-    queryKey: ['cst-reporting-customers'],
-    queryFn: ({ signal }) => apiGet<ReportingCustomer[]>('/api/v1/imports/cst/reporting-customers', { signal }),
+    queryKey: ['cst-upload-customers'],
+    queryFn: ({ signal }) => apiGet<ReportingCustomer[]>('/api/v1/imports/cst/upload-customers', { signal }),
     enabled: open,
   });
 
@@ -371,6 +397,12 @@ export function CstBulkUploadDialog({
     setLayoutNames({});
     setRemapped({});
     setProcessing([]);
+    setSheet('');
+    setHeaderRow('');
+    setCustomerColumn('');
+    setAllocations({});
+    setGroupDraft({});
+    setReportWeek('');
   }, []);
 
   const addFiles = useCallback(
@@ -406,19 +438,43 @@ export function CstBulkUploadDialog({
     [resetPreview]
   );
 
-  const canPropose = customerId !== '' && files.length > 0;
+  const canPropose = groupMode ? Boolean(feedName.trim()) && files.length === 1 : customerId !== '' && files.length > 0;
+  const groupReport = preview?.group;
+  const groupSheetReady = Boolean(groupReport?.columns && groupReport.sheet === sheet &&
+    String(groupReport.header_row) === headerRow);
+  const groupAllocationReady = groupSheetReady && Boolean(groupReport?.groups &&
+    groupReport.customer_column === customerColumn);
 
   const propose = useMutation({
     mutationFn: async (): Promise<BatchProposeResponse> => {
-      if (customerId === '') throw new Error('Pick the reporting customer first');
       const fd = new FormData();
-      fd.append('customer_id', String(customerId));
+      if (groupMode) {
+        fd.append('group', JSON.stringify({
+          feed_name: feedName, sheet: sheet || undefined,
+          header_row: headerRow ? Number(headerRow) : undefined,
+          customer_column: customerColumn || undefined,
+        }));
+      } else {
+        if (customerId === '') throw new Error('Pick the customer first');
+        fd.append('customer_id', String(customerId));
+      }
       for (const file of files) fd.append('files', file);
       return apiPostFormData<BatchProposeResponse>('/api/v1/imports/cst/batch-propose', fd);
     },
     onSuccess: (data) => {
       setPreview(data);
       setResults(null);
+      if (data.group) {
+        const report = data.group;
+        if (report.header_row) setHeaderRow(String(report.header_row));
+        setGroupDraft((draft) => report.customer_column ? draft : report.detected_mapping ?? {});
+        setAllocations(Object.fromEntries(
+          (report.groups ?? []).flatMap(({ token, customer_id }) =>
+            customer_id == null ? [] : [[token, customer_id]]
+          )
+        ));
+        return;
+      }
       // Each distinct unmatched header set starts from what the parser detected (and the closest saved layout).
       const nextDrafts: Record<string, Record<string, string>> = {};
       const nextNames: Record<string, string> = {};
@@ -495,15 +551,31 @@ export function CstBulkUploadDialog({
     [newLayouts, drafts]
   );
   const readableCount = (preview?.files ?? []).filter((f) => f.readable).length;
-  const canUpload = canPropose && preview != null && readableCount > 0 && mappingGaps.length === 0;
+  const hasGroupPeriodColumn = Object.values(groupDraft).includes('raw_period_ref');
+  const validReportWeek = new Date(reportWeek).getUTCDay() === 1;
+  const canUpload = canPropose && (groupMode
+    ? groupAllocationReady && Object.keys(allocations).length > 0 && missingGroups(groupDraft).length === 0
+      && (hasGroupPeriodColumn || validReportWeek)
+    : preview != null && readableCount > 0 && mappingGaps.length === 0);
+  const heldRows = (groupReport?.groups ?? []).reduce(
+    (total, row) => total + (allocations[row.token] == null ? row.rows : 0), 0
+  );
 
   const upload = useMutation({
     mutationFn: async (): Promise<BatchJobsResponse> => {
-      if (customerId === '') throw new Error('Pick the reporting customer first');
       const fd = new FormData();
-      fd.append('customer_id', String(customerId));
       for (const file of files) fd.append('files', file);
-      if (newLayouts.length) {
+      if (groupMode) {
+        fd.append('group', JSON.stringify({
+          feed_name: feedName, sheet, header_row: Number(headerRow), customer_column: customerColumn,
+          digest: groupReport?.digest, allocations, field_mapping: groupDraft,
+          ...(hasGroupPeriodColumn ? {} : { report_week: reportWeek }),
+        }));
+      } else {
+        if (customerId === '') throw new Error('Pick the customer first');
+        fd.append('customer_id', String(customerId));
+      }
+      if (!groupMode && newLayouts.length) {
         fd.append(
           'layouts',
           JSON.stringify(
@@ -544,8 +616,8 @@ export function CstBulkUploadDialog({
     onJobsCreated(ids);
     const jobFailed = polls.some((q) => q.data?.job != null && uploadJobFailed(q.data.job));
     // Stay open when a file could not be placed or a load failed, so the reason stays on screen.
-    if (!jobFailed && !(results?.jobs ?? []).some((j) => j.outcome === 'error')) closeDialog();
-  }, [processingDone, processing, polls, results, onJobsCreated, closeDialog]);
+    if (!groupMode && !jobFailed && !(results?.jobs ?? []).some((j) => j.outcome === 'error')) closeDialog();
+  }, [processingDone, processing, polls, results, onJobsCreated, closeDialog, groupMode]);
 
   const targets = preview?.targets ?? [];
   /** The older single product column is offered for a layout only while that layout still maps it. */
@@ -560,38 +632,51 @@ export function CstBulkUploadDialog({
       <DialogTitle>Upload customer sell-through</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ mt: 1 }}>
-          <Typography variant="body2" color="text.secondary">
-            Pick the reporting customer, then drop their files. Every file loads into the one sell-through table
-            with its standard columns; the period is taken from each file&apos;s content. The first time a file
-            has headers this customer has not used before, you map them once and the layout is saved for the next
-            upload.
-          </Typography>
-
-          <FormControl size="small" sx={{ maxWidth: 420 }} disabled={customersLoading || busy}>
-            <InputLabel id="cst-customer-label">Reporting customer</InputLabel>
-            <Select
-              labelId="cst-customer-label"
-              label="Reporting customer"
-              value={customerId}
+          <TextField
+            select size="small" label="Assign customers" value={groupMode ? 'file' : 'single'}
+            disabled={busy || propose.isPending}
+            onChange={(event) => {
+              setGroupMode(event.target.value === 'file');
+              resetPreview();
+            }}
+          >
+            <MenuItem value="single">One customer</MenuItem>
+            <MenuItem value="file">Customers from file</MenuItem>
+          </TextField>
+          {groupMode ? (
+            <TextField
+              size="small" label="Report feed name" value={feedName}
+              disabled={busy || propose.isPending} inputProps={{ maxLength: 200 }}
+              helperText="Use the same name next time to reuse the approved customer mappings."
               onChange={(e) => {
-                setCustomerId(e.target.value === '' ? '' : Number(e.target.value));
+                setFeedName(e.target.value);
                 resetPreview();
               }}
+            />
+          ) : (
+            <Autocomplete
+              openOnFocus
+              size="small"
+              options={customers ?? []}
+              filterOptions={filterCustomers}
+              getOptionLabel={(option) => option.name}
+              getOptionKey={(option) => option.id}
+              isOptionEqualToValue={(option, value) => option.id === value.id}
+              value={customers?.find((customer) => customer.id === customerId) ?? null}
+              loading={customersLoading}
+              disabled={busy || propose.isPending}
+              onChange={(_, value) => {
+                setCustomerId(value?.id ?? '');
+                resetPreview();
+              }}
+              renderInput={(params) => <TextField {...params} label="Customer" />}
               data-testid="cst-customer-select"
-            >
-              {(customers ?? []).map((c) => (
-                <MenuItem key={c.id} value={c.id}>
-                  {c.name}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-          {!customersLoading && customers && customers.length === 0 ? (
-            <Alert severity="warning">
-              No customer is ticked as a reporting customer. Switch on Reports expected for a customer in Sell-through steward → Key accounts &amp; feed profile.
-            </Alert>
+            />
+          )}
+          {!groupMode && !customersLoading && customers && customers.length === 0 ? (
+            <Alert severity="warning">No active customers are available in Customer Master.</Alert>
           ) : null}
-          {customerId === '' ? null : <SavedLayouts customerId={customerId} />}
+          {groupMode || customerId === '' ? null : <SavedLayouts customerId={customerId} />}
 
           <CstUploadOptionsFields
             value={options}
@@ -604,7 +689,7 @@ export function CstBulkUploadDialog({
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
-              addFiles(e.dataTransfer.files);
+              if (!busy && !propose.isPending) addFiles(e.dataTransfer.files);
             }}
             sx={{ border: '1px dashed', borderColor: 'divider', borderRadius: 1, p: 2, textAlign: 'center' }}
             data-testid="cst-bulk-dropzone"
@@ -681,20 +766,116 @@ export function CstBulkUploadDialog({
               </TableBody>
             </Table>
           ) : null}
-          {canPropose && !preview ? (
+          {groupMode && files.length > 1 ? <Alert severity="warning">Choose one group report.</Alert> : null}
+          {groupMode && groupReport?.sheets ? (
+            <Stack spacing={1}>
+              <TextField
+                select size="small" label="Detail worksheet" value={sheet} disabled={busy || propose.isPending}
+                onChange={(e) => {
+                  setSheet(e.target.value);
+                  setHeaderRow('');
+                  setCustomerColumn('');
+                }}
+              >
+                {groupReport.sheets.map((name) => <MenuItem key={name} value={name}>{name}</MenuItem>)}
+              </TextField>
+              {sheet ? (
+                <TextField
+                  size="small" label="Header row" type="number" value={headerRow} disabled={busy || propose.isPending}
+                  inputProps={{ min: 1 }} onChange={(e) => {
+                    setHeaderRow(e.target.value);
+                    setCustomerColumn('');
+                  }}
+                />
+              ) : null}
+              {groupSheetReady ? (
+                <TextField
+                  select size="small" label="Customer column" value={customerColumn} disabled={busy || propose.isPending}
+                  onChange={(e) => setCustomerColumn(e.target.value)}
+                >
+                  {groupReport.columns?.map((col) => <MenuItem key={col} value={col}>{col}</MenuItem>)}
+                </TextField>
+              ) : null}
+            </Stack>
+          ) : null}
+          {canPropose && (groupMode || !preview) ? (
             <Button
               variant="outlined"
               onClick={() => void propose.mutateAsync()}
-              disabled={propose.isPending}
+              disabled={propose.isPending || busy}
               data-testid="cst-bulk-preview-groups"
             >
-              Check column layouts
+              {groupMode
+                ? customerColumn ? 'Preview customer allocation' : sheet ? 'Check worksheet' : 'Check workbook'
+                : 'Check column layouts'}
             </Button>
           ) : null}
           {propose.isPending ? <LinearProgress /> : null}
           {propose.isError ? <Alert severity="error">{safeDisplayError(propose.error)}</Alert> : null}
 
-          {preview ? (
+          {groupMode && groupAllocationReady && groupReport?.groups ? (
+            <Stack spacing={1} data-testid="cst-group-allocation">
+              <Table size="small" aria-label="Customer allocation">
+                <TableHead><TableRow><TableCell>Customer in file</TableCell><TableCell>Rows</TableCell><TableCell>Customer Master</TableCell></TableRow></TableHead>
+                <TableBody>
+                  {groupReport.groups.map((row) => (
+                    <TableRow key={row.token}>
+                      <TableCell>{row.name || 'Blank'}</TableCell>
+                      <TableCell>{row.rows.toLocaleString()}</TableCell>
+                      <TableCell>
+                        <Autocomplete
+                          size="small"
+                          options={customers ?? []}
+                          filterOptions={filterCustomers}
+                          getOptionLabel={(option) => option.name}
+                          getOptionKey={(option) => option.id}
+                          isOptionEqualToValue={(option, value) => option.id === value.id}
+                          value={customers?.find((customer) => customer.id === allocations[row.token]) ?? null}
+                          disabled={!row.token || busy || propose.isPending}
+                          onChange={(_, customer) => setAllocations((previous) => {
+                            const next = { ...previous };
+                            if (customer) next[row.token] = customer.id;
+                            else delete next[row.token];
+                            return next;
+                          })}
+                          renderInput={(params) => (
+                            <TextField {...params} label={`Customer for ${row.name || 'blank rows'}`} placeholder="Keep held" />
+                          )}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              <Typography variant="body2" color="text.secondary">
+                Uploading saves your customer mappings for this report feed.
+              </Typography>
+              {heldRows > 0 ? <Alert severity="info">{heldRows.toLocaleString()} rows have no allocation and will stay out of sell-through.</Alert> : null}
+              <CanonicalColumnMappingPanel
+                testIdPrefix="cst-group-map"
+                fileHeaders={(groupReport.columns ?? []).filter((col) => col !== customerColumn)}
+                draft={groupDraft}
+                onChange={setGroupDraft}
+                columnSamples={groupReport.samples}
+                targetOptions={targetsFor(groupDraft)}
+                requiredGroups={REQUIRED_GROUPS}
+                disabled={busy || propose.isPending}
+              />
+              {!hasGroupPeriodColumn ? (
+                <TextField
+                  type="date"
+                  size="small"
+                  label="Report week starting"
+                  value={reportWeek}
+                  onChange={(event) => setReportWeek(event.target.value)}
+                  slotProps={{ inputLabel: { shrink: true } }}
+                  error={reportWeek !== '' && !validReportWeek}
+                  helperText="Choose the Monday for a weekly file without a Period column."
+                />
+              ) : null}
+            </Stack>
+          ) : null}
+          {preview && !groupMode ? (
             <Stack spacing={2} data-testid="cst-bulk-group-preview">
               {(preview.files ?? [])
                 .filter((f) => !f.readable)
@@ -807,7 +988,8 @@ export function CstBulkUploadDialog({
                 if (job) {
                   return (
                     <Alert severity="success" key={r.import_job_id} data-testid="cst-bulk-job-done">
-                      {label}: {job.stage === 'loaded' ? 'loaded' : 'read and checked'}
+                      {groupMode ? <Link href={`/admin/imports?job=${job.id}`}>{label}</Link> : label}
+                      {': '}{job.stage === 'loaded' ? 'loaded' : 'read and checked'}
                       {job.status === 'completed_with_errors' && job.error_summary ? ` (${job.error_summary})` : ''}
                     </Alert>
                   );
@@ -850,7 +1032,7 @@ export function CstBulkUploadDialog({
         </Button>
         <Button
           variant="contained"
-          disabled={!canUpload || busy || propose.isPending}
+          disabled={!canUpload || busy || propose.isPending || (groupMode && processingDone)}
           onClick={() => void upload.mutateAsync()}
           startIcon={busy ? <CircularProgress size={16} /> : undefined}
           data-testid="cst-bulk-upload-submit"
