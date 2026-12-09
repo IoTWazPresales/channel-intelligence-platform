@@ -4571,3 +4571,13 @@ Older CST layouts and the non-flat parser path still use first-match product res
 **Refresh plan** evaluates the suggestions already saved on the job. DSI and Shipment also expose server revalidation. CST has **Preview held rows** to check newly matchable rows after a catalogue update, with an explicit operator confirmation before loading. The Products queue needs an equivalent way to refresh suggestions without reloading facts or saving mappings. Job 1703 had zero suggestions from both the stored and fresh catalogue checks on 9 Dec, so refreshing alone would not have resolved its remaining barcodes.
 
 **TRIGGER** — Product Master changes while a CST job has open candidates that need new suggestions.
+
+---
+
+## BACKLOG-300 — Accept group reports and ad hoc customers in sell-through uploads
+
+The upload picker, column preview and job creation currently require a reporting customer. The worker assigns the chosen customer to every row. The live Hifi and Incredible Connection feed profiles have exact `Chain` filters for `HiFi Corp` and `Incredible Connection` respectively. The archived combined Pepkor workbook uses those names on one sheet and `HIFI` and `IC` on another. The layout preview selected a worksheet with comparison columns. JD Furniture is an existing Customer Master account without the reporting flag.
+
+Allow any eligible Customer Master account to receive a sell-through upload. Keep **Reports expected** for regular report tracking and existing reporting views. Add a group-report option that lets the operator select the worksheet and customer column, review each distinct source name with row counts, and confirm how it maps to Customer Master. Keep unknown names, ambiguous names and group totals out of customer facts until the operator resolves them. Reuse the existing customer-scoped import jobs, writer and per-customer rules, and retain the original file and source row lineage.
+
+**TRIGGER** — An ad hoc customer needs a sell-through upload, or a single group file needs to load multiple customers. Pepkor is the live example reported on 9 Dec 2026.
