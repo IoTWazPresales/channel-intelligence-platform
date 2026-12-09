@@ -137,7 +137,7 @@ describe('CstImportJobResolutionSection', () => {
     const row = await screen.findByRole('row', { name: /HiFi Corp/i });
     expect(within(row).getByText('30')).toBeVisible();
     await user.click(screen.getByTestId('cst-import-row-map-203'));
-    expect(await screen.findByText('Search Customer Master')).toBeVisible();
+    expect(await screen.findByLabelText('Search Customer Master')).toBeVisible();
     expect(screen.getByTestId('cst-import-suggestion-cards-item-11')).toBeVisible();
   });
 });

@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-09 — `a6205b7d` moves group sell-through workbook processing to one background upload and customer review to the existing CST steward.
 - 2026-12-09 — `0d64605a` adds group and ad hoc CST uploads through the existing import jobs. Verified the historical case and payment evidence upload entry points for CPOR.
 - 2026-12-09 — Checked the single-customer CST upload against the live Hifi and Incredible Connection filters and the archived Pepkor group workbook. BACKLOG-300 records ad hoc customers and group-file customer allocation.
 - 2026-12-09 — Traced Computer Mania jobs 1705–1708 to the missing on-hand mapping in saved layout 14. Verified the correction in the live `8ec6a71c` dialog and validated all 10,807 parsed rows with stock on `cip_test`.

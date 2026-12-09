@@ -19,6 +19,12 @@
   - commit (background, async status model)
 - Mapping allows canonical targets plus explicit dispositions (`ignore`, `stage_raw`, `attribute_candidate`).
 
+## Group customer sell-through (verified 2026-12-09)
+
+- The group form of `/imports/cst/batch-jobs` stores the workbook once and queues `imports.process_job`. The worker samples the headers and reads the selected detail sheet into staging. A saved layout for the feed resolves future worksheet and heading choices.
+- Each distinct customer name becomes a candidate in the existing CST steward. Blank names can be ignored. Approved mappings are scoped to the named feed and tenant.
+- The existing CST Apply worker creates and validates the customer jobs. The group job preserves the original source and links to those jobs for their Product and Location review. Only an Apply on a customer job writes facts through the existing CST writer.
+
 ## Persistence behavior
 - Validation pass writes staging snapshot (`staged_metadata`) and messages in `import_row_result`.
 - Commit writes canonical product updates and optional catalog/EAV materialization.
