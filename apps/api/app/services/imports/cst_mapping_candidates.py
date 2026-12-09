@@ -31,6 +31,7 @@ from app.services.imports.cst_d1 import (
     record_learned_trailer,
     remember_cst_product_mapping,
 )
+from app.services.imports.cst_group_upload import CST_CUSTOMER_ENTITY, GROUP_INTAKE
 from app.services.imports.customer_sell_through import (
     line_identifier_tokens,
     line_primary_token,
@@ -43,7 +44,7 @@ logger = logging.getLogger(__name__)
 
 CST_PRODUCT_ENTITY = "cst_product_token"
 CST_LOCATION_ENTITY = "cst_location_token"
-_CST_ENTITY_TYPES = (CST_PRODUCT_ENTITY, CST_LOCATION_ENTITY)
+_CST_ENTITY_TYPES = (CST_PRODUCT_ENTITY, CST_LOCATION_ENTITY, CST_CUSTOMER_ENTITY)
 _CST_TERMINAL_STATUSES = frozenset({"resolved", "ignored"})
 # Staging-line statuses a steward mapping turns into "resolved" (the same ones a re-process would).
 _STEWARD_RESOLVABLE_STATUSES = frozenset({"pending", "unresolved", "ai_suggested", "ai_auto_resolved"})
@@ -132,6 +133,8 @@ def open_cst_candidate_suggestions(
     )
     if not open_candidates:
         return []
+    if GROUP_INTAKE in (job.staged_metadata or {}):
+        return [(cand, _suggestions_from_candidate(cand)) for cand in open_candidates]
 
     customer_id = resolve_customer_id_for_job(db, job)
     product_index = load_product_index(db, tenant_id=job.tenant_id)
@@ -439,7 +442,17 @@ def _get_cst_candidate_or_raise(
         raise CstCandidateOpError(404, "CST mapping candidate not found for this job")
     if cand.entity_type not in _CST_ENTITY_TYPES:
         raise CstCandidateOpError(400, f"Unsupported entity_type: {cand.entity_type}")
+    if cand.entity_type == CST_CUSTOMER_ENTITY:
+        _editable_group_job(session, job_id)
     return cand
+
+
+def _editable_group_job(session: Session, job_id: int) -> ImportJob:
+    job = session.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update())
+    group = (job.staged_metadata or {}).get(GROUP_INTAKE) if job else None
+    if not group or job.status == "running" or group.get("children"):
+        raise CstCandidateOpError(409, "Customer assignments are locked for this job.")
+    return job
 
 
 def _patch_staging_for_resolved_candidate(
@@ -541,6 +554,16 @@ def resolve_cst_candidate_sync(
     """Map a candidate (steward). A product mapping is also remembered for the customer: a CONFIRMED
     article alias and, when the steward confirmed a catalogue prefix, a learned trailer."""
     cand = _get_cst_candidate_or_raise(session, job_id, candidate_id)
+    if cand.entity_type == CST_CUSTOMER_ENTITY:
+        from app.services.imports.cst_layouts import upload_customer
+
+        job = session.get(ImportJob, job_id)
+        if not cand.normalized_key:
+            raise CstCandidateOpError(400, "Ignore blank customer rows.")
+        try:
+            entity_id = upload_customer(session, entity_id, job.tenant_id).id
+        except ValueError as exc:
+            raise CstCandidateOpError(400, str(exc)) from exc
     memory = (
         _remember_product_mapping(session, cand, int(entity_id), actor)
         if cand.entity_type == CST_PRODUCT_ENTITY
@@ -557,7 +580,8 @@ def resolve_cst_candidate_sync(
     if memory is not None:
         ctx["steward_memory"] = memory
     cand.context = to_jsonable(ctx)
-    _patch_staging_for_resolved_candidate(session, cand)
+    if cand.entity_type != CST_CUSTOMER_ENTITY:
+        _patch_staging_for_resolved_candidate(session, cand)
     session.flush()
     return serialize_cst_candidate(cand)
 
@@ -609,6 +633,8 @@ def list_cst_mapping_candidates_sync(
         base = base.where(ImportEntityMappingCandidate.entity_type == CST_PRODUCT_ENTITY)
     elif entity == "location":
         base = base.where(ImportEntityMappingCandidate.entity_type == CST_LOCATION_ENTITY)
+    elif entity == "customer":
+        base = base.where(ImportEntityMappingCandidate.entity_type == CST_CUSTOMER_ENTITY)
 
     if status == "open":
         base = base.where(ImportEntityMappingCandidate.status.notin_(tuple(_CST_TERMINAL_STATUSES)))

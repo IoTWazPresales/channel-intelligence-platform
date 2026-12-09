@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -94,60 +94,24 @@ describe('CstBulkUploadDialog', () => {
     expect(apiGetMock.mock.calls.map((c) => c[0])).not.toContain('/api/v1/imports/sources');
   });
 
-  it('checks a chosen worksheet and submits one confirmed group allocation', async () => {
-    const columns = ['Chain', 'EAN', 'Sales'];
-    const group = {
-      sheets: ['Overview', 'Detail'],
-      sheet: 'Detail',
-      columns,
-      header_row: 2,
-      digest: 'a'.repeat(64),
-      detected_mapping: { EAN: 'raw_barcode_token', Sales: 'units_sold' },
-    };
-    apiPostMock
-      .mockResolvedValueOnce({ group: { sheets: group.sheets }, targets: TARGETS })
-      .mockResolvedValueOnce({ group, targets: TARGETS })
-      .mockResolvedValueOnce({
-        group: {
-          ...group,
-          customer_column: 'Chain',
-          groups: [
-            { token: 'shop a', name: 'Shop A', rows: 4, customer_id: 20 },
-            { token: 'unassigned', name: 'Unassigned', rows: 2, customer_id: null },
-          ],
-        },
-        targets: TARGETS,
-      })
-      .mockResolvedValueOnce({ group_count: 1, jobs: [{ outcome: 'created', import_job_id: 72, filenames: ['Group.csv'] }] });
-    const { user, container } = renderDialog();
+  it('uploads a group workbook once and opens the steward job', async () => {
+    apiPostMock.mockResolvedValueOnce({
+      group_count: 1,
+      jobs: [{ outcome: 'created', import_job_id: 72, status: 'running', filenames: ['Group.csv'] }],
+    });
+    const { user, container, onJobsCreated } = renderDialog();
     await user.click(screen.getByRole('combobox', { name: 'Assign customers' }));
     await user.click(await screen.findByRole('option', { name: 'Customers from file' }));
     await user.type(screen.getByRole('textbox', { name: 'Report feed name' }), 'Weekly group');
     await user.upload(container.ownerDocument.querySelector('input[type="file"]')!, file('Group.csv'));
-    await user.click(screen.getByRole('button', { name: 'Check workbook' }));
-    await user.click(await screen.findByRole('combobox', { name: 'Detail worksheet' }));
-    await user.click(await screen.findByRole('option', { name: 'Detail' }));
-    await user.click(screen.getByRole('button', { name: 'Check worksheet' }));
-    await user.click(await screen.findByRole('combobox', { name: 'Customer column' }));
-    await user.click(await screen.findByRole('option', { name: 'Chain' }));
-    await user.click(screen.getByRole('button', { name: 'Preview customer allocation' }));
-    expect(await screen.findByText(/2 rows have no allocation/)).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Upload files' })).toBeDisabled();
-    fireEvent.change(screen.getByLabelText('Report week starting'), { target: { value: '2026-12-07' } });
+    expect(screen.queryByRole('button', { name: 'Check workbook' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Upload files' }));
-    expect(await screen.findByRole('link', { name: 'Group.csv' })).toHaveAttribute('href', '/admin/imports?job=72');
-    const form = apiPostMock.mock.calls.at(-1)?.[1] as FormData;
+    await waitFor(() => expect(onJobsCreated).toHaveBeenCalledWith([72]));
+    expect(apiPostMock).toHaveBeenCalledTimes(1);
+    expect(apiPostMock.mock.calls[0]?.[0]).toBe('/api/v1/imports/cst/batch-jobs');
+    const form = apiPostMock.mock.calls[0]?.[1] as FormData;
     expect(form.get('customer_id')).toBeNull();
-    expect(JSON.parse(String(form.get('group')))).toEqual({
-      feed_name: 'Weekly group',
-      sheet: 'Detail',
-      header_row: 2,
-      customer_column: 'Chain',
-      digest: group.digest,
-      allocations: { 'shop a': 20 },
-      field_mapping: group.detected_mapping,
-      report_week: '2026-12-07',
-    });
+    expect(JSON.parse(String(form.get('group')))).toEqual({ feed_name: 'Weekly group' });
   });
 
   it('shows the customer\'s saved layouts and renames one', async () => {

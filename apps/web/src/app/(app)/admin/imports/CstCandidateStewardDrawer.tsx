@@ -157,8 +157,14 @@ export function CstCandidateStewardDrawer({
   const { evidence, error: evidenceError } = useCandidateEvidence(candidate, entity === 'product');
 
   const fetchOptions = useCallback(
-    (q: string, signal: AbortSignal) => {
+    async (q: string, signal: AbortSignal) => {
       if (entity === 'product') return fetchProductOptions(q, signal);
+      if (entity === 'customer') {
+        const rows = await apiGet<{ id: number; name: string; code: string }[]>(
+          `/api/v1/imports/cst/upload-customers?q=${encodeURIComponent(q)}`, { signal }
+        );
+        return rows.map((row) => ({ id: row.id, label: `${row.name} (${row.code})` }));
+      }
       if (customerId == null) return Promise.resolve([]);
       return fetchLocationOptions(customerId, q, signal);
     },
@@ -311,7 +317,7 @@ export function CstCandidateStewardDrawer({
                   onChange={setTarget}
                   fetchOptions={fetchOptions}
                   getOptionLabel={(o) => o.label}
-                  label={entity === 'product' ? 'Search product master' : 'Search locations'}
+                  label={entity === 'product' ? 'Search product master' : entity === 'customer' ? 'Search Customer Master' : 'Search locations'}
                   disabled={Boolean(busy || pending)}
                 />
               )}

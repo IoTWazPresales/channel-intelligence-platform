@@ -71,6 +71,7 @@ function emptyCounts(): CstEntityTabCounts {
   return {
     product: { total: null, needsWork: null },
     location: { total: null, needsWork: null },
+    customer: { total: null, needsWork: null },
   };
 }
 
@@ -78,7 +79,7 @@ function defaultCstFiltersForTab(tab: CstEntityTabId): StewardCandidateFilterSta
   // Shared StewardEntityFilter has no `location`; tab scopes the API (entity filter is hidden).
   return {
     ...defaultStewardCandidateFilterState(),
-    entity: tab === 'product' ? 'product' : 'all',
+    entity: tab === 'location' ? 'all' : tab,
     party: 'all',
     queue: 'needs_review',
   };
@@ -195,17 +196,19 @@ export function CstImportJobResolutionSection({
   importJobId,
   onInvalidate: onInvalidateProp,
   initialTab,
+  customerGroup = false,
   initialSearch,
   focusNormalizedKey,
 }: {
   importJobId: number;
   onInvalidate?: () => void;
   initialTab?: CstEntityTabId;
+  customerGroup?: boolean;
   initialSearch?: string;
   focusNormalizedKey?: string;
 }) {
   const qc = useQueryClient();
-  const startTab = initialTab ?? 'product';
+  const startTab = customerGroup ? 'customer' : initialTab ?? 'product';
   const [activeTab, setActiveTab] = useState<CstEntityTabId>(startTab);
   const [activeFilters, setActiveFilters] = useState<StewardCandidateFilterState>(() =>
     defaultCstFiltersForTab(startTab)
@@ -258,6 +261,13 @@ export function CstImportJobResolutionSection({
     queryKey: ['imports', 'cst-candidate-counts', importJobId],
     enabled: importJobId > 0,
     queryFn: async ({ signal }) => {
+      if (customerGroup) {
+        const customer = await apiGet<{ total: number }>(
+          `/api/v1/imports/jobs/${importJobId}/cst-candidates?skip=0&limit=1&entity=customer&status=open`,
+          { signal }
+        );
+        return { ...emptyCounts(), customer: { total: customer.total, needsWork: customer.total } };
+      }
       // As the shipment tab counts: a tab counts the tokens still open (mapped and ignored ones drop
       // out), so the number matches the list under it.
       const [productOpen, locationOpen] = await Promise.all([
@@ -271,6 +281,7 @@ export function CstImportJobResolutionSection({
         ),
       ]);
       const counts: CstEntityTabCounts = {
+        ...emptyCounts(),
         product: { total: productOpen.total, needsWork: productOpen.total },
         location: { total: locationOpen.total, needsWork: locationOpen.total },
       };
@@ -286,7 +297,7 @@ export function CstImportJobResolutionSection({
         id: c.id,
         entity_type: c.entity_type,
         normalized_key: c.normalized_key,
-        token: c.normalized_key,
+        token: customerGroup ? c.sample_raw_values?.[0] || 'Blank customer name' : c.normalized_key,
         sourceProductIdentifiers: sourceProductIdentifiers(c.context),
         row_count: c.row_count,
         total_units: c.total_units ?? null,
@@ -301,7 +312,7 @@ export function CstImportJobResolutionSection({
         suggestions: c.suggestions ?? [],
         suggested_entity_id: c.suggested_entity_id,
       })),
-    [candidatesPage.candidates]
+    [candidatesPage.candidates, customerGroup]
   );
 
   const filteredRows = useMemo(
@@ -548,7 +559,7 @@ export function CstImportJobResolutionSection({
             columns={[
               {
                 id: 'token',
-                header: activeTab === 'product' ? 'Product in report' : 'Location in report',
+                header: activeTab === 'product' ? 'Product in report' : activeTab === 'customer' ? 'Customer in report' : 'Location in report',
                 cell: (r) => r.sourceProductIdentifiers.length ? (
                   <Stack spacing={0.25} sx={{ overflowWrap: 'anywhere' }}>
                     {r.sourceProductIdentifiers.map(({ label, values }) => (
@@ -658,7 +669,7 @@ export function CstImportJobResolutionSection({
             }}
             tabsSlot={
               <StewardEntityTabsBar
-                tabs={CST_ENTITY_TAB_DEFS}
+                tabs={CST_ENTITY_TAB_DEFS.filter(({ id }) => customerGroup ? id === 'customer' : id !== 'customer')}
                 activeTab={activeTab}
                 onChange={setActiveTab}
                 counts={counts}
@@ -686,7 +697,7 @@ export function CstImportJobResolutionSection({
                 />
                 <TextField
                   size="small"
-                  label={activeTab === 'product' ? 'Search model, barcode or product code' : 'Search locations'}
+                  label={activeTab === 'product' ? 'Search model, barcode or product code' : activeTab === 'customer' ? 'Search customer names' : 'Search locations'}
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   data-testid="cst-import-search"

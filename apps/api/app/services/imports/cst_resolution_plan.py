@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.models.import_distributor_si import ImportEntityMappingCandidate
 from app.models.ingestion import ImportJob
+from app.services.imports.cst_group_upload import CST_CUSTOMER_ENTITY
 from app.services.imports.cst_mapping_candidates import (
     CST_LOCATION_ENTITY,
     CST_PRODUCT_ENTITY,
@@ -30,11 +31,13 @@ TEMPLATE_SLUG = "customer_sell_through"
 _ACTION_BY_ENTITY: dict[str, str] = {
     "product": "map_product",
     "location": "map_location",
+    "customer": "map_customer",
 }
 
 _ENTITY_FROM_TYPE: dict[str, str] = {
     CST_PRODUCT_ENTITY: "product",
     CST_LOCATION_ENTITY: "location",
+    CST_CUSTOMER_ENTITY: "customer",
 }
 
 

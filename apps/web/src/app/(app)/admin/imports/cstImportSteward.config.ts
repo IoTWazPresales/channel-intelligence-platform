@@ -2,7 +2,7 @@ import type { QueryClient } from '@tanstack/react-query';
 
 import type { ImportStewardListCopy } from '@/features/import-steward/importStewardCandidateWorkspace.types';
 
-export type CstEntityTabId = 'product' | 'location';
+export type CstEntityTabId = 'product' | 'location' | 'customer';
 
 export type CstCandidateSuggestion = {
   dim_id: number;
@@ -87,6 +87,7 @@ export type CstMappingState = {
   customer_id?: number | null;
   blocking_errors?: string[];
   staged_metadata?: Record<string, unknown>;
+  targets?: import('@/features/import-mapping/CanonicalColumnMappingPanel').CanonicalTargetOption[];
 };
 
 export const CST_ENTITY_TAB_DEFS: ReadonlyArray<{
@@ -96,6 +97,7 @@ export const CST_ENTITY_TAB_DEFS: ReadonlyArray<{
 }> = [
   { id: 'product', label: 'Products', testId: 'cst-import-tab-product' },
   { id: 'location', label: 'Locations', testId: 'cst-import-tab-location' },
+  { id: 'customer', label: 'Customers', testId: 'cst-import-tab-customer' },
 ] as const;
 
 export function formatCstEntityTabLabel(
@@ -111,7 +113,7 @@ export function formatCstEntityTabLabel(
 const listShellCopy = {
   title: 'Sell-through unresolved tokens',
   description:
-    'Map product and location tokens for this customer sell-through job. Never auto-create masters.',
+    'Review source names and match them to existing records.',
   emptyOpenListMessage: 'No open sell-through mapping candidates for this entity.',
   emptyFilteredMessage: 'No tokens match this search. Clear the filter or pick another entity tab.',
   loadingLabel: 'Loading…',

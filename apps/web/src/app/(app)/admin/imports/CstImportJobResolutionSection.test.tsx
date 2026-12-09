@@ -117,4 +117,27 @@ describe('CstImportJobResolutionSection', () => {
     await waitFor(() => expect(screen.queryByText('widget-x')).not.toBeInTheDocument());
     expect(row).toBeVisible();
   });
+
+  it('reviews group customer names in the shared steward drawer', async () => {
+    const user = userEvent.setup();
+    const customer: CstMappingCandidate = {
+      id: 203, import_job_id: 7, entity_type: 'cst_customer_token',
+      normalized_key: 'hifi corp', row_count: 30, status: 'needs_review',
+      sample_raw_values: ['HiFi Corp'],
+      suggestions: [{ dim_id: 11, label: 'Hifi', score: 1, reason: 'exact_customer' }],
+    };
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.includes('cst-mapping-state')) return { job_id: 7 };
+      if (path.includes('entity=customer')) return { items: [customer], total: 1, skip: 0, limit: 100 };
+      return {};
+    });
+    renderWithClient(<CstImportJobResolutionSection importJobId={7} customerGroup />);
+    expect(await screen.findByTestId('cst-import-tab-customer')).toBeVisible();
+    expect(screen.queryByTestId('cst-import-tab-product')).not.toBeInTheDocument();
+    const row = await screen.findByRole('row', { name: /HiFi Corp/i });
+    expect(within(row).getByText('30')).toBeVisible();
+    await user.click(screen.getByTestId('cst-import-row-map-203'));
+    expect(await screen.findByText('Search Customer Master')).toBeVisible();
+    expect(screen.getByTestId('cst-import-suggestion-cards-item-11')).toBeVisible();
+  });
 });

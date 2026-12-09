@@ -75,6 +75,10 @@ def run_cst_apply_sync(
         _emit("writing_facts", "Writing sell-through facts", current, total)
 
     try:
+        from app.services.imports.cst_group_upload import GROUP_INTAKE, finish_group_apply
+
+        if GROUP_INTAKE in (job.staged_metadata or {}):
+            return finish_group_apply(db, job, _emit)
         if preview_token is None:
             _emit("marking_matched", "Marking rows matched in the steward", 0, 0)
             marked = mark_steward_mapped_cst_lines_resolved(db, job_id)

@@ -257,65 +257,90 @@ def test_a_customer_that_is_not_ticked_can_upload_without_starting_a_reporting_s
     assert not is_reporting_customer(session, cid)
 
 
-@pytest.mark.parametrize("report_week", [None, date(2026, 3, 2)])
-def test_group_file_partitions_and_remembers_approved_feed_names(
-    session: Session, tmp_path, monkeypatch, report_week: date | None,
+@pytest.mark.parametrize("period_in_rows", [True, False])
+def test_group_intake_stages_once_and_uses_cst_steward_before_creating_customer_jobs(
+    session: Session, tmp_path, monkeypatch, period_in_rows: bool,
 ) -> None:
     from app.ingestion.pipeline import process_import_job_sync
     from app.models.import_customer_sellthrough_staging import ImportCustomerSellthroughStagingLine
-    from app.services.imports.cst_group_upload import create_group_jobs, preview_allocations, read_group_sheet
+    from app.services.imports.cst_apply_sync import run_cst_apply_sync
+    from app.services.imports.cst_group_upload import (
+        GROUP_INTAKE,
+        create_group_intake,
+        group_customers,
+        save_group_state,
+    )
+    from app.services.imports.cst_mapping_candidates import (
+        ignore_cst_candidate_sync,
+        resolve_cst_candidate_sync,
+    )
+    from app.services.imports.cst_resolution_plan_apply_sync import run_cst_resolution_plan_apply_orchestrator
 
     monkeypatch.setattr(get_settings(), "local_storage_path", str(tmp_path / "storage"))
-    first = _customer(session, "N0111L-GROUP-A", reporting=True)
-    second = _customer(session, "N0111L-GROUP-B", reporting=False)
+    cid = _customer(session, "N0111L-GROUP-INTAKE", reporting=False)
+    second = _customer(session, "N0111L-GROUP-OTHER", reporting=True)
     product = _products(session)[0]
-    path = tmp_path / "group.csv"
     data = _csv(
-        ["Account", *HEADER],
+        ["Chain", *(HEADER if period_in_rows else HEADER[:-1])],
         [
-            ["Chain A", product.sku, 3, 20, "2026-03-02"],
-            ["Unknown", product.sku, 100, 100, "2026-03-02"],
-            ["CHAIN B", product.sku, 5, 30, "2026-03-02"],
+            ["Chain A", product.sku, 3, 20, *(["2026-03-02"] if period_in_rows else [])],
+            ["Summary", product.sku, 100, 100, *(["2026-03-02"] if period_in_rows else [])],
+            ["N0111L-GROUP-OTHER", product.sku, 5, 30, *(["2026-03-02"] if period_in_rows else [])],
         ],
     )
-    path.write_bytes(data)
-    options = {"sheet": "Sheet1", "header_row": 1, "customer_column": "Account"}
-    preview = read_group_sheet(str(path), path.name, options)
-    preview_allocations(session, "default", "Retail weekly", preview)
-    assert [entry["customer_id"] for entry in preview["groups"]] == [None, None, None]
-
-    allocations = {"chain a": first, "chain b": second}
-    report = read_group_sheet(str(path), path.name, {**options, "allocations": allocations})
-    mapping = {name: value for name, value in MAPPING.items()
-               if report_week is None or value != "raw_period_ref"}
-    response = create_group_jobs(
-        session, tenant_id="default", feed_name="Retail weekly", filename=path.name, original=data,
-        report=report, allocations=allocations, field_mapping=mapping, import_mode="apply",
-        sales_only=False, stock_only=False, confirmed_year=None, report_week=report_week,
+    job = create_group_intake(
+        session, "default", "Retail intake", "group.csv", data,
+        sales_only=False, stock_only=False, confirmed_year=None,
     )
-    assert response["held_rows"] == 1
-    for outcome in response["jobs"]:
-        job = process_import_job_sync(session, outcome["import_job_id"])
-        assert job.stage == "loaded", job.error_summary
-        line = session.scalar(select(ImportCustomerSellthroughStagingLine).where(
-            ImportCustomerSellthroughStagingLine.import_job_id == job.id
-        ))
-        assert line is not None
-        assert line.period_start_date == date(2026, 3, 2)
-        if line.resolved_customer_id == first:
-            assert (line.source_row_number, line.raw_customer_token) == (2, "Chain A")
-        else:
-            assert line.resolved_customer_id == second
-            assert (line.source_row_number, line.raw_customer_token) == (4, "CHAIN B")
-        assert line.raw_row_payload["_cst_source_sheet"] == "Sheet1"
-    assert _facts(session, first) == (1, 3.0, 20.0)
-    assert _facts(session, second) == (1, 5.0, 30.0)
-    assert not is_reporting_customer(session, second)
+    job = process_import_job_sync(session, job.id)
+    assert job.stage == "validated", job.error_summary
+    state = job.staged_metadata[GROUP_INTAKE]
+    assert state["customer_column"] == "Chain"
+    assert state["staged_key"]
+    assert _facts(session, cid)[0] == 0
+    chain, ready, summary = group_customers(session, job.id)
+    assert (chain.normalized_key, chain.row_count, chain.status) == ("chain a", 1, "needs_review")
+    assert summary.normalized_key == "summary"
+    resolve_cst_candidate_sync(session, job.id, chain.id, cid)
+    ignore_cst_candidate_sync(session, job.id, summary.id)
+    assert ready.suggested_entity_id == second and ready.status == "needs_review"
+    plan = run_cst_resolution_plan_apply_orchestrator(session, job.id, {"candidate_ids": [ready.id]})
+    assert plan["applied"] == 1
+    mapping = MAPPING if period_in_rows else {k: v for k, v in MAPPING.items() if v != "raw_period_ref"}
+    save_group_state(job, {
+        **state, "field_mapping": mapping, "report_week": None if period_in_rows else "2026-03-02",
+    })
+    session.commit()
 
-    preview_allocations(session, "default", "Retail weekly", preview)
-    assert [entry["customer_id"] for entry in preview["groups"]] == [first, second, None]
-    preview_allocations(session, "default", "Different feed", preview)
-    assert [entry["customer_id"] for entry in preview["groups"]] == [None, None, None]
+    result = run_cst_apply_sync(session, job.id)
+    assert result["outcome"] == "validated", result
+    assert _facts(session, cid)[0] == 0
+    assert len(result["customer_jobs"]) == 2
+    for entry in result["customer_jobs"]:
+        child_id = entry["id"]
+        child = session.get(ImportJob, child_id)
+        assert child.stage == "validated", child.error_summary
+        line = session.scalar(select(ImportCustomerSellthroughStagingLine).where(
+            ImportCustomerSellthroughStagingLine.import_job_id == child_id,
+        ))
+        assert (line.source_row_number, line.period_start_date) == (
+            2 if line.resolved_customer_id == cid else 4, date(2026, 3, 2),
+        )
+        assert line.raw_row_payload["_cst_source_sheet"] == "Sheet1"
+        assert run_cst_apply_sync(session, child_id)["applied"] == 1
+    assert _facts(session, cid) == (1, 3.0, 20.0)
+    assert _facts(session, second) == (1, 5.0, 30.0)
+    assert run_cst_apply_sync(session, job.id)["customer_jobs"] == result["customer_jobs"]
+
+    later = create_group_intake(
+        session, "default", "Retail intake", "next.csv", data,
+        sales_only=False, stock_only=False, confirmed_year=None,
+    )
+    process_import_job_sync(session, later.id)
+    remembered, other, summary = group_customers(session, later.id)
+    assert (remembered.suggested_entity_id, remembered.status) == (cid, "resolved")
+    assert summary.status == "needs_review"
+    assert (other.suggested_entity_id, other.status) == (second, "resolved")
 
 
 def test_a_hidden_layout_is_not_matched_and_a_hidden_source_is_not_offered(session: Session) -> None:

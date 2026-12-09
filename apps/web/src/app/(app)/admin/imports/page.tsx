@@ -71,6 +71,7 @@ import { mappingStateMatchesJob } from './importWizardMappingReset';
 import { BulkLineupBackfillDialog } from './BulkLineupBackfillDialog';
 import { DsiBulkUploadDialog } from './DsiBulkUploadDialog';
 import { CstBulkUploadDialog } from './CstBulkUploadDialog';
+import { CstGroupJobReview, type CstGroupState } from './CstGroupJobReview';
 import { CstLayoutMoneyReviewDialog } from './CstLayoutMoneyReviewDialog';
 import { CstFilePeriodStrip, type CstFilePeriodRow } from './CstFilePeriodStrip';
 import { DsiCoveragePanel } from './DsiCoveragePanel';
@@ -769,6 +770,7 @@ function AdminImportsPageContent() {
   const cstJobRunning = (cstJobDetail?.status ?? '').trim().toLowerCase() === 'running';
   const cstJobLoaded = importJobApplyIsLoaded(cstJobDetail?.stage ?? '', cstJobDetail?.status ?? '');
   const cstJobMode = cstJobDetail?.import_mode?.trim().toLowerCase();
+  const cstGroup = cstJobDetail?.staged_metadata?.cst_group_intake as CstGroupState | undefined;
   const { data: cstProgress } = useImportJobProgressQuery(lastJobId, { enabled: cstJobRunning });
   const cstProgressLabel = cstProgress?.phase_label ?? cstJobDetail?.stage?.replace(/_/g, ' ');
   const cstRunningReport = (
@@ -4872,7 +4874,19 @@ function AdminImportsPageContent() {
           </Stack>
         ) : null}
 
-        {activeStep === 5 && isCst && selectedTemplate && lastJobId != null ? (
+        {(activeStep === 5 || activeStep === 6) && isCst && cstGroup && lastJobId != null ? (
+          <CstGroupJobReview
+            key={lastJobId}
+            jobId={lastJobId}
+            group={cstGroup}
+            running={cstJobRunning}
+            progressLabel={cstProgressLabel}
+            error={cstJobDetail?.error_summary}
+            onBack={() => setActiveStep(4)}
+          />
+        ) : null}
+
+        {activeStep === 5 && isCst && !cstGroup && selectedTemplate && lastJobId != null ? (
           <Stack spacing={2} data-testid="cst-step-resolve">
             <Typography variant="subtitle2">Validate &amp; resolve</Typography>
             {cstJobRunning ? cstRunningReport : <ImportJobLoadReport importJobId={lastJobId} />}
@@ -4911,7 +4925,7 @@ function AdminImportsPageContent() {
           </Stack>
         ) : null}
 
-        {activeStep === 6 && isCst && selectedTemplate && lastJobId != null ? (
+        {activeStep === 6 && isCst && !cstGroup && selectedTemplate && lastJobId != null ? (
           <Stack spacing={2} data-testid="cst-step-apply">
             <Typography variant="subtitle2">Apply customer sell-through</Typography>
             {cstJobLoaded && !cstJobRunning ? (
