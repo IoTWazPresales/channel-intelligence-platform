@@ -1,6 +1,6 @@
 # CURRENT state
 
-**Last updated:** 2026-12-09 (Makro CST confirmation and product review).
+**Last updated:** 2026-12-09 (Makro and Evetech reported stock verified on `cip`).
 **Branch:** `fix/cst-upload-async-20261206`.
 **Deployed:** Web at `8ec6a71c` (BUILD_ID `yqynm6Zkb0BWbHw26Zhi3`, supervised restart at 10:07 on 9 Dec). API at `0617c302` from the 8 Dec preview fix. Worker at `0218193b` from `deploy-20261208-171920.json`.
 **Database:** live `cip` at `20261204_0068`. The new CST code was tested on `cip_test`. Live Makro checks used read-only transactions.
@@ -16,7 +16,8 @@
 - Reinstalled the fail-closed Cursor guard from EIF `7406e7d` through the installer. The CIP commit `605f8f3a` records the regenerated manifests and pins the PowerShell launcher to LF. All 33 runtime files matched both Git checkout settings. The installed launcher denied a protected database write, a push to `main`, the dev database flag and a control-plane edit in hook-input tests. The unfinished EIF experiment is preserved. Large writes in real Cursor still require a separate transport fix (BACKLOG-285).
 - The deployed preview initially returned 500 because the product-line transaction listener ran a query before the endpoint set isolation. The API fix sets repeatable-read and read-only on the connection before the listener runs. 187 focused tests passed on `cip_test`. A signed-in live browser opened job 1703's preview and showed 7,666 rows ready, 3,995 held, 324 older facts replaced and the report date moving to 30 Nov 2026. Warren owns **Confirm changes**. The local services passed release checks and the public tunnel was already blocked.
 - The preview puts fact totals and report dates first. Existing and new fact details expand separately on request. The 18 focused web tests passed, and a live browser verified the summary and both detail controls before Warren confirmed the batch.
-- Job 1703 now shows 43,638 rows loaded and Makro's last report date of 30 Nov 2026. A read-only catalogue check found zero suggestions for the 66 remaining UPCs and EANs covering 3,995 rows. The Products table shows and searches the model, barcode and retailer code from the staged evidence. From Apply complete, use **Back to validate & resolve** to reach it. **Refresh plan** uses saved suggestions. Refreshing suggestions after a catalogue update is tracked in BACKLOG-299.
+- Job 1703 shows 43,638 rows loaded and Makro's last report date of 30 Nov 2026. The Products table shows and searches the model, barcode and retailer code. Use **Back to validate & resolve** from Apply complete. **Refresh plan** uses saved suggestions. Catalogue refresh is tracked in BACKLOG-299. The 66 Makro and 67 Evetech unmatched product candidates are now marked ignored for no catalogue match.
+- Read-only `cip` check on 9 Dec. Makro job 1703 saved 36,771 on-hand facts over 98 of its 168 reported weeks, through 30 Nov. Named sites are retained on the facts. Evetech job 1704 saved 2,284 customer-level on-hand facts over 77 of 120 reported weeks, through 23 Nov. A further 2,980 Makro and 347 Evetech stock-bearing source rows were excluded with the ignored products. Job-attributed reported on-hand totals matched the stored Stock gap positions for all compared product-weeks. Wave 1E still lists N-0110 and N-0111 at Verify. The Makro and Evetech results are live evidence for that review.
 
 ## Customer sell-through steward parity (4-6 Dec 2026, branch `fix/cst-steward-parity-20261204`)
 
