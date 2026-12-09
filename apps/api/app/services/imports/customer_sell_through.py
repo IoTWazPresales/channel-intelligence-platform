@@ -1368,7 +1368,7 @@ def _handle_flat(
             )
             continue
 
-        drift_warnings = _format_drift_warnings(job, _sniff_file_headers(file_bytes, fname))
+        drift_warnings = _format_drift_warnings(job, _sniff_file_headers(file_bytes, parse_filename))
         if drift_warnings:
             all_warnings.extend(f"{fname}: {w}" for w in drift_warnings)
         if result.warnings:

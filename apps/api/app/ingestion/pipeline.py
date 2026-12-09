@@ -740,8 +740,8 @@ def process_import_job_sync(db: Session, job_id: int, on_progress: Any = None) -
             from app.services.imports.cst_group_upload import GROUP_INTAKE, stage_group_intake
 
             if GROUP_INTAKE in (job.staged_metadata or {}):
-                stage_group_intake(db, job, data, on_progress=on_progress)
-                job.stage = STAGE_VALIDATED
+                staged = stage_group_intake(db, job, data, on_progress=on_progress)
+                job.stage = STAGE_VALIDATED if staged else STAGE_INFERRED
                 job.status = "completed"
                 job.completed_at = datetime.now(timezone.utc)
                 job.error_summary = None

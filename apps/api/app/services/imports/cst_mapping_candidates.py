@@ -18,6 +18,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.models.dimensions import CustomerLocation, DimCustomer
 from app.models.import_customer_sellthrough_staging import ImportCustomerSellthroughStagingLine
 from app.models.import_distributor_si import ImportEntityMappingCandidate
 from app.models.ingestion import ImportJob
@@ -435,23 +436,31 @@ def _serialize_cst_candidate(r: ImportEntityMappingCandidate) -> dict[str, Any]:
 
 
 def _get_cst_candidate_or_raise(
-    session: Session, job_id: int, candidate_id: int
+    session: Session, job_id: int, candidate_id: int, *, write: bool = True,
 ) -> ImportEntityMappingCandidate:
     cand = session.get(ImportEntityMappingCandidate, candidate_id)
-    if cand is None or int(cand.import_job_id) != int(job_id):
+    if cand is None or int(cand.import_job_id) not in cst_candidate_job_ids(session, job_id):
         raise CstCandidateOpError(404, "CST mapping candidate not found for this job")
     if cand.entity_type not in _CST_ENTITY_TYPES:
         raise CstCandidateOpError(400, f"Unsupported entity_type: {cand.entity_type}")
-    if cand.entity_type == CST_CUSTOMER_ENTITY:
-        _editable_group_job(session, job_id)
+    if write and (
+        cand.entity_type == CST_CUSTOMER_ENTITY or int(cand.import_job_id) != int(job_id)
+    ):
+        _editable_group_job(session, job_id, customers=cand.entity_type == CST_CUSTOMER_ENTITY)
     return cand
 
 
-def _editable_group_job(session: Session, job_id: int) -> ImportJob:
+def cst_candidate_job_ids(session: Session, job_id: int) -> tuple[int, ...]:
+    job = session.get(ImportJob, job_id)
+    group = (job.staged_metadata or {}).get(GROUP_INTAKE, {}) if job else {}
+    return (job_id, *(child["id"] for child in group.get("children", [])))
+
+
+def _editable_group_job(session: Session, job_id: int, *, customers: bool) -> ImportJob:
     job = session.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update())
     group = (job.staged_metadata or {}).get(GROUP_INTAKE) if job else None
-    if not group or job.status == "running" or group.get("children"):
-        raise CstCandidateOpError(409, "Customer assignments are locked for this job.")
+    if not group or job.status == "running" or (customers and group.get("children")):
+        raise CstCandidateOpError(409, "These assignments are locked for this job.")
     return job
 
 
@@ -554,6 +563,11 @@ def resolve_cst_candidate_sync(
     """Map a candidate (steward). A product mapping is also remembered for the customer: a CONFIRMED
     article alias and, when the steward confirmed a catalogue prefix, a learned trailer."""
     cand = _get_cst_candidate_or_raise(session, job_id, candidate_id)
+    if cand.entity_type == CST_LOCATION_ENTITY and cand.import_job_id != job_id:
+        owner = session.get(ImportJob, cand.import_job_id)
+        location = session.get(CustomerLocation, entity_id)
+        if location is None or location.customer_id != resolve_customer_id_for_job(session, owner):
+            raise CstCandidateOpError(400, "Choose a location for this candidate's customer.")
     if cand.entity_type == CST_CUSTOMER_ENTITY:
         from app.services.imports.cst_layouts import upload_customer
 
@@ -625,7 +639,7 @@ def list_cst_mapping_candidates_sync(
 ) -> dict[str, Any]:
     """Paginated CST candidate listing, filtered by entity type and status."""
     base = select(ImportEntityMappingCandidate).where(
-        ImportEntityMappingCandidate.import_job_id == job_id,
+        ImportEntityMappingCandidate.import_job_id.in_(cst_candidate_job_ids(session, job_id)),
         ImportEntityMappingCandidate.entity_type.in_(_CST_ENTITY_TYPES),
     )
 
@@ -656,8 +670,23 @@ def list_cst_mapping_candidates_sync(
         ).all()
     )
 
+    child_ids = {row.import_job_id for row in rows if row.import_job_id != job_id}
+    owners: dict[int, dict[str, Any]] = {}
+    if child_ids:
+        customer_id = ImportJob.staged_metadata["customer_id"].as_integer()
+        owners = {
+            child_id: {"customer_id": cid, "customer_name": name}
+            for child_id, cid, name in session.execute(
+                select(ImportJob.id, DimCustomer.id, DimCustomer.name)
+                .join(DimCustomer, DimCustomer.id == customer_id)
+                .where(ImportJob.id.in_(child_ids))
+            )
+        }
     return {
-        "items": [_serialize_cst_candidate(r) for r in rows],
+        "items": [
+            {**_serialize_cst_candidate(row), **owners.get(row.import_job_id, {})}
+            for row in rows
+        ],
         "total": total,
         "skip": skip,
         "limit": limit,
@@ -790,10 +819,10 @@ def cst_candidate_evidence_sync(
     rows' periods. Read only."""
     from app.models.dimensions import DimCustomer, DimProduct
 
-    cand = _get_cst_candidate_or_raise(session, job_id, candidate_id)
+    cand = _get_cst_candidate_or_raise(session, job_id, candidate_id, write=False)
     if cand.entity_type != CST_PRODUCT_ENTITY:
         raise CstCandidateOpError(400, "Evidence is for product candidates")
-    job = session.get(ImportJob, int(job_id))
+    job = session.get(ImportJob, int(cand.import_job_id))
     customer_id = resolve_customer_id_for_job(session, job) if job is not None else None
     customer = None if customer_id is None else session.get(DimCustomer, int(customer_id))
     ctx = cand.context if isinstance(cand.context, dict) else {}

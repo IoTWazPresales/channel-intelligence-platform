@@ -59,6 +59,8 @@ export type CstMappingCandidate = {
   entity_type: string;
   normalized_key: string;
   row_count: number;
+  customer_id?: number | null;
+  customer_name?: string | null;
   total_units?: number | null;
   total_reported_value?: number | null;
   sample_raw_values?: string[] | null;
@@ -95,9 +97,9 @@ export const CST_ENTITY_TAB_DEFS: ReadonlyArray<{
   label: string;
   testId: string;
 }> = [
+  { id: 'customer', label: 'Customers', testId: 'cst-import-tab-customer' },
   { id: 'product', label: 'Products', testId: 'cst-import-tab-product' },
   { id: 'location', label: 'Locations', testId: 'cst-import-tab-location' },
-  { id: 'customer', label: 'Customers', testId: 'cst-import-tab-customer' },
 ] as const;
 
 export function formatCstEntityTabLabel(

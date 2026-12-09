@@ -59,6 +59,8 @@ import { useCstCandidatesPage } from './useCstCandidatesPage';
 
 export type CstStewardRow = ImportStewardCandidateRowBase & {
   token: string;
+  customerId?: number | null;
+  customerName?: string | null;
   sourceProductIdentifiers: { label: string; values: string[] }[];
   plan_class?: string | null;
   ready?: boolean | null;
@@ -261,16 +263,9 @@ export function CstImportJobResolutionSection({
     queryKey: ['imports', 'cst-candidate-counts', importJobId],
     enabled: importJobId > 0,
     queryFn: async ({ signal }) => {
-      if (customerGroup) {
-        const customer = await apiGet<{ total: number }>(
-          `/api/v1/imports/jobs/${importJobId}/cst-candidates?skip=0&limit=1&entity=customer&status=open`,
-          { signal }
-        );
-        return { ...emptyCounts(), customer: { total: customer.total, needsWork: customer.total } };
-      }
       // As the shipment tab counts: a tab counts the tokens still open (mapped and ignored ones drop
       // out), so the number matches the list under it.
-      const [productOpen, locationOpen] = await Promise.all([
+      const [productOpen, locationOpen, customerOpen] = await Promise.all([
         apiGet<{ total: number }>(
           `/api/v1/imports/jobs/${importJobId}/cst-candidates?skip=0&limit=1&entity=product&status=open`,
           { signal }
@@ -279,11 +274,16 @@ export function CstImportJobResolutionSection({
           `/api/v1/imports/jobs/${importJobId}/cst-candidates?skip=0&limit=1&entity=location&status=open`,
           { signal }
         ),
+        customerGroup ? apiGet<{ total: number }>(
+          `/api/v1/imports/jobs/${importJobId}/cst-candidates?skip=0&limit=1&entity=customer&status=open`,
+          { signal }
+        ) : Promise.resolve({ total: 0 }),
       ]);
       const counts: CstEntityTabCounts = {
         ...emptyCounts(),
         product: { total: productOpen.total, needsWork: productOpen.total },
         location: { total: locationOpen.total, needsWork: locationOpen.total },
+        customer: { total: customerOpen.total, needsWork: customerOpen.total },
       };
       return counts;
     },
@@ -297,7 +297,9 @@ export function CstImportJobResolutionSection({
         id: c.id,
         entity_type: c.entity_type,
         normalized_key: c.normalized_key,
-        token: customerGroup ? c.sample_raw_values?.[0] || 'Blank customer name' : c.normalized_key,
+        token: activeTab === 'customer' ? c.sample_raw_values?.[0] || 'Blank customer name' : c.normalized_key,
+        customerId: c.customer_id,
+        customerName: c.customer_name,
         sourceProductIdentifiers: sourceProductIdentifiers(c.context),
         row_count: c.row_count,
         total_units: c.total_units ?? null,
@@ -312,7 +314,7 @@ export function CstImportJobResolutionSection({
         suggestions: c.suggestions ?? [],
         suggested_entity_id: c.suggested_entity_id,
       })),
-    [candidatesPage.candidates, customerGroup]
+    [candidatesPage.candidates, activeTab]
   );
 
   const filteredRows = useMemo(
@@ -557,6 +559,11 @@ export function CstImportJobResolutionSection({
                 : null
             }
             columns={[
+              ...(customerGroup && activeTab !== 'customer' ? [{
+                id: 'customer',
+                header: 'Customer',
+                cell: (row: CstStewardRow) => row.customerName ?? '',
+              }] : []),
               {
                 id: 'token',
                 header: activeTab === 'product' ? 'Product in report' : activeTab === 'customer' ? 'Customer in report' : 'Location in report',
@@ -669,7 +676,7 @@ export function CstImportJobResolutionSection({
             }}
             tabsSlot={
               <StewardEntityTabsBar
-                tabs={CST_ENTITY_TAB_DEFS.filter(({ id }) => customerGroup ? id === 'customer' : id !== 'customer')}
+                tabs={CST_ENTITY_TAB_DEFS.filter(({ id }) => customerGroup || id !== 'customer')}
                 activeTab={activeTab}
                 onChange={setActiveTab}
                 counts={counts}
@@ -793,7 +800,7 @@ export function CstImportJobResolutionSection({
                 suggestions: effectiveDetailCandidate.suggestions,
               }}
               entity={activeTab}
-              customerId={customerId}
+              customerId={effectiveDetailCandidate.customerId ?? customerId}
               busy={busy}
               onClose={() => setDetailCandidate(null)}
               onResolve={async (entityId) => {

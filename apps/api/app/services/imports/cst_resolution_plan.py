@@ -23,6 +23,7 @@ from app.services.imports.cst_mapping_candidates import (
     _CST_ENTITY_TYPES,
     _CST_TERMINAL_STATUSES,
     classify_cst_candidate_plan_class,
+    cst_candidate_job_ids,
     serialize_cst_candidate,
 )
 
@@ -82,7 +83,7 @@ def build_cst_resolution_plan_sync(
         raise ValueError("Import job not found")
 
     base = select(ImportEntityMappingCandidate).where(
-        ImportEntityMappingCandidate.import_job_id == job_id,
+        ImportEntityMappingCandidate.import_job_id.in_(cst_candidate_job_ids(db, job_id)),
         ImportEntityMappingCandidate.entity_type.in_(_CST_ENTITY_TYPES),
         ImportEntityMappingCandidate.status.notin_(tuple(_CST_TERMINAL_STATUSES)),
     )

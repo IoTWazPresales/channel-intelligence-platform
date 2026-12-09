@@ -2368,12 +2368,15 @@ async def list_cst_candidates(
 
 
 @router.get("/jobs/{job_id}/cst-candidates/{candidate_id}/evidence")
-def cst_candidate_evidence(job_id: int, candidate_id: int) -> dict[str, Any]:
+def cst_candidate_evidence(
+    job_id: int, candidate_id: int, user: dict = Depends(get_current_user),
+) -> dict[str, Any]:
     """Map drawer evidence (read only): the match and leftover, and per candidate product its
     identifiers, lifecycle, this customer's shipments by month and whether it was current."""
     from app.services.imports.cst_mapping_candidates import cst_candidate_evidence_sync
 
     with SessionLocal() as sync_db:
+        _get_cst_job_sync(sync_db, job_id, user)
         try:
             return cst_candidate_evidence_sync(sync_db, job_id, candidate_id)
         except CstCandidateOpError as exc:
@@ -2417,15 +2420,51 @@ async def resolve_cst_candidate(
 
 class CstGroupReviewBody(BaseModel):
     sheet: str | None = None
-    header_row: int | None = Field(default=None, ge=1)
+    header_row: int | None = Field(default=None, ge=1, le=5000)
     customer_column: str | None = None
     field_mapping: dict[str, str] | None = None
     report_week: date | None = None
 
 
+def _cst_group_sheets(state: dict) -> list[str]:
+    return state.get("sheets") or [item["sheet"] for item in state.get("layouts", [])]
+
+
+@router.get("/jobs/{job_id}/cst-group-columns", dependencies=_STEWARD_WRITE)
+async def cst_group_columns(
+    job_id: int, sheet: str, header_row: int | None = Query(default=None, ge=1, le=5000),
+    user: dict = Depends(get_current_user),
+):
+    from app.services.imports.cst_file_preview import run_in_child
+    from app.services.imports.cst_group_upload import GROUP_INTAKE, group_sheet_memory, preview_group_columns
+    from app.services.imports.cst_layouts import cst_template_expected_columns, mapping_targets
+
+    def _load_preview_context():
+        with SessionLocal() as db:
+            job = _get_cst_job_sync(db, job_id, user)
+            state = (job.staged_metadata or {}).get(GROUP_INTAKE)
+            if not state or sheet not in _cst_group_sheets(state):
+                raise HTTPException(status_code=400, detail="Choose a worksheet from the uploaded file.")
+            return (
+                state["original_key"], job.file_name, cst_template_expected_columns(db),
+                group_sheet_memory(db, job),
+            )
+
+    key, filename, expected, memory = await asyncio.to_thread(_load_preview_context)
+    try:
+        preview = await run_in_child(
+            preview_group_columns, key, filename, sheet, header_row, expected, memory,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**preview, "targets": mapping_targets()}
+
+
 @router.post("/jobs/{job_id}/cst-group-review", dependencies=_STEWARD_WRITE)
 def cst_group_review(job_id: int, body: CstGroupReviewBody, user: dict = Depends(get_current_user)):
-    from app.services.imports.cst_group_upload import GROUP_INTAKE, save_group_state, validate_group_review
+    from app.services.imports.cst_group_upload import (
+        GROUP_INTAKE, save_group_state, validate_group_columns, validate_group_review,
+    )
 
     with SessionLocal() as db:
         job = db.scalar(select(ImportJob).where(
@@ -2437,19 +2476,25 @@ def cst_group_review(job_id: int, body: CstGroupReviewBody, user: dict = Depends
         if job.status == "running" or state.get("children"):
             raise HTTPException(status_code=409, detail="This group import is locked.")
         dispatch = body.sheet is not None
+        state["field_mapping"] = body.field_mapping or {}
+        state["report_week"] = body.report_week.isoformat() if body.report_week else None
         if dispatch:
             if state.get("staged_key") or not body.header_row or not body.customer_column:
                 raise HTTPException(status_code=400, detail="Select the detail sheet, headings and customer column.")
-            if body.sheet not in {item["sheet"] for item in state.get("layouts", [])}:
+            if body.sheet not in _cst_group_sheets(state):
                 raise HTTPException(status_code=400, detail="Choose a worksheet from the uploaded file.")
             state["layout_override"] = body.model_dump(include={"sheet", "header_row", "customer_column"})
-        else:
-            state["field_mapping"] = body.field_mapping or {}
-            state["report_week"] = body.report_week.isoformat() if body.report_week else None
-            try:
+        try:
+            if dispatch:
+                validate_group_columns({
+                    **state, "columns": list(state["field_mapping"]),
+                    "customer_column": body.customer_column,
+                })
+            else:
                 validate_group_review(state)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        state["layout_confirmed"] = True
         save_group_state(job, state)
         db.commit()
     return _dispatch_cst_upload_job(job_id) if dispatch else {"status": "saved"}
@@ -2475,6 +2520,7 @@ def cst_recheck_preview(job_id: int, user: dict = Depends(get_current_user)) -> 
 
 class CstLoadBody(BaseModel):
     preview_token: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    apply_group: bool = False
 
 
 @router.post("/jobs/{job_id}/cst-load", status_code=200, dependencies=_STEWARD_WRITE)
@@ -2515,12 +2561,15 @@ def cst_load_matched_rows(
             )
         if preview_token and job.stage != "loaded":
             raise HTTPException(status_code=409, detail="Re-check is available for a loaded sell-through job.")
-        from app.services.imports.cst_group_upload import GROUP_INTAKE, group_customers, validate_group_review
+        from app.services.imports.cst_group_upload import (
+            GROUP_INTAKE, group_customers, save_group_state, validate_group_review,
+        )
 
         group = (job.staged_metadata or {}).get(GROUP_INTAKE)
         if group is not None:
-            if preview_token or (group.get("children") and job.status == "completed"):
-                raise HTTPException(status_code=409, detail="This group's customer imports already exist.")
+            apply_group = bool(body and body.apply_group)
+            if preview_token or apply_group != bool(group.get("children_validated")):
+                raise HTTPException(status_code=409, detail="Refresh the group job before continuing.")
             try:
                 validate_group_review(group)
             except ValueError as exc:
@@ -2530,6 +2579,7 @@ def cst_load_matched_rows(
                 raise HTTPException(status_code=409, detail="Map or ignore every customer in the steward.")
             if not any(c.status == "resolved" for c in candidates):
                 raise HTTPException(status_code=400, detail="Map at least one customer.")
+            save_group_state(job, {**group, "apply_requested": apply_group})
         job.status = "running"
         persist_pipeline_queued_at(sync_db, job)
         if recheck_task_id:

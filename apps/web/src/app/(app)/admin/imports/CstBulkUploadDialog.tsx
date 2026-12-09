@@ -45,6 +45,7 @@ import {
   suggestYearFromNames,
   type CstUploadOptions,
 } from './CstUploadOptions';
+import { CstGroupUploadLayout } from './CstGroupUploadLayout';
 
 const ACCEPT =
   '.csv,.xlsx,.xlsm,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12,application/vnd.ms-excel,text/csv';
@@ -202,6 +203,7 @@ export type CstBulkUploadDialogProps = {
   importMode?: 'validate' | 'apply';
   /** Reporting customer to start with (from a ?customer= link). */
   initialCustomerId?: number | null;
+  resumeGroupJobId?: number | null;
 };
 
 /** The older single product column; offered only while a layout still uses it. */
@@ -330,11 +332,14 @@ export function CstBulkUploadDialog({
   onJobsCreated,
   importMode = 'validate',
   initialCustomerId = null,
+  resumeGroupJobId = null,
 }: CstBulkUploadDialogProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [customerId, setCustomerId] = useState<number | ''>('');
   const [groupMode, setGroupMode] = useState(false);
   const [feedName, setFeedName] = useState('');
+  const [uploadedGroupJobId, setUploadedGroupJobId] = useState<number | null>(null);
+  const groupJobId = resumeGroupJobId ?? uploadedGroupJobId;
   // A "missing report" link from the Sell-through tab opens the upload for that customer.
   useEffect(() => {
     if (open && initialCustomerId != null) setCustomerId((c) => (c === '' ? initialCustomerId : c));
@@ -536,8 +541,8 @@ export function CstBulkUploadDialog({
         setFiles([]);
         setOptions(EMPTY_CST_UPLOAD_OPTIONS);
         resetPreview();
-        onJobsCreated([data.jobs[0].import_job_id]);
-        onClose();
+        setUploadedGroupJobId(data.jobs[0].import_job_id);
+        void qc.invalidateQueries({ queryKey: ['import-jobs'] });
         return;
       }
       // The upload returns once the files are stored; the worker reads them. Follow each job below.
@@ -551,6 +556,7 @@ export function CstBulkUploadDialog({
     // Closing while the worker reads the files leaves the load running; it shows under Import jobs.
     if (processing.length) void qc.invalidateQueries({ queryKey: ['import-jobs'] });
     setProcessing([]);
+    setUploadedGroupJobId(null);
     onClose();
   }, [processing.length, qc, onClose]);
 
@@ -577,6 +583,17 @@ export function CstBulkUploadDialog({
     <Dialog open={open} onClose={closeDialog} fullWidth maxWidth="md" data-testid="cst-bulk-upload-dialog">
       <DialogTitle>Upload customer sell-through</DialogTitle>
       <DialogContent>
+        {groupJobId != null ? (
+          <CstGroupUploadLayout
+            key={groupJobId}
+            jobId={groupJobId}
+            requiredGroups={CST_REQUIRED_COLUMN_GROUPS}
+            onReady={() => {
+              onJobsCreated([groupJobId]);
+              closeDialog();
+            }}
+          />
+        ) : (
         <Stack spacing={2} sx={{ mt: 1 }}>
           <TextField
             select size="small" label="Assign customers" value={groupMode ? 'file' : 'single'}
@@ -714,7 +731,7 @@ export function CstBulkUploadDialog({
           ) : null}
           {groupMode && files.length > 1 ? <Alert severity="warning">Choose one group report.</Alert> : null}
           {groupMode && files.length === 1 ? (
-            <Typography variant="body2">CIP reads the file in the background. Review customer names in Validate &amp; resolve.</Typography>
+            <Typography variant="body2">After upload, choose the worksheet and check its columns.</Typography>
           ) : null}
           {!groupMode && canPropose && !preview ? (
             <Button
@@ -879,20 +896,21 @@ export function CstBulkUploadDialog({
             </Stack>
           ) : null}
         </Stack>
+        )}
       </DialogContent>
       <DialogActions>
         <Button onClick={closeDialog} disabled={upload.isPending}>
           Close
         </Button>
-        <Button
+        {groupJobId == null ? <Button
           variant="contained"
           disabled={!canUpload || busy || propose.isPending}
           onClick={() => void upload.mutateAsync()}
           startIcon={busy ? <CircularProgress size={16} /> : undefined}
           data-testid="cst-bulk-upload-submit"
         >
-          Upload files
-        </Button>
+          {groupMode ? 'Upload workbook' : 'Upload files'}
+        </Button> : null}
       </DialogActions>
     </Dialog>
   );

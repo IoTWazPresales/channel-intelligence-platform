@@ -133,7 +133,8 @@ describe('CstImportJobResolutionSection', () => {
     });
     renderWithClient(<CstImportJobResolutionSection importJobId={7} customerGroup />);
     expect(await screen.findByTestId('cst-import-tab-customer')).toBeVisible();
-    expect(screen.queryByTestId('cst-import-tab-product')).not.toBeInTheDocument();
+    expect(screen.getByTestId('cst-import-tab-product')).toBeVisible();
+    expect(screen.getByTestId('cst-import-tab-location')).toBeVisible();
     const row = await screen.findByRole('row', { name: /HiFi Corp/i });
     expect(within(row).getByText('30')).toBeVisible();
     await user.click(screen.getByTestId('cst-import-row-map-203'));

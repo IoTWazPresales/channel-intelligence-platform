@@ -21,7 +21,7 @@ from app.core.config import get_settings
 from app.db.sync_url import sqlalchemy_sync_engine_url
 from app.models.customer_report_config import CustomerReportConfig
 from app.models.customer_sellthrough_layout import CustomerSellthroughLayout
-from app.models.dimensions import DimCustomer, DimProduct
+from app.models.dimensions import CustomerLocation, DimCustomer, DimProduct
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough
 from app.models.ingestion import ImportJob, SourceDefinition
 from app.services.imports.cst_d1 import advance_cst_report_slots
@@ -261,6 +261,10 @@ def test_a_customer_that_is_not_ticked_can_upload_without_starting_a_reporting_s
 def test_group_intake_stages_once_and_uses_cst_steward_before_creating_customer_jobs(
     session: Session, tmp_path, monkeypatch, period_in_rows: bool,
 ) -> None:
+    from io import BytesIO
+
+    from openpyxl import Workbook
+
     from app.ingestion.pipeline import process_import_job_sync
     from app.models.import_customer_sellthrough_staging import ImportCustomerSellthroughStagingLine
     from app.services.imports.cst_apply_sync import run_cst_apply_sync
@@ -268,10 +272,14 @@ def test_group_intake_stages_once_and_uses_cst_steward_before_creating_customer_
         GROUP_INTAKE,
         create_group_intake,
         group_customers,
+        group_sheet_memory,
+        preview_group_columns,
         save_group_state,
     )
     from app.services.imports.cst_mapping_candidates import (
+        CstCandidateOpError,
         ignore_cst_candidate_sync,
+        list_cst_mapping_candidates_sync,
         resolve_cst_candidate_sync,
     )
     from app.services.imports.cst_resolution_plan_apply_sync import run_cst_resolution_plan_apply_orchestrator
@@ -279,19 +287,48 @@ def test_group_intake_stages_once_and_uses_cst_steward_before_creating_customer_
     monkeypatch.setattr(get_settings(), "local_storage_path", str(tmp_path / "storage"))
     cid = _customer(session, "N0111L-GROUP-INTAKE", reporting=False)
     second = _customer(session, "N0111L-GROUP-OTHER", reporting=True)
-    product = _products(session)[0]
-    data = _csv(
-        ["Chain", *(HEADER if period_in_rows else HEADER[:-1])],
-        [
-            ["Chain A", product.sku, 3, 20, *(["2026-03-02"] if period_in_rows else [])],
-            ["Summary", product.sku, 100, 100, *(["2026-03-02"] if period_in_rows else [])],
-            ["N0111L-GROUP-OTHER", product.sku, 5, 30, *(["2026-03-02"] if period_in_rows else [])],
-        ],
-    )
+    product, other_product = _products(session)
+    book = Workbook()
+    book.active.title = "Summary"
+    book.active.append(["Chain", "Stuks"])
+    book.active.append(["Grand total", 999])
+    sheet = book.create_sheet("Detail")
+    period = ["2026-03-02"] if period_in_rows else []
+    sheet.append(["Chain", "Shop", *(HEADER if period_in_rows else HEADER[:-1])])
+    sheet.append(["Chain A", "Store in report", product.sku, 3, 20, *period])
+    sheet.append(["Summary", None, product.sku, 100, 100, *period])
+    sheet.append(["N0111L-GROUP-OTHER", None, product.sku, 5, 30, *period])
+    sheet.append(["Chain A", None, "GROUP-UNKNOWN-SKU", 1, 2, *period])
+    buffer = BytesIO()
+    book.save(buffer)
+    data = buffer.getvalue()
+    mapping = MAPPING if period_in_rows else {k: v for k, v in MAPPING.items() if v != "raw_period_ref"}
+    mapping = {**mapping, "Shop": "raw_location_token"}
+
+    def choose_columns(job: ImportJob) -> dict:
+        job = process_import_job_sync(session, job.id)
+        assert job.stage == "schema_inferred", job.error_summary
+        state = job.staged_metadata[GROUP_INTAKE]
+        assert state["sheets"] == ["Summary", "Detail"]
+        assert group_customers(session, job.id) == []
+        preview = preview_group_columns(
+            state["original_key"], job.file_name, "Detail", None, {}, group_sheet_memory(session, job),
+        )
+        assert preview["customer_column"] == "Chain" and preview["header_row"] == 1
+        assert preview["samples"]["Chain"][:2] == ["Chain A", "Summary"]
+        save_group_state(job, {
+            **state, "layout_confirmed": True,
+            "layout_override": {"sheet": "Detail", "header_row": 1, "customer_column": "Chain"},
+            "field_mapping": mapping, "report_week": None if period_in_rows else "2026-03-02",
+        })
+        session.commit()
+        return preview
+
     job = create_group_intake(
-        session, "default", "Retail intake", "group.csv", data,
+        session, "default", "Retail intake", "group.xlsx", data,
         sales_only=False, stock_only=False, confirmed_year=None,
     )
+    choose_columns(job)
     job = process_import_job_sync(session, job.id)
     assert job.stage == "validated", job.error_summary
     state = job.staged_metadata[GROUP_INTAKE]
@@ -299,21 +336,17 @@ def test_group_intake_stages_once_and_uses_cst_steward_before_creating_customer_
     assert state["staged_key"]
     assert _facts(session, cid)[0] == 0
     chain, ready, summary = group_customers(session, job.id)
-    assert (chain.normalized_key, chain.row_count, chain.status) == ("chain a", 1, "needs_review")
+    assert (chain.normalized_key, chain.row_count, chain.status) == ("chain a", 2, "needs_review")
     assert summary.normalized_key == "summary"
     resolve_cst_candidate_sync(session, job.id, chain.id, cid)
     ignore_cst_candidate_sync(session, job.id, summary.id)
     assert ready.suggested_entity_id == second and ready.status == "needs_review"
     plan = run_cst_resolution_plan_apply_orchestrator(session, job.id, {"candidate_ids": [ready.id]})
     assert plan["applied"] == 1
-    mapping = MAPPING if period_in_rows else {k: v for k, v in MAPPING.items() if v != "raw_period_ref"}
-    save_group_state(job, {
-        **state, "field_mapping": mapping, "report_week": None if period_in_rows else "2026-03-02",
-    })
     session.commit()
 
     result = run_cst_apply_sync(session, job.id)
-    assert result["outcome"] == "validated", result
+    assert result["outcome"] == "validated", job.error_summary
     assert _facts(session, cid)[0] == 0
     assert len(result["customer_jobs"]) == 2
     for entry in result["customer_jobs"]:
@@ -326,16 +359,29 @@ def test_group_intake_stages_once_and_uses_cst_steward_before_creating_customer_
         assert (line.source_row_number, line.period_start_date) == (
             2 if line.resolved_customer_id == cid else 4, date(2026, 3, 2),
         )
-        assert line.raw_row_payload["_cst_source_sheet"] == "Sheet1"
-        assert run_cst_apply_sync(session, child_id)["applied"] == 1
-    assert _facts(session, cid) == (1, 3.0, 20.0)
+        assert line.raw_row_payload["_cst_source_sheet"] == "Detail"
+    pending_product, = list_cst_mapping_candidates_sync(session, job.id, entity="product", status="open")["items"]
+    pending_site, = list_cst_mapping_candidates_sync(session, job.id, entity="location", status="open")["items"]
+    assert pending_product["customer_id"] == pending_site["customer_id"] == cid
+    assert pending_product["import_job_id"] != job.id
+    site = CustomerLocation(customer_id=cid, location_code="GOOD", location_name="First store")
+    wrong = CustomerLocation(customer_id=second, location_code="OTHER", location_name="Second store")
+    session.add_all([site, wrong])
+    session.flush()
+    with pytest.raises(CstCandidateOpError, match="candidate's customer"):
+        resolve_cst_candidate_sync(session, job.id, pending_site["id"], wrong.id)
+    resolve_cst_candidate_sync(session, job.id, pending_site["id"], site.id)
+    resolve_cst_candidate_sync(session, job.id, pending_product["id"], other_product.id)
+    save_group_state(job, {**job.staged_metadata[GROUP_INTAKE], "apply_requested": True})
+    session.commit()
+    assert run_cst_apply_sync(session, job.id)["applied"] == 3
+    assert _facts(session, cid) == (2, 4.0, 22.0)
     assert _facts(session, second) == (1, 5.0, 30.0)
-    assert run_cst_apply_sync(session, job.id)["customer_jobs"] == result["customer_jobs"]
-
     later = create_group_intake(
-        session, "default", "Retail intake", "next.csv", data,
+        session, "default", "Retail intake", "next.xlsx", data,
         sales_only=False, stock_only=False, confirmed_year=None,
     )
+    assert choose_columns(later)["saved_layout"]
     process_import_job_sync(session, later.id)
     remembered, other, summary = group_customers(session, later.id)
     assert (remembered.suggested_entity_id, remembered.status) == (cid, "resolved")

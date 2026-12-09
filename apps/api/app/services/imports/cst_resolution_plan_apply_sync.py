@@ -12,7 +12,10 @@ from typing import Any, Callable
 from sqlalchemy.orm import Session
 
 from app.db.session_sync import SessionLocal
-from app.services.imports.cst_mapping_candidates import resolve_cst_candidate_sync
+from app.services.imports.cst_mapping_candidates import (
+    cst_candidate_job_ids,
+    resolve_cst_candidate_sync,
+)
 from app.services.imports.cst_resolution_plan import build_cst_resolution_plan_sync
 
 logger = logging.getLogger(__name__)
@@ -33,7 +36,11 @@ def _already_done(session: Session, job_id: int, candidate_id: int) -> bool:
     from app.services.imports.cst_mapping_candidates import _CST_TERMINAL_STATUSES
 
     cand = session.get(ImportEntityMappingCandidate, int(candidate_id))
-    return cand is not None and int(cand.import_job_id) == int(job_id) and cand.status in _CST_TERMINAL_STATUSES
+    return (
+        cand is not None
+        and int(cand.import_job_id) in cst_candidate_job_ids(session, job_id)
+        and cand.status in _CST_TERMINAL_STATUSES
+    )
 
 
 def run_cst_resolution_plan_apply_orchestrator(

@@ -10,11 +10,12 @@ import { CstBulkUploadDialog } from './CstBulkUploadDialog';
 vi.mock('@/lib/api', () => ({
   apiGet: vi.fn(),
   apiPatch: vi.fn(),
+  apiPost: vi.fn(),
   apiPostFormData: vi.fn(),
   safeDisplayError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));
 
-import { apiGet, apiPatch, apiPostFormData } from '@/lib/api';
+import { apiGet, apiPatch, apiPost, apiPostFormData } from '@/lib/api';
 
 const apiGetMock = vi.mocked(apiGet);
 const apiPatchMock = vi.mocked(apiPatch);
@@ -73,6 +74,7 @@ describe('CstBulkUploadDialog', () => {
     apiGetMock.mockReset();
     apiPatchMock.mockReset();
     apiPostMock.mockReset();
+    vi.mocked(apiPost).mockReset();
     apiGetMock.mockImplementation(async (path: string) => {
       if (path.startsWith('/api/v1/imports/cst/upload-customers')) return CUSTOMERS;
       if (path.startsWith('/api/v1/imports/cst/layouts')) return [LAYOUT];
@@ -94,24 +96,50 @@ describe('CstBulkUploadDialog', () => {
     expect(apiGetMock.mock.calls.map((c) => c[0])).not.toContain('/api/v1/imports/sources');
   });
 
-  it('uploads a group workbook once and opens the steward job', async () => {
+  it('uploads once and chooses the worksheet before column mapping and stewardship', async () => {
+    apiGetMock.mockImplementation(async (path: string) => {
+      if (path.endsWith('/upload-customers')) return CUSTOMERS;
+      if (path.endsWith('/jobs/72')) return {
+        id: 72, status: 'completed', stage: 'schema_inferred',
+        staged_metadata: { cst_group_intake: { sheets: ['Summary', 'Detail'] } },
+      };
+      if (path.endsWith('/cst-group-columns?sheet=Detail')) return {
+        sheet: 'Detail', header_row: 2, columns: ['Chain', 'Barcode', 'Units', 'Date'],
+        samples: { Chain: ['A'], Barcode: ['1234567890123'] }, customer_column: 'Chain',
+        field_mapping: { Barcode: 'raw_barcode_token', Units: 'units_sold', Date: 'raw_period_ref' },
+        targets: [...TARGETS, { value: 'raw_period_ref', label: 'Period', group: 'main' }],
+      };
+      throw new Error(`unexpected GET ${path}`);
+    });
     apiPostMock.mockResolvedValueOnce({
       group_count: 1,
-      jobs: [{ outcome: 'created', import_job_id: 72, status: 'running', filenames: ['Group.csv'] }],
+      jobs: [{ outcome: 'created', import_job_id: 72, status: 'running', filenames: ['Group.xlsx'] }],
     });
+    vi.mocked(apiPost).mockResolvedValueOnce({ status: 'running' });
     const { user, container, onJobsCreated } = renderDialog();
     await user.click(screen.getByRole('combobox', { name: 'Assign customers' }));
     await user.click(await screen.findByRole('option', { name: 'Customers from file' }));
     await user.type(screen.getByRole('textbox', { name: 'Report feed name' }), 'Weekly group');
-    await user.upload(container.ownerDocument.querySelector('input[type="file"]')!, file('Group.csv'));
-    expect(screen.queryByRole('button', { name: 'Check workbook' })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Upload files' }));
+    await user.upload(container.ownerDocument.querySelector('input[type="file"]')!, file('Group.xlsx'));
+    await user.click(screen.getByRole('button', { name: 'Upload workbook' }));
+    const worksheet = await screen.findByRole('combobox', { name: /Worksheet/ });
+    expect(screen.getByRole('button', { name: 'Check column layouts' })).toBeDisabled();
+    expect(onJobsCreated).not.toHaveBeenCalled();
+    await user.click(worksheet);
+    await user.click(await screen.findByRole('option', { name: 'Detail' }));
+    await user.click(screen.getByRole('button', { name: 'Check column layouts' }));
+    expect(await screen.findByTestId('cst-group-columns-map-Barcode')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Validate file' }));
     await waitFor(() => expect(onJobsCreated).toHaveBeenCalledWith([72]));
     expect(apiPostMock).toHaveBeenCalledTimes(1);
     expect(apiPostMock.mock.calls[0]?.[0]).toBe('/api/v1/imports/cst/batch-jobs');
     const form = apiPostMock.mock.calls[0]?.[1] as FormData;
     expect(form.get('customer_id')).toBeNull();
     expect(JSON.parse(String(form.get('group')))).toEqual({ feed_name: 'Weekly group' });
+    expect(apiPost).toHaveBeenCalledWith('/api/v1/imports/jobs/72/cst-group-review', {
+      sheet: 'Detail', header_row: 2, customer_column: 'Chain', report_week: null,
+      field_mapping: { Barcode: 'raw_barcode_token', Units: 'units_sold', Date: 'raw_period_ref' },
+    });
   });
 
   it('shows the customer\'s saved layouts and renames one', async () => {

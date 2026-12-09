@@ -21,6 +21,7 @@ from app.services.imports.cst_mapping_candidates import (
     _CST_ENTITY_TYPES,
     _CST_TERMINAL_STATUSES,
     CstCandidateOpError,
+    cst_candidate_job_ids,
     ignore_cst_candidate_sync,
     resolve_cst_candidate_sync,
 )
@@ -110,7 +111,7 @@ def preview_cst_steward_bulk(
         c.id: c
         for c in session.scalars(
             select(ImportEntityMappingCandidate).where(
-                ImportEntityMappingCandidate.import_job_id == job_id,
+                ImportEntityMappingCandidate.import_job_id.in_(cst_candidate_job_ids(session, job_id)),
                 ImportEntityMappingCandidate.id.in_(candidate_ids),
             )
         ).all()

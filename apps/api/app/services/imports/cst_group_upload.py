@@ -22,9 +22,7 @@ from app.services.imports.cst_batch import (
     create_cst_batch_job_sync,
 )
 from app.services.imports.cst_layouts import (
-    _fallback_header_row,
     _first_samples,
-    cst_template_expected_columns,
     detect_mapping,
     layout_signature,
     normalize_header,
@@ -33,8 +31,6 @@ from app.services.imports.cst_layouts import (
     validate_field_mapping,
 )
 from app.services.imports.parsers.customer_sell_through_flat import (
-    _build_alias_index,
-    _detect_header_row,
     _excel_engine_for_filename,
     _normalize_text,
 )
@@ -63,9 +59,10 @@ def customer_token(value: Any) -> str:
     return token if len(token) <= 512 else f"long:{hashlib.sha256(token.encode()).hexdigest()}"
 
 
-def _read_group_bytes(raw: bytes, filename: str, options: dict[str, Any]) -> dict[str, Any]:
+def _read_group_bytes(
+    raw: bytes, filename: str, sheet: str, header_row: int, customer_column: str,
+) -> dict[str, Any]:
     digest = hashlib.sha256(raw).hexdigest()
-    sheet = options.get("sheet")
     if filename.lower().endswith(".csv"):
         sheets = ["Sheet1"]
         grid = (
@@ -80,49 +77,27 @@ def _read_group_bytes(raw: bytes, filename: str, options: dict[str, Any]) -> dic
             sheets = book.sheet_names
             grid = book.parse(sheet, header=None, dtype=object) if sheet in sheets else None
     if grid is None:
-        if sheet:
-            raise GroupReportError("The selected worksheet is missing.")
-        return {"sheets": sheets}
+        raise GroupReportError("The selected worksheet is missing.")
     if grid.empty:
         raise GroupReportError("The selected worksheet is empty.")
 
-    expected = options.get("expected", {})
-    header = options.get("header_row")
-    if header is None:
-        index = _detect_header_row(grid, _build_alias_index({}, expected))
-        if index is None:
-            index = _fallback_header_row(grid)
-    else:
-        index = int(header) - 1
-    if index is None or not 0 <= index < len(grid):
+    index = header_row - 1
+    if not 0 <= index < len(grid):
         raise GroupReportError("Choose the row containing the column headings.")
-    columns = [
-        _normalize_text(value) or f"col_{pos}" for pos, value in enumerate(grid.iloc[index])
-    ]
-    if (
-        len({name.casefold() for name in columns}) != len(columns)
-        or GROUP_SOURCE_ROW_COLUMN in columns
-    ):
-        raise GroupReportError("The worksheet must have distinct column headings.")
+    columns = _column_names(grid.iloc[index])
     body = grid.iloc[index + 1 :].dropna(how="all").copy()
     body.columns = columns
     result: dict[str, Any] = {
         "sheets": sheets, "sheet": sheet, "digest": digest,
-        "header_row": index + 1, "columns": columns, "samples": _first_samples(body, columns),
-        "detected_mapping": {
-            col: target for col, target in detect_mapping(columns, expected).items()
-            if not target.endswith(("_ex_vat", "_inc_vat"))
-        },
+        "header_row": header_row, "columns": columns, "customer_column": customer_column,
     }
-    column = options["customer_column"]
-    if column not in columns:
+    if customer_column not in columns:
         raise GroupReportError("Choose a customer column from this worksheet.")
-    result["customer_column"] = column
 
-    keys = body[column].map(customer_token)
+    keys = body[customer_column].map(customer_token)
     counts = Counter(keys)
     samples: dict[str, str] = {}
-    for key, value in zip(keys, body[column], strict=True):
+    for key, value in zip(keys, body[customer_column], strict=True):
         samples.setdefault(key, _normalize_text(value) or "")
     result["groups"] = [
         {"token": key, "name": samples[key], "rows": count}
@@ -140,6 +115,16 @@ def _partition(body, keys, allocations):
         int(customer): part.to_csv(index=False, lineterminator="\n").encode("utf-8")
         for customer, part in body.loc[picked.index].groupby(picked, sort=False)
     }
+
+
+def _column_names(row) -> list[str]:
+    columns = [_normalize_text(value) or f"col_{pos}" for pos, value in enumerate(row)]
+    if (
+        len({name.casefold() for name in columns}) != len(columns)
+        or GROUP_SOURCE_ROW_COLUMN in columns
+    ):
+        raise GroupReportError("The worksheet must have distinct column headings.")
+    return columns
 
 
 def _feed_code(feed_name: str) -> str:
@@ -169,15 +154,6 @@ def _suggest_allocations(
     db: Session, tenant_id: str, feed_name: str, report: dict[str, Any],
 ) -> None:
     source = _source(db, tenant_id, feed_name)
-    memory = (source.column_mapping_memory or {}) if source else {}
-    columns = report.get("columns")
-    if columns:
-        mapping = (memory.get("cst_group_layouts") or {}).get(layout_signature(columns))
-        if mapping is not None:
-            report["detected_mapping"] = {
-                name: mapping[normalize_header(name)]
-                for name in columns if normalize_header(name) in mapping
-            }
     if not report.get("groups"):
         return
     aliases = _aliases(db, tenant_id, source)
@@ -295,66 +271,103 @@ def create_group_intake(
     return job
 
 
-def _sample_layouts(raw: bytes, filename: str, expected: dict) -> list[dict]:
-    """Inspect bounded header samples. Reading the full detail sheet belongs to staging."""
-    def describe(sheet, grid):
-        possible = []
-        for index, row in enumerate(grid.itertuples(index=False, name=None), start=1):
-            columns = [_normalize_text(value) or f"col_{pos}" for pos, value in enumerate(row)]
-            choices = [c for c in columns if normalize_header(c) in _CUSTOMER_HEADERS]
-            mapping = detect_mapping(columns, expected)
-            rank = len(mapping) + 3 * bool(choices)
-            possible.append((rank, index, columns, choices))
-        _, header, columns, choices = max(possible, key=lambda row: row[0], default=(0, 1, [], []))
-        return {
-            "sheet": sheet, "header_row": header, "columns": columns, "customer_columns": choices,
-        }
-
+def _group_sheets(raw: bytes, filename: str) -> list[str]:
     if filename.lower().endswith(".csv"):
-        sample = pd.read_csv(io.BytesIO(raw), header=None, dtype=object, nrows=_SAMPLE_ROWS)
-        return [describe("Sheet1", sample)]
+        return ["Sheet1"]
     engine = _excel_engine_for_filename(filename)
     if engine is None:
         raise GroupReportError("Use a CSV or Excel workbook.")
     with pd.ExcelFile(io.BytesIO(raw), engine=engine) as book:
-        return [
-            describe(sheet, book.parse(sheet, header=None, dtype=object, nrows=_SAMPLE_ROWS))
-            for sheet in book.sheet_names
-        ]
+        return book.sheet_names
+
+
+def preview_group_columns(
+    storage_key: str, filename: str, sheet: str, header_row: int | None,
+    expected: dict, memory: dict,
+) -> dict:
+    """Read bounded examples from the chosen worksheet of the stored workbook."""
+    raw = get_storage_backend().read(storage_key)
+    limit = (header_row or _SAMPLE_ROWS) + _SAMPLE_ROWS
+    if filename.lower().endswith(".csv") and sheet == "Sheet1":
+        sample = pd.read_csv(io.BytesIO(raw), header=None, dtype=object, nrows=limit)
+    else:
+        engine = _excel_engine_for_filename(filename)
+        if engine is None:
+            raise GroupReportError("Choose a worksheet from the uploaded file.")
+        with pd.ExcelFile(io.BytesIO(raw), engine=engine) as book:
+            sample = book.parse(sheet, header=None, dtype=object, nrows=limit)
+    if sample.empty:
+        raise GroupReportError("The selected worksheet is empty.")
+
+    saved = memory.get(GROUP_INTAKE) or {}
+    if header_row is None:
+        options = []
+        for pos, row in enumerate(sample.head(_SAMPLE_ROWS).itertuples(index=False, name=None)):
+            columns = [_normalize_text(value) or f"col_{i}" for i, value in enumerate(row)]
+            customer = any(normalize_header(col) in _CUSTOMER_HEADERS for col in columns)
+            options.append((len(detect_mapping(columns, expected)) + 3 * customer, pos))
+        header_row = max(options, key=lambda item: item[0])[1] + 1
+        saved_header = saved.get("header_row") if saved.get("sheet") == sheet else None
+        if saved_header and 1 <= saved_header <= len(sample):
+            candidates = sample.iloc[saved_header - 1].values
+            if saved.get("customer_column") in candidates:
+                header_row = saved_header
+    if not 1 <= header_row <= len(sample):
+        raise GroupReportError("Choose the row containing the column headings.")
+    columns = _column_names(sample.iloc[header_row - 1])
+    body = sample.iloc[header_row:].copy()
+    body.columns = columns
+    choices = [col for col in columns if normalize_header(col) in _CUSTOMER_HEADERS]
+    customer_column = choices[0] if len(choices) == 1 else None
+    if saved.get("sheet") == sheet and saved.get("customer_column") in columns:
+        customer_column = saved["customer_column"]
+    saved_fields = (memory.get("cst_group_layouts") or {}).get(layout_signature(columns))
+    if saved_fields is not None:
+        mapping = {
+            col: saved_fields[normalize_header(col)] for col in columns
+            if normalize_header(col) in saved_fields
+        }
+    else:
+        mapping = {
+            col: target for col, target in detect_mapping(columns, expected).items()
+            if not target.endswith(("_ex_vat", "_inc_vat"))
+        }
+    return {
+        "sheet": sheet, "header_row": header_row, "columns": columns,
+        "samples": _first_samples(body, columns), "customer_column": customer_column,
+        "field_mapping": mapping, "saved_layout": saved_fields is not None,
+    }
+
+
+def group_sheet_memory(db: Session, job: ImportJob) -> dict:
+    state = job.staged_metadata[GROUP_INTAKE]
+    source = _source(db, job.tenant_id, state["feed_name"])
+    return (source.column_mapping_memory or {}) if source else {}
 
 
 def save_group_state(job: ImportJob, state: dict) -> None:
     job.staged_metadata = {**(job.staged_metadata or {}), GROUP_INTAKE: state}
 
 
-def stage_group_intake(db: Session, job: ImportJob, raw: bytes, on_progress=None) -> None:
-    expected = cst_template_expected_columns(db)
+def stage_group_intake(db: Session, job: ImportJob, raw: bytes, on_progress=None) -> bool:
     state = dict(job.staged_metadata[GROUP_INTAKE])
     if state.get("staged_key"):
-        return
-    source = _source(db, job.tenant_id, state["feed_name"])
-    memory = (source.column_mapping_memory or {}) if source else {}
-    if on_progress:
-        on_progress("processing_rows", "Identifying the customer worksheet", 0, 0)
-    state["layouts"] = state.get("layouts") or _sample_layouts(raw, job.file_name, expected)
-    saved = memory.get(GROUP_INTAKE) or {}
-    manual = state.get("layout_override")
-    possibilities = [row for row in state["layouts"] if len(row["customer_columns"]) == 1]
-    detected = {}
-    if len(possibilities) == 1:
-        detected = {**possibilities[0], "customer_column": possibilities[0]["customer_columns"][0]}
-    saved_valid = any(
-        row["sheet"] == saved.get("sheet") and row["header_row"] == saved.get("header_row")
-        and saved.get("customer_column") in row["columns"] for row in state["layouts"]
-    )
-    layout = manual or (saved if saved_valid else detected)
-    if not layout:
-        save_group_state(job, {**state, "needs_layout": True})
-        return
+        return True
+    layout = state.get("layout_override")
+    if not layout or not state.get("layout_confirmed"):
+        if on_progress:
+            on_progress("processing_rows", "Listing worksheets", 0, 0)
+        sheets = _group_sheets(raw, job.file_name)
+        saved = group_sheet_memory(db, job).get(GROUP_INTAKE) or {}
+        save_group_state(job, {
+            **state, "sheets": sheets, "preferred_sheet": saved.get("sheet"), "needs_layout": True,
+        })
+        return False
 
     if on_progress:
         on_progress("processing_rows", "Reading customer rows", 0, 0)
-    report = _read_group_bytes(raw, job.file_name, {**layout, "expected": expected})
+    report = _read_group_bytes(raw, job.file_name, **layout)
+    validate_group_columns({**state, **report})
     _suggest_allocations(db, job.tenant_id, state["feed_name"], report)
     payload = report.pop("staged_csv")
     key = get_storage_backend().save(f"imports/{uuid.uuid4().hex}/group-detail.csv", payload)
@@ -379,10 +392,8 @@ def stage_group_intake(db: Session, job: ImportJob, raw: bytes, on_progress=None
         db.add(candidate)
     save_group_state(job, {
         **state, **report, "needs_layout": False, "staged_key": key,
-        "field_mapping": {
-            k: v for k, v in report["detected_mapping"].items() if k != report["customer_column"]
-        },
     })
+    return True
 
 
 def group_customers(db: Session, job_id: int) -> list[ImportEntityMappingCandidate]:
@@ -395,8 +406,12 @@ def group_customers(db: Session, job_id: int) -> list[ImportEntityMappingCandida
 def validate_group_review(state: dict) -> tuple[dict, date | None]:
     if not state.get("staged_key"):
         raise GroupReportError("Choose the workbook layout before creating customer jobs.")
+    return validate_group_columns(state)
+
+
+def validate_group_columns(state: dict) -> tuple[dict, date | None]:
     mapping = validate_field_mapping(state["columns"], state.get("field_mapping") or {})
-    if state["customer_column"] in mapping:
+    if state.get("customer_column") in mapping:
         raise GroupReportError("Use the customer column only for customer allocation.")
     week = date.fromisoformat(state["report_week"]) if state.get("report_week") else None
     if "raw_period_ref" not in mapping.values() and week is None:
@@ -452,21 +467,46 @@ def prepare_group_children(db: Session, job: ImportJob) -> list[dict]:
 
 def finish_group_apply(db: Session, job: ImportJob, on_progress) -> dict:
     from app.ingestion.pipeline import process_import_job_sync
+    from app.services.imports.cst_apply_sync import run_cst_apply_sync
     from app.services.imports.import_job_background_metadata import (
         persist_clear_background_task_metadata,
     )
 
+    apply_rows = bool(job.staged_metadata[GROUP_INTAKE].get("apply_requested"))
     children = prepare_group_children(db, job)
+    failures = []
+    loaded = 0
     for index, child in enumerate(children, start=1):
-        on_progress("writing_facts", "Validating customer imports", index - 1, len(children))
+        label = "Applying sell-through" if apply_rows else "Validating customer rows"
+        on_progress("processing_rows", label, index - 1, len(children))
         existing = db.get(ImportJob, child["id"])
-        if existing is not None and existing.status == "pending":
-            process_import_job_sync(db, child["id"])
-    job.status = "completed"
-    job.stage = "validated"
+        if existing is None or existing.status == "running":
+            failures.append(child["label"])
+        elif apply_rows:
+            result = run_cst_apply_sync(db, child["id"])
+            if result["outcome"] != "loaded":
+                failures.append(f"{child['label']}: {result.get('error') or 'apply failed'}")
+            loaded += result.get("applied", 0)
+        else:
+            if existing.stage not in {"validated", "loaded"}:
+                existing = process_import_job_sync(db, child["id"])
+            if existing.stage not in {"validated", "loaded"}:
+                reason = existing.error_summary or "validation failed"
+                failures.append(f"{child['label']}: {reason}")
+    state = job.staged_metadata[GROUP_INTAKE]
+    save_group_state(job, {
+        **state, "children_validated": (not failures) if not apply_rows else True,
+        "apply_requested": False, "applied": apply_rows and not failures,
+        "rows_applied": state.get("rows_applied", 0) + loaded,
+    })
+    job.status = "completed_with_errors" if failures else "completed"
+    job.stage = "loaded" if apply_rows and not failures else "validated"
     job.completed_at = datetime.now(UTC)
-    job.error_summary = None
+    job.error_summary = f"Could not process: {', '.join(failures)}" if failures else None
     persist_clear_background_task_metadata(db, job)
     db.commit()
-    on_progress("done", "Customer imports ready", len(children), len(children))
-    return {"id": job.id, "outcome": "validated", "customer_jobs": children}
+    on_progress("done", "Done", len(children), len(children))
+    return {
+        "id": job.id, "outcome": "failed" if failures else job.stage,
+        "customer_jobs": children, "applied": loaded,
+    }

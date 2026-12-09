@@ -600,6 +600,7 @@ function AdminImportsPageContent() {
   const [dsiActiveLayoutSignature, setDsiActiveLayoutSignature] = useState<string | null>(null);
   const [dsiBulkUploadOpen, setDsiBulkUploadOpen] = useState(false);
   const [cstBulkUploadOpen, setCstBulkUploadOpen] = useState(false);
+  const [cstResumeLayoutJob, setCstResumeLayoutJob] = useState<number | null>(null);
   // ?review=money opens the money-column review straight away (no upload needed).
   const [cstMoneyReviewOpen, setCstMoneyReviewOpen] = useState(() => searchParams.get('review') === 'money');
   const [jobsBulkSelectionMode, setJobsBulkSelectionMode] = useState<'normal' | 'selecting'>('normal');
@@ -3069,7 +3070,11 @@ function AdminImportsPageContent() {
       />
       <CstBulkUploadDialog
         open={cstBulkUploadOpen}
-        onClose={() => setCstBulkUploadOpen(false)}
+        onClose={() => {
+          setCstBulkUploadOpen(false);
+          setCstResumeLayoutJob(null);
+        }}
+        resumeGroupJobId={cstResumeLayoutJob}
         importMode={importMode}
         initialCustomerId={Number(searchParams.get('customer')) || null}
         onJobsCreated={(ids) => {
@@ -4883,6 +4888,10 @@ function AdminImportsPageContent() {
             progressLabel={cstProgressLabel}
             error={cstJobDetail?.error_summary}
             onBack={() => setActiveStep(4)}
+            onConfigure={() => {
+              setCstResumeLayoutJob(lastJobId);
+              setCstBulkUploadOpen(true);
+            }}
           />
         ) : null}
 
