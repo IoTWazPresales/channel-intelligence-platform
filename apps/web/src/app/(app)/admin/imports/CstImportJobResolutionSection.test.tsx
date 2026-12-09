@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactElement } from 'react';
@@ -20,6 +20,20 @@ const PRODUCT_CANDIDATES: CstMappingCandidate[] = [
     confidence_score: 1,
     sample_raw_values: ['WIDGET-X'],
     suggestions: [{ dim_id: 11, label: 'Widget X Pro', score: 1, reason: 'item_code' }],
+  },
+  {
+    id: 202,
+    import_job_id: 7,
+    entity_type: 'cst_product_token',
+    normalized_key: '1234567890123',
+    row_count: 12,
+    status: 'needs_review',
+    plan_class: 'no_match',
+    context: {
+      identifier_rows: [{
+        identifiers: { barcode: '1234567890123', sales_model: 'Widget Travel Case', customer_code: '78910' },
+      }],
+    },
   },
 ];
 
@@ -61,13 +75,13 @@ describe('CstImportJobResolutionSection', () => {
         return { items: [], total: 0, skip: 0, limit: 1 };
       }
       if (path.includes('status=open') && path.includes('entity=product')) {
-        return { items: [], total: 1, skip: 0, limit: 1 };
+        return { items: [], total: PRODUCT_CANDIDATES.length, skip: 0, limit: 1 };
       }
       if (path.includes('status=all') && path.includes('entity=product')) {
-        return { items: [], total: 1, skip: 0, limit: 1 };
+        return { items: [], total: PRODUCT_CANDIDATES.length, skip: 0, limit: 1 };
       }
       if (path.includes('cst-candidates')) {
-        return { items: PRODUCT_CANDIDATES, total: 1, skip: 0, limit: 100 };
+        return { items: PRODUCT_CANDIDATES, total: PRODUCT_CANDIDATES.length, skip: 0, limit: 100 };
       }
       return {};
     });
@@ -87,5 +101,20 @@ describe('CstImportJobResolutionSection', () => {
     expect(await screen.findByTestId('cst-import-candidate-steward-drawer')).toBeInTheDocument();
     expect(screen.getByTestId('cst-import-suggestion-cards')).toBeInTheDocument();
     expect(screen.getByTestId('cst-import-suggestion-cards-item-11')).toBeInTheDocument();
+  });
+
+  it('shows and searches the source identifiers for a product with no suggestion', async () => {
+    const user = userEvent.setup();
+    renderWithClient(<CstImportJobResolutionSection importJobId={7} />);
+
+    const row = await screen.findByRole('row', { name: /Widget Travel Case/ });
+    expect(within(row).getByText('1234567890123')).toBeVisible();
+    expect(within(row).getByText('78910')).toBeVisible();
+    expect(within(row).getByText('No suggestion')).toBeVisible();
+    expect(within(row).getByTestId('cst-import-confidence-empty')).toBeVisible();
+
+    await user.type(screen.getByRole('textbox', { name: 'Search model, barcode or product code' }), 'Travel Case');
+    await waitFor(() => expect(screen.queryByText('widget-x')).not.toBeInTheDocument());
+    expect(row).toBeVisible();
   });
 });

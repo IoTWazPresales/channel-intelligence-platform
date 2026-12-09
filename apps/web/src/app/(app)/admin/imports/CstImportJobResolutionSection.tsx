@@ -59,6 +59,7 @@ import { useCstCandidatesPage } from './useCstCandidatesPage';
 
 export type CstStewardRow = ImportStewardCandidateRowBase & {
   token: string;
+  sourceProductIdentifiers: { label: string; values: string[] }[];
   plan_class?: string | null;
   ready?: boolean | null;
   suggestions?: CstMappingCandidate['suggestions'];
@@ -129,12 +130,34 @@ function cstPlanSummaryChips(summary: Record<string, unknown>) {
   );
 }
 
+const sourceProductFields = [
+  { key: 'sales_model', label: 'Model' },
+  { key: 'part_number', label: 'Part number' },
+  { key: 'barcode', label: 'Barcode' },
+  { key: 'customer_code', label: 'Retailer product code' },
+  { key: 'any_identifier', label: 'Reported product code' },
+] as const;
+
+function sourceProductIdentifiers(context: CstMappingCandidate['context']) {
+  const rows = context?.identifier_rows as { identifiers?: Record<string, string> }[] | undefined;
+  if (!Array.isArray(rows)) return [];
+
+  return sourceProductFields.flatMap(({ key, label }) => {
+    const values = new Set(rows.flatMap(({ identifiers }) => {
+      const value = identifiers?.[key];
+      return typeof value === 'string' && value ? [value] : [];
+    }));
+    return values.size ? [{ label, values: [...values] }] : [];
+  });
+}
+
 function filterCstStewardRows(rows: CstStewardRow[], search: string): CstStewardRow[] {
   if (!search) return rows;
   const needle = search.toLowerCase();
   return rows.filter(
     (r) =>
       r.token.toLowerCase().includes(needle) ||
+      r.sourceProductIdentifiers.some(({ values }) => values.some((value) => value.toLowerCase().includes(needle))) ||
       r.status.toLowerCase().includes(needle) ||
       String(r.match_reason ?? '').toLowerCase().includes(needle) ||
       (r.suggestions ?? []).some((s) => s.label.toLowerCase().includes(needle)) ||
@@ -264,6 +287,7 @@ export function CstImportJobResolutionSection({
         entity_type: c.entity_type,
         normalized_key: c.normalized_key,
         token: c.normalized_key,
+        sourceProductIdentifiers: sourceProductIdentifiers(c.context),
         row_count: c.row_count,
         total_units: c.total_units ?? null,
         total_reported_value: c.total_reported_value ?? null,
@@ -462,6 +486,11 @@ export function CstImportJobResolutionSection({
         applyAllTestId="cst-resolution-plan-apply-all"
         summaryChipsSlot={planSummary ? cstPlanSummaryChips(planSummary) : undefined}
       />
+      {stewardRows.length > 0 ? (
+        <Typography variant="caption" color="text.secondary">
+          Refresh plan uses the suggestions saved for this job. Open a row to see its match evidence or search Product Master.
+        </Typography>
+      ) : null}
 
       <Dialog
         open={plan.applyAllConfirmOpen}
@@ -519,8 +548,19 @@ export function CstImportJobResolutionSection({
             columns={[
               {
                 id: 'token',
-                header: 'Token',
-                cell: (r) => (
+                header: activeTab === 'product' ? 'Product in report' : 'Location in report',
+                cell: (r) => r.sourceProductIdentifiers.length ? (
+                  <Stack spacing={0.25} sx={{ overflowWrap: 'anywhere' }}>
+                    {r.sourceProductIdentifiers.map(({ label, values }) => (
+                      <Typography key={label} variant="caption" color="text.secondary">
+                        {label}{' '}
+                        <Box component="span" sx={{ color: 'text.primary', fontWeight: 600 }}>
+                          {values.join(', ')}
+                        </Box>
+                      </Typography>
+                    ))}
+                  </Stack>
+                ) : (
                   <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-word' }}>
                     {r.token}
                   </Typography>
@@ -563,7 +603,7 @@ export function CstImportJobResolutionSection({
                   if (!top) {
                     return (
                       <Typography variant="body2" color="text.secondary">
-                        —
+                        No suggestion
                       </Typography>
                     );
                   }
@@ -646,7 +686,7 @@ export function CstImportJobResolutionSection({
                 />
                 <TextField
                   size="small"
-                  label="Search tokens"
+                  label={activeTab === 'product' ? 'Search model, barcode or product code' : 'Search locations'}
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   data-testid="cst-import-search"
