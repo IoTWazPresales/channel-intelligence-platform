@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-09 — Deployed and verified the Makro held-row preview summary in `4938165d`. Totals and report dates appear first, and fact details open on request. The preview still shows 7,666 new facts, 324 older facts moving to history and 66 product tokens left for stewarding.
 - 2026-12-08 — Restarted the API with `0617c302` to fix the authenticated Makro preview 500. The signed-in browser returned 200 and displayed the expected figures on job 1703. Warren owns the confirmation.
 - 2026-12-08 — Deployed Makro CST `0218193b` locally (BUILD_ID `r6CdAI8P-KbLb6e8dEukZ`). API, worker and local web passed release checks. The job link reached sign-in, and read-only data verified 7,666 rows ready for Warren's review and confirmation on job 1703.
 - 2026-12-08 — `605f8f3a` restored fail-closed Cursor hooks through the EIF installer and verified checkout hashes and protected-action denials. Large Windows Write payloads remain open. Makro deployment awaits authorization.
