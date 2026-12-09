@@ -4563,3 +4563,11 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 Older CST layouts and the non-flat parser path still use first-match product resolution in `resolve_product_id_for_sellthrough`. The flat path with separate identifier columns now compares those identifiers and records when the barcode overrides a retailer article. Adapting legacy inputs needs explicit column evidence and parity tests for each affected parser.
 
 **TRIGGER** — A non-flat CST report needs barcode precedence, or a legacy layout is offered separate identifier columns.
+
+---
+
+## BACKLOG-299 — CST stewarding needs a way to refresh catalogue suggestions
+
+**Refresh plan** evaluates the suggestions already saved on the job. DSI and Shipment also expose server revalidation. CST has **Preview held rows** to check newly matchable rows after a catalogue update, with an explicit operator confirmation before loading. The Products queue needs an equivalent way to refresh suggestions without reloading facts or saving mappings. Job 1703 had zero suggestions from both the stored and fresh catalogue checks on 9 Dec, so refreshing alone would not have resolved its remaining barcodes.
+
+**TRIGGER** — Product Master changes while a CST job has open candidates that need new suggestions.

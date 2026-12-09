@@ -1,13 +1,13 @@
 # CURRENT state
 
-**Last updated:** 2026-12-09 (Makro CST preview summary verified in a signed-in browser).
+**Last updated:** 2026-12-09 (Makro CST confirmation and product review).
 **Branch:** `fix/cst-upload-async-20261206`.
-**Deployed:** Web at `4938165d` (BUILD_ID `rQ_wgtx9CYwR5WCpMR2eF`, supervised restart at 09:43 on 9 Dec). API at `0617c302` from the 8 Dec preview fix. Worker at `0218193b` from `deploy-20261208-171920.json`.
+**Deployed:** Web at `8ec6a71c` (BUILD_ID `yqynm6Zkb0BWbHw26Zhi3`, supervised restart at 10:07 on 9 Dec). API at `0617c302` from the 8 Dec preview fix. Worker at `0218193b` from `deploy-20261208-171920.json`.
 **Database:** live `cip` at `20261204_0068`. The new CST code was tested on `cip_test`. Live Makro checks used read-only transactions.
 
 ## Makro CST upload and steward follow-up (7–9 Dec 2026)
 
-- Job 1702 stalled in the former inline upload path. The asynchronous upload was deployed and job 1703 loaded 35,972 of 47,633 staged rows across 168 weeks. Its active receipt metadata still shows 9 Jan 2023 and needs a user-confirmed repair.
+- Job 1702 stalled in the former inline upload path. The asynchronous upload was deployed and job 1703 initially loaded 35,972 of 47,633 staged rows across 168 weeks.
 - CST flat files use a unique barcode over a disagreeing model or retailer article, record the override, and keep incompatible OEM part numbers for review. Multi-week receipt tracking uses the weeks in the rows, and the job page refreshes steward candidates when processing completes.
 - Verified: 374 backend tests on `cip_test`, 53 focused web tests, typecheck and isolated browser smoke. The speed-only benchmark of the Makro workbook went from 192 s to 95 s with identical staging fingerprints. The read-only resolver run would match 7,666 held rows and leave 3,995 unmatched.
 - Source review verified all 46 flagged compiled quantities against Makro's store, barcode, article and week. Of these, 31 were changes between reports for the same identifiers. The other 15 compared older facts assigned to the same product even though their barcodes name different Product Master variants. All 15 compiled lines are staged and held on job 1703.
@@ -15,7 +15,8 @@
 - Read-only trial on `cip` for Makro job 1703 projected 7,666 inserts, 324 older facts moving to supersession history, and 3,995 rows held across 66 product tokens. Checked all 324 by store and week against the compiled job. Of these, 295 had the same product and the other 29 had the same raw barcode assigned to a different Product Master variant. Report bookkeeping would mark 162 more weeks received and move the file period and last-received date to 30 Nov 2026.
 - Reinstalled the fail-closed Cursor guard from EIF `7406e7d` through the installer. The CIP commit `605f8f3a` records the regenerated manifests and pins the PowerShell launcher to LF. All 33 runtime files matched both Git checkout settings. The installed launcher denied a protected database write, a push to `main`, the dev database flag and a control-plane edit in hook-input tests. The unfinished EIF experiment is preserved. Large writes in real Cursor still require a separate transport fix (BACKLOG-285).
 - The deployed preview initially returned 500 because the product-line transaction listener ran a query before the endpoint set isolation. The API fix sets repeatable-read and read-only on the connection before the listener runs. 187 focused tests passed on `cip_test`. A signed-in live browser opened job 1703's preview and showed 7,666 rows ready, 3,995 held, 324 older facts replaced and the report date moving to 30 Nov 2026. Warren owns **Confirm changes**. The local services passed release checks and the public tunnel was already blocked.
-- The preview now puts fact totals and report dates first. Existing and new fact details expand separately on request. The 18 focused web tests passed, and a live browser verified the summary and both detail controls on job 1703. Warren can review the proposed changes in one batch and use **Products** for the 66 remaining tokens after confirmation.
+- The preview puts fact totals and report dates first. Existing and new fact details expand separately on request. The 18 focused web tests passed, and a live browser verified the summary and both detail controls before Warren confirmed the batch.
+- Job 1703 now shows 43,638 rows loaded and Makro's last report date of 30 Nov 2026. A read-only catalogue check found zero suggestions for the 66 remaining UPCs and EANs covering 3,995 rows. The Products table shows and searches the model, barcode and retailer code from the staged evidence. From Apply complete, use **Back to validate & resolve** to reach it. **Refresh plan** uses saved suggestions. Refreshing suggestions after a catalogue update is tracked in BACKLOG-299.
 
 ## Customer sell-through steward parity (4-6 Dec 2026, branch `fix/cst-steward-parity-20261204`)
 
