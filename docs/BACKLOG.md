@@ -4576,8 +4576,10 @@ Older CST layouts and the non-flat parser path still use first-match product res
 
 ## BACKLOG-300 — Accept group reports and ad hoc customers in sell-through uploads
 
-The upload picker, column preview and job creation currently require a reporting customer. The worker assigns the chosen customer to every row. The live Hifi and Incredible Connection feed profiles have exact `Chain` filters for `HiFi Corp` and `Incredible Connection` respectively. The archived combined Pepkor workbook uses those names on one sheet and `HIFI` and `IC` on another. The layout preview selected a worksheet with comparison columns. JD Furniture is an existing Customer Master account without the reporting flag.
+The former upload flow required a reporting customer and assigned that customer to every row. The Hifi and Incredible Connection feed profiles filter exact `Chain` values. The archived Pepkor workbook uses full names on one sheet and `HIFI` and `IC` on another. The former preview selected a worksheet with comparison columns. JD Furniture is an existing Customer Master account without the reporting flag.
 
 Allow any eligible Customer Master account to receive a sell-through upload. Keep **Reports expected** for regular report tracking and existing reporting views. Add a group-report option that lets the operator select the worksheet and customer column, review each distinct source name with row counts, and confirm how it maps to Customer Master. Keep unknown names, ambiguous names and group totals out of customer facts until the operator resolves them. Reuse the existing customer-scoped import jobs, writer and per-customer rules, and retain the original file and source row lineage.
 
 **TRIGGER** — An ad hoc customer needs a sell-through upload, or a single group file needs to load multiple customers. Pepkor is the live example reported on 9 Dec 2026.
+
+**Status** — Deployed locally in `0d64605a` on 9 Dec 2026. The operator previews customer allocation and confirms mappings for the named feed. The regular CST jobs load assigned rows. The original workbook and held allocation details are retained. Tests applied sample sales and on-hand facts on `cip_test`. A signed-in browser previewed the archived Pepkor workbook without submitting it. The live report configuration associates the workbook’s `HiFi Corp` token with **Hifi** (`CUST-000005`).

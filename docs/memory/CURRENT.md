@@ -1,8 +1,8 @@
 # CURRENT state
 
-**Last updated:** 2026-12-09 (historical stock verified and Computer Mania layout failure traced).
+**Last updated:** 2026-12-09 (group sell-through and CPOR upload entry points).
 **Branch:** `fix/cst-upload-async-20261206`.
-**Deployed:** Web at `8ec6a71c` (BUILD_ID `yqynm6Zkb0BWbHw26Zhi3`, supervised restart at 10:07 on 9 Dec). API at `0617c302` from the 8 Dec preview fix. Worker at `0218193b` from `deploy-20261208-171920.json`.
+**Deployed:** Local API, worker and web at `0d64605a` (receipt `deploy-20261209-150423.json`, web BUILD_ID `ka81j-SWi7dMiU9sFQ5fp`). Readiness and worker heartbeat passed. The GitHub feature branch push requires authentication.
 **Database:** live `cip` at `20261204_0068`. The new CST code was tested on `cip_test`. Live Makro checks used read-only transactions.
 
 ## Makro CST upload and steward follow-up (7–9 Dec 2026)
@@ -19,7 +19,8 @@
 - Job 1703 shows 43,638 rows loaded and Makro's last report date of 30 Nov 2026. The Products table shows and searches the model, barcode and retailer code. Use **Back to validate & resolve** from Apply complete. **Refresh plan** uses saved suggestions. Catalogue refresh is tracked in BACKLOG-299. The 66 Makro and 67 Evetech unmatched product candidates are now marked ignored for no catalogue match.
 - Read-only `cip` check on 9 Dec. Makro job 1703 saved 36,771 on-hand facts over 98 of its 168 reported weeks, through 30 Nov. Named sites are retained on the facts. Evetech job 1704 saved 2,284 customer-level on-hand facts over 77 of 120 reported weeks, through 23 Nov. A further 2,980 Makro and 347 Evetech stock-bearing source rows were excluded with the ignored products. Job-attributed reported on-hand totals matched the stored Stock gap positions for all compared product-weeks. Wave 1E still lists N-0110 and N-0111 at Verify. The Makro and Evetech results are live evidence for that review.
 - Computer Mania jobs 1705–1708 failed before staging because layout 14 omitted **Inventory Qty**. The workbook has stock values. A signed-in browser verified **Check column layouts → Edit column mapping → Inventory Qty → On-hand (stock) → Upload files** sends the saved-layout correction. The intercepted submit made no live changes. Replaying that correction with the archived workbook on `cip_test` validated 10,807 rows with on-hand and was rolled back. Warren submits the corrected live upload.
-- Pepkor group-file audit. CST applies one selected reporting customer per job. Live Hifi and Incredible Connection profiles filter exact values in `Chain`. Prefer separate customer exports from the correct detail sheet for the existing workflow. BACKLOG-300 records Warren’s requirement for ad hoc customers and a group-file customer column with an allocation preview.
+- CST uploads accept active Customer Master accounts such as JD Furniture. **Reports expected** still controls reporting and scheduling. For Pepkor, open **Customers from file**, choose the detail sheet and its customer column, and preview allocations. CIP saves approved customer mappings and layouts by feed name, holds unassigned names and uses the existing customer-scoped writer. It keeps the original workbook, sheet and physical row. Weekly group files without a date column take a confirmed week start. In a signed-in browser, the archived Pepkor **Store sales → Chain** preview counted 10,723 Incredible Connection rows, 3,978 HiFi Corp rows, 986 DC rows and 14,105 False rows. No job was submitted. Verified with 42 API tests on `cip_test`, 49 web tests and typecheck.
+- CPOR upload screens were verified in a signed-in browser. Use **Promotions & Funding → Plan templates → Upload historical cases** for case-level promotion and funding history, then **Payments** for paid amounts and credit notes linked by the same case ID. The historical importer maps approved rows to ended or settled. Use **Promotion planner → Create promotion plan** for new cases that need to go through the active workflow. Warren owns the uploaded records and their confirmation.
 
 ## Customer sell-through steward parity (4-6 Dec 2026, branch `fix/cst-steward-parity-20261204`)
 
