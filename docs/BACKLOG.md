@@ -4583,3 +4583,9 @@ Allow any eligible Customer Master account to receive a sell-through upload. Kee
 **TRIGGER** — An ad hoc customer needs a sell-through upload, or a single group file needs to load multiple customers. Pepkor is the live example reported on 9 Dec 2026.
 
 **Status** — `e711bfc8` keeps sheet selection and column mapping in the upload dialog and reuses the existing CST steward for Customers, Products and Locations in one group job. The worker validates by customer and the group Apply uses the existing writer. Tests on `cip_test` checked that only the chosen sheet reached stewardship and that sales and on-hand remained out of facts until Apply. The live report configuration associates the workbook’s `HiFi Corp` token with **Hifi** (`CUST-000005`).
+
+## BACKLOG-301 — Remove the stale engineering-rules reference
+
+AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engineering-rules.mdc`. Git history contains no such file. Warren confirmed on 9 December that AGENTS.md and the existing project rules govern the CST feed work.
+
+**TRIGGER** — At the next project instruction maintenance pass, align the read order and cross-references with the rules that exist.

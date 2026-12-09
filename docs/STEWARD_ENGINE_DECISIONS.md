@@ -797,6 +797,14 @@ starts at Import Center. Programme **D-0011** (path C KEEP, 2026-09-16) supersed
 D-0006 and D-0002: `entity_mapping_queue` stays as pipeline state, not a UI to
 restore or retire.
 
+## D-067 · 2026-12-09 · A sell-through feed owns its layouts and one file produces one job
+
+Warren supersedes the N-0111 customer-owned layout decision. A feed is a tenant's CST `source_definition`. Each current layout customer gets a fixed-customer feed and keeps every saved layout, including hidden layouts. A variable-customer feed maps its customer column in the same mapper. Operators select an existing feed or create one when no feed matches.
+
+Validation resolves customer identity per staging row and makes Customers, Products and Locations available together. Fixed-customer feeds hide Customers. Apply commits all eligible facts for the file together. Unmatched customer rows stay visible and held.
+
+Customer aliases belong to the feed. Dated article aliases and locations belong to the customer. Barcode takes precedence. When a feed explicitly shares article numbers, an exact dated alias confirmed for another customer on that feed can be ready in the resolution plan. Applying that suggestion requires a steward action.
+
 ## Programme D-0011 · 2026-09-16 · KEEP entity_mapping_queue (path C)
 **Locked.** The mapping capability was never removed. The live pipeline still
 writes `entity_mapping_queue` at `apps/api/app/ingestion/pipeline.py:185`
