@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-09 — Traced Computer Mania jobs 1705–1708 to the missing on-hand mapping in saved layout 14. Verified the correction in the live `8ec6a71c` dialog and validated all 10,807 parsed rows with stock on `cip_test`.
 - 2026-12-09 — A read-only check on the live `8ec6a71c` deployment verified 36,771 Makro and 2,284 Evetech facts with reported on-hand. The saved figures reconcile to Stock gap. The unmatched product candidates are ignored and N-0110 and N-0111 remain at Verify in Wave 1E.
 - 2026-12-09 — Makro job 1703 reached 43,638 loaded rows after Warren confirmed. Deployed `8ec6a71c` to show source identifiers in the product queue. Read-only catalogue checks found no suggestions for the 66 remaining barcodes. Suggestion refresh parity is tracked in BACKLOG-299.
 - 2026-12-09 — Deployed and verified the Makro held-row preview summary in `4938165d`. Totals and report dates appear first, and fact details open on request. The preview still shows 7,666 new facts, 324 older facts moving to history and 66 product tokens left for stewarding.
