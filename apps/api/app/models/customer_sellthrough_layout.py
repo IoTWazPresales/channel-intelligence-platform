@@ -1,27 +1,30 @@
-"""Saved column layouts for customer sell-through uploads (N-0111, Warren 2026-10-16).
-
-A layout is the only per-customer configuration of a sell-through upload: which file headers
-map to which standard sell-through columns. One layout per customer and header set; a customer
-may have several (weekly report, history file, wide-week).
-"""
+"""CST feed layouts. The source owns the layout and its header signature (D-067)."""
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, ForeignKey, Integer, String, UniqueConstraint, select
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, column_property, mapped_column
 
 from app.db.base import Base, TimestampMixin
+from app.models.ingestion import SourceDefinition
 
 
 class CustomerSellthroughLayout(Base, TimestampMixin):
     __tablename__ = "customer_sellthrough_layout"
     __table_args__ = (
-        UniqueConstraint("customer_id", "header_signature", name="uq_cst_layout_customer_signature"),
+        UniqueConstraint("source_id", "header_signature", name="uq_cst_layout_feed_signature"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    customer_id: Mapped[int] = mapped_column(ForeignKey("dim_customer.id"), nullable=False, index=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("source_definition.id"), nullable=False)
+    # Read projection for historical customer reports. Ownership is always source_id.
+    customer_id = column_property(
+        select(SourceDefinition.cst_fixed_customer_id)
+        .where(SourceDefinition.id == source_id)
+        .correlate_except(SourceDefinition)
+        .scalar_subquery()
+    )
     name: Mapped[str] = mapped_column(String(256), nullable=False)
     # Fingerprint of the normalised header set the layout was saved from (see cst_layouts.layout_signature).
     header_signature: Mapped[str] = mapped_column(String(64), nullable=False)

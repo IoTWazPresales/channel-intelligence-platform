@@ -21,8 +21,8 @@ with SessionLocal() as s:
     print("current_database() =", s.execute(text("select current_database()")).scalar())
     rows = s.execute(
         text(
-            "select l.id, l.customer_id, c.name, l.name, l.is_hidden, l.field_mapping "
-            "from customer_sellthrough_layout l left join dim_customer c on c.id = l.customer_id order by l.id"
+            "select l.id, s.cst_fixed_customer_id, s.name, l.name, l.is_hidden, l.field_mapping "
+            "from customer_sellthrough_layout l join source_definition s on s.id = l.source_id order by l.id"
         )
     ).all()
     print(f"{len(rows)} saved layout(s)\n")

@@ -1,13 +1,4 @@
-"""Customer sell-through upload: reporting customers and saved column layouts (N-0111).
-
-Warren 2026-10-16: an upload picks a reporting customer, not a source. Every file loads into the
-one sell-through table with its standard columns. The only per-customer configuration is the
-column layout: header -> standard column. The first upload of an unrecognised header set goes
-through the column-mapping step and the layout is saved for that customer; later uploads match a
-saved layout by headers. This module reuses the parser's own header detection and column
-resolution (``customer_sell_through_flat``) and the job's ``field_mapping``; it adds no second
-mapping system.
-"""
+"""CST feed-owned layouts, header detection, column mapping and upload."""
 
 from __future__ import annotations
 
@@ -15,10 +6,12 @@ import hashlib
 import io
 import re
 from collections.abc import Callable, Iterator, Sequence
+from datetime import date
 from typing import Any
 
 import pandas as pd
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.dimensions import DimCustomer
@@ -115,12 +108,14 @@ SLOT_SUGGESTIONS: dict[str, frozenset[str]] = {
 }
 
 
-def mapping_targets() -> list[dict[str, Any]]:
+def mapping_targets(*, variable_customer: bool = False) -> list[dict[str, Any]]:
     """The targets the column-mapping step offers: the standard columns, ``group`` main or more."""
     out = [
         {"value": k, "label": v, "group": "more" if k in MORE_COLUMNS else "main"}
         for k, v in CANONICAL_LABELS.items()
     ]
+    if variable_customer:
+        out.insert(0, {"value": "raw_customer_token", "label": "Customer", "group": "main"})
     out.extend(money_mapping_targets())
     out.append({"value": LEGACY_PRODUCT_TARGET, "label": LEGACY_PRODUCT_LABEL, "group": "more", "legacy": True})
     return out
@@ -230,6 +225,7 @@ def sniff_columns(
     field_mapping: dict[str, str] | None = None,
     *,
     max_rows: int | None = None,
+    sheet_name: str | None = None,
 ) -> dict[str, Any] | None:
     """Columns the parser would read: the header row its alias match finds, else the fullest of the first rows.
 
@@ -241,7 +237,7 @@ def sniff_columns(
     alias_index = _build_alias_index(dict(field_mapping or {}), expected)
     try:
         # Read once: the alias match and the fallback below look at the same sheets.
-        sheets = _read_workbook_sheets(raw_bytes, filename, max_rows=max_rows)
+        sheets = _read_workbook_sheets(raw_bytes, filename, max_rows=max_rows, sheet_name=sheet_name)
         found = _header_frame(raw_bytes, filename, alias_index, sheets)
     except Exception:
         return None
@@ -316,7 +312,7 @@ def _sample_text(value: Any) -> str | None:
     return text[:60]
 
 
-def _open_for_preview(filename: str, raw_bytes: bytes, head_rows: int) -> tuple[
+def _open_for_preview(filename: str, raw_bytes: bytes, head_rows: int, sheet_name: str | None = None) -> tuple[
     list[tuple[str, pd.DataFrame]], Callable[[str], Iterator[Sequence[Any]]], Callable[[], None]
 ]:
     """Open a file once: the top ``head_rows`` of every sheet as ``_read_workbook_sheets`` reads
@@ -328,6 +324,8 @@ def _open_for_preview(filename: str, raw_bytes: bytes, head_rows: int) -> tuple[
     lower = (filename or "").lower()
     bio = io.BytesIO(raw_bytes)
     if lower.endswith(".csv"):
+        if sheet_name and sheet_name != "Sheet1":
+            raise ValueError("Choose Sheet1 for a CSV file.")
         reader = pd.read_csv(bio, header=None, dtype=object, iterator=True)
         try:
             head = reader.get_chunk(head_rows)
@@ -352,7 +350,7 @@ def _open_for_preview(filename: str, raw_bytes: bytes, head_rows: int) -> tuple[
         book = pd.ExcelFile(wb, engine="openpyxl")
         heads = [
             (n, pd.read_excel(book, sheet_name=n, header=None, dtype=object, nrows=head_rows))
-            for n in book.sheet_names
+            for n in book.sheet_names if sheet_name is None or n == sheet_name
         ]
 
         def rest_xlsx(sheet: str) -> Iterator[Sequence[Any]]:
@@ -368,7 +366,7 @@ def _open_for_preview(filename: str, raw_bytes: bytes, head_rows: int) -> tuple[
         book = pd.ExcelFile(xbook, engine="xlrd")
         heads = [
             (n, pd.read_excel(book, sheet_name=n, header=None, dtype=object, nrows=head_rows))
-            for n in book.sheet_names
+            for n in book.sheet_names if sheet_name is None or n == sheet_name
         ]
 
         def rest_xls(sheet: str) -> Iterator[Sequence[Any]]:
@@ -399,6 +397,7 @@ def sniff_preview(
     raw_bytes: bytes,
     expected_columns: dict[str, Any],
     *,
+    sheet_name: str | None = None,
     row_cap: int = PREVIEW_ROW_CAP,
     head_rows: int = SNIFF_MAX_ROWS,
 ) -> dict[str, Any] | None:
@@ -415,7 +414,7 @@ def sniff_preview(
     close: Callable[[], None] | None = None
     rows: Iterator[Sequence[Any]] | None = None
     try:
-        heads, rest, close = _open_for_preview(filename, raw_bytes, head_rows)
+        heads, rest, close = _open_for_preview(filename, raw_bytes, head_rows, sheet_name)
         found = _header_frame(raw_bytes, filename, alias_index, heads)
         if found is None:
             return None
@@ -498,7 +497,7 @@ def detect_mapping(
     return carry_over_money_targets(out, customer_basis or "ex_vat")
 
 
-def validate_field_mapping(columns: list[str], field_mapping: dict[str, str]) -> dict[str, str]:
+def validate_field_mapping(columns: list[str], field_mapping: dict[str, str], *, variable_customer: bool = False) -> dict[str, str]:
     """Keep only entries whose header is in the file and whose target is a standard column; raise on a gap."""
     by_norm = {normalize_header(c): c for c in columns}
     clean: dict[str, str] = {}
@@ -509,13 +508,17 @@ def validate_field_mapping(columns: list[str], field_mapping: dict[str, str]) ->
             raise ValueError(
                 f"'{target}' needs its VAT basis: map the column to the ex VAT or the incl VAT target"
             )
-        if target not in MAPPABLE_TARGETS:
+        if target == "raw_customer_token" and not variable_customer:
+            raise ValueError("The feed already specifies a customer")
+        if target != "raw_customer_token" and target not in MAPPABLE_TARGETS:
             raise ValueError(f"'{target}' is not a standard sell-through column")
         file_header = by_norm.get(normalize_header(header))
         if file_header is None:
             raise ValueError(f"Column '{header}' is not in the file")
         clean[file_header] = target
     targets = set(clean.values())
+    if variable_customer and list(clean.values()).count("raw_customer_token") != 1:
+        raise ValueError("Map exactly one customer column for this feed")
     if not targets & set(PRODUCT_IDENTIFIER_FIELDS):
         raise ValueError(
             "Map at least one product identifier (part number, barcode, sales model or customer product code) before uploading"
@@ -548,7 +551,8 @@ def list_reporting_customers(db: Session) -> list[dict[str, Any]]:
             CustomerSellthroughLayout.is_hidden.is_(False)
         )
     ).all():
-        counts[int(cid)] = counts.get(int(cid), 0) + 1
+        if cid is not None:
+            counts[int(cid)] = counts.get(int(cid), 0) + 1
     return [
         {
             "id": int(r.id),
@@ -585,14 +589,37 @@ def upload_customer(db: Session, customer_id: int, tenant_id: str) -> DimCustome
 
 # ---------------------------------------------------------------- layouts
 
+def fixed_customer_feed(db: Session, customer_id: int) -> SourceDefinition:
+    """Find or create the fixed feed used by a customer-based upload."""
+    match = SourceDefinition.cst_fixed_customer_id == customer_id
+    feed = db.scalar(select(SourceDefinition).where(match))
+    if feed is not None:
+        return feed
+    customer = db.get(DimCustomer, customer_id)
+    template = db.scalar(select(ImportTemplate.id).where(ImportTemplate.slug == CST_TEMPLATE_SLUG))
+    if customer is None or template is None:
+        raise ValueError("Customer or customer sell-through import template is missing")
+    db.execute(
+        insert(SourceDefinition)
+        .values(tenant_id=customer.tenant_id, import_template_id=template, code=f"cst_fixed_{customer_id}",
+                name=customer.name, source_kind="file", cst_fixed_customer_id=customer_id,
+                expected_template={"customer_id": customer_id}, is_active=True, is_hidden=False)
+        .on_conflict_do_nothing(index_elements=[SourceDefinition.cst_fixed_customer_id],
+                                index_where=SourceDefinition.cst_fixed_customer_id.is_not(None))
+    )
+    return db.scalars(select(SourceDefinition).where(match)).one()
+
+
 def uses_legacy_product_slot(field_mapping: dict[str, str] | None) -> bool:
     """True for a layout that maps the older single product column and none of the identifier columns."""
     targets = set((field_mapping or {}).values())
     return LEGACY_PRODUCT_TARGET in targets and not targets & set(IDENTIFIER_SLOT_FIELDS)
 
 
-def customer_vat_basis(db: Session, customer_id: int) -> str:
+def customer_vat_basis(db: Session, customer_id: int | None) -> str:
     """The customer's feed VAT basis (``feed_profile_json.vat_basis``, else ex VAT)."""
+    if customer_id is None:
+        return "ex_vat"
     cfg = db.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == int(customer_id)))
     return normalize_vat_basis(feed_profile_vat_basis(cfg)) or "ex_vat"
 
@@ -601,7 +628,8 @@ def layout_to_dict(layout: CustomerSellthroughLayout, customer_basis: str | None
     mapping = dict(layout.field_mapping or {})
     return {
         "id": int(layout.id),
-        "customer_id": int(layout.customer_id),
+        "customer_id": layout.customer_id,
+        "source_id": layout.source_id,
         "name": layout.name,
         "header_signature": layout.header_signature,
         "headers": list(layout.headers or []),
@@ -613,18 +641,26 @@ def layout_to_dict(layout: CustomerSellthroughLayout, customer_basis: str | None
     }
 
 
-def list_layouts(db: Session, customer_id: int, *, include_hidden: bool = False) -> list[CustomerSellthroughLayout]:
-    stmt = select(CustomerSellthroughLayout).where(CustomerSellthroughLayout.customer_id == int(customer_id))
+def list_layouts(db: Session, customer_id: int | None = None, *, source_id: int | None = None, include_hidden: bool = False) -> list[CustomerSellthroughLayout]:
+    stmt = select(CustomerSellthroughLayout).where(_layout_owner(customer_id, source_id))
     if not include_hidden:
         stmt = stmt.where(CustomerSellthroughLayout.is_hidden.is_(False))
     return list(db.scalars(stmt.order_by(CustomerSellthroughLayout.id)).all())
 
 
-def find_matching_layout(db: Session, customer_id: int, columns: list[str]) -> CustomerSellthroughLayout | None:
+def _layout_owner(customer_id: int | None, source_id: int | None):
+    if source_id is not None:
+        return CustomerSellthroughLayout.source_id == source_id
+    if customer_id is None:
+        raise ValueError("Choose a sell-through feed")
+    return CustomerSellthroughLayout.customer_id == customer_id
+
+
+def find_matching_layout(db: Session, customer_id: int | None, columns: list[str], *, source_id: int | None = None) -> CustomerSellthroughLayout | None:
     sig = layout_signature(columns)
     return db.scalar(
         select(CustomerSellthroughLayout).where(
-            CustomerSellthroughLayout.customer_id == int(customer_id),
+            _layout_owner(customer_id, source_id),
             CustomerSellthroughLayout.header_signature == sig,
             CustomerSellthroughLayout.is_hidden.is_(False),
         )
@@ -632,12 +668,12 @@ def find_matching_layout(db: Session, customer_id: int, columns: list[str]) -> C
 
 
 def closest_layout(
-    db: Session, customer_id: int, columns: list[str], *, minimum: float = 0.5
+    db: Session, customer_id: int | None, columns: list[str], *, source_id: int | None = None, minimum: float = 0.5
 ) -> CustomerSellthroughLayout | None:
     """The customer's saved layout whose header set is most like this file's (to prefill the mapping step)."""
     mine = signature_tokens(columns)
     best, best_score = None, minimum
-    for lay in list_layouts(db, customer_id):
+    for lay in list_layouts(db, customer_id, source_id=source_id):
         theirs = signature_tokens(list(lay.headers or []))
         if not mine or not theirs:
             continue
@@ -647,10 +683,10 @@ def closest_layout(
     return best
 
 
-def _free_name(db: Session, customer_id: int, name: str) -> str:
+def _free_name(db: Session, source_id: int, name: str) -> str:
     base = (name or "").strip()[:240] or "Layout"
     taken = {n.lower() for n in db.scalars(
-        select(CustomerSellthroughLayout.name).where(CustomerSellthroughLayout.customer_id == int(customer_id))
+        select(CustomerSellthroughLayout.name).where(CustomerSellthroughLayout.source_id == source_id)
     ).all()}
     if base.lower() not in taken:
         return base
@@ -663,7 +699,8 @@ def _free_name(db: Session, customer_id: int, name: str) -> str:
 def save_layout(
     db: Session,
     *,
-    customer_id: int,
+    customer_id: int | None = None,
+    source_id: int | None = None,
     name: str,
     columns: list[str],
     field_mapping: dict[str, str],
@@ -677,10 +714,14 @@ def save_layout(
     A header set the customer already has is returned unchanged (never overwritten); a hidden one is
     brought back with the mapping given.
     """
+    if source_id is None:
+        if customer_id is None:
+            raise ValueError("Choose a sell-through feed")
+        source_id = fixed_customer_feed(db, customer_id).id
     sig = layout_signature(columns)
     existing = db.scalar(
         select(CustomerSellthroughLayout).where(
-            CustomerSellthroughLayout.customer_id == int(customer_id),
+            CustomerSellthroughLayout.source_id == source_id,
             CustomerSellthroughLayout.header_signature == sig,
         )
     )
@@ -692,8 +733,8 @@ def save_layout(
             db.flush()
         return existing, False
     layout = CustomerSellthroughLayout(
-        customer_id=int(customer_id),
-        name=_free_name(db, customer_id, name),
+        source_id=source_id,
+        name=_free_name(db, source_id, name),
         header_signature=sig,
         headers=meaningful_headers(columns),
         field_mapping=dict(field_mapping),
@@ -744,21 +785,22 @@ def money_review(db: Session, *, include_hidden: bool = False) -> dict[str, Any]
     Read only: a carried-over target is what the layout loads as today; saving it is the steward's
     call (``update_layout_money_mapping``).
     """
-    stmt = select(CustomerSellthroughLayout, DimCustomer.name).join(
-        DimCustomer, DimCustomer.id == CustomerSellthroughLayout.customer_id
+    stmt = select(CustomerSellthroughLayout, SourceDefinition.name).join(
+        SourceDefinition, SourceDefinition.id == CustomerSellthroughLayout.source_id
     )
     if not include_hidden:
         stmt = stmt.where(CustomerSellthroughLayout.is_hidden.is_(False))
     layouts: list[dict[str, Any]] = []
-    bases: dict[int, str] = {}
-    for lay, cust_name in db.execute(stmt.order_by(DimCustomer.name, CustomerSellthroughLayout.id)).all():
-        cid = int(lay.customer_id)
+    bases: dict[int | None, str] = {}
+    for lay, cust_name in db.execute(stmt.order_by(SourceDefinition.name, CustomerSellthroughLayout.id)).all():
+        cid = lay.customer_id
         if cid not in bases:
             bases[cid] = customer_vat_basis(db, cid)
         layouts.append(
             {
                 "layout_id": int(lay.id),
                 "layout_name": lay.name,
+                "source_id": lay.source_id,
                 "customer_id": cid,
                 "customer_name": cust_name,
                 "customer_vat_basis": bases[cid],
@@ -787,7 +829,7 @@ def update_layout_money_mapping(
     column of the layout is stored with its basis in the name (the carried-over ones included).
     Only money targets are written here; other columns of the layout stay as they are.
     """
-    basis = customer_vat_basis(db, int(layout.customer_id))
+    basis = customer_vat_basis(db, layout.customer_id)
     mapping = carry_over_money_targets(dict(layout.field_mapping or {}), basis)
     by_norm = {normalize_header(h): h for h in mapping}
     allowed = {normalize_header(h) for h in (layout.headers or [])} | set(by_norm)
@@ -852,9 +894,10 @@ def get_or_create_anchor_source(db: Session, tenant_id: str = "default") -> Sour
 
 def inspect_files_for_customer(
     db: Session,
-    customer_id: int,
+    customer_id: int | None,
     files: list[tuple[str, bytes]],
     *,
+    source_id: int | None = None,
     sniffed: list[dict[str, Any] | None] | None = None,
 ) -> list[dict[str, Any]]:
     """Per file: its columns, the customer's saved layout that matches them, else a detected mapping.
@@ -866,9 +909,14 @@ def inspect_files_for_customer(
     expected = cst_template_expected_columns(db)
     basis = customer_vat_basis(db, customer_id)
     infos = _sniffed_by_position(files, sniffed)
+    if infos is None:
+        # The HTTP endpoint supplies its child-process reads. Direct callers also
+        # finish database work before scanning every file and then query layouts.
+        db.commit()
+        infos = [sniff_preview(filename, raw, expected) for filename, raw in files]
     out: list[dict[str, Any]] = []
     for index, (filename, raw) in enumerate(files):
-        info = infos[index] if infos is not None else sniff_preview(filename, raw, expected)
+        info = infos[index]
         if info is None or "error" in info:
             out.append(
                 {
@@ -885,13 +933,17 @@ def inspect_files_for_customer(
             )
             continue
         columns = info["columns"]
-        layout = find_matching_layout(db, customer_id, columns)
+        layout = find_matching_layout(db, customer_id, columns, source_id=source_id)
         detected: dict[str, str] = {}
         similar = None
         layout_info = None
         if layout is None:
             detected = detect_mapping(columns, expected, basis)
-            similar = closest_layout(db, customer_id, columns)
+            if customer_id is None:
+                choices = [c for c in columns if normalize_header(c) in {"customer", "customer name", "customer code", "chain", "chain name", "retailer", "retailer name"}]
+                if len(choices) == 1:
+                    detected[choices[0]] = "raw_customer_token"
+            similar = closest_layout(db, customer_id, columns, source_id=source_id)
             if similar is not None:
                 by_norm = {normalize_header(c): c for c in columns}
                 for header, target in carry_over_money_targets(similar.field_mapping, basis).items():
@@ -910,7 +962,7 @@ def inspect_files_for_customer(
                 "mapping": {
                     by_norm[normalize_header(h)]: t
                     for h, t in carry_over_money_targets(layout.field_mapping, basis).items()
-                    if normalize_header(h) in by_norm and t in MAPPABLE_TARGETS
+                    if normalize_header(h) in by_norm and (t in MAPPABLE_TARGETS or (customer_id is None and t == "raw_customer_token"))
                 },
             }
         out.append(
@@ -956,27 +1008,13 @@ def _sniffed_by_position(
     return list(sniffed)
 
 
-def _union_mapping(layouts: list[CustomerSellthroughLayout]) -> dict[str, str]:
-    """One header -> column dict for a job; the same header mapped two ways is refused."""
-    merged: dict[str, str] = {}
-    seen: dict[str, tuple[str, str]] = {}
-    for lay in layouts:
-        for header, target in (lay.field_mapping or {}).items():
-            key = normalize_header(header)
-            if key in seen and seen[key][0] != target:
-                raise ValueError(
-                    f"Column '{header}' is mapped to '{seen[key][0]}' by layout '{seen[key][1]}' and to "
-                    f"'{target}' by layout '{lay.name}'. Upload these files separately."
-                )
-            seen[key] = (target, lay.name)
-            merged[header] = target
-    return merged
-
-
 def create_customer_upload_jobs(
     db: Session,
     *,
-    customer_id: int,
+    customer_id: int | None = None,
+    source_id: int | None = None,
+    sheet_name: str | None = None,
+    report_week: date | None = None,
     filenames_and_bytes: list[tuple[str, bytes]],
     new_layouts: list[dict[str, Any]] | None = None,
     sales_only: bool = False,
@@ -991,40 +1029,57 @@ def create_customer_upload_jobs(
 
     Each file takes the customer's saved layout that matches its headers; a file with no match needs
     an entry in ``new_layouts`` (``signature``, ``name``, ``field_mapping``) from the column-mapping
-    step, which is saved for the customer before the job is made. Files whose layouts share a report
-    structure share one import job. Returns one outcome per job or failed file.
+    step, saved on the feed before the job is made. Each file gets one job.
     ``process=False`` stores the jobs without parsing them (see ``create_cst_batch_job_sync``); the
     caller dispatches them. ``sniffed`` (one ``sniff_columns`` result per file, in the order of
     ``filenames_and_bytes``, read elsewhere, e.g. in a child process) skips reading the files'
     headers here; an entry ``{"error": reason}`` fails that file alone.
     """
     from app.services.imports.cst_batch import create_cst_batch_job_sync
-    cid = int(upload_customer(db, customer_id, tenant_id).id)
+    infos = _sniffed_by_position(filenames_and_bytes, sniffed)
+    if infos is None:
+        expected = cst_template_expected_columns(db)
+        db.commit()
+        infos = [
+            sniff_columns(filename, raw, expected, max_rows=SNIFF_MAX_ROWS, sheet_name=sheet_name)
+            for filename, raw in filenames_and_bytes
+        ]
+    if source_id is None:
+        if customer_id is None:
+            raise ValueError("Choose a sell-through feed")
+        cid = int(upload_customer(db, customer_id, tenant_id).id)
+        feed = fixed_customer_feed(db, cid)
+    else:
+        feed = db.scalar(select(SourceDefinition).join(ImportTemplate).where(
+            SourceDefinition.id == source_id, SourceDefinition.tenant_id == tenant_id,
+            SourceDefinition.is_active.is_(True), ImportTemplate.slug == CST_TEMPLATE_SLUG,
+        ))
+        if feed is None:
+            raise ValueError("Choose an active sell-through feed")
+        cid = feed.cst_fixed_customer_id
+        if cid is not None:
+            cid = int(upload_customer(db, cid, tenant_id).id)
+    source_id = int(feed.id)
 
-    expected = cst_template_expected_columns(db)
     spec_by_sig = {str(s.get("signature")): s for s in (new_layouts or []) if isinstance(s, dict)}
     outcomes: list[dict[str, Any]] = []
     placed: list[tuple[str, bytes, CustomerSellthroughLayout]] = []
 
-    infos = _sniffed_by_position(filenames_and_bytes, sniffed)
     for index, (filename, raw) in enumerate(filenames_and_bytes):
         # Only the columns are used here (layout match and mapping check): read the top of the file.
-        if infos is not None:
-            info = infos[index]
-        else:
-            info = sniff_columns(filename, raw, expected, max_rows=SNIFF_MAX_ROWS)
+        info = infos[index]
         if info is None or "error" in info:
             outcomes.append(
                 {"outcome": "error", "filenames": [filename], "error": _unreadable_reason(info)}
             )
             continue
         columns = info["columns"]
-        layout = find_matching_layout(db, cid, columns)
+        layout = find_matching_layout(db, cid, columns, source_id=source_id)
         spec = spec_by_sig.get(layout_signature(columns))
         if layout is not None and spec is not None and spec.get("layout_id") == int(layout.id):
             # N-0111: the uploader re-mapped a saved layout (e.g. into the separate identifier columns).
             try:
-                clean = validate_field_mapping(columns, spec.get("field_mapping") or {})
+                clean = validate_field_mapping(columns, spec.get("field_mapping") or {}, variable_customer=cid is None)
             except ValueError as exc:
                 outcomes.append({"outcome": "error", "filenames": [filename], "error": str(exc)})
                 continue
@@ -1042,13 +1097,13 @@ def create_customer_upload_jobs(
                 )
                 continue
             try:
-                clean = validate_field_mapping(columns, spec.get("field_mapping") or {})
+                clean = validate_field_mapping(columns, spec.get("field_mapping") or {}, variable_customer=cid is None)
             except ValueError as exc:
                 outcomes.append({"outcome": "error", "filenames": [filename], "error": str(exc)})
                 continue
             layout, _created = save_layout(
                 db,
-                customer_id=cid,
+                source_id=source_id,
                 name=str(spec.get("name") or "").strip() or f"{filename.rsplit('.', 1)[0]} layout",
                 columns=columns,
                 field_mapping=clean,
@@ -1057,30 +1112,23 @@ def create_customer_upload_jobs(
             db.commit()
         placed.append((filename, raw, layout))
 
-    by_structure: dict[str, list[tuple[str, bytes, CustomerSellthroughLayout]]] = {}
-    for item in placed:
-        by_structure.setdefault(item[2].report_structure_type or DEFAULT_STRUCTURE, []).append(item)
-
-    for structure, items in by_structure.items():
-        names = [it[0] for it in items]
-        layouts = list({it[2].id: it[2] for it in items}.values())
+    for filename, raw, layout in placed:
+        names = [filename]
+        structure = layout.report_structure_type or DEFAULT_STRUCTURE
         try:
-            mapping = _union_mapping(layouts)
+            if cid is None:
+                validate_field_mapping(layout.headers + list(layout.field_mapping), layout.field_mapping, variable_customer=True)
             job = create_cst_batch_job_sync(
-                db,
-                customer_id=cid,
-                tenant_id=tenant_id,
-                filenames_and_bytes=[(it[0], it[1]) for it in items],
-                import_mode=import_mode,
-                sales_only=sales_only,
-                stock_only=stock_only,
-                confirmed_year=confirmed_year,
-                field_mapping=mapping,
-                layout_ids=[int(lay.id) for lay in layouts],
-                report_structure_type=structure,
-                process=process,
+                db, customer_id=cid, source_id=source_id, tenant_id=tenant_id,
+                filenames_and_bytes=[(filename, raw)], import_mode=import_mode,
+                sales_only=sales_only, stock_only=stock_only, confirmed_year=confirmed_year,
+                field_mapping=dict(layout.field_mapping), layout_ids=[int(layout.id)],
+                report_structure_type=structure, process=process,
+                file_period_stamps={filename: report_week.isoformat()} if report_week else None,
+                sheet_name=sheet_name,
             )
         except Exception as exc:  # one failed group must not hide the others
+            db.rollback()
             outcomes.append({"outcome": "error", "filenames": names, "error": str(exc)})
             continue
         meta = job.staged_metadata if isinstance(job.staged_metadata, dict) else {}
@@ -1091,8 +1139,8 @@ def create_customer_upload_jobs(
                 "status": job.status,
                 "stage": job.stage,
                 "filenames": names,
-                "file_count": len(items),
-                "layouts": [{"id": int(lay.id), "name": lay.name} for lay in layouts],
+                "file_count": 1,
+                "layouts": [{"id": int(layout.id), "name": layout.name}],
                 "report_structure_type": structure,
                 "cst_file_periods": meta.get("cst_file_periods"),
                 "cst_year_required": meta.get("cst_year_required"),

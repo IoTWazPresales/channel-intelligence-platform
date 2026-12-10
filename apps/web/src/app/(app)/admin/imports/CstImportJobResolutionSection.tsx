@@ -10,6 +10,11 @@ import {
   DialogContent,
   DialogTitle,
   Stack,
+  Table,
+  TableHead,
+  TableBody,
+  TableRow,
+  TableCell,
   TextField,
   Typography,
 } from '@mui/material';
@@ -198,7 +203,7 @@ export function CstImportJobResolutionSection({
   importJobId,
   onInvalidate: onInvalidateProp,
   initialTab,
-  customerGroup = false,
+  customerGroup: showCustomerTab,
   initialSearch,
   focusNormalizedKey,
 }: {
@@ -210,7 +215,7 @@ export function CstImportJobResolutionSection({
   focusNormalizedKey?: string;
 }) {
   const qc = useQueryClient();
-  const startTab = customerGroup ? 'customer' : initialTab ?? 'product';
+  const startTab = initialTab ?? (showCustomerTab ? 'customer' : 'product');
   const [activeTab, setActiveTab] = useState<CstEntityTabId>(startTab);
   const [activeFilters, setActiveFilters] = useState<StewardCandidateFilterState>(() =>
     defaultCstFiltersForTab(startTab)
@@ -248,7 +253,7 @@ export function CstImportJobResolutionSection({
     void qc.refetchQueries({ queryKey: CST_IMPORT_ENGINE_CONFIG.resolutionSuggestionsQueryKeyPrefix(importJobId) });
   }, [importJobId, onInvalidate, qc]);
 
-  const candidatesPage = useCstCandidatesPage(importJobId, activeTab, statusParam);
+  const candidatesPage = useCstCandidatesPage(importJobId, activeTab, statusParam, { search: debouncedSearch });
 
   const mappingStateQuery = useQuery({
     queryKey: CST_IMPORT_STEWARD_CONFIG.mappingStateQueryKey(importJobId),
@@ -257,34 +262,21 @@ export function CstImportJobResolutionSection({
     enabled: importJobId > 0,
   });
 
+  const customerGroup = showCustomerTab ?? mappingStateQuery.data?.variable_customer_feed ?? false;
   const customerId = mappingStateQuery.data?.customer_id ?? null;
 
   const countsQuery = useQuery({
-    queryKey: ['imports', 'cst-candidate-counts', importJobId],
+    queryKey: ['imports', 'cst-candidate-counts', importJobId, customerGroup],
     enabled: importJobId > 0,
     queryFn: async ({ signal }) => {
-      // As the shipment tab counts: a tab counts the tokens still open (mapped and ignored ones drop
-      // out), so the number matches the list under it.
-      const [productOpen, locationOpen, customerOpen] = await Promise.all([
-        apiGet<{ total: number }>(
-          `/api/v1/imports/jobs/${importJobId}/cst-candidates?skip=0&limit=1&entity=product&status=open`,
-          { signal }
-        ),
-        apiGet<{ total: number }>(
-          `/api/v1/imports/jobs/${importJobId}/cst-candidates?skip=0&limit=1&entity=location&status=open`,
-          { signal }
-        ),
-        customerGroup ? apiGet<{ total: number }>(
-          `/api/v1/imports/jobs/${importJobId}/cst-candidates?skip=0&limit=1&entity=customer&status=open`,
-          { signal }
-        ) : Promise.resolve({ total: 0 }),
-      ]);
-      const counts: CstEntityTabCounts = {
-        ...emptyCounts(),
-        product: { total: productOpen.total, needsWork: productOpen.total },
-        location: { total: locationOpen.total, needsWork: locationOpen.total },
-        customer: { total: customerOpen.total, needsWork: customerOpen.total },
-      };
+      const counts = emptyCounts();
+      const tabs = CST_ENTITY_TAB_DEFS.filter(({id}) => customerGroup || id !== 'customer');
+      await Promise.all(tabs.map(async ({id}) => {
+        const path = `/api/v1/imports/jobs/${importJobId}/cst-candidates?skip=0&limit=1&entity=${id}`;
+        const [all, open] = await Promise.all(['all', 'open'].map((status) =>
+          apiGet<{ total: number }>(`${path}&status=${status}`, { signal })));
+        counts[id] = {total: all.total, needsWork: open.total};
+      }));
       return counts;
     },
   });
@@ -513,9 +505,21 @@ export function CstImportJobResolutionSection({
         <DialogTitle>Apply all ready rows?</DialogTitle>
         <DialogContent>
           <Typography variant="body2">
-            You are about to map <strong>{plan.readyPlanCandidateIds.length}</strong> ready token(s)
-            — each to its own top suggestion target.
+            Review the targets for {plan.readyPlanCandidateIds.length} ready candidates.
           </Typography>
+          <Table size="small" aria-label="Ready mappings">
+            <TableHead><TableRow>
+              <TableCell>Source token</TableCell><TableCell>Target</TableCell>
+              <TableCell align="right">Rows</TableCell>
+            </TableRow></TableHead>
+            <TableBody>{plan.planTableRows.filter((r) => r.ready === true).map((r) => (
+              <TableRow key={String(r.candidate_id)}>
+                <TableCell>{String(r.token ?? '')}</TableCell>
+                <TableCell>{String(r.suggested_target_label ?? r.suggested_target_id ?? '')}</TableCell>
+                <TableCell align="right">{String(r.row_count ?? '')}</TableCell>
+              </TableRow>
+            ))}</TableBody>
+          </Table>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => plan.setApplyAllConfirmOpen(false)}>Cancel</Button>
@@ -595,6 +599,12 @@ export function CstImportJobResolutionSection({
                 header: 'Units',
                 align: 'right',
                 cell: (r) => (r.total_units != null ? String(r.total_units) : '—'),
+              },
+              {
+                id: 'value',
+                header: 'Reported value',
+                align: 'right',
+                cell: (r) => r.total_reported_value?.toLocaleString() ?? '?',
               },
               {
                 id: 'status',
@@ -790,6 +800,7 @@ export function CstImportJobResolutionSection({
                 normalized_key: effectiveDetailCandidate.normalized_key,
                 row_count: effectiveDetailCandidate.row_count,
                 total_units: effectiveDetailCandidate.total_units,
+                total_reported_value: effectiveDetailCandidate.total_reported_value,
                 sample_raw_values: effectiveDetailCandidate.sample_raw_values,
                 match_reason: effectiveDetailCandidate.match_reason,
                 confidence_score: effectiveDetailCandidate.confidence_score,

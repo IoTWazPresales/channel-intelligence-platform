@@ -36,6 +36,7 @@ CANONICAL_FIELDS = (
     "raw_part_number_token",
     "raw_barcode_token",
     "raw_sales_model_token",
+    "raw_customer_token",
     "raw_location_token",
     "raw_period_ref",
     "units_sold",
@@ -366,7 +367,7 @@ def _excel_engine_for_filename(filename: str) -> str | None:
 
 
 def _read_workbook_sheets(
-    file_bytes: bytes, filename: str, *, max_rows: int | None = None
+    file_bytes: bytes, filename: str, *, max_rows: int | None = None, sheet_name: str | None = None
 ) -> list[tuple[str, pd.DataFrame]]:
     """Every sheet as a raw grid (no header). ``max_rows`` reads only the top of each sheet.
 
@@ -376,14 +377,18 @@ def _read_workbook_sheets(
     lower = (filename or "").lower()
     bio = io.BytesIO(file_bytes)
     if lower.endswith(".csv"):
+        if sheet_name and sheet_name != "Sheet1":
+            raise ValueError(f"Worksheet {sheet_name!r} does not exist.")
         return [("Sheet1", pd.read_csv(bio, header=None, dtype=object, nrows=max_rows))]
     engine = _excel_engine_for_filename(filename)
     if engine is not None:
-        book = pd.ExcelFile(bio, engine=engine)
-        return [
-            (name, pd.read_excel(book, sheet_name=name, header=None, dtype=object, nrows=max_rows))
-            for name in book.sheet_names
-        ]
+        with pd.ExcelFile(bio, engine=engine) as book:
+            if sheet_name and sheet_name not in book.sheet_names:
+                raise ValueError(f"Worksheet {sheet_name!r} does not exist.")
+            return [
+                (name, pd.read_excel(book, sheet_name=name, header=None, dtype=object, nrows=max_rows))
+                for name in ([sheet_name] if sheet_name else book.sheet_names)
+            ]
     raise ValueError("Unsupported file type; use .csv, .xlsx, .xlsm, or .xls")
 
 
@@ -524,7 +529,8 @@ def _select_sheet_with_header(
     sheets: list[tuple[str, pd.DataFrame]] | None = None,
 ) -> tuple[pd.DataFrame, int] | tuple[None, None]:
     if sheets is None:
-        sheets = _read_workbook_sheets(file_bytes, filename, max_rows=max_rows)
+        sheets = _read_workbook_sheets(file_bytes, filename, max_rows=max_rows,
+                                      sheet_name=(feed_profile or {}).get("selected_sheet"))
     prefer = {str(n).strip().lower() for n in (preferred_sheet_names or []) if n}
     ordered = sheets
     if prefer:
@@ -1047,7 +1053,7 @@ def parse_flat_report(
             "import_job_id": int(job_id),
             "source_row_number": int(source_row_number),
             "raw_row_payload": _row_dict(series),
-            "raw_customer_token": None,
+            "raw_customer_token": _normalize_text(series.get(col_map["raw_customer_token"])) if col_map.get("raw_customer_token") else None,
             "raw_location_token": loc_tok,
             "site_label": loc_tok,
             "raw_product_token": product_tok,
@@ -1251,7 +1257,7 @@ def _parse_flat_wide_week_unpivot(
                 "import_job_id": int(job_id),
                 "source_row_number": int(source_row_number),
                 "raw_row_payload": _row_dict(series),
-                "raw_customer_token": None,
+                "raw_customer_token": _normalize_text(series.get(col_map["raw_customer_token"])) if col_map.get("raw_customer_token") else None,
                 "raw_location_token": loc_tok,
                 "site_label": loc_tok,
                 "raw_product_token": product_tok,

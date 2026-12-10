@@ -82,6 +82,7 @@ export type CstCandidatesPageResponse = {
 };
 
 export type CstMappingState = {
+  variable_customer_feed?: boolean;
   job_id: number;
   status?: string | null;
   stage?: string | null;

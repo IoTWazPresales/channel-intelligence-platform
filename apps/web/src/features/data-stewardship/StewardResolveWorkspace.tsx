@@ -108,6 +108,8 @@ export function StewardResolveWorkspace() {
               onInvalidate={() => undefined}
             />
           ) : null}
+          {engine === 'cst' && <Button component={NextLink} variant="contained" sx={{ alignSelf: 'flex-start' }}
+            href={`/admin/imports?job=${jobId}&step=apply`}>Continue to Apply</Button>}
           {engine === 'shipment' ? (
             <ShipmentEntityStewardPanel
               importJobId={jobId}

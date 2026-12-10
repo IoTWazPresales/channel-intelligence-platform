@@ -15,7 +15,7 @@ import logging
 from datetime import date
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.dimensions import CustomerLocation, DimCustomer
@@ -32,7 +32,7 @@ from app.services.imports.cst_d1 import (
     record_learned_trailer,
     remember_cst_product_mapping,
 )
-from app.services.imports.cst_group_upload import CST_CUSTOMER_ENTITY, GROUP_INTAKE
+from app.services.imports.cst_feed_customers import CST_CUSTOMER_ENTITY, customer_token, scoped_key, remember_customer
 from app.services.imports.customer_sell_through import (
     line_identifier_tokens,
     line_primary_token,
@@ -134,27 +134,60 @@ def open_cst_candidate_suggestions(
     )
     if not open_candidates:
         return []
-    if GROUP_INTAKE in (job.staged_metadata or {}):
-        return [(cand, _suggestions_from_candidate(cand)) for cand in open_candidates]
-
-    customer_id = resolve_customer_id_for_job(db, job)
+    fixed_id = resolve_customer_id_for_job(db, job)
     product_index = load_product_index(db, tenant_id=job.tenant_id)
-    trailers = customer_learned_trailers(db, customer_id)
-    out: list[tuple[ImportEntityMappingCandidate, list[dict[str, Any]]]] = []
+    trailers = {}
+    out = []
     for cand in open_candidates:
-        samples = cand.sample_raw_values if isinstance(cand.sample_raw_values, list) else None
+        ctx = cand.context or {}
+        if cand.entity_type == CST_CUSTOMER_ENTITY:
+            out.append((cand, ctx.get("suggestions", [])))
+            continue
+        customer_id = ctx.get("customer_id", fixed_id)
+        if customer_id not in trailers:
+            trailers[customer_id] = customer_learned_trailers(db, customer_id) if customer_id else []
+        samples = cand.sample_raw_values or []
         suggestions = build_cst_suggestions_for_candidate(
-            db,
-            entity_type=str(cand.entity_type),
-            normalized_key=str(cand.normalized_key),
-            product_index=product_index,
-            customer_id=customer_id,
-            sample_raw_values=samples,
-            learned_trailers=trailers,
-            as_of=_context_date(cand.context, "period_from"),
+            db, entity_type=cand.entity_type, normalized_key=ctx.get("token", cand.normalized_key),
+            product_index=product_index, customer_id=customer_id, sample_raw_values=samples,
+            learned_trailers=trailers[customer_id], as_of=_context_date(ctx, "period_from"),
         )
+        if cand.entity_type == CST_PRODUCT_ENTITY and job.source.cst_shared_article_numbers:
+            shared = _shared_article_suggestion(db, job, ctx)
+            if shared:
+                suggestions = [shared]
         out.append((cand, suggestions))
     return out
+
+
+def _shared_article_suggestion(db, job, ctx):
+    """An exact article era covering all candidate rows is eligible only for steward approval."""
+    from app.models.customer_article_alias import CustomerArticleAlias
+    from app.models.dimensions import DimProduct
+    from app.services.imports.cst_d1 import CONFIRMED_ALIAS_STATUSES, normalize_article_token
+    from app.services.imports.cst_feed_customers import approved_customer_ids
+
+    articles = ctx.get("articles", [])
+    if len(articles) != 1 or ctx.get("incomplete_article") or ctx.get("has_barcode") or ctx.get("identifier_conflict_rows"):
+        return None
+    start, end = _context_date(ctx, "period_from"), _context_date(ctx, "period_to")
+    if start is None or end is None or not ctx.get("customer_id"):
+        return None
+    members = set(approved_customer_ids(db, job).values()) - {ctx["customer_id"]}
+    alias = CustomerArticleAlias
+    eras = list(db.scalars(select(alias).where(
+        alias.tenant_id == job.tenant_id, alias.customer_id.in_(members),
+        alias.status.in_(CONFIRMED_ALIAS_STATUSES),
+        alias.article_no_normalized == normalize_article_token(articles[0]),
+        or_(alias.valid_from.is_(None), alias.valid_from <= end),
+        or_(alias.valid_to.is_(None), alias.valid_to > start),
+    )))
+    ids = {era.product_id for era in eras}
+    if len(ids) != 1 or not any((e.valid_from is None or e.valid_from <= start) and
+                                 (e.valid_to is None or e.valid_to > end) for e in eras):
+        return None
+    product = db.get(DimProduct, ids.pop())
+    return {"dim_id": product.id, "label": product.sku, "score": 1.0, "reason": "shared_feed_article"} if product else None
 
 
 def enrich_cst_open_candidates(db: Session, job_id: int) -> None:
@@ -205,64 +238,70 @@ def upsert_cst_mapping_candidates(db: Session, job_id: int) -> None:
         )
     ).all()
 
-    product_agg: dict[str, dict[str, Any]] = {}
-    location_agg: dict[str, dict[str, Any]] = {}
+    job = db.get(ImportJob, job_id)
+    variable = "raw_customer_token" in (job.field_mapping or {}).values()
+    aggregates = {}
+    customer_suggestions = {}
+    if variable:
+        from app.services.imports.cst_layouts import upload_customer_query
+
+        for customer in db.scalars(upload_customer_query(job.tenant_id)):
+            for token in {customer_token(customer.code), customer_token(customer.name)} - {""}:
+                customer_suggestions.setdefault(token, []).append({
+                    "dim_id": customer.id, "label": customer.name, "score": 1.0, "reason": "exact_customer",
+                })
 
     for line in lines:
+        entries = []
+        if variable:
+            entries.append((CST_CUSTOMER_ENTITY, customer_token(line.raw_customer_token), line.raw_customer_token))
         primary = line_primary_token(line)
-        if line.resolved_product_id is None and primary:
-            key = _product_token_key(primary)
-            if key:
-                agg = product_agg.setdefault(
-                    key,
-                    {
-                        "row_count": 0,
-                        "total_units": None,
-                        "samples": [],
-                        "identifier_rows": [],
-                        "conflict_rows": 0,
-                        "period_from": None,
-                        "period_to": None,
-                    },
-                )
-                agg["row_count"] += 1
-                period = getattr(line, "period_start_date", None)
-                if period is not None:
-                    agg["period_from"] = (
-                        period if agg["period_from"] is None else min(agg["period_from"], period)
-                    )
-                    agg["period_to"] = (
-                        period if agg["period_to"] is None else max(agg["period_to"], period)
-                    )
-                if line.units_sold is not None:
-                    agg["total_units"] = (agg["total_units"] or 0.0) + float(line.units_sold)
-                if len(agg["samples"]) < 5 and primary not in agg["samples"]:
-                    agg["samples"].append(primary)
-                # N-0111: show the steward every identifier the row carried, and what each matched.
-                is_conflict = getattr(line, "product_match_tier", None) == "identifier_conflict"
-                if is_conflict:
-                    agg["conflict_rows"] += 1
+        if primary and line.resolved_product_id is None:
+            entries.append((CST_PRODUCT_ENTITY, _product_token_key(primary), primary))
+        if line.raw_location_token and line.resolved_location_id is None:
+            entries.append((CST_LOCATION_ENTITY, _location_token_key(line.raw_location_token), line.raw_location_token))
+        for entity, token, sample in entries:
+            key = scoped_key(line.raw_customer_token, token) if variable and entity != CST_CUSTOMER_ENTITY else token
+            agg = aggregates.setdefault((entity, key), {
+                "row_count": 0, "samples": [], "total_units": None, "total_value": None, "ctx": {},
+            })
+            ctx = agg["ctx"]
+            if variable:
+                ctx.update(customer_id=line.resolved_customer_id, customer_token=customer_token(line.raw_customer_token), token=token)
+            if entity == CST_CUSTOMER_ENTITY:
+                ctx["suggestions"] = customer_suggestions.get(token, [])
+            agg["row_count"] += 1
+            if sample is not None and len(agg["samples"]) < 5 and sample not in agg["samples"]:
+                agg["samples"].append(sample)
+            if line.units_sold is not None:
+                agg["total_units"] = (agg["total_units"] or 0) + float(line.units_sold)
+                price = line.realised_unit_price if line.realised_unit_price is not None else line.unit_sell_price
+                if price is not None:
+                    agg["total_value"] = (agg["total_value"] or 0) + float(line.units_sold) * float(price)
+            if line.period_start_date:
+                day = line.period_start_date.isoformat()
+                ctx["period_from"] = min(ctx.get("period_from", day), day)
+                ctx["period_to"] = max(ctx.get("period_to", day), day)
+            if entity == CST_PRODUCT_ENTITY:
+                if line.raw_article_token:
+                    articles = ctx.setdefault("articles", [])
+                    if len(articles) < 2 and line.raw_article_token not in articles:
+                        articles.append(line.raw_article_token)
+                elif variable:
+                    ctx["incomplete_article"] = True
+                if line.raw_barcode_token:
+                    ctx["has_barcode"] = True
+                conflict = line.product_match_tier == "identifier_conflict"
+                if conflict:
+                    ctx["identifier_conflict_rows"] = ctx.get("identifier_conflict_rows", 0) + 1
                 ids = line_identifier_tokens(line)
-                shown = {"identifiers": ids, "tier": getattr(line, "product_match_tier", None)}
-                check = getattr(line, "product_identifier_check", None)
-                check = check if isinstance(check, dict) else None
-                if check:
-                    shown["matched"] = [
-                        {"slot": o.get("slot"), "token": o.get("token"), "status": o.get("status"),
-                         "tier": o.get("tier"), "product_ids": o.get("product_ids")}
-                        for o in (check.get("outcomes") or [])
-                    ]
-                if len(ids) > 1 or is_conflict:
-                    if len(agg["identifier_rows"]) < 5 and shown not in agg["identifier_rows"]:
-                        agg["identifier_rows"].append(shown)
-
-        if line.resolved_location_id is None and line.raw_location_token:
-            key = _location_token_key(line.raw_location_token)
-            if key:
-                agg = location_agg.setdefault(key, {"row_count": 0, "samples": []})
-                agg["row_count"] += 1
-                if len(agg["samples"]) < 5 and line.raw_location_token not in agg["samples"]:
-                    agg["samples"].append(line.raw_location_token)
+                if len(ids) > 1 or conflict:
+                    shown = {"identifiers": ids, "tier": line.product_match_tier}
+                    if line.product_identifier_check:
+                        shown["matched"] = line.product_identifier_check.get("outcomes", [])
+                    rows = ctx.setdefault("identifier_rows", [])
+                    if len(rows) < 5 and shown not in rows:
+                        rows.append(shown)
 
     existing = {
         (r.entity_type, r.normalized_key): r
@@ -274,51 +313,25 @@ def upsert_cst_mapping_candidates(db: Session, job_id: int) -> None:
         ).all()
     }
 
-    for key, data in product_agg.items():
-        ex = existing.get((CST_PRODUCT_ENTITY, key))
-        if ex is None:
-            db.add(
-                ImportEntityMappingCandidate(
-                    import_job_id=job_id,
-                    entity_type=CST_PRODUCT_ENTITY,
-                    normalized_key=key[:512],
-                    row_count=data["row_count"],
-                    total_units=data["total_units"],
-                    sample_raw_values=to_jsonable(data["samples"]),
-                    status="needs_review",
-                    context=to_jsonable(_identifier_context({}, data)),
-                )
-            )
-        elif ex.status not in _CST_TERMINAL_STATUSES:
-            ex.row_count = data["row_count"]
-            ex.total_units = data["total_units"]
-            ex.sample_raw_values = to_jsonable(data["samples"])
-            ex.context = to_jsonable(_identifier_context(getattr(ex, "context", None), data))
-
-    for (etype, key), ex in list(existing.items()):
-        if etype == CST_PRODUCT_ENTITY and key not in product_agg and ex.status not in _CST_TERMINAL_STATUSES:
-            db.delete(ex)
-
-    for key, data in location_agg.items():
-        ex = existing.get((CST_LOCATION_ENTITY, key))
-        if ex is None:
-            db.add(
-                ImportEntityMappingCandidate(
-                    import_job_id=job_id,
-                    entity_type=CST_LOCATION_ENTITY,
-                    normalized_key=key[:512],
-                    row_count=data["row_count"],
-                    sample_raw_values=to_jsonable(data["samples"]),
-                    status="needs_review",
-                )
-            )
-        elif ex.status not in _CST_TERMINAL_STATUSES:
-            ex.row_count = data["row_count"]
-            ex.sample_raw_values = to_jsonable(data["samples"])
-
-    for (etype, key), ex in list(existing.items()):
-        if etype == CST_LOCATION_ENTITY and key not in location_agg and ex.status not in _CST_TERMINAL_STATUSES:
-            db.delete(ex)
+    for (entity, key), agg in aggregates.items():
+        cand = existing.get((entity, key))
+        if cand is None:
+            cand = ImportEntityMappingCandidate(import_job_id=job_id, entity_type=entity, normalized_key=key,
+                                                source_definition_id=job.source_id, status="needs_review")
+            db.add(cand)
+        cand.row_count = agg["row_count"]
+        cand.total_units = agg["total_units"]
+        cand.total_reported_value = agg["total_value"]
+        cand.sample_raw_values = agg["samples"]
+        cand.context = {**(cand.context or {}), **agg["ctx"]} if cand.status in _CST_TERMINAL_STATUSES else agg["ctx"]
+        if entity == CST_CUSTOMER_ENTITY and agg["ctx"].get("customer_id") is not None:
+            cand.suggested_entity_id = agg["ctx"]["customer_id"]
+            cand.match_reason = "approved_alias"
+            cand.confidence_score = 1
+            cand.status = "resolved"
+    for key, cand in existing.items():
+        if key not in aggregates and cand.status not in _CST_TERMINAL_STATUSES:
+            db.delete(cand)
 
     db.flush()
     enrich_cst_open_candidates(db, job_id)
@@ -346,7 +359,7 @@ def load_resolved_cst_candidates(
     for cand in resolved:
         if cand.entity_type == CST_PRODUCT_ENTITY:
             product_map[cand.normalized_key] = int(cand.suggested_entity_id)
-        else:
+        elif cand.entity_type == CST_LOCATION_ENTITY:
             location_map[cand.normalized_key] = int(cand.suggested_entity_id)
 
     return product_map, location_map
@@ -383,6 +396,7 @@ def cst_mapping_state_dict(job: ImportJob) -> dict[str, Any]:
         "stage": job.stage,
         "import_mode": job.import_mode,
         "customer_id": customer_id,
+        "variable_customer_feed": "raw_customer_token" in (job.field_mapping or {}).values(),
         "blocking_errors": blocking_errors,
         "staged_metadata": meta,
     }
@@ -416,7 +430,9 @@ def _serialize_cst_candidate(r: ImportEntityMappingCandidate) -> dict[str, Any]:
         "id": r.id,
         "import_job_id": r.import_job_id,
         "entity_type": r.entity_type,
-        "normalized_key": r.normalized_key,
+        "normalized_key": (r.context or {}).get("token", r.normalized_key),
+        "total_reported_value": float(r.total_reported_value) if r.total_reported_value is not None else None,
+        "customer_id": (r.context or {}).get("customer_id"),
         "row_count": r.row_count,
         "total_units": float(r.total_units) if r.total_units is not None else None,
         "sample_raw_values": r.sample_raw_values,
@@ -443,25 +459,15 @@ def _get_cst_candidate_or_raise(
         raise CstCandidateOpError(404, "CST mapping candidate not found for this job")
     if cand.entity_type not in _CST_ENTITY_TYPES:
         raise CstCandidateOpError(400, f"Unsupported entity_type: {cand.entity_type}")
-    if write and (
-        cand.entity_type == CST_CUSTOMER_ENTITY or int(cand.import_job_id) != int(job_id)
-    ):
-        _editable_group_job(session, job_id, customers=cand.entity_type == CST_CUSTOMER_ENTITY)
+    if write:
+        job = session.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update())
+        if job.status == "running":
+            raise CstCandidateOpError(409, "Wait for this job to finish before editing its mappings.")
     return cand
 
 
 def cst_candidate_job_ids(session: Session, job_id: int) -> tuple[int, ...]:
-    job = session.get(ImportJob, job_id)
-    group = (job.staged_metadata or {}).get(GROUP_INTAKE, {}) if job else {}
-    return (job_id, *(child["id"] for child in group.get("children", [])))
-
-
-def _editable_group_job(session: Session, job_id: int, *, customers: bool) -> ImportJob:
-    job = session.scalar(select(ImportJob).where(ImportJob.id == job_id).with_for_update())
-    group = (job.staged_metadata or {}).get(GROUP_INTAKE) if job else None
-    if not group or job.status == "running" or (customers and group.get("children")):
-        raise CstCandidateOpError(409, "These assignments are locked for this job.")
-    return job
+    return (job_id,)
 
 
 def _patch_staging_for_resolved_candidate(
@@ -477,23 +483,64 @@ def _patch_staging_for_resolved_candidate(
         )
     ).all()
 
-    if cand.entity_type == CST_PRODUCT_ENTITY:
+    ctx = cand.context or {}
+    if "customer_token" in ctx:
+        lines = [line for line in lines if customer_token(line.raw_customer_token) == ctx["customer_token"]]
+    token = ctx.get("token", cand.normalized_key)
+    if cand.entity_type == CST_CUSTOMER_ENTITY:
+        for line in lines:
+            line.resolved_customer_id = int(entity_id)
+            if line.resolved_product_id is not None:
+                line.resolution_status = "resolved"
+        _resolve_assigned_customer_rows(session, cand, lines, int(entity_id))
+    elif cand.entity_type == CST_PRODUCT_ENTITY:
         for line in lines:
             if line.resolved_product_id is not None:
                 continue
-            if _product_token_key(line_primary_token(line)) == cand.normalized_key:
+            if _product_token_key(line_primary_token(line)) == token:
                 line.resolved_product_id = int(entity_id)
                 line.product_match_tier = "steward"
                 # The load step takes only rows marked resolved; a steward-mapped row is one (as a
                 # re-process would mark it). Without this, mapped rows never reached the facts.
-                if line.resolution_status in _STEWARD_RESOLVABLE_STATUSES:
+                if line.resolved_customer_id is not None and line.resolution_status in _STEWARD_RESOLVABLE_STATUSES:
                     line.resolution_status = "resolved"
     elif cand.entity_type == CST_LOCATION_ENTITY:
         for line in lines:
             if line.resolved_location_id is not None:
                 continue
-            if _location_token_key(line.raw_location_token) == cand.normalized_key:
+            if _location_token_key(line.raw_location_token) == token:
                 line.resolved_location_id = int(entity_id)
+
+
+def _resolve_assigned_customer_rows(session, cand, lines, cid):
+    """Apply customer-specific identity and receipts as soon as an assignment is confirmed."""
+    from app.services.imports.cst_d1 import load_customer_article_aliases, mark_cst_report_slot_received, monday_of_week
+    from app.services.imports.customer_sell_through import _upsert_customer_report_config, resolve_line_product
+
+    job = session.get(ImportJob, cand.import_job_id)
+    products = load_product_index(session, tenant_id=job.tenant_id)
+    aliases = load_customer_article_aliases(session, customer_id=cid)
+    cache = {}
+    locations = dict(session.execute(select(CustomerLocation.location_code, CustomerLocation.id)
+                                     .where(CustomerLocation.customer_id == cid)).all())
+    weeks = set()
+    for line in lines:
+        if line.resolved_product_id is None:
+            pid, tier, check = resolve_line_product(products, line, session=session, customer_id=cid,
+                                                   alias_cache=cache, article_aliases=aliases)
+            if pid is not None:
+                line.resolved_product_id = pid
+                line.product_match_tier = tier
+                line.product_identifier_check = check
+                line.resolution_status = "resolved"
+        if line.resolved_location_id is None:
+            line.resolved_location_id = locations.get(line.raw_location_token)
+        if line.period_start_date:
+            weeks.add(monday_of_week(line.period_start_date))
+    _upsert_customer_report_config(session, customer_id=cid, period_start_date=max(weeks, default=None),
+                                   report_structure_type="flat")
+    for week in sorted(weeks):
+        mark_cst_report_slot_received(session, customer_id=cid, period_start_date=week, import_job_id=job.id)
 
 
 def _job_first_period(session: Session, job_id: int) -> date | None:
@@ -524,20 +571,28 @@ def _remember_product_mapping(
     """Steward memory (Warren 2026-12-04): the mapping becomes this customer's CONFIRMED article
     alias from the job's first period, and a confirmed catalogue prefix teaches the customer its trailer."""
     job = session.get(ImportJob, int(cand.import_job_id))
-    customer_id = resolve_customer_id_for_job(session, job) if job is not None else None
+    customer_id = (cand.context or {}).get("customer_id") or (resolve_customer_id_for_job(session, job) if job else None)
     if customer_id is None:
         return {"alias": {"outcome": "no_customer"}}
     memory: dict[str, Any] = {
         "alias": remember_cst_product_mapping(
             session,
             customer_id=int(customer_id),
-            token=str(cand.normalized_key),
+            token=str((cand.context or {}).get("token", cand.normalized_key)),
             product_id=int(entity_id),
             valid_from=_job_first_period(session, int(cand.import_job_id)),
             actor=actor,
             import_job_id=int(cand.import_job_id),
         )
     }
+    if job and job.source.cst_shared_article_numbers:
+        ctx = cand.context or {}
+        for article in ctx.get("articles", []):
+            if article != ctx.get("token") and not ctx.get("identifier_conflict_rows"):
+                remember_cst_product_mapping(
+                    session, customer_id=customer_id, token=article, product_id=entity_id,
+                    valid_from=_context_date(ctx, "period_from"), actor=actor, import_job_id=job.id,
+                )
     prefix = _confirmed_prefix(cand, entity_id)
     if prefix is not None:
         memory["learned_trailer"] = record_learned_trailer(
@@ -546,7 +601,7 @@ def _remember_product_mapping(
             trailer=str(prefix["leftover"]),
             actor=actor,
             product_id=int(entity_id),
-            token=str(cand.normalized_key),
+            token=str((cand.context or {}).get("token", cand.normalized_key)),
             import_job_id=int(cand.import_job_id),
         )
     return memory
@@ -563,10 +618,10 @@ def resolve_cst_candidate_sync(
     """Map a candidate (steward). A product mapping is also remembered for the customer: a CONFIRMED
     article alias and, when the steward confirmed a catalogue prefix, a learned trailer."""
     cand = _get_cst_candidate_or_raise(session, job_id, candidate_id)
-    if cand.entity_type == CST_LOCATION_ENTITY and cand.import_job_id != job_id:
+    if cand.entity_type == CST_LOCATION_ENTITY:
         owner = session.get(ImportJob, cand.import_job_id)
         location = session.get(CustomerLocation, entity_id)
-        if location is None or location.customer_id != resolve_customer_id_for_job(session, owner):
+        if location is None or location.customer_id != ((cand.context or {}).get("customer_id") or resolve_customer_id_for_job(session, owner)):
             raise CstCandidateOpError(400, "Choose a location for this candidate's customer.")
     if cand.entity_type == CST_CUSTOMER_ENTITY:
         from app.services.imports.cst_layouts import upload_customer
@@ -594,8 +649,13 @@ def resolve_cst_candidate_sync(
     if memory is not None:
         ctx["steward_memory"] = memory
     cand.context = to_jsonable(ctx)
-    if cand.entity_type != CST_CUSTOMER_ENTITY:
-        _patch_staging_for_resolved_candidate(session, cand)
+    _patch_staging_for_resolved_candidate(session, cand)
+    if cand.entity_type == CST_PRODUCT_ENTITY and session.get(ImportJob, job_id).source.cst_shared_article_numbers:
+        enrich_cst_open_candidates(session, job_id)
+    if cand.entity_type == CST_CUSTOMER_ENTITY:
+        remember_customer(session, job, cand, entity_id)
+        session.flush()
+        upsert_cst_mapping_candidates(session, job_id)
     session.flush()
     return serialize_cst_candidate(cand)
 
@@ -636,6 +696,7 @@ def list_cst_mapping_candidates_sync(
     limit: int = 200,
     entity: str = "all",
     status: str = "all",
+    search: str | None = None,
 ) -> dict[str, Any]:
     """Paginated CST candidate listing, filtered by entity type and status."""
     base = select(ImportEntityMappingCandidate).where(
@@ -657,6 +718,13 @@ def list_cst_mapping_candidates_sync(
     elif status == "terminal":
         base = base.where(ImportEntityMappingCandidate.status.in_(tuple(_CST_TERMINAL_STATUSES)))
 
+    if search and search.strip():
+        term = search.strip()
+        base = base.where(or_(
+            ImportEntityMappingCandidate.normalized_key.icontains(term, autoescape=True),
+            cast(ImportEntityMappingCandidate.sample_raw_values, String).icontains(term, autoescape=True),
+            cast(ImportEntityMappingCandidate.context, String).icontains(term, autoescape=True),
+        ))
     total = int(session.scalar(select(func.count()).select_from(base.subquery())) or 0)
     rows = list(
         session.scalars(
@@ -670,23 +738,10 @@ def list_cst_mapping_candidates_sync(
         ).all()
     )
 
-    child_ids = {row.import_job_id for row in rows if row.import_job_id != job_id}
-    owners: dict[int, dict[str, Any]] = {}
-    if child_ids:
-        customer_id = ImportJob.staged_metadata["customer_id"].as_integer()
-        owners = {
-            child_id: {"customer_id": cid, "customer_name": name}
-            for child_id, cid, name in session.execute(
-                select(ImportJob.id, DimCustomer.id, DimCustomer.name)
-                .join(DimCustomer, DimCustomer.id == customer_id)
-                .where(ImportJob.id.in_(child_ids))
-            )
-        }
+    ids = {(r.context or {}).get("customer_id") for r in rows} - {None}
+    names = dict(session.execute(select(DimCustomer.id, DimCustomer.name).where(DimCustomer.id.in_(ids))).all()) if ids else {}
     return {
-        "items": [
-            {**_serialize_cst_candidate(row), **owners.get(row.import_job_id, {})}
-            for row in rows
-        ],
+        "items": [{**_serialize_cst_candidate(r), "customer_name": names.get((r.context or {}).get("customer_id"))} for r in rows],
         "total": total,
         "skip": skip,
         "limit": limit,
@@ -823,7 +878,7 @@ def cst_candidate_evidence_sync(
     if cand.entity_type != CST_PRODUCT_ENTITY:
         raise CstCandidateOpError(400, "Evidence is for product candidates")
     job = session.get(ImportJob, int(cand.import_job_id))
-    customer_id = resolve_customer_id_for_job(session, job) if job is not None else None
+    customer_id = (cand.context or {}).get("customer_id") or (resolve_customer_id_for_job(session, job) if job else None)
     customer = None if customer_id is None else session.get(DimCustomer, int(customer_id))
     ctx = cand.context if isinstance(cand.context, dict) else {}
     period_from, period_to = _context_date(ctx, "period_from"), _context_date(ctx, "period_to")

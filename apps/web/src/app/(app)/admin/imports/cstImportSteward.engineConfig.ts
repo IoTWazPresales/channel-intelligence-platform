@@ -101,6 +101,7 @@ const CST_PLAN_ENGINE_CONFIG: StewardPlanEngineConfig = {
 
   titleForCandidate: (candidate) => {
     const et = (candidate.entity_type || '').trim();
+    if (et === 'cst_customer_token') return 'Customer steward';
     if (et === 'cst_location_token') return 'Location steward';
     return 'Product steward';
   },

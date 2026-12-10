@@ -433,9 +433,9 @@ def test_propose_signature_reads_the_top_of_each_sheet(monkeypatch: pytest.Monke
     seen: list[int | None] = []
     real = flat._read_workbook_sheets
 
-    def _spy(b, f, *, max_rows=None):
+    def _spy(b, f, *, max_rows=None, sheet_name=None):
         seen.append(max_rows)
-        return real(b, f, max_rows=max_rows)
+        return real(b, f, max_rows=max_rows, sheet_name=sheet_name)
 
     monkeypatch.setattr(flat, "_read_workbook_sheets", _spy)
     raw = b"SKU,Units\nA1,1\nA2,2\n"
@@ -449,10 +449,10 @@ def _fail_reads_of(monkeypatch: pytest.MonkeyPatch, bad_name: str) -> None:
 
     real = cst_file_preview.run_in_child
 
-    async def _flaky(fn, path, name, expected):
+    async def _flaky(fn, path, name, expected, *args):
         if name == bad_name:
             raise RuntimeError("cannot read this one")
-        return await real(fn, path, name, expected)
+        return await real(fn, path, name, expected, *args)
 
     monkeypatch.setattr(cst_file_preview, "run_in_child", _flaky)
 

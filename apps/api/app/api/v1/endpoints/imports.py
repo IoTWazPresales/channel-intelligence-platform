@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import threading
@@ -7,8 +8,8 @@ from datetime import date
 from typing import Any, Callable
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile
-from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import func, select
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, joinedload
@@ -1142,21 +1143,140 @@ def cst_upload_customers(q: str = Query("", max_length=200), user: dict = Depend
         return [dict(row) for row in sync_db.execute(query).mappings()]
 
 
+def _cst_feeds_query(tenant_id: str):
+    return select(SourceDefinition).join(ImportTemplate).where(
+        SourceDefinition.tenant_id == tenant_id,
+        ImportTemplate.slug == CST_TEMPLATE_SLUG,
+        SourceDefinition.is_active.is_(True),
+        SourceDefinition.cst_fixed_customer_id.is_not(None)
+        | SourceDefinition.code.startswith("cst_group_", autoescape=True),
+    )
+
+
+def _selected_cst_feed(db: Session, source_id: int, tenant_id: str) -> SourceDefinition:
+    feed = db.scalar(_cst_feeds_query(tenant_id).where(SourceDefinition.id == source_id))
+    if feed is None:
+        raise HTTPException(status_code=404, detail="Sell-through feed not found")
+    return feed
+
+
+def _feed_record(feed: SourceDefinition) -> dict:
+    return {"id": feed.id, "name": feed.name, "fixed_customer_id": feed.cst_fixed_customer_id,
+            "shared_article_numbers": feed.cst_shared_article_numbers}
+
+
+@router.get("/cst/feeds")
+def cst_feeds(user: dict = Depends(get_current_user)):
+    with SessionLocal() as db:
+        feeds = db.scalars(_cst_feeds_query(tenant_id_from_user(user)).order_by(
+            func.lower(SourceDefinition.name), SourceDefinition.id,
+        ))
+        return {"feeds": [_feed_record(feed) for feed in feeds]}
+
+
+class CstFeedCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    fixed_customer_id: int | None = Field(default=None, ge=1)
+    shared_article_numbers: bool = False
+
+
+@router.post("/cst/feeds", dependencies=_STEWARD_WRITE)
+def cst_create_feed(body: CstFeedCreate, user: dict = Depends(get_current_user)):
+    from app.services.imports.cst_layouts import fixed_customer_feed, upload_customer
+
+    name = " ".join(body.name.split())
+    if not name:
+        raise HTTPException(status_code=400, detail="Enter a feed name.")
+    tenant = tenant_id_from_user(user)
+    with SessionLocal() as db:
+        # Concurrent creates for the same tenant see the same feed list.
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:scope))"), {"scope": f"cst-feeds:{tenant}"})
+        feeds = list(db.scalars(_cst_feeds_query(tenant)))
+        for feed in feeds:
+            if " ".join(feed.name.split()).casefold() == name.casefold():
+                return _feed_record(feed)
+        if body.fixed_customer_id is not None:
+            try:
+                customer = upload_customer(db, body.fixed_customer_id, tenant)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            existing = next((f for f in feeds if f.cst_fixed_customer_id == customer.id), None)
+            if existing:
+                return _feed_record(existing)
+            feed = fixed_customer_feed(db, customer.id)
+            feed.name = name
+        else:
+            template_id = db.scalar(select(ImportTemplate.id).where(ImportTemplate.slug == CST_TEMPLATE_SLUG))
+            if template_id is None:
+                raise HTTPException(status_code=409, detail="The sell-through import template is missing.")
+            key = hashlib.sha256(name.casefold().encode()).hexdigest()[:32]
+            feed = SourceDefinition(
+                tenant_id=tenant, import_template_id=template_id, code=f"cst_group_{key}",
+                name=name, source_kind="file", is_active=True, is_hidden=False,
+                cst_shared_article_numbers=body.shared_article_numbers,
+            )
+            db.add(feed)
+        db.flush()
+        result = _feed_record(feed)
+        db.commit()
+        return result
+
+
+class CstFeedSettings(BaseModel):
+    shared_article_numbers: bool
+
+
+@router.patch("/cst/feeds/{source_id}", dependencies=_STEWARD_WRITE)
+def cst_feed_settings(source_id: int, body: CstFeedSettings, user: dict = Depends(get_current_user)):
+    with SessionLocal() as db:
+        feed = _selected_cst_feed(db, source_id, tenant_id_from_user(user))
+        if feed.cst_fixed_customer_id is not None:
+            raise HTTPException(status_code=400, detail="Article sharing requires a feed with customer values in the file.")
+        feed.cst_shared_article_numbers = body.shared_article_numbers
+        result = _feed_record(feed)
+        db.commit()
+        return result
+
+
+@router.post("/cst/worksheets", dependencies=_STEWARD_WRITE)
+async def cst_worksheets(files: list[UploadFile] = File(...), db: AsyncSession = Depends(get_db)):
+    from app.services.imports.cst_file_preview import read_in_child, worksheet_names
+
+    if len(files) != 1:
+        raise HTTPException(status_code=400, detail="Choose one workbook.")
+    # Authentication uses this request session. Release its snapshot before any file I/O.
+    await db.rollback()
+    file = files[0]
+    data = [(file.filename or "upload", await file.read())]
+    result, = await read_in_child(worksheet_names, data, {})
+    if not result or not result.get("sheets"):
+        raise HTTPException(status_code=400, detail="Could not list worksheets. Choose a CSV or Excel workbook.")
+    return result
+
+
 @router.get("/cst/layouts")
 def cst_list_layouts(
-    customer_id: int = Query(...),
+    customer_id: int | None = Query(default=None),
+    source_id: int | None = Query(default=None),
     include_hidden: bool = Query(default=False),
     user: dict = Depends(get_current_user),
 ):
-    """A customer's saved column layouts (money columns carried over to the customer's VAT basis)."""
-    from app.services.imports.cst_layouts import customer_vat_basis, layout_to_dict, list_layouts
+    from app.services.imports.cst_layouts import customer_vat_basis, layout_to_dict, list_layouts, upload_customer
 
-    with SessionLocal() as sync_db:
-        basis = customer_vat_basis(sync_db, customer_id)
-        return [
-            layout_to_dict(lay, basis)
-            for lay in list_layouts(sync_db, customer_id, include_hidden=include_hidden)
-        ]
+    tenant = tenant_id_from_user(user)
+    with SessionLocal() as db:
+        if source_id is not None:
+            customer_id = _selected_cst_feed(db, source_id, tenant).cst_fixed_customer_id
+        elif customer_id is not None:
+            try:
+                customer_id = upload_customer(db, customer_id, tenant).id
+            except ValueError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+        else:
+            raise HTTPException(status_code=400, detail="Choose a sell-through feed.")
+        basis = customer_vat_basis(db, customer_id)
+        return [layout_to_dict(lay, basis) for lay in
+                list_layouts(db, customer_id, source_id=source_id, include_hidden=include_hidden)]
 
 
 @router.get("/cst/layouts/money-review")
@@ -1179,7 +1299,7 @@ class CstLayoutPatch(BaseModel):
 
 
 @router.patch("/cst/layouts/{layout_id}", dependencies=_STEWARD_WRITE)
-def cst_patch_layout(layout_id: int, body: CstLayoutPatch):
+def cst_patch_layout(layout_id: int, body: CstLayoutPatch, user: dict = Depends(get_current_user)):
     """Rename a saved layout, hide / bring back it (soft; nothing is deleted), or set its money columns."""
     from app.models.customer_sellthrough_layout import CustomerSellthroughLayout
     from app.services.imports.cst_layouts import customer_vat_basis, layout_to_dict, update_layout_money_mapping
@@ -1188,16 +1308,17 @@ def cst_patch_layout(layout_id: int, body: CstLayoutPatch):
         lay = sync_db.get(CustomerSellthroughLayout, int(layout_id))
         if lay is None:
             raise HTTPException(status_code=404, detail="Layout not found")
+        _selected_cst_feed(sync_db, lay.source_id, tenant_id_from_user(user))
         if body.name is not None:
             clash = sync_db.scalar(
                 select(CustomerSellthroughLayout.id).where(
-                    CustomerSellthroughLayout.customer_id == lay.customer_id,
+                    CustomerSellthroughLayout.source_id == lay.source_id,
                     CustomerSellthroughLayout.id != lay.id,
                     func.lower(CustomerSellthroughLayout.name) == body.name.strip().lower(),
                 )
             )
             if clash is not None:
-                raise HTTPException(status_code=409, detail="This customer already has a layout with that name")
+                raise HTTPException(status_code=409, detail="This feed already has a layout with that name")
             lay.name = body.name.strip()
         if body.is_hidden is not None:
             lay.is_hidden = bool(body.is_hidden)
@@ -1209,17 +1330,16 @@ def cst_patch_layout(layout_id: int, body: CstLayoutPatch):
         sync_db.add(lay)
         sync_db.commit()
         sync_db.refresh(lay)
-        return layout_to_dict(lay, customer_vat_basis(sync_db, int(lay.customer_id)))
-
-
-class CstGroupUploadForm(BaseModel):
-    feed_name: str = Field(min_length=1, max_length=200)
+        return layout_to_dict(lay, customer_vat_basis(sync_db, lay.customer_id))
 
 
 @router.post("/cst/batch-propose", dependencies=_STEWARD_WRITE)
 async def cst_batch_propose(
     files: list[UploadFile] = File(...),
     customer_id: int | None = Form(default=None),
+    source_id: int | None = Form(default=None),
+    sheet: str | None = Form(default=None),
+    db: AsyncSession = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
     """Preview a CST upload (no DB writes).
@@ -1242,17 +1362,23 @@ async def cst_batch_propose(
 
     if not files:
         raise HTTPException(status_code=400, detail="At least one file is required")
+    if source_id is not None and (customer_id is not None or not sheet):
+        raise HTTPException(status_code=400, detail="Choose one feed and its worksheet.")
+    await db.rollback()
     payload: list[tuple[str, bytes]] = []
     for f in files:
         raw = await f.read()
-        payload.append((f.filename or "upload", raw))
+        filename = (f.filename or "upload").replace("\\", "/").rsplit("/", 1)[-1] or "upload"
+        payload.append((filename, raw))
 
     tenant_id = tenant_id_from_user(user)
     def _selected_customer() -> int | None:
-        if customer_id is None:
-            return None
         with SessionLocal() as sync_db:
-            return int(upload_customer(sync_db, customer_id, tenant_id).id)
+            if source_id is not None:
+                return _selected_cst_feed(sync_db, source_id, tenant_id).cst_fixed_customer_id
+            if customer_id is not None:
+                return int(upload_customer(sync_db, customer_id, tenant_id).id)
+            return None
 
     try:
         cid = await asyncio.to_thread(_selected_customer)
@@ -1261,7 +1387,7 @@ async def cst_batch_propose(
     # The files are read in a child process: parsing in this process, even in a thread, holds the
     # API's GIL and stalled /health (6 Dec 2026, job 1702). Only headers and examples come back.
     expected = await asyncio.to_thread(_cst_expected_columns)
-    read = await read_in_child(preview_file, payload, expected)
+    read = await read_in_child(preview_file, payload, expected, sheet)
     # One entry per uploaded file, by position: two files may share a name. A file whose read
     # failed is reported unreadable on its own; the others are previewed.
     signatures = [_preview_signature(r) for r in read]
@@ -1275,11 +1401,12 @@ async def cst_batch_propose(
             "file_count": len(payload),
             "groups": batch_groups_preview_to_dict(groups),
         }
-        if cid is not None:
+        if source_id is not None or cid is not None:
             with SessionLocal() as sync_db:
                 out["customer_id"] = cid
-                out["files"] = inspect_files_for_customer(sync_db, cid, payload, sniffed=sniffed)
-            out["targets"] = mapping_targets()
+                out["source_id"] = source_id
+                out["files"] = inspect_files_for_customer(sync_db, cid, payload, source_id=source_id, sniffed=sniffed)
+            out["targets"] = mapping_targets(variable_customer=cid is None)
         return out
 
     return await asyncio.to_thread(_propose)
@@ -1398,24 +1525,20 @@ async def cst_batch_create_jobs(
     cst_stock_only: str = Form(default=""),
     cst_confirmed_year: str = Form(default=""),
     import_mode: str = Form(default="validate"),
-    group: str = Form(default=""),
+    source_id: int | None = Form(default=None),
+    sheet: str | None = Form(default=None),
+    report_week: date | None = Form(default=None),
+    db: AsyncSession = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
-    """Upload sell-through files for one customer or allocate one group file.
-
-    Each file takes the customer's saved layout that matches its headers. A file with no match must
-    come with a layout from the column-mapping step in ``layouts`` (JSON list of ``signature``,
-    ``name``, ``field_mapping``); it is saved for the customer before the job is made. Files that share
-    a report structure become **one** job (per-file period, one steward pass). A file that cannot be
-    placed returns an error outcome and is not attached to a job.
-    N-0111: ``cst_stock_only`` loads on-hand without units; ``cst_confirmed_year`` is the year of
-    week numbers that carry none (nothing with such numbers loads without it).
-
-    The request stores the files and the jobs and returns at once: each job is parsed, validated
-    and loaded by the worker (``imports.process_job``, the same ``process_import_job_sync`` as
-    before), so a large file no longer holds the API's event loop. Poll
-    ``/jobs/{id}/dsi-progress`` and ``/jobs/{id}``.
-    """
+    """Store one job per file and dispatch its validation through the shared CST worker."""
+    if source_id is not None and (customer_id is not None or not sheet):
+        raise HTTPException(status_code=400, detail="Choose one feed and its worksheet.")
+    if source_id is None and customer_id is None:
+        raise HTTPException(status_code=400, detail="Choose a sell-through feed.")
+    if report_week is not None and report_week.weekday() != 0:
+        raise HTTPException(status_code=400, detail="Choose a Monday for the report week.")
+    await db.rollback()
     confirmed_year = _confirmed_year_form(cst_confirmed_year)
     from app.services.imports.cst_layouts import create_customer_upload_jobs
 
@@ -1434,54 +1557,24 @@ async def cst_batch_create_jobs(
     payload: list[tuple[str, bytes]] = []
     for f in files:
         raw = await f.read()
-        payload.append((f.filename or "upload", raw))
+        filename = (f.filename or "upload").replace("\\", "/").rsplit("/", 1)[-1] or "upload"
+        payload.append((filename, raw))
 
     tenant_id = tenant_id_from_user(user)
     mode = "apply" if (import_mode or "").strip().lower() == "apply" else "validate"
-    if group:
-        from app.services.imports.cst_group_upload import create_group_intake
-
-        if customer_id is not None or len(payload) != 1:
-            raise HTTPException(status_code=400, detail="Choose one group workbook.")
-        try:
-            spec = CstGroupUploadForm.model_validate_json(group)
-        except ValidationError as exc:
-            raise HTTPException(status_code=400, detail="Enter a name for the report feed.") from exc
-        if not spec.feed_name.strip():
-            raise HTTPException(status_code=400, detail="Enter a name for the report feed.")
-        name, original = payload[0]
-        filename = name.replace("\\", "/").rsplit("/", 1)[-1]
-
-        def _create_group():
-            with SessionLocal() as sync_db:
-                job = create_group_intake(
-                    sync_db, tenant_id, spec.feed_name.strip(), filename, original,
-                    sales_only=_truthy_form(cst_sales_only), stock_only=_truthy_form(cst_stock_only),
-                    confirmed_year=confirmed_year,
-                )
-                job_id = int(job.id)
-            result = {"outcome": "created", "import_job_id": job_id, "filenames": [filename]}
-            result.update(_dispatch_cst_upload_job(job_id))
-            return {"jobs": [result], "group_count": 1}
-
-        try:
-            return await asyncio.to_thread(_create_group)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if customer_id is None:
-        raise HTTPException(status_code=400, detail="Choose a customer for this upload.")
-
     # Headers are read in a child process (see cst_batch_propose); only the columns come back.
     from app.services.imports.cst_file_preview import read_in_child, upload_columns
 
     expected = await asyncio.to_thread(_cst_expected_columns)
-    sniffed = await read_in_child(upload_columns, payload, expected)
+    sniffed = await read_in_child(upload_columns, payload, expected, sheet)
 
     def _create_and_dispatch() -> list[dict[str, Any]]:
         with SessionLocal() as sync_db:
+            if source_id is not None:
+                _selected_cst_feed(sync_db, source_id, tenant_id)
             created = create_customer_upload_jobs(
                 sync_db,
-                customer_id=customer_id,
+                customer_id=customer_id, source_id=source_id, sheet_name=sheet, report_week=report_week.isoformat() if report_week else None,
                 tenant_id=tenant_id,
                 filenames_and_bytes=payload,
                 new_layouts=new_layouts,
@@ -1489,7 +1582,7 @@ async def cst_batch_create_jobs(
                 stock_only=_truthy_form(cst_stock_only),
                 confirmed_year=confirmed_year,
                 # The import mode picked in the wizard: apply loads matched rows as the file is read.
-                import_mode=mode,
+                import_mode="validate" if source_id is not None else mode,
                 process=False,
                 sniffed=sniffed,
             )
@@ -2336,16 +2429,10 @@ async def process_job(
 async def get_cst_mapping_state(
     job_id: int, db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user),
 ):
-    from app.services.imports.cst_group_upload import GROUP_INTAKE
-    from app.services.imports.cst_layouts import mapping_targets
-
     job = await _async_import_job_with_source(db, job_id)
     if not job or job.tenant_id != tenant_id_from_user(user):
         raise HTTPException(status_code=404, detail="Import job not found")
-    result = cst_mapping_state_dict(job)
-    if GROUP_INTAKE in (job.staged_metadata or {}):
-        result["targets"] = mapping_targets()
-    return result
+    return cst_mapping_state_dict(job)
 
 
 @router.get("/jobs/{job_id}/cst-candidates")
@@ -2355,6 +2442,7 @@ async def list_cst_candidates(
     limit: int = Query(200, ge=1, le=1000),
     entity: str = Query("all"),
     status: str = Query("all"),
+    search: str = Query("", max_length=512),
     user: dict = Depends(get_current_user),
 ):
     with SessionLocal() as sync_db:
@@ -2362,7 +2450,7 @@ async def list_cst_candidates(
         if job.tenant_id != tenant_id_from_user(user):
             raise HTTPException(status_code=404, detail="Import job not found")
         result = list_cst_mapping_candidates_sync(
-            sync_db, job_id, skip=skip, limit=limit, entity=entity, status=status
+            sync_db, job_id, skip=skip, limit=limit, entity=entity, status=status, search=search
         )
     return result
 
@@ -2418,88 +2506,6 @@ async def resolve_cst_candidate(
     return result
 
 
-class CstGroupReviewBody(BaseModel):
-    sheet: str | None = None
-    header_row: int | None = Field(default=None, ge=1, le=5000)
-    customer_column: str | None = None
-    field_mapping: dict[str, str] | None = None
-    report_week: date | None = None
-
-
-def _cst_group_sheets(state: dict) -> list[str]:
-    return state.get("sheets") or [item["sheet"] for item in state.get("layouts", [])]
-
-
-@router.get("/jobs/{job_id}/cst-group-columns", dependencies=_STEWARD_WRITE)
-async def cst_group_columns(
-    job_id: int, sheet: str, header_row: int | None = Query(default=None, ge=1, le=5000),
-    user: dict = Depends(get_current_user),
-):
-    from app.services.imports.cst_file_preview import run_in_child
-    from app.services.imports.cst_group_upload import GROUP_INTAKE, group_sheet_memory, preview_group_columns
-    from app.services.imports.cst_layouts import cst_template_expected_columns, mapping_targets
-
-    def _load_preview_context():
-        with SessionLocal() as db:
-            job = _get_cst_job_sync(db, job_id, user)
-            state = (job.staged_metadata or {}).get(GROUP_INTAKE)
-            if not state or sheet not in _cst_group_sheets(state):
-                raise HTTPException(status_code=400, detail="Choose a worksheet from the uploaded file.")
-            return (
-                state["original_key"], job.file_name, cst_template_expected_columns(db),
-                group_sheet_memory(db, job),
-            )
-
-    key, filename, expected, memory = await asyncio.to_thread(_load_preview_context)
-    try:
-        preview = await run_in_child(
-            preview_group_columns, key, filename, sheet, header_row, expected, memory,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {**preview, "targets": mapping_targets()}
-
-
-@router.post("/jobs/{job_id}/cst-group-review", dependencies=_STEWARD_WRITE)
-def cst_group_review(job_id: int, body: CstGroupReviewBody, user: dict = Depends(get_current_user)):
-    from app.services.imports.cst_group_upload import (
-        GROUP_INTAKE, save_group_state, validate_group_columns, validate_group_review,
-    )
-
-    with SessionLocal() as db:
-        job = db.scalar(select(ImportJob).where(
-            ImportJob.id == job_id, where_tenant(ImportJob.tenant_id, user),
-        ).with_for_update())
-        state = dict((job.staged_metadata or {}).get(GROUP_INTAKE) or {}) if job else {}
-        if not state:
-            raise HTTPException(status_code=404, detail="Group import not found.")
-        if job.status == "running" or state.get("children"):
-            raise HTTPException(status_code=409, detail="This group import is locked.")
-        dispatch = body.sheet is not None
-        state["field_mapping"] = body.field_mapping or {}
-        state["report_week"] = body.report_week.isoformat() if body.report_week else None
-        if dispatch:
-            if state.get("staged_key") or not body.header_row or not body.customer_column:
-                raise HTTPException(status_code=400, detail="Select the detail sheet, headings and customer column.")
-            if body.sheet not in _cst_group_sheets(state):
-                raise HTTPException(status_code=400, detail="Choose a worksheet from the uploaded file.")
-            state["layout_override"] = body.model_dump(include={"sheet", "header_row", "customer_column"})
-        try:
-            if dispatch:
-                validate_group_columns({
-                    **state, "columns": list(state["field_mapping"]),
-                    "customer_column": body.customer_column,
-                })
-            else:
-                validate_group_review(state)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        state["layout_confirmed"] = True
-        save_group_state(job, state)
-        db.commit()
-    return _dispatch_cst_upload_job(job_id) if dispatch else {"status": "saved"}
-
-
 @router.get("/jobs/{job_id}/cst-recheck-preview")
 def cst_recheck_preview(job_id: int, user: dict = Depends(get_current_user)) -> dict[str, Any]:
     from app.services.imports.cst_residual_recheck import CstRecheckError, build_cst_residual_preview
@@ -2520,7 +2526,6 @@ def cst_recheck_preview(job_id: int, user: dict = Depends(get_current_user)) -> 
 
 class CstLoadBody(BaseModel):
     preview_token: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
-    apply_group: bool = False
 
 
 @router.post("/jobs/{job_id}/cst-load", status_code=200, dependencies=_STEWARD_WRITE)
@@ -2561,25 +2566,8 @@ def cst_load_matched_rows(
             )
         if preview_token and job.stage != "loaded":
             raise HTTPException(status_code=409, detail="Re-check is available for a loaded sell-through job.")
-        from app.services.imports.cst_group_upload import (
-            GROUP_INTAKE, group_customers, save_group_state, validate_group_review,
-        )
-
-        group = (job.staged_metadata or {}).get(GROUP_INTAKE)
-        if group is not None:
-            apply_group = bool(body and body.apply_group)
-            if preview_token or apply_group != bool(group.get("children_validated")):
-                raise HTTPException(status_code=409, detail="Refresh the group job before continuing.")
-            try:
-                validate_group_review(group)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-            candidates = group_customers(sync_db, job_id)
-            if any(c.status not in {"resolved", "ignored"} for c in candidates):
-                raise HTTPException(status_code=409, detail="Map or ignore every customer in the steward.")
-            if not any(c.status == "resolved" for c in candidates):
-                raise HTTPException(status_code=400, detail="Map at least one customer.")
-            save_group_state(job, {**group, "apply_requested": apply_group})
+        if (job.staged_metadata or {}).get("cst_group_intake"):
+            raise HTTPException(status_code=409, detail="Retry this workbook from the sell-through upload dialog.")
         job.status = "running"
         persist_pipeline_queued_at(sync_db, job)
         if recheck_task_id:

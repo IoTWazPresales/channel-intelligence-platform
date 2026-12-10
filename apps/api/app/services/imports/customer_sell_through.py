@@ -213,7 +213,10 @@ def resolve_customer_id_for_job(db: Session, job: ImportJob) -> int | None:
     from app.services.merge_redirect import follow_customer_merge_redirect_sync
 
     meta = job.staged_metadata if isinstance(job.staged_metadata, dict) else {}
-    raw = meta.get("customer_id")
+    if "raw_customer_token" in (job.field_mapping or {}).values():
+        return None
+    fixed = getattr(job.source, "cst_fixed_customer_id", None)
+    raw = fixed if fixed is not None else meta.get("customer_id")
     if raw is not None:
         try:
             return follow_customer_merge_redirect_sync(db, int(raw))
@@ -567,11 +570,11 @@ def _money_flag_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
     return counts
 
 
-def _sniff_file_headers(file_bytes: bytes, filename: str) -> list[str]:
+def _sniff_file_headers(file_bytes: bytes, filename: str, sheet_name: str | None = None) -> list[str]:
     from app.services.imports.parsers.customer_sell_through_flat import _normalize_text, _read_workbook_sheets
 
     try:
-        for _name, raw in _read_workbook_sheets(file_bytes, filename):
+        for _name, raw in _read_workbook_sheets(file_bytes, filename, max_rows=10, sheet_name=sheet_name):
             if raw is not None and not raw.empty:
                 return [str(_normalize_text(c) or "").strip() for c in raw.iloc[0].tolist()]
     except ValueError:
@@ -1146,11 +1149,11 @@ def _run_structure_handler(
     if on_progress is not None:
         on_progress("parsing", f"Parsing CST ({structure_type})", 0, 1)
 
-    file_bytes, err = _load_job_file_bytes(db, job)
-    if err or file_bytes is None:
-        _write_parse_failed(job, err or "Missing file bytes")
+    raws = _list_job_raw_files(db, job)
+    if not raws:
+        _write_parse_failed(job, "No raw file metadata for this import job.")
         return 1
-
+    storage_key = raws[0].storage_key
     cfg = db.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == customer_id))
     parse_mapping, money_spec = _build_parse_mapping(
         db, job, mapping, template, customer_basis=feed_profile_vat_basis(cfg)
@@ -1159,13 +1162,18 @@ def _run_structure_handler(
         parse_mapping["__customer_id__"] = customer_id
 
     fname = job.file_name or "upload"
-    drift_warnings = _format_drift_warnings(job, _sniff_file_headers(file_bytes, fname))
     jid = int(job.id)
+    sheet = (job.staged_metadata or {}).get("cst_worksheet")
+    db.commit()
+    file_bytes = get_storage_backend().read(storage_key)
+    headers = _sniff_file_headers(file_bytes, fname, sheet)
     if needs_db:
         result = parse_fn(file_bytes, fname, parse_mapping, jid, db)
     else:
         result = parse_fn(file_bytes, fname, parse_mapping, jid)
 
+    db.refresh(job)
+    drift_warnings = _format_drift_warnings(job, headers)
     return _ingest_parse_result(
         db,
         job,
@@ -1190,7 +1198,9 @@ def _handle_flat(
     del df  # flat parser reads raw bytes (multi-sheet / header detection)
 
     customer_id = resolve_customer_id_for_job(db, job)
-    if customer_id is None:
+    fixed_customer_id = customer_id
+    variable_customer = "raw_customer_token" in mapping.values()
+    if customer_id is None and not variable_customer:
         _write_parse_failed(
             job,
             "Could not resolve customer_id for this import job (set staged_metadata.customer_id or source customer).",
@@ -1223,7 +1233,7 @@ def _handle_flat(
             feed_profile.pop(key, None)
     vat_basis = feed_profile_vat_basis(cfg)
     parse_mapping, money_spec = _build_parse_mapping(db, job, mapping, template, customer_basis=vat_basis)
-    vat_rate = cst_vat_rate_for_customer(db, customer_id, job)
+    vat_rate = cst_vat_rate_for_customer(db, customer_id, job) if customer_id else None
     money_flags: dict[str, int] = {}
     from app.services.imports.parsers.customer_sell_through_grain import (
         stamp_period_grain,
@@ -1248,6 +1258,31 @@ def _handle_flat(
         except ValueError:
             pass
 
+    from app.services.imports.cst_feed_customers import approved_customer_ids, customer_token, scoped_key
+
+    # Snapshot scalar input before releasing the connection. ORM access while parsing
+    # would start a fresh transaction through SQLAlchemy's implicit refresh.
+    jid = int(job.id)
+    sheet = meta.get("cst_worksheet")
+    if sheet:
+        feed_profile["selected_sheet"] = sheet
+    descriptors = [(_raw_display_name(r), r.storage_key) for r in raws]
+    db.commit()
+    parsed_files = []
+    for parse_filename, storage_key in descriptors:
+        fname = group["filename"] if group else parse_filename
+        result = headers = None
+        with year_guess_log() as guessed:
+            if fname not in excluded:
+                file_bytes = storage.read(storage_key)
+                result = parse_flat_report(file_bytes, parse_filename, parse_mapping, jid, feed_profile=feed_profile)
+                headers = _sniff_file_headers(file_bytes, parse_filename, sheet)
+        parsed_files.append((fname, result, headers, bool(guessed)))
+
+    db.refresh(job)
+    approved = approved_customer_ids(db, job) if variable_customer else {}
+    customer_state = {}
+    periods_by_customer = {}
     db.execute(
         delete(ImportCustomerSellthroughStagingLine).where(
             ImportCustomerSellthroughStagingLine.import_job_id == job.id
@@ -1263,7 +1298,7 @@ def _handle_flat(
     resolved_products, resolved_locations = load_resolved_cst_candidates(db, job.id)
     prod_idx = _load_product_resolution_index(db, tenant_id=job.tenant_id)
     alias_cache: dict[tuple[str, date | None], int | None] = {}
-    article_aliases = load_customer_article_aliases(db, customer_id=customer_id)
+    article_aliases = load_customer_article_aliases(db, customer_id=customer_id) if customer_id else {}
     location_ids: dict[str, int | None] = {}
     resolved_n = 0
     unresolved_n = 0
@@ -1279,9 +1314,7 @@ def _handle_flat(
         refused = load_parse["file_rows_refused"]
         refused[reason] = int(refused.get(reason, 0)) + int(rows)
 
-    for file_idx, raw in enumerate(raws):
-        parse_filename = _raw_display_name(raw)
-        fname = group["filename"] if group else parse_filename
+    for file_idx, (fname, result, headers, guessed) in enumerate(parsed_files):
         if fname in excluded:
             load_parse["files_excluded"] += 1
             file_period_reports.append(
@@ -1294,15 +1327,6 @@ def _handle_flat(
             )
             continue
 
-        file_bytes = storage.read(raw.storage_key)
-        with year_guess_log() as guessed:
-            result = parse_flat_report(
-                file_bytes,
-                parse_filename,
-                parse_mapping,
-                int(job.id),
-                feed_profile=feed_profile,
-            )
         if result.error:
             parse_errors.append(f"{fname}: {result.error}")
             load_parse["files_not_read"].append({"filename": fname, "reason": "parse_error", "error": result.error[:300]})
@@ -1368,7 +1392,7 @@ def _handle_flat(
             )
             continue
 
-        drift_warnings = _format_drift_warnings(job, _sniff_file_headers(file_bytes, parse_filename))
+        drift_warnings = _format_drift_warnings(job, headers)
         if drift_warnings:
             all_warnings.extend(f"{fname}: {w}" for w in drift_warnings)
         if result.warnings:
@@ -1435,7 +1459,20 @@ def _handle_flat(
                     row.update(_period_fields_for(row.get("period_grain"), effective_period, week_calendar))
                     row["period_start_date"] = row.get("period_start_date") or effective_period
             stamp_period_grain(row, week_calendar)
-            apply_listing_seed_fields(row, feed_profile, session=db, customer_id=customer_id)
+            if variable_customer:
+                customer_id = approved.get(customer_token(row.get("raw_customer_token")))
+                if customer_id not in customer_state:
+                    row_cfg = db.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == customer_id)) if customer_id else None
+                    customer_state[customer_id] = (
+                        load_customer_article_aliases(db, customer_id=customer_id) if customer_id else {},
+                        {}, {}, feed_profile_vat_basis(row_cfg),
+                        cst_vat_rate_for_customer(db, customer_id, job) if customer_id else None,
+                    )
+                article_aliases, alias_cache, location_ids, vat_basis, vat_rate = customer_state[customer_id]
+            if customer_id is not None:
+                apply_listing_seed_fields(row, feed_profile, session=db, customer_id=customer_id)
+            if sheet:
+                row["raw_row_payload"]["_cst_source_sheet"] = sheet
             finalize_cst_money(row, money_spec=money_spec, vat_rate=vat_rate)
             for flag, n in _money_flag_counts([row]).items():
                 money_flags[flag] = money_flags.get(flag, 0) + n
@@ -1466,14 +1503,18 @@ def _handle_flat(
                 )
                 line.product_identifier_check = check
                 if pid is None:
-                    pid = _steward_resolved_product_id_for_line(resolved_products, line)
+                    if variable_customer:
+                        token = _product_token_key(line_primary_token(line))
+                        pid = resolved_products.get(scoped_key(line.raw_customer_token, token))
+                    else:
+                        pid = _steward_resolved_product_id_for_line(resolved_products, line)
                     tier = "steward" if pid is not None else tier
                 if pid is not None:
                     line.resolved_product_id = pid
                     product_ok = True
                 line.product_match_tier = tier
 
-            if token := line.raw_location_token:
+            if customer_id is not None and (token := line.raw_location_token):
                 if token not in location_ids:
                     loc_id = db.scalar(
                         select(CustomerLocation.id).where(
@@ -1481,14 +1522,13 @@ def _handle_flat(
                             CustomerLocation.location_code == token,
                         )
                     )
-                    location_ids[token] = (
-                        int(loc_id)
-                        if loc_id is not None
-                        else resolved_locations.get(token.strip().lower())
-                    )
+                    location_key = token.strip().lower()
+                    if variable_customer:
+                        location_key = scoped_key(line.raw_customer_token, location_key)
+                    location_ids[token] = int(loc_id) if loc_id is not None else resolved_locations.get(location_key)
                 line.resolved_location_id = location_ids[token]
 
-            if product_ok:
+            if product_ok and customer_id is not None:
                 line.resolution_status = "resolved"
                 resolved_n += 1
                 article_disagreed = any(
@@ -1517,15 +1557,19 @@ def _handle_flat(
                 unresolved_n += 1
 
             # Listing seed side-channel even when product unresolved (proposed, product_id null).
-            upsert_cst_listing_seed(
-                db,
-                customer_id=customer_id,
-                marketplace=getattr(line, "listing_marketplace", None),
-                external_id=getattr(line, "listing_external_id", None),
-                product_id=int(line.resolved_product_id) if line.resolved_product_id else None,
-                import_job_id=job.id,
-                raw=line.raw_row_payload if isinstance(line.raw_row_payload, dict) else None,
-            )
+            if customer_id is not None:
+                upsert_cst_listing_seed(
+                    db,
+                    customer_id=customer_id,
+                    marketplace=getattr(line, "listing_marketplace", None),
+                    external_id=getattr(line, "listing_external_id", None),
+                    product_id=int(line.resolved_product_id) if line.resolved_product_id else None,
+                    import_job_id=job.id,
+                    raw=line.raw_row_payload if isinstance(line.raw_row_payload, dict) else None,
+                )
+
+                if line.period_start_date is not None:
+                    periods_by_customer.setdefault(customer_id, set()).add(monday_of_week(line.period_start_date))
 
             db.add(line)
             total_rows += 1
@@ -1575,16 +1619,14 @@ def _handle_flat(
     if total_rows > 0:
         job.error_summary = None
 
-    _upsert_customer_report_config(
-        db,
-        customer_id=customer_id,
-        period_start_date=primary_period,
-        report_structure_type=STRUCTURE_FLAT,
-    )
-    for report_week in sorted(periods_marked):
-        mark_cst_report_slot_received(
-            db, customer_id=customer_id, period_start_date=report_week, import_job_id=job.id
+    receipt_periods = periods_by_customer if variable_customer else {fixed_customer_id: periods_marked}
+    for cid, weeks in receipt_periods.items():
+        _upsert_customer_report_config(
+            db, customer_id=cid, period_start_date=max(weeks, default=None) if variable_customer else primary_period,
+            report_structure_type=STRUCTURE_FLAT,
         )
+        for report_week in sorted(weeks):
+            mark_cst_report_slot_received(db, customer_id=cid, period_start_date=report_week, import_job_id=job.id)
 
     if (job.import_mode or "").strip().lower() == "apply":
         from app.services.imports.customer_sell_through_apply import apply_customer_sellthrough_staging

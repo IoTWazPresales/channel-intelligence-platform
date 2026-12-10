@@ -65,7 +65,7 @@ function renderDialog(onJobsCreated = vi.fn(), onClose = vi.fn()) {
 }
 
 async function pickCustomer(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await user.click(screen.getByRole('combobox', { name: 'Customer' }));
+  await user.click(screen.getByRole('combobox', { name: 'Report feed' }));
   await user.click(await screen.findByRole('option', { name }));
 }
 
@@ -76,6 +76,10 @@ describe('CstBulkUploadDialog', () => {
     apiPostMock.mockReset();
     vi.mocked(apiPost).mockReset();
     apiGetMock.mockImplementation(async (path: string) => {
+      if (path.endsWith('/cst/feeds')) return { feeds: [
+        ...CUSTOMERS.map(c => ({id: c.id + 100, name: c.name, fixed_customer_id: c.id, shared_article_numbers: false})),
+        {id: 77, name: 'Weekly group', fixed_customer_id: null, shared_article_numbers: true},
+      ]};
       if (path.startsWith('/api/v1/imports/cst/upload-customers')) return CUSTOMERS;
       if (path.startsWith('/api/v1/imports/cst/layouts')) return [LAYOUT];
       // The worker has already read the job: the first poll finds it finished.
@@ -86,9 +90,9 @@ describe('CstBulkUploadDialog', () => {
     });
   });
 
-  it('includes one-off customers in the named customer picker', async () => {
+  it('lists saved report feeds in the picker', async () => {
     const { user } = renderDialog();
-    await user.click(await screen.findByRole('combobox', { name: 'Customer' }));
+    await user.click(await screen.findByRole('combobox', { name: 'Report feed' }));
     expect(await screen.findByRole('option', { name: 'Takealot' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'AMAZON COMMERCIAL SERVICES (SOUTH AFRICA)' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: 'One-off customer' })).toBeInTheDocument();
@@ -96,50 +100,35 @@ describe('CstBulkUploadDialog', () => {
     expect(apiGetMock.mock.calls.map((c) => c[0])).not.toContain('/api/v1/imports/sources');
   });
 
-  it('uploads once and chooses the worksheet before column mapping and stewardship', async () => {
-    apiGetMock.mockImplementation(async (path: string) => {
-      if (path.endsWith('/upload-customers')) return CUSTOMERS;
-      if (path.endsWith('/jobs/72')) return {
-        id: 72, status: 'completed', stage: 'schema_inferred',
-        staged_metadata: { cst_group_intake: { sheets: ['Summary', 'Detail'] } },
-      };
-      if (path.endsWith('/cst-group-columns?sheet=Detail')) return {
-        sheet: 'Detail', header_row: 2, columns: ['Chain', 'Barcode', 'Units', 'Date'],
-        samples: { Chain: ['A'], Barcode: ['1234567890123'] }, customer_column: 'Chain',
-        field_mapping: { Barcode: 'raw_barcode_token', Units: 'units_sold', Date: 'raw_period_ref' },
-        targets: [...TARGETS, { value: 'raw_period_ref', label: 'Period', group: 'main' }],
-      };
-      throw new Error(`unexpected GET ${path}`);
+  it('chooses the worksheet before using batch-propose, the shared mapper and Validate', async () => {
+    const targets = [...TARGETS, {value: 'raw_customer_token', label: 'Customer', group: 'main'},
+      {value: 'raw_period_ref', label: 'Period', group: 'main'}];
+    apiPostMock.mockImplementation(async (path) => {
+      if (path.endsWith('/worksheets')) return {sheets: ['Summary', 'Detail']};
+      if (path.endsWith('/batch-propose')) return {group_count: 1, file_count: 1, targets, files: [{
+        readable: true, filename: 'Group.xlsx', columns: ['Chain', 'Barcode', 'Units', 'Date'],
+        layout_signature: 'group', layout: null, samples: {},
+        detected_mapping: {Chain: 'raw_customer_token', Barcode: 'raw_barcode_token', Units: 'units_sold', Date: 'raw_period_ref'},
+      }]};
+      return {jobs: [{outcome: 'created', import_job_id: 72, filenames: ['Group.xlsx']}]};
     });
-    apiPostMock.mockResolvedValueOnce({
-      group_count: 1,
-      jobs: [{ outcome: 'created', import_job_id: 72, status: 'running', filenames: ['Group.xlsx'] }],
-    });
-    vi.mocked(apiPost).mockResolvedValueOnce({ status: 'running' });
-    const { user, container, onJobsCreated } = renderDialog();
-    await user.click(screen.getByRole('combobox', { name: 'Assign customers' }));
-    await user.click(await screen.findByRole('option', { name: 'Customers from file' }));
-    await user.type(screen.getByRole('textbox', { name: 'Report feed name' }), 'Weekly group');
-    await user.upload(container.ownerDocument.querySelector('input[type="file"]')!, file('Group.xlsx'));
-    await user.click(screen.getByRole('button', { name: 'Upload workbook' }));
-    const worksheet = await screen.findByRole('combobox', { name: /Worksheet/ });
-    expect(screen.getByRole('button', { name: 'Check column layouts' })).toBeDisabled();
-    expect(onJobsCreated).not.toHaveBeenCalled();
-    await user.click(worksheet);
-    await user.click(await screen.findByRole('option', { name: 'Detail' }));
-    await user.click(screen.getByRole('button', { name: 'Check column layouts' }));
-    expect(await screen.findByTestId('cst-group-columns-map-Barcode')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Validate file' }));
+    const { user, onJobsCreated } = renderDialog();
+    await pickCustomer(user, 'Weekly group');
+    await user.upload(document.querySelector('input[type="file"]')!, file('Group.xlsx'));
+    expect(screen.queryByRole('button', { name: 'Check column layouts' })).toBeNull();
+    await user.click(await screen.findByRole('combobox', {name: 'Worksheet'}));
+    await user.click(await screen.findByRole('option', {name: 'Detail'}));
+    await user.click(screen.getByRole('button', {name: 'Check column layouts'}));
+    expect(await screen.findByTestId('cst-new-layout-group')).toBeVisible();
+    await user.click(screen.getByRole('button', {name: 'Validate'}));
     await waitFor(() => expect(onJobsCreated).toHaveBeenCalledWith([72]));
-    expect(apiPostMock).toHaveBeenCalledTimes(1);
-    expect(apiPostMock.mock.calls[0]?.[0]).toBe('/api/v1/imports/cst/batch-jobs');
-    const form = apiPostMock.mock.calls[0]?.[1] as FormData;
-    expect(form.get('customer_id')).toBeNull();
-    expect(JSON.parse(String(form.get('group')))).toEqual({ feed_name: 'Weekly group' });
-    expect(apiPost).toHaveBeenCalledWith('/api/v1/imports/jobs/72/cst-group-review', {
-      sheet: 'Detail', header_row: 2, customer_column: 'Chain', report_week: null,
-      field_mapping: { Barcode: 'raw_barcode_token', Units: 'units_sold', Date: 'raw_period_ref' },
-    });
+    expect(apiPostMock.mock.calls.map(([path]) => path)).toEqual(['/api/v1/imports/cst/worksheets',
+      '/api/v1/imports/cst/batch-propose','/api/v1/imports/cst/batch-jobs']);
+    for (const [,form] of apiPostMock.mock.calls.slice(1)) {
+      expect(form.get('sheet')).toBe('Detail');
+      expect(form.get('source_id')).toBe('77');
+    }
+    expect(JSON.parse(String(apiPostMock.mock.calls[2][1].get('layouts')))[0].field_mapping.Chain).toBe('raw_customer_token');
   });
 
   it('shows the customer\'s saved layouts and renames one', async () => {
@@ -192,8 +181,8 @@ describe('CstBulkUploadDialog', () => {
     await waitFor(() => expect(onJobsCreated).toHaveBeenCalledWith([55]));
     expect(onClose).toHaveBeenCalled();
     const [, fd] = apiPostMock.mock.calls[1];
-    expect((fd as FormData).get('customer_id')).toBe('20');
-    expect((fd as FormData).has('source_id')).toBe(false);
+    expect((fd as FormData).get('source_id')).toBe('120');
+    expect((fd as FormData).has('customer_id')).toBe(false);
     expect((fd as FormData).has('layouts')).toBe(false);
     // The wizard's import mode goes with the upload (validate unless the wizard says apply).
     expect((fd as FormData).get('import_mode')).toBe('validate');
@@ -250,7 +239,7 @@ describe('CstBulkUploadDialog', () => {
     await user.click(screen.getByTestId('cst-bulk-upload-submit'));
     await waitFor(() => expect(onJobsCreated).toHaveBeenCalledWith([56]));
     const fd = apiPostMock.mock.calls[1][1] as FormData;
-    expect(fd.get('customer_id')).toBe('299');
+    expect(fd.get('source_id')).toBe('399');
     expect(JSON.parse(String(fd.get('layouts')))).toEqual([
       {
         signature: 'sigNEW',
@@ -261,11 +250,12 @@ describe('CstBulkUploadDialog', () => {
   });
 
   it('a column with no value in the rows read says so, with the number of rows read', async () => {
-    apiPostMock.mockImplementation(async (path: string) => {
+    apiPostMock.mockImplementation(async (path: string, form: FormData) => {
+      if (path.endsWith('/worksheets')) return { sheets: ['Data'] };
       if (path.endsWith('/batch-propose')) {
         return {
           group_count: 1,
-          file_count: 2,
+          file_count: 1,
           customer_id: 299,
           targets: TARGETS,
           files: [
@@ -295,7 +285,7 @@ describe('CstBulkUploadDialog', () => {
               samples_whole_file: true,
               empty_sample_columns: ['Notes'],
             },
-          ],
+          ].filter((f) => f.filename === (form.get('files') as File)?.name),
         };
       }
       throw new Error(`unexpected POST ${path}`);
@@ -306,7 +296,7 @@ describe('CstBulkUploadDialog', () => {
       file('makro w1.xlsx'),
       file('game w1.csv'),
     ]);
-    await user.click(screen.getByTestId('cst-bulk-preview-groups'));
+    await user.click(await screen.findByTestId('cst-bulk-preview-groups'));
 
     const big = await screen.findByTestId('cst-new-layout-sigBIG');
     expect(within(big).getByText('No values found in the first 50,000 rows.')).toBeInTheDocument();
@@ -415,7 +405,7 @@ describe('CstBulkUploadDialog', () => {
 
     expect(await screen.findByText(/Every file matches a saved layout/)).toBeInTheDocument();
     const offer = screen.getByTestId('cst-saved-layout-sigNEW');
-    expect(offer).toHaveTextContent('is saved for this customer');
+    expect(offer).toHaveTextContent('is saved for this feed');
     expect(screen.queryByTestId('cst-legacy-layout-sigNEW')).toBeNull();
 
     // Editing opens the mapping step on what the layout maps today and updates that layout.

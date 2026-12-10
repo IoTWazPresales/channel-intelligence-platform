@@ -71,7 +71,6 @@ import { mappingStateMatchesJob } from './importWizardMappingReset';
 import { BulkLineupBackfillDialog } from './BulkLineupBackfillDialog';
 import { DsiBulkUploadDialog } from './DsiBulkUploadDialog';
 import { CstBulkUploadDialog } from './CstBulkUploadDialog';
-import { CstGroupJobReview, type CstGroupState } from './CstGroupJobReview';
 import { CstLayoutMoneyReviewDialog } from './CstLayoutMoneyReviewDialog';
 import { CstFilePeriodStrip, type CstFilePeriodRow } from './CstFilePeriodStrip';
 import { DsiCoveragePanel } from './DsiCoveragePanel';
@@ -600,7 +599,7 @@ function AdminImportsPageContent() {
   const [dsiActiveLayoutSignature, setDsiActiveLayoutSignature] = useState<string | null>(null);
   const [dsiBulkUploadOpen, setDsiBulkUploadOpen] = useState(false);
   const [cstBulkUploadOpen, setCstBulkUploadOpen] = useState(false);
-  const [cstResumeLayoutJob, setCstResumeLayoutJob] = useState<number | null>(null);
+  const [retryCst, setRetryCst] = useState<{ filename?: string; feed?: string } | null>(null);
   // ?review=money opens the money-column review straight away (no upload needed).
   const [cstMoneyReviewOpen, setCstMoneyReviewOpen] = useState(() => searchParams.get('review') === 'money');
   const [jobsBulkSelectionMode, setJobsBulkSelectionMode] = useState<'normal' | 'selecting'>('normal');
@@ -771,7 +770,7 @@ function AdminImportsPageContent() {
   const cstJobRunning = (cstJobDetail?.status ?? '').trim().toLowerCase() === 'running';
   const cstJobLoaded = importJobApplyIsLoaded(cstJobDetail?.stage ?? '', cstJobDetail?.status ?? '');
   const cstJobMode = cstJobDetail?.import_mode?.trim().toLowerCase();
-  const cstGroup = cstJobDetail?.staged_metadata?.cst_group_intake as CstGroupState | undefined;
+  const legacyCst = cstJobDetail?.staged_metadata?.cst_group_intake as { feed_name?: string } | undefined;
   const { data: cstProgress } = useImportJobProgressQuery(lastJobId, { enabled: cstJobRunning });
   const cstProgressLabel = cstProgress?.phase_label ?? cstJobDetail?.stage?.replace(/_/g, ' ');
   const cstRunningReport = (
@@ -930,7 +929,7 @@ function AdminImportsPageContent() {
         // Only the opening step: moving between Validate & resolve and Apply is left to the user.
         if (cstOpeningStepJobRef.current !== jobDetail.id) {
           cstOpeningStepJobRef.current = jobDetail.id;
-          setActiveStep((jobDetail.stage ?? '').trim() === 'loaded' ? 6 : 5);
+          setActiveStep((jobDetail.stage ?? '').trim() === 'loaded' || searchParams.get('step') === 'apply' ? 6 : 5);
         }
       } else if (jobDetail.template_slug === 'historical_lineup') {
         setActiveStep(4);
@@ -3068,14 +3067,15 @@ function AdminImportsPageContent() {
           void qc.invalidateQueries({ queryKey: ['import-jobs'] });
         }}
       />
-      <CstBulkUploadDialog
+      {cstBulkUploadOpen && <CstBulkUploadDialog
         open={cstBulkUploadOpen}
         onClose={() => {
           setCstBulkUploadOpen(false);
-          setCstResumeLayoutJob(null);
+          setRetryCst(null);
         }}
-        resumeGroupJobId={cstResumeLayoutJob}
-        importMode={importMode}
+        onValidated={(id) => router.push(`/admin/mappings?workspace=resolve&job=${id}&entity_type=cst_product_token`)}
+        retryFileName={retryCst?.filename}
+        initialFeedName={retryCst?.feed}
         initialCustomerId={Number(searchParams.get('customer')) || null}
         onJobsCreated={(ids) => {
           if (ids[0] != null) {
@@ -3085,7 +3085,7 @@ function AdminImportsPageContent() {
           }
           void qc.invalidateQueries({ queryKey: ['import-jobs'] });
         }}
-      />
+      />}
       <CstLayoutMoneyReviewDialog
         open={cstMoneyReviewOpen}
         onClose={() => setCstMoneyReviewOpen(false)}
@@ -3129,7 +3129,7 @@ function AdminImportsPageContent() {
             data-testid="cst-saved-layouts-bar"
           >
             <Typography variant="body2" color="text.secondary">
-              Saved column layouts for every reporting customer: check which money columns are ex or incl VAT.
+              Review saved feed layouts and check which money columns are ex or incl VAT.
             </Typography>
             <Button
               variant="outlined"
@@ -3278,7 +3278,7 @@ function AdminImportsPageContent() {
             </Typography>
             {isCst ? (
               <Alert severity="info" data-testid="cst-no-source-note">
-                When you upload, choose one customer or assign each row using customer names in the file.
+                Choose a report feed. Its customer is fixed or comes from a mapped column in the file.
                 Choose Sales-only or Stock-only if the file contains just one of them. CIP remembers the
                 column layout for the next upload.
               </Alert>
@@ -3386,8 +3386,8 @@ function AdminImportsPageContent() {
               <Select
                 labelId="mode-label"
                 label="Import mode"
-                value={importMode}
-                disabled={
+                value={isCst ? 'validate' : importMode}
+                disabled={isCst ||
                   selectedTemplate.slug === 'historical_lineup' ||
                   selectedTemplate.slug === 'distributor_inventory' ||
                   selectedTemplate.slug === 'inbound_shipments'
@@ -4879,23 +4879,16 @@ function AdminImportsPageContent() {
           </Stack>
         ) : null}
 
-        {(activeStep === 5 || activeStep === 6) && isCst && cstGroup && lastJobId != null ? (
-          <CstGroupJobReview
-            key={lastJobId}
-            jobId={lastJobId}
-            group={cstGroup}
-            running={cstJobRunning}
-            progressLabel={cstProgressLabel}
-            error={cstJobDetail?.error_summary}
-            onBack={() => setActiveStep(4)}
-            onConfigure={() => {
-              setCstResumeLayoutJob(lastJobId);
-              setCstBulkUploadOpen(true);
-            }}
-          />
+        {isCst && legacyCst && !cstJobLoaded && !cstJobRunning && lastJobId != null && activeStep >= 4 ? (
+          <Alert severity="warning" action={<Button onClick={() => {
+            setRetryCst({filename: cstJobDetail?.file_name ?? undefined, feed: legacyCst.feed_name});
+            setCstBulkUploadOpen(true);
+          }}>Retry workbook</Button>}>
+            {cstJobDetail?.error_summary || 'This upload uses the previous group workflow.'} Select the original file to validate it in a new job.
+          </Alert>
         ) : null}
 
-        {activeStep === 5 && isCst && !cstGroup && selectedTemplate && lastJobId != null ? (
+        {activeStep === 5 && isCst && (!legacyCst || cstJobLoaded) && selectedTemplate && lastJobId != null ? (
           <Stack spacing={2} data-testid="cst-step-resolve">
             <Typography variant="subtitle2">Validate &amp; resolve</Typography>
             {cstJobRunning ? cstRunningReport : <ImportJobLoadReport importJobId={lastJobId} />}
@@ -4910,8 +4903,7 @@ function AdminImportsPageContent() {
             />
             {!cstJobRunning && cstJobMode === 'validate' ? (
               <Alert severity="info">
-                Map or ignore the product tokens below, then continue to Apply. Nothing reaches sell-through until you
-                apply.
+                Review the candidates below, then continue to Apply. Rows with unmatched customers stay held.
               </Alert>
             ) : null}
             {!cstJobRunning && cstJobMode === 'apply' && cstJobLoaded ? (
@@ -4934,7 +4926,7 @@ function AdminImportsPageContent() {
           </Stack>
         ) : null}
 
-        {activeStep === 6 && isCst && !cstGroup && selectedTemplate && lastJobId != null ? (
+        {activeStep === 6 && isCst && (!legacyCst || cstJobLoaded) && selectedTemplate && lastJobId != null ? (
           <Stack spacing={2} data-testid="cst-step-apply">
             <Typography variant="subtitle2">Apply customer sell-through</Typography>
             {cstJobLoaded && !cstJobRunning ? (
@@ -4952,7 +4944,7 @@ function AdminImportsPageContent() {
                   href: cstJobCustomerId
                     ? `/channel-intelligence?customers=${cstJobCustomerId}&period=last_13_weeks`
                     : '/channel-intelligence',
-                  label: 'Open sell-through for this customer',
+                  label: 'Open sell-through',
                 }}
                 onStartNewImport={() => {
                   setActiveStep(0);
@@ -5042,7 +5034,7 @@ function AdminImportsPageContent() {
           <Stack spacing={2}>
             {isCst ? (
               <Typography variant="body2">
-                Choose one customer or assign customers from the file. If sales and stock come in separate
+                Choose the report feed and select a workbook. If sales and stock come in separate
                 files, upload sales first and then stock.
               </Typography>
             ) : (

@@ -40,6 +40,7 @@ const PRODUCT_CANDIDATES: CstMappingCandidate[] = [
 vi.mock('@/features/import-steward/useStewardResolutionPlan', () => ({
   useStewardResolutionPlan: () => ({
     readyPlanCandidateIds: [],
+    planTableRows: [],
     suggestionsQuery: { data: null, isLoading: false, isFetching: false, isError: false, error: null },
     applyResolutionPlan: { isPending: false, mutateAsync: vi.fn() },
     setApplyAllConfirmOpen: vi.fn(),
@@ -115,7 +116,7 @@ describe('CstImportJobResolutionSection', () => {
 
     await user.type(screen.getByRole('textbox', { name: 'Search model, barcode or product code' }), 'Travel Case');
     await waitFor(() => expect(screen.queryByText('widget-x')).not.toBeInTheDocument());
-    expect(row).toBeVisible();
+    expect(await screen.findByRole('row', { name: /Widget Travel Case/ })).toBeVisible();
   });
 
   it('reviews group customer names in the shared steward drawer', async () => {

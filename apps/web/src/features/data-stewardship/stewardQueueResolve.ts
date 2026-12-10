@@ -8,7 +8,7 @@ export function stewardResolveEngine(entityType: string): StewardResolveEngine |
   ) {
     return 'dsi';
   }
-  if (entityType === 'cst_product_token' || entityType === 'cst_location_token') {
+  if (entityType === 'cst_customer_token' || entityType === 'cst_product_token' || entityType === 'cst_location_token') {
     return 'cst';
   }
   if (entityType === 'shipment_distributor' || entityType === 'shipment_customer_token') {
@@ -24,7 +24,8 @@ export function dsiTabForEntityType(entityType: string): 'distributor' | 'custom
   return null;
 }
 
-export function cstTabForEntityType(entityType: string): 'product' | 'location' | null {
+export function cstTabForEntityType(entityType: string): 'product' | 'location' | 'customer' | null {
+  if (entityType === 'cst_customer_token') return 'customer';
   if (entityType === 'cst_product_token') return 'product';
   if (entityType === 'cst_location_token') return 'location';
   return null;

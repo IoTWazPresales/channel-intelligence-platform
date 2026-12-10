@@ -44,6 +44,8 @@ class SourceDefinition(Base, TimestampMixin):
     code: Mapped[str] = mapped_column(String(64), nullable=False)
     name: Mapped[str] = mapped_column(String(256), nullable=False)
     source_kind: Mapped[str] = mapped_column(String(64), nullable=False)
+    cst_fixed_customer_id: Mapped[int | None] = mapped_column(ForeignKey("dim_customer.id"))
+    cst_shared_article_numbers: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     expected_template: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     # Product Master: learned header_norm → target/disposition from prior confirmed saves (source-scoped).
     column_mapping_memory: Mapped[dict | None] = mapped_column(JSONB, nullable=True)

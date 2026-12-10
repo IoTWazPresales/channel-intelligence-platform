@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.models.import_distributor_si import ImportEntityMappingCandidate
 from app.models.ingestion import ImportJob
-from app.services.imports.cst_group_upload import CST_CUSTOMER_ENTITY
+from app.services.imports.cst_feed_customers import CST_CUSTOMER_ENTITY
 from app.services.imports.cst_mapping_candidates import (
     CST_LOCATION_ENTITY,
     CST_PRODUCT_ENTITY,

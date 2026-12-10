@@ -261,6 +261,7 @@ export function CstCandidateStewardDrawer({
           sampleRawValues={candidate.sample_raw_values}
           affectedRowCount={candidate.row_count}
           totalUnits={candidate.total_units}
+          totalReportedValue={candidate.total_reported_value}
           testId="cst-import-evidence-summary"
         />
 

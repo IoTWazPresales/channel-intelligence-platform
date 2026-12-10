@@ -258,7 +258,7 @@ def test_a_customer_that_is_not_ticked_can_upload_without_starting_a_reporting_s
 
 
 @pytest.mark.parametrize("period_in_rows", [True, False])
-def test_group_intake_stages_once_and_uses_cst_steward_before_creating_customer_jobs(
+def test_variable_feed_stages_all_entities_in_one_job_and_applies_only_assigned_rows(
     session: Session, tmp_path, monkeypatch, period_in_rows: bool,
 ) -> None:
     from io import BytesIO
@@ -268,14 +268,7 @@ def test_group_intake_stages_once_and_uses_cst_steward_before_creating_customer_
     from app.ingestion.pipeline import process_import_job_sync
     from app.models.import_customer_sellthrough_staging import ImportCustomerSellthroughStagingLine
     from app.services.imports.cst_apply_sync import run_cst_apply_sync
-    from app.services.imports.cst_group_upload import (
-        GROUP_INTAKE,
-        create_group_intake,
-        group_customers,
-        group_sheet_memory,
-        preview_group_columns,
-        save_group_state,
-    )
+    from app.services.imports.cst_batch import create_cst_batch_job_sync
     from app.services.imports.cst_mapping_candidates import (
         CstCandidateOpError,
         ignore_cst_candidate_sync,
@@ -305,65 +298,38 @@ def test_group_intake_stages_once_and_uses_cst_steward_before_creating_customer_
     mapping = MAPPING if period_in_rows else {k: v for k, v in MAPPING.items() if v != "raw_period_ref"}
     mapping = {**mapping, "Shop": "raw_location_token"}
 
-    def choose_columns(job: ImportJob) -> dict:
-        job = process_import_job_sync(session, job.id)
-        assert job.stage == "schema_inferred", job.error_summary
-        state = job.staged_metadata[GROUP_INTAKE]
-        assert state["sheets"] == ["Summary", "Detail"]
-        assert group_customers(session, job.id) == []
-        preview = preview_group_columns(
-            state["original_key"], job.file_name, "Detail", None, {}, group_sheet_memory(session, job),
-        )
-        assert preview["customer_column"] == "Chain" and preview["header_row"] == 1
-        assert preview["samples"]["Chain"][:2] == ["Chain A", "Summary"]
-        save_group_state(job, {
-            **state, "layout_confirmed": True,
-            "layout_override": {"sheet": "Detail", "header_row": 1, "customer_column": "Chain"},
-            "field_mapping": mapping, "report_week": None if period_in_rows else "2026-03-02",
-        })
-        session.commit()
-        return preview
-
-    job = create_group_intake(
-        session, "default", "Retail intake", "group.xlsx", data,
-        sales_only=False, stock_only=False, confirmed_year=None,
+    source = SourceDefinition(tenant_id="default", code="test_variable", name="Retail intake", source_kind="file",
+                              import_template_id=get_or_create_anchor_source(session, "default").import_template_id)
+    session.add(source)
+    session.flush()
+    before = session.scalar(select(func.count(ImportJob.id)))
+    job = create_cst_batch_job_sync(
+        session, source_id=source.id, filenames_and_bytes=[("group.xlsx", data)], sheet_name="Detail",
+        field_mapping={**mapping, "Chain": "raw_customer_token"}, process=False,
+        file_period_stamps=None if period_in_rows else {"group.xlsx": "2026-03-02"},
     )
-    choose_columns(job)
     job = process_import_job_sync(session, job.id)
     assert job.stage == "validated", job.error_summary
-    state = job.staged_metadata[GROUP_INTAKE]
-    assert state["customer_column"] == "Chain"
-    assert state["staged_key"]
     assert _facts(session, cid)[0] == 0
-    chain, ready, summary = group_customers(session, job.id)
-    assert (chain.normalized_key, chain.row_count, chain.status) == ("chain a", 2, "needs_review")
-    assert summary.normalized_key == "summary"
-    resolve_cst_candidate_sync(session, job.id, chain.id, cid)
-    ignore_cst_candidate_sync(session, job.id, summary.id)
-    assert ready.suggested_entity_id == second and ready.status == "needs_review"
-    plan = run_cst_resolution_plan_apply_orchestrator(session, job.id, {"candidate_ids": [ready.id]})
-    assert plan["applied"] == 1
-    session.commit()
-
-    result = run_cst_apply_sync(session, job.id)
-    assert result["outcome"] == "validated", job.error_summary
-    assert _facts(session, cid)[0] == 0
-    assert len(result["customer_jobs"]) == 2
-    for entry in result["customer_jobs"]:
-        child_id = entry["id"]
-        child = session.get(ImportJob, child_id)
-        assert child.stage == "validated", child.error_summary
-        line = session.scalar(select(ImportCustomerSellthroughStagingLine).where(
-            ImportCustomerSellthroughStagingLine.import_job_id == child_id,
-        ))
-        assert (line.source_row_number, line.period_start_date) == (
-            2 if line.resolved_customer_id == cid else 4, date(2026, 3, 2),
-        )
-        assert line.raw_row_payload["_cst_source_sheet"] == "Detail"
+    candidates = list_cst_mapping_candidates_sync(session, job.id)["items"]
+    assert {row["entity_type"] for row in candidates} == {"cst_customer_token", "cst_product_token", "cst_location_token"}
+    by_token = {c["normalized_key"]: c for c in candidates if c["entity_type"] == "cst_customer_token"}
+    assert by_token["chain a"]["row_count"] == 2
+    resolve_cst_candidate_sync(session, job.id, by_token["chain a"]["id"], cid)
+    ready = by_token["n0111l-group-other"]
+    assert ready["suggested_entity_id"] == second and ready["status"] == "needs_review"
+    result = run_cst_resolution_plan_apply_orchestrator(session, job.id, {"candidate_ids": [ready["id"]]})
+    assert result["applied"] == 1
+    lines = session.scalars(select(ImportCustomerSellthroughStagingLine).where(
+        ImportCustomerSellthroughStagingLine.import_job_id == job.id
+    ).order_by(ImportCustomerSellthroughStagingLine.source_row_number)).all()
+    assert [line.resolved_customer_id for line in lines] == [cid, None, second, cid]
+    assert all(line.raw_row_payload["_cst_source_sheet"] == "Detail" for line in lines)
+    assert all(line.period_start_date == date(2026, 3, 2) for line in lines)
     pending_product, = list_cst_mapping_candidates_sync(session, job.id, entity="product", status="open")["items"]
     pending_site, = list_cst_mapping_candidates_sync(session, job.id, entity="location", status="open")["items"]
     assert pending_product["customer_id"] == pending_site["customer_id"] == cid
-    assert pending_product["import_job_id"] != job.id
+    assert pending_product["import_job_id"] == job.id
     site = CustomerLocation(customer_id=cid, location_code="GOOD", location_name="First store")
     wrong = CustomerLocation(customer_id=second, location_code="OTHER", location_name="Second store")
     session.add_all([site, wrong])
@@ -372,21 +338,25 @@ def test_group_intake_stages_once_and_uses_cst_steward_before_creating_customer_
         resolve_cst_candidate_sync(session, job.id, pending_site["id"], wrong.id)
     resolve_cst_candidate_sync(session, job.id, pending_site["id"], site.id)
     resolve_cst_candidate_sync(session, job.id, pending_product["id"], other_product.id)
-    save_group_state(job, {**job.staged_metadata[GROUP_INTAKE], "apply_requested": True})
     session.commit()
+    # Simulate failure after the fact writer has touched both customers, before job completion.
+    if period_in_rows:
+        from app.services.imports import cst_apply_sync
+
+        def fail_before_commit(*_args):
+            raise RuntimeError("Injected failure after fact writes")
+
+        with monkeypatch.context() as failure:
+            failure.setattr(cst_apply_sync, "persist_clear_background_task_metadata", fail_before_commit)
+            failure.setattr(cst_apply_sync, "record_cst_apply_failure", lambda *a, **kw: {"outcome": "failed"})
+            assert run_cst_apply_sync(session, job.id)["outcome"] == "failed"
+        assert _facts(session, cid)[0] == _facts(session, second)[0] == 0
     assert run_cst_apply_sync(session, job.id)["applied"] == 3
     assert _facts(session, cid) == (2, 4.0, 22.0)
     assert _facts(session, second) == (1, 5.0, 30.0)
-    later = create_group_intake(
-        session, "default", "Retail intake", "next.xlsx", data,
-        sales_only=False, stock_only=False, confirmed_year=None,
-    )
-    assert choose_columns(later)["saved_layout"]
-    process_import_job_sync(session, later.id)
-    remembered, other, summary = group_customers(session, later.id)
-    assert (remembered.suggested_entity_id, remembered.status) == (cid, "resolved")
-    assert summary.status == "needs_review"
-    assert (other.suggested_entity_id, other.status) == (second, "resolved")
+    assert session.scalar(select(func.count(ImportJob.id))) == before + 1
+    session.refresh(lines[1])
+    assert lines[1].fact_sellthrough_row_id is None
 
 
 def test_a_hidden_layout_is_not_matched_and_a_hidden_source_is_not_offered(session: Session) -> None:

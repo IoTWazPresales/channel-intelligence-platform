@@ -726,7 +726,8 @@ def process_import_job_sync(db: Session, job_id: int, on_progress: Any = None) -
         if not raws:
             raise ValueError(f"import job {job_id} has no raw files")
         raw = raws[0]
-        data = storage.read(raw.storage_key)
+        cst_job = job.template_slug == "customer_sell_through"
+        data = None if cst_job else storage.read(raw.storage_key)
 
         job.stage = STAGE_RAW_STORED
         job.started_at = datetime.now(timezone.utc)
@@ -735,19 +736,6 @@ def process_import_job_sync(db: Session, job_id: int, on_progress: Any = None) -
 
         persist_pipeline_worker_started_at(db, job)
         db.flush()
-
-        if job.template_slug == "customer_sell_through":
-            from app.services.imports.cst_group_upload import GROUP_INTAKE, stage_group_intake
-
-            if GROUP_INTAKE in (job.staged_metadata or {}):
-                staged = stage_group_intake(db, job, data, on_progress=on_progress)
-                job.stage = STAGE_VALIDATED if staged else STAGE_INFERRED
-                job.status = "completed"
-                job.completed_at = datetime.now(timezone.utc)
-                job.error_summary = None
-                persist_clear_background_task_metadata(db, job)
-                db.commit()
-                return job
 
         source = job.source
 
@@ -814,7 +802,7 @@ def process_import_job_sync(db: Session, job_id: int, on_progress: Any = None) -
                 or bool((job.staged_metadata or {}).get("dsi_multi_file"))
             )
 
-        if (job.template_slug or "") == "inbound_shipments" or dsi_premapped:
+        if cst_job or (job.template_slug or "") == "inbound_shipments" or dsi_premapped:
             df = pd.DataFrame()
             mapping = dict(job.field_mapping or {})
             job.stage = STAGE_MAPPED
@@ -915,6 +903,7 @@ def process_import_job_sync(db: Session, job_id: int, on_progress: Any = None) -
         db.refresh(job)
     except Exception as exc:  # noqa: BLE001
         db.rollback()
+        logger.exception("Import processing failed for job %s", job_id)
         err_msg = str(exc)[:2000]
         from app.db.session_sync import SessionLocal
 

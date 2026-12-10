@@ -21,8 +21,9 @@ export function useCstCandidatesPage(
   importJobId: number,
   entity: CstEntityTabId,
   status: string,
-  options?: { enabled?: boolean }
+  options?: { enabled?: boolean; search?: string }
 ) {
+  const search = options?.search ?? '';
   const queryEnabled = options?.enabled !== false && importJobId > 0;
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState<StewardCandidatePageSize>(100);
@@ -30,11 +31,11 @@ export function useCstCandidatesPage(
 
   useEffect(() => {
     setPage(0);
-  }, [entity, status]);
+  }, [entity, status, search]);
 
   const queryKey = useMemo(
-    () => CST_IMPORT_STEWARD_CONFIG.candidatesPageQueryKey(importJobId, entity, status, skip, pageSize),
-    [importJobId, entity, status, skip, pageSize]
+    () => [...CST_IMPORT_STEWARD_CONFIG.candidatesPageQueryKey(importJobId, entity, status, skip, pageSize), search],
+    [importJobId, entity, status, skip, pageSize, search]
   );
 
   const query = useQuery({
@@ -48,6 +49,7 @@ export function useCstCandidatesPage(
         entity,
         status,
       });
+      if (search) params.set('search', search);
       return apiGet<CstCandidatesPageResponse>(
         `/api/v1/imports/jobs/${importJobId}/cst-candidates?${params}`,
         { signal }

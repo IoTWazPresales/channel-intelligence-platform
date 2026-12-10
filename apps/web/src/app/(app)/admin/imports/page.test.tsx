@@ -1412,7 +1412,7 @@ describe('AdminImportsPage customer sell-through (N-0111: a reporting customer, 
   it('offers no source to pick and goes on without one', async () => {
     const { user } = renderPage();
     await user.click(await screen.findByText('Customer sell-through'));
-    expect(await screen.findByTestId('cst-no-source-note')).toHaveTextContent(/customer names in the file/i);
+    expect(await screen.findByTestId('cst-no-source-note')).toHaveTextContent(/customer is fixed or comes from a mapped column/i);
     expect(screen.queryByLabelText(/Data provider/i)).not.toBeInTheDocument();
     expect(screen.getAllByText('Customer assignment').length).toBeGreaterThan(0);
     const next = screen.getByRole('button', { name: /^Next$/i });
@@ -1477,7 +1477,7 @@ describe('AdminImportsPage customer sell-through finishes like the other importe
     const { user } = renderPage();
     const resolve = await screen.findByTestId('cst-step-resolve');
     expect(within(resolve).getByTestId('cst-steward-stub')).toBeInTheDocument();
-    expect(await within(resolve).findByText(/Nothing reaches sell-through until you apply/)).toBeInTheDocument();
+    expect(await within(resolve).findByText(/Rows with unmatched customers stay held/)).toBeInTheDocument();
     expect(screen.getAllByText('Validate & resolve').length).toBeGreaterThan(0);
 
     await user.click(screen.getByTestId('cst-continue-apply'));
@@ -1589,6 +1589,6 @@ describe('AdminImportsPage customer sell-through Apply runs in the worker (impor
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['imports', 'cst-candidates', 77] });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['imports', 'cst-candidate-counts', 77] });
     expect(within(resolve).getByTestId('load-report-stub')).toBeInTheDocument();
-    expect(within(resolve).queryByText(/Nothing reaches sell-through until you apply/)).toBeNull();
+    expect(within(resolve).queryByText(/Rows with unmatched customers stay held/)).toBeNull();
   });
 });

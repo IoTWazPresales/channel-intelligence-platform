@@ -8,7 +8,8 @@ import {
   Box,
   Button,
   Chip,
-  createFilterOptions,
+  Checkbox,
+  FormControlLabel,
   CircularProgress,
   Dialog,
   DialogActions,
@@ -31,7 +32,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { fetchDsiImportPipelineProgress } from '@/features/background-tasks/fetchImportJobProgress';
 import type { ImportJobPipelineProgress } from '@/features/background-tasks/importJobProgress.types';
-import { apiGet, apiPatch, apiPostFormData, safeDisplayError } from '@/lib/api';
+import { apiGet, apiPatch, apiPost, apiPostFormData, safeDisplayError } from '@/lib/api';
 import {
   CanonicalColumnMappingPanel,
   type CanonicalRequiredGroup,
@@ -45,7 +46,7 @@ import {
   suggestYearFromNames,
   type CstUploadOptions,
 } from './CstUploadOptions';
-import { CstGroupUploadLayout } from './CstGroupUploadLayout';
+
 
 const ACCEPT =
   '.csv,.xlsx,.xlsm,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel.sheet.macroEnabled.12,application/vnd.ms-excel,text/csv';
@@ -59,14 +60,11 @@ export type ReportingCustomer = {
   layout_count?: number;
 };
 
-const filterCustomers = createFilterOptions<ReportingCustomer>({
-  limit: 50,
-  stringify: (customer) => [customer.name, customer.code].filter(Boolean).join(' '),
-});
+type Feed = { id: number; name: string; fixed_customer_id: number | null; shared_article_numbers: boolean };
 
 export type SavedLayout = {
   id: number;
-  customer_id: number;
+  source_id: number;
   name: string;
   headers: string[];
   report_structure_type: string;
@@ -199,11 +197,11 @@ export type CstBulkUploadDialogProps = {
   onClose: () => void;
   /** First created batch job id — wizard continues with CST steward. */
   onJobsCreated: (jobIds: number[]) => void;
-  /** The import mode picked in the wizard: apply loads matched rows as each file is read. */
-  importMode?: 'validate' | 'apply';
+  onValidated?: (jobId: number) => void;
   /** Reporting customer to start with (from a ?customer= link). */
   initialCustomerId?: number | null;
-  resumeGroupJobId?: number | null;
+  retryFileName?: string;
+  initialFeedName?: string;
 };
 
 /** The older single product column; offered only while a layout still uses it. */
@@ -238,26 +236,26 @@ function stem(name: string): string {
   return name.replace(/\.[^.]+$/, '').trim() || name;
 }
 
-function missingGroups(draft: Record<string, string>): string[] {
+function missingGroups(draft: Record<string, string>, requiredGroups: CanonicalRequiredGroup[]): string[] {
   const mapped = new Set(Object.values(draft).filter(Boolean));
-  return CST_REQUIRED_COLUMN_GROUPS.filter((g) => !g.anyOf.some((t) => mapped.has(t))).map((g) => g.label);
+  return requiredGroups.filter((g) => !g.anyOf.some((t) => mapped.has(t))).map((g) => g.label);
 }
 
-function SavedLayouts({ customerId }: { customerId: number }) {
+function SavedLayouts({ feedId }: { feedId: number }) {
   const qc = useQueryClient();
   const [editing, setEditing] = useState<number | null>(null);
   const [name, setName] = useState('');
   const { data } = useQuery({
-    queryKey: ['cst-layouts', customerId],
-    queryFn: ({ signal }) => apiGet<SavedLayout[]>(`/api/v1/imports/cst/layouts?customer_id=${customerId}`, { signal }),
+    queryKey: ['cst-layouts', feedId],
+    queryFn: ({ signal }) => apiGet<SavedLayout[]>(`/api/v1/imports/cst/layouts?source_id=${feedId}`, { signal }),
   });
   const patch = useMutation({
     mutationFn: ({ id, body }: { id: number; body: { name?: string; is_hidden?: boolean } }) =>
       apiPatch<SavedLayout>(`/api/v1/imports/cst/layouts/${id}`, body),
     onSuccess: () => {
       setEditing(null);
-      void qc.invalidateQueries({ queryKey: ['cst-layouts', customerId] });
-      void qc.invalidateQueries({ queryKey: ['cst-reporting-customers'] });
+      void qc.invalidateQueries({ queryKey: ['cst-layouts', feedId] });
+      void qc.invalidateQueries({ queryKey: ['cst-feeds'] });
     },
   });
   if (!data) return null;
@@ -266,7 +264,7 @@ function SavedLayouts({ customerId }: { customerId: number }) {
       <Typography variant="caption" color="text.secondary">
         {data.length
           ? `Saved column layouts (${data.length}). A file whose headers match one is mapped automatically.`
-          : 'No saved column layout yet. The first file you upload is mapped here and the layout is saved for this customer.'}
+          : 'No saved column layout yet. The first file you upload is mapped here and the layout is saved for this feed.'}
       </Typography>
       {data.map((l) =>
         editing === l.id ? (
@@ -319,31 +317,16 @@ function SavedLayouts({ customerId }: { customerId: number }) {
   );
 }
 
-/**
- * Customer sell-through upload (N-0111, Warren 2026-10-16). The upload picks a reporting customer, not a
- * source. Each file is matched to one of that customer's saved column layouts by its headers; a file
- * whose headers match none opens the column-mapping step (the shared mapping panel) and the layout is
- * saved for the customer. All files then load into the one sell-through table with its standard columns:
- * files that share a report structure become one import job (per-file period, one steward pass).
- */
 export function CstBulkUploadDialog({
-  open,
-  onClose,
-  onJobsCreated,
-  importMode = 'validate',
-  initialCustomerId = null,
-  resumeGroupJobId = null,
+  open, onClose, onJobsCreated, onValidated, initialCustomerId = null, initialFeedName = '', retryFileName,
 }: CstBulkUploadDialogProps) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [customerId, setCustomerId] = useState<number | ''>('');
-  const [groupMode, setGroupMode] = useState(false);
-  const [feedName, setFeedName] = useState('');
-  const [uploadedGroupJobId, setUploadedGroupJobId] = useState<number | null>(null);
-  const groupJobId = resumeGroupJobId ?? uploadedGroupJobId;
-  // A "missing report" link from the Sell-through tab opens the upload for that customer.
-  useEffect(() => {
-    if (open && initialCustomerId != null) setCustomerId((c) => (c === '' ? initialCustomerId : c));
-  }, [open, initialCustomerId]);
+  const [feed, setFeed] = useState<Feed | null>(null);
+  const [feedInput, setFeedInput] = useState(initialFeedName);
+  const [fixedCustomer, setFixedCustomer] = useState<ReportingCustomer | null>(null);
+  const [shareArticles, setShareArticles] = useState(false);
+  const [sheets, setSheets] = useState<Record<string, string>>({});
+  const [week, setWeek] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [preview, setPreview] = useState<BatchProposeResponse | null>(null);
   const [results, setResults] = useState<BatchJobsResponse | null>(null);
@@ -358,11 +341,66 @@ export function CstBulkUploadDialog({
   const finishedRef = useRef(false);
   const qc = useQueryClient();
 
-  const { data: customers, isLoading: customersLoading } = useQuery({
+  const feeds = useQuery({
+    queryKey: ['cst-feeds'],
+    queryFn: ({ signal }) => apiGet<{ feeds: Feed[] }>('/api/v1/imports/cst/feeds', { signal }),
+    enabled: open,
+  });
+  const normalizedName = feedInput.trim().toLowerCase();
+  const canCreate = !feed && normalizedName.length > 0 && feeds.isSuccess &&
+    !feeds.data.feeds.some((f) => f.name.toLowerCase().includes(normalizedName));
+  const customers = useQuery({
     queryKey: ['cst-upload-customers'],
     queryFn: ({ signal }) => apiGet<ReportingCustomer[]>('/api/v1/imports/cst/upload-customers', { signal }),
-    enabled: open && !groupMode,
+    enabled: open && canCreate,
   });
+  const initialFeedApplied = useRef(false);
+  useEffect(() => {
+    if (initialFeedApplied.current || !feeds.isSuccess) return;
+    initialFeedApplied.current = true;
+    const match = feeds.data?.feeds.find((f) =>
+      (initialFeedName && f.name.toLowerCase() === initialFeedName.toLowerCase()) ||
+      (initialCustomerId != null && f.fixed_customer_id === initialCustomerId));
+    if (match) { setFeed(match); setFeedInput(match.name); }
+  }, [feeds.data, feeds.isSuccess, initialFeedName, initialCustomerId]);
+  function selectSavedFeed(saved: Feed) {
+    qc.setQueryData<{feeds: Feed[]}>(['cst-feeds'], (old) => ({
+      feeds: [...(old?.feeds ?? []).filter((f) => f.id !== saved.id), saved],
+    }));
+    setFeed(saved);
+    setFeedInput(saved.name);
+  }
+  const createFeed = useMutation({
+    mutationFn: () => apiPost<Feed>('/api/v1/imports/cst/feeds', {
+      name: feedInput.trim(), fixed_customer_id: fixedCustomer?.id ?? null,
+      shared_article_numbers: !fixedCustomer && shareArticles,
+    }),
+    onSuccess: selectSavedFeed,
+  });
+  const updateFeed = useMutation({
+    mutationFn: ({id, enabled}: {id: number; enabled: boolean}) =>
+      apiPatch<Feed>(`/api/v1/imports/cst/feeds/${id}`, { shared_article_numbers: enabled }),
+    onSuccess: selectSavedFeed,
+  });
+  const sheetQueries = useQueries({ queries: files.map((file) => ({
+    queryKey: ['cst-worksheet-list', file.name, file.size, file.lastModified],
+    queryFn: async () => {
+      const fd = new FormData();
+      fd.append('files', file);
+      return apiPostFormData<{ sheets: string[] }>('/api/v1/imports/cst/worksheets', fd);
+    },
+    enabled: open && !file.name.toLowerCase().endsWith('.csv'),
+    gcTime: 0,
+    staleTime: Infinity,
+  })) });
+  const sheetFor = (file: File, index: number) => {
+    if (file.name.toLowerCase().endsWith('.csv')) return 'Sheet1';
+    const available = sheetQueries[index]?.data?.sheets ?? [];
+    return available.includes(sheets[file.name]) ? sheets[file.name] : available.length === 1 ? available[0] : '';
+  };
+  const requiredGroups = useMemo(() => feed && feed.fixed_customer_id == null
+    ? [...CST_REQUIRED_COLUMN_GROUPS, { id: 'customer', label: 'Customer', anyOf: ['raw_customer_token'] }]
+    : CST_REQUIRED_COLUMN_GROUPS, [feed]);
 
   const polls = useQueries({
     queries: processing.map((r) => ({
@@ -418,14 +456,21 @@ export function CstBulkUploadDialog({
     [resetPreview]
   );
 
-  const canPropose = groupMode ? Boolean(feedName.trim()) && files.length === 1 : customerId !== '' && files.length > 0;
+  const canPropose = feed != null && files.length > 0 && files.every((file, i) => sheetFor(file, i));
+  function fileForm(file: File, index: number) {
+    if (!feed || !sheetFor(file, index)) throw new Error('Choose a feed and worksheet first');
+    const fd = new FormData();
+    fd.append('source_id', String(feed.id));
+    fd.append('sheet', sheetFor(file, index));
+    fd.append('files', file);
+    return fd;
+  }
   const propose = useMutation({
     mutationFn: async (): Promise<BatchProposeResponse> => {
-      const fd = new FormData();
-      if (customerId === '') throw new Error('Pick the customer first');
-      fd.append('customer_id', String(customerId));
-      for (const file of files) fd.append('files', file);
-      return apiPostFormData<BatchProposeResponse>('/api/v1/imports/cst/batch-propose', fd);
+      const results = await Promise.all(files.map((file, index) => apiPostFormData<BatchProposeResponse>(
+        '/api/v1/imports/cst/batch-propose', fileForm(file, index))));
+      return { group_count: results.length, file_count: files.length, targets: results[0]?.targets,
+        files: results.flatMap((result, index) => (result.files ?? []).map((f) => ({ ...f, index }))) };
     },
     onSuccess: (data) => {
       setPreview(data);
@@ -502,49 +547,41 @@ export function CstBulkUploadDialog({
   }, [preview]);
 
   const mappingGaps = useMemo(
-    () => newLayouts.flatMap((l) => missingGroups(drafts[l.signature] ?? {})),
-    [newLayouts, drafts]
+    () => newLayouts.flatMap((l) => missingGroups(drafts[l.signature] ?? {}, requiredGroups)),
+    [newLayouts, drafts, requiredGroups]
   );
   const readableCount = (preview?.files ?? []).filter((f) => f.readable).length;
-  const canUpload = canPropose && (groupMode || (preview != null && readableCount > 0 && mappingGaps.length === 0));
-
+  const requiresWeek = (f: FileLayoutInfo) => feed?.fixed_customer_id == null && f.readable &&
+    !Object.values(drafts[f.layout_signature ?? ''] ?? f.layout?.mapping ?? {}).includes('raw_period_ref');
+  const needsWeek = preview?.files?.some(requiresWeek);
+  const validWeek = !needsWeek || (week && new Date(week).getUTCDay() === 1);
+  const canUpload = canPropose && preview != null && readableCount > 0 && mappingGaps.length === 0 && validWeek;
   const upload = useMutation({
     mutationFn: async (): Promise<BatchJobsResponse> => {
-      const fd = new FormData();
-      for (const file of files) fd.append('files', file);
-      if (groupMode) {
-        fd.append('group', JSON.stringify({ feed_name: feedName.trim() }));
-      } else {
-        if (customerId === '') throw new Error('Pick the customer first');
-        fd.append('customer_id', String(customerId));
+      const jobs: BatchJobResult[] = [];
+      for (const [index, file] of files.entries()) {
+        const info = preview?.files?.[index];
+        if (!info?.readable) continue;
+        const fd = fileForm(file, index);
+        const layout = newLayouts.find((l) => l.signature === info.layout_signature);
+        if (layout) fd.append('layouts', JSON.stringify([{
+          signature: layout.signature, layout_id: layout.layoutId,
+          name: (layoutNames[layout.signature] ?? '').trim(), field_mapping: drafts[layout.signature] ?? {},
+        }]));
+        if (requiresWeek(info)) fd.append('report_week', week);
+        appendCstUploadOptions(fd, options);
+        fd.append('import_mode', 'validate');
+        try {
+          const result = await apiPostFormData<BatchJobsResponse>('/api/v1/imports/cst/batch-jobs', fd);
+          jobs.push(...result.jobs);
+        } catch (error) {
+          jobs.push({outcome: 'error', filenames: [file.name], error: safeDisplayError(error)});
+        }
       }
-      if (!groupMode && newLayouts.length) {
-        fd.append(
-          'layouts',
-          JSON.stringify(
-            newLayouts.map((l) => ({
-              signature: l.signature,
-              ...(l.layoutId != null ? { layout_id: l.layoutId } : {}),
-              name: (layoutNames[l.signature] ?? '').trim(),
-              field_mapping: drafts[l.signature] ?? {},
-            }))
-          )
-        );
-      }
-      appendCstUploadOptions(fd, options);
-      fd.append('import_mode', importMode);
-      return apiPostFormData<BatchJobsResponse>('/api/v1/imports/cst/batch-jobs', fd);
+      return {jobs, group_count: jobs.length};
     },
     onSuccess: (data) => {
       setResults(data);
-      if (groupMode && data.jobs[0]?.outcome === 'created' && data.jobs[0].import_job_id != null) {
-        setFiles([]);
-        setOptions(EMPTY_CST_UPLOAD_OPTIONS);
-        resetPreview();
-        setUploadedGroupJobId(data.jobs[0].import_job_id);
-        void qc.invalidateQueries({ queryKey: ['import-jobs'] });
-        return;
-      }
       // The upload returns once the files are stored; the worker reads them. Follow each job below.
       finishedRef.current = false;
       setProcessing(data.jobs.filter((j) => j.outcome === 'created' && j.import_job_id != null));
@@ -556,7 +593,7 @@ export function CstBulkUploadDialog({
     // Closing while the worker reads the files leaves the load running; it shows under Import jobs.
     if (processing.length) void qc.invalidateQueries({ queryKey: ['import-jobs'] });
     setProcessing([]);
-    setUploadedGroupJobId(null);
+
     onClose();
   }, [processing.length, qc, onClose]);
 
@@ -568,8 +605,11 @@ export function CstBulkUploadDialog({
     onJobsCreated(ids);
     const jobFailed = polls.some((q) => q.data?.job != null && uploadJobFailed(q.data.job));
     // Stay open when a file could not be placed or a load failed, so the reason stays on screen.
-    if (!jobFailed && !(results?.jobs ?? []).some((j) => j.outcome === 'error')) closeDialog();
-  }, [processingDone, processing, polls, results, onJobsCreated, closeDialog]);
+    if (!jobFailed && !(results?.jobs ?? []).some((j) => j.outcome === 'error')) {
+      closeDialog();
+      if (ids.length) onValidated?.(ids[0]);
+    }
+  }, [processingDone, processing, polls, results, onJobsCreated, onValidated, closeDialog]);
 
   const targets = preview?.targets ?? [];
   /** The older single product column is offered for a layout only while that layout still maps it. */
@@ -583,63 +623,46 @@ export function CstBulkUploadDialog({
     <Dialog open={open} onClose={closeDialog} fullWidth maxWidth="md" data-testid="cst-bulk-upload-dialog">
       <DialogTitle>Upload customer sell-through</DialogTitle>
       <DialogContent>
-        {groupJobId != null ? (
-          <CstGroupUploadLayout
-            key={groupJobId}
-            jobId={groupJobId}
-            requiredGroups={CST_REQUIRED_COLUMN_GROUPS}
-            onReady={() => {
-              onJobsCreated([groupJobId]);
-              closeDialog();
-            }}
-          />
-        ) : (
         <Stack spacing={2} sx={{ mt: 1 }}>
-          <TextField
-            select size="small" label="Assign customers" value={groupMode ? 'file' : 'single'}
-            disabled={busy || propose.isPending}
-            onChange={(event) => {
-              setGroupMode(event.target.value === 'file');
-              resetPreview();
+          {retryFileName && <Alert severity="info">Choose {retryFileName} to validate it in a new job.</Alert>}
+          <Autocomplete
+            openOnFocus size="small" options={feeds.data?.feeds ?? []}
+            value={feed} inputValue={feedInput} loading={feeds.isLoading}
+            getOptionLabel={(f) => f.name} getOptionKey={(f) => f.id}
+            isOptionEqualToValue={(a, b) => a.id === b.id} clearOnBlur={false}
+            disabled={busy || propose.isPending || createFeed.isPending || updateFeed.isPending}
+            onInputChange={(_, text, reason) => {
+              if (reason !== 'reset') {
+                setFeedInput(text);
+                if (feed && text !== feed.name) { setFeed(null); resetPreview(); }
+              }
             }}
-          >
-            <MenuItem value="single">One customer</MenuItem>
-            <MenuItem value="file">Customers from file</MenuItem>
-          </TextField>
-          {groupMode ? (
-            <TextField
-              size="small" label="Report feed name" value={feedName}
-              disabled={busy || propose.isPending} inputProps={{ maxLength: 200 }}
-              helperText="Use the same name next time to reuse the approved customer mappings."
-              onChange={(e) => {
-                setFeedName(e.target.value);
-                resetPreview();
-              }}
-            />
-          ) : (
-            <Autocomplete
-              openOnFocus
-              size="small"
-              options={customers ?? []}
-              filterOptions={filterCustomers}
-              getOptionLabel={(option) => option.name}
-              getOptionKey={(option) => option.id}
-              isOptionEqualToValue={(option, value) => option.id === value.id}
-              value={customers?.find((customer) => customer.id === customerId) ?? null}
-              loading={customersLoading}
-              disabled={busy || propose.isPending}
-              onChange={(_, value) => {
-                setCustomerId(value?.id ?? '');
-                resetPreview();
-              }}
-              renderInput={(params) => <TextField {...params} label="Customer" />}
-              data-testid="cst-customer-select"
-            />
+            onChange={(_, value) => { setFeed(value); setFeedInput(value?.name ?? ''); resetPreview(); }}
+            renderInput={(params) => <TextField {...params} label="Report feed" />}
+            noOptionsText="No matching feed" data-testid="cst-feed-select"
+          />
+          {feeds.isError && <Alert severity="error">{safeDisplayError(feeds.error)}</Alert>}
+          {canCreate && <Stack spacing={1}>
+            <Autocomplete size="small" options={customers.data ?? []} value={fixedCustomer}
+              getOptionLabel={(c) => c.name} getOptionKey={(c) => c.id}
+              onChange={(_, value) => setFixedCustomer(value)}
+              renderInput={(params) => <TextField {...params} label="Fixed customer (optional)"
+                helperText="Leave empty to map customers from a file column." />} />
+            {customers.isError && <Alert severity="error">{safeDisplayError(customers.error)}</Alert>}
+            {!fixedCustomer && <FormControlLabel control={<Checkbox checked={shareArticles}
+              onChange={(e) => setShareArticles(e.target.checked)} />}
+              label="Article numbers shared across this feed?s customers" />}
+            <Button disabled={createFeed.isPending} onClick={() => createFeed.mutate()}>Create feed ?{feedInput.trim()}?</Button>
+            {createFeed.isError && <Alert severity="error">{safeDisplayError(createFeed.error)}</Alert>}
+          </Stack>}
+          {feed && feed.fixed_customer_id == null && (
+            <FormControlLabel control={<Checkbox checked={feed.shared_article_numbers}
+              disabled={busy || propose.isPending || updateFeed.isPending}
+              onChange={(e) => updateFeed.mutate({ id: feed.id, enabled: e.target.checked })} />}
+              label="Article numbers shared across this feed?s customers" />
           )}
-          {!groupMode && !customersLoading && customers && customers.length === 0 ? (
-            <Alert severity="warning">No active customers are available in Customer Master.</Alert>
-          ) : null}
-          {groupMode || customerId === '' ? null : <SavedLayouts customerId={customerId} />}
+          {updateFeed.isError && <Alert severity="error">{safeDisplayError(updateFeed.error)}</Alert>}
+          {feed && <SavedLayouts feedId={feed.id} />}
 
           <CstUploadOptionsFields
             value={options}
@@ -652,7 +675,7 @@ export function CstBulkUploadDialog({
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
-              if (!busy && !propose.isPending) addFiles(e.dataTransfer.files);
+              if (feed && !busy && !propose.isPending) addFiles(e.dataTransfer.files);
             }}
             sx={{ border: '1px dashed', borderColor: 'divider', borderRadius: 1, p: 2, textAlign: 'center' }}
             data-testid="cst-bulk-dropzone"
@@ -665,7 +688,7 @@ export function CstBulkUploadDialog({
               size="small"
               variant="outlined"
               onClick={() => inputRef.current?.click()}
-              disabled={propose.isPending || busy}
+              disabled={!feed || propose.isPending || busy}
             >
               Choose files
             </Button>
@@ -696,7 +719,19 @@ export function CstBulkUploadDialog({
                   const info = preview?.files?.find((x) => x.index === i) ?? preview?.files?.[i];
                   return (
                     <TableRow key={`${f.name}-${i}`}>
-                      <TableCell>{f.name}</TableCell>
+                      <TableCell>
+                        {f.name}
+                        {!f.name.toLowerCase().endsWith('.csv') && (
+                          <Stack spacing={1} sx={{ mt: 1 }}>
+                            {sheetQueries[i]?.isError ? <Alert severity="error">{safeDisplayError(sheetQueries[i]?.error)}</Alert> :
+                            <TextField size="small" select label="Worksheet" value={sheetFor(f, i)}
+                              disabled={busy || propose.isPending || !sheetQueries[i]?.data}
+                              onChange={(e) => { setSheets((old) => ({ ...old, [f.name]: e.target.value })); resetPreview(); }}>
+                              {(sheetQueries[i]?.data?.sheets ?? []).map((sheet) =>
+                                <MenuItem key={sheet} value={sheet}>{sheet}</MenuItem>)}
+                            </TextField>}
+                          </Stack>)}
+                      </TableCell>
                       <TableCell>
                         {!info ? (
                           '—'
@@ -718,7 +753,7 @@ export function CstBulkUploadDialog({
                           size="small"
                           aria-label={`remove ${f.name}`}
                           onClick={() => removeAt(i)}
-                          disabled={propose.isPending || busy}
+                          disabled={!feed || propose.isPending || busy}
                         >
                           <DeleteOutlineIcon fontSize="small" />
                         </IconButton>
@@ -729,15 +764,11 @@ export function CstBulkUploadDialog({
               </TableBody>
             </Table>
           ) : null}
-          {groupMode && files.length > 1 ? <Alert severity="warning">Choose one group report.</Alert> : null}
-          {groupMode && files.length === 1 ? (
-            <Typography variant="body2">After upload, choose the worksheet and check its columns.</Typography>
-          ) : null}
-          {!groupMode && canPropose && !preview ? (
+          {canPropose && !preview ? (
             <Button
               variant="outlined"
               onClick={() => propose.mutate()}
-              disabled={propose.isPending || busy}
+              disabled={!feed || propose.isPending || busy}
               data-testid="cst-bulk-preview-groups"
             >
               Check column layouts
@@ -746,7 +777,7 @@ export function CstBulkUploadDialog({
           {propose.isPending ? <LinearProgress /> : null}
           {propose.isError ? <Alert severity="error">{safeDisplayError(propose.error)}</Alert> : null}
 
-          {preview && !groupMode ? (
+          {preview ? (
             <Stack spacing={2} data-testid="cst-bulk-group-preview">
               {(preview.files ?? [])
                 .filter((f) => !f.readable)
@@ -757,7 +788,7 @@ export function CstBulkUploadDialog({
                 ))}
               {newLayouts.length === 0 && readableCount > 0 ? (
                 <Alert severity="success">
-                  Every file matches a saved layout of this customer. Nothing to map.
+                  Every file matches a saved layout of this feed. Nothing to map.
                 </Alert>
               ) : null}
               {legacyLayouts
@@ -784,11 +815,11 @@ export function CstBulkUploadDialog({
                   >
                     {l.legacy
                       ? `Layout ${l.name} maps one product column that may hold any identifier. It keeps loading as before. You can re-map it into Part number, Barcode, Sales model and Customer product code.`
-                      : `Layout ${l.name} is saved for this customer. Change how its columns are mapped, and the layout is updated.`}
+                      : `Layout ${l.name} is saved for this feed. Change how its columns are mapped, and the layout is updated.`}
                   </Alert>
                 ))}
               {newLayouts.map((l) => {
-                const gaps = missingGroups(drafts[l.signature] ?? {});
+                const gaps = missingGroups(drafts[l.signature] ?? {}, requiredGroups);
                 return (
                   <Box
                     key={l.signature}
@@ -826,7 +857,7 @@ export function CstBulkUploadDialog({
                         targetOptions={targetsFor(drafts[l.signature] ?? {})}
                         columnNotes={columnNotesFor(l, drafts[l.signature] ?? {})}
                         columnSamples={l.samples}
-                        requiredGroups={CST_REQUIRED_COLUMN_GROUPS}
+                        requiredGroups={requiredGroups}
                         disabled={busy}
                       />
                     </Stack>
@@ -836,6 +867,9 @@ export function CstBulkUploadDialog({
             </Stack>
           ) : null}
 
+          {needsWeek && <TextField size="small" type="date" label="Report week starting"
+            value={week} onChange={(e) => setWeek(e.target.value)} InputLabelProps={{ shrink: true }}
+            helperText="Choose the Monday of the report week." />}
           {upload.isPending ? <LinearProgress /> : null}
           {upload.isError ? <Alert severity="error">{safeDisplayError(upload.error)}</Alert> : null}
           {failed.map((r, i) => (
@@ -896,21 +930,20 @@ export function CstBulkUploadDialog({
             </Stack>
           ) : null}
         </Stack>
-        )}
       </DialogContent>
       <DialogActions>
         <Button onClick={closeDialog} disabled={upload.isPending}>
           Close
         </Button>
-        {groupJobId == null ? <Button
+        <Button
           variant="contained"
-          disabled={!canUpload || busy || propose.isPending}
+          disabled={!canUpload || busy || propose.isPending || updateFeed.isPending}
           onClick={() => void upload.mutateAsync()}
           startIcon={busy ? <CircularProgress size={16} /> : undefined}
           data-testid="cst-bulk-upload-submit"
         >
-          {groupMode ? 'Upload workbook' : 'Upload files'}
-        </Button> : null}
+          Validate
+        </Button>
       </DialogActions>
     </Dialog>
   );

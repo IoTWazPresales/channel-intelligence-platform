@@ -33,26 +33,39 @@ _pool_lock = threading.Lock()
 # --- child process side (module-level functions: picklable under spawn) -------------------------
 
 
-def preview_file(path: str, filename: str, expected_columns: dict[str, Any]) -> dict[str, Any]:
+def worksheet_names(path: str, filename: str, _expected: dict[str, Any]) -> dict[str, list[str]]:
+    import pandas as pd
+    from app.services.imports.parsers.customer_sell_through_flat import _excel_engine_for_filename
+
+    if filename.lower().endswith(".csv"):
+        return {"sheets": ["Sheet1"]}
+    engine = _excel_engine_for_filename(filename)
+    if engine is None:
+        raise ValueError("Choose a CSV or Excel workbook.")
+    with pd.ExcelFile(path, engine=engine) as book:
+        return {"sheets": list(book.sheet_names)}
+
+
+def preview_file(path: str, filename: str, expected_columns: dict[str, Any], sheet_name: str | None = None) -> dict[str, Any]:
     """Column-mapping preview of one stored file: headers + examples, and its grouping signature."""
     from app.services.imports.cst_batch import normalized_cst_header_signature
     from app.services.imports.cst_layouts import sniff_preview
 
     raw = Path(path).read_bytes()
     return {
-        "signature": list(normalized_cst_header_signature(filename, raw)),
-        "sniff": sniff_preview(filename, raw, expected_columns),
+        "signature": list(normalized_cst_header_signature(filename, raw, sheet_name=sheet_name)),
+        "sniff": sniff_preview(filename, raw, expected_columns, sheet_name=sheet_name),
     }
 
 
 def upload_columns(
-    path: str, filename: str, expected_columns: dict[str, Any]
+    path: str, filename: str, expected_columns: dict[str, Any], sheet_name: str | None = None
 ) -> dict[str, Any] | None:
     """Upload layout match of one stored file: the columns from the top of the file."""
     from app.services.imports.cst_layouts import SNIFF_MAX_ROWS, sniff_columns
 
     raw = Path(path).read_bytes()
-    return sniff_columns(filename, raw, expected_columns, max_rows=SNIFF_MAX_ROWS)
+    return sniff_columns(filename, raw, expected_columns, max_rows=SNIFF_MAX_ROWS, sheet_name=sheet_name)
 
 
 # --- API side -----------------------------------------------------------------------------------
@@ -114,7 +127,7 @@ def read_error(exc: BaseException) -> str:
 
 
 async def read_in_child(
-    fn: Any, files: list[tuple[str, bytes]], expected_columns: dict[str, Any]
+    fn: Any, files: list[tuple[str, bytes]], expected_columns: dict[str, Any], *args: Any
 ) -> list[dict[str, Any] | None]:
     """``fn(path, filename, expected_columns)`` for every file in child processes.
 
@@ -125,7 +138,7 @@ async def read_in_child(
     try:
         results = await asyncio.gather(
             *(
-                run_in_child(fn, path, name, expected_columns)
+                run_in_child(fn, path, name, expected_columns, *args)
                 for path, (name, _raw) in zip(paths, files, strict=True)
             ),
             return_exceptions=True,

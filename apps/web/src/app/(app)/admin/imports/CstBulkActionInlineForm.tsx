@@ -34,7 +34,7 @@ export function CstBulkActionInlineForm({
     applyReady,
   } = bulk;
 
-  const targetLabel = entityTab === 'location' ? 'Location entity id' : 'Product entity id';
+  const targetLabel = { customer: 'Customer entity id', location: 'Location entity id', product: 'Product entity id' }[entityTab];
 
   return (
     <Stack

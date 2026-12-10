@@ -65,6 +65,8 @@ def _line(
         resolved_location_id=resolved_location_id,
         raw_location_token=raw_location_token,
         units_sold=units_sold,
+        realised_unit_price=None, unit_sell_price=None, raw_article_token=None, raw_barcode_token=None,
+        period_start_date=None, product_match_tier=None, product_identifier_check=None,
     )
 
 
@@ -75,6 +77,8 @@ def _candidate(entity_type, normalized_key, status="needs_review", suggested_ent
         status=status,
         suggested_entity_id=suggested_entity_id,
         row_count=1,
+        context={},
+        total_reported_value=None,
         total_units=None,
         sample_raw_values=[],
     )
@@ -400,6 +404,8 @@ def test_serialize_suggestions_fallback_from_columns():
         entity_type=CST_LOCATION_ENTITY,
         normalized_key="store 1",
         row_count=1,
+        context={},
+        total_reported_value=None,
         total_units=None,
         sample_raw_values=["Store 1"],
         suggested_entity_id=7,
@@ -425,6 +431,8 @@ def test_serialize_plan_class_no_match():
         entity_type=CST_PRODUCT_ENTITY,
         normalized_key="unknown",
         row_count=1,
+        context={},
+        total_reported_value=None,
         total_units=None,
         sample_raw_values=["UNKNOWN"],
         suggested_entity_id=None,
@@ -451,6 +459,8 @@ def _full_candidate(**overrides):
         entity_type=CST_PRODUCT_ENTITY,
         normalized_key="widget x",
         row_count=1,
+        context={},
+        total_reported_value=None,
         total_units=None,
         sample_raw_values=["Widget X"],
         suggested_entity_id=None,

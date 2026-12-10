@@ -73,7 +73,7 @@ def _headers_look_cst(headers: list[str]) -> bool:
 
 
 def normalized_cst_header_signature(
-    filename: str, raw_bytes: bytes
+    filename: str, raw_bytes: bytes, *, sheet_name: str | None = None
 ) -> tuple[str, int, int, bool, str | None]:
     """Diagnose a file: header fingerprint + CST-mappable flag."""
     from app.services.imports.cst_layouts import SNIFF_MAX_ROWS
@@ -84,7 +84,7 @@ def normalized_cst_header_signature(
 
     try:
         # Only the first row of each sheet and the sheet count are used: read the top of each sheet.
-        sheets = _read_workbook_sheets(raw_bytes, filename, max_rows=SNIFF_MAX_ROWS)
+        sheets = _read_workbook_sheets(raw_bytes, filename, max_rows=SNIFF_MAX_ROWS, sheet_name=sheet_name)
     except Exception:
         return ("unmappable", 0, 0, True, "parse_error")
 
@@ -186,7 +186,7 @@ def create_cst_batch_job_sync(
     report_structure_type: str | None = None,
     process: bool = True,
     tenant_id: str = "default",
-    group: dict[str, Any] | None = None,
+    sheet_name: str | None = None,
     file_period_stamps: dict[str, str] | None = None,
 ) -> ImportJob:
     """Create one CST import job with N raw files; run process sync.
@@ -256,9 +256,8 @@ def create_cst_batch_job_sync(
         sm["cst_confirmed_year"] = int(confirmed_year)
     if file_period_stamps:
         sm["cst_file_period_stamps"] = file_period_stamps
-    if group is not None:
-        sm["cst_group_upload"] = group
-        sm["cst_batch_display_name"] = group["filename"]
+    if sheet_name:
+        sm["cst_worksheet"] = sheet_name
     job.staged_metadata = to_jsonable(sm)
     db.add(job)
 
@@ -274,13 +273,6 @@ def create_cst_batch_job_sync(
                 checksum=None,
             )
         )
-    if group is not None:
-        db.add(RawFileMetadata(
-            job_id=job.id, storage_key=group["original_storage_key"],
-            byte_size=group["original_size"], checksum=group["digest"],
-        ))
-        db.flush()
-        return job
     db.commit()
     db.refresh(job)
     if not process:

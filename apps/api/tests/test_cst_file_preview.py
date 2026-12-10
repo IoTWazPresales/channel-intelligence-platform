@@ -87,9 +87,9 @@ def test_the_file_is_opened_once_and_never_read_again(monkeypatch: pytest.Monkey
     opened: list[str] = []
     real_open = cst_layouts._open_for_preview
 
-    def _spy(filename, raw, head_rows):
+    def _spy(filename, raw, head_rows, sheet_name=None):
         opened.append(filename)
-        return real_open(filename, raw, head_rows)
+        return real_open(filename, raw, head_rows, sheet_name)
 
     def _no_whole_read(*_a, **_k):
         raise AssertionError("the preview must not read the sheets again")
@@ -173,3 +173,14 @@ def test_read_errors_are_worded_for_the_dialog() -> None:
     assert "process reading it stopped" in cst_file_preview.read_error(BrokenProcessPool())
     worded = cst_file_preview.read_error(ValueError("secret cell text"))
     assert worded == "the reader failed (ValueError)"
+
+def test_selected_sheet_drives_both_preview_and_upload(tmp_path):
+    raw = _xlsx({"Comparison": [["SKU", "Units"], ["A", 9]], "Detail": [["Barcode", "Qty", "Chain"], ["B", 2, "Retailer"]]})
+    path = tmp_path / "report.xlsx"
+    path.write_bytes(raw)
+    assert cst_file_preview.worksheet_names(str(path), path.name, {})["sheets"] == ["Comparison", "Detail"]
+    preview = cst_file_preview.preview_file(str(path), path.name, EXPECTED, "Detail")
+    upload = cst_file_preview.upload_columns(str(path), path.name, EXPECTED, "Detail")
+    assert preview["sniff"]["columns"] == upload["columns"] == ["Barcode", "Qty", "Chain"]
+    assert preview["sniff"]["samples"]["Chain"] == ["Retailer"]
+    assert cst_file_preview.upload_columns(str(path), path.name, EXPECTED, "Missing") is None
