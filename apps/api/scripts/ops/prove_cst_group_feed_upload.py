@@ -160,7 +160,12 @@ def main() -> int:
             call(f"map customer {item['normalized_key']!r} -> {targets[key]}", client.post(
                 f"{API}/jobs/{job_id}/cst-candidates/{item['id']}/resolve", headers=ADMIN,
                 json={"entity_id": targets[key]}))
-    report("after mapping customers")
+    blocked = client.post(f"{API}/jobs/{job_id}/cst-load", headers=ADMIN, json={})
+    print("Apply before Validate assigned rows:", blocked.status_code, blocked.text[:200])
+    again = call("Validate assigned rows (cst-revalidate, inline)", client.post(
+        f"{API}/jobs/{job_id}/cst-revalidate", headers=ADMIN, json={}))
+    print("revalidate", {k: again.get(k) for k in ("outcome", "status", "stage", "error")})
+    report("after mapping customers and Validate assigned rows")
     mapped = tabs()
     if args.map_products:
         # cip_test has no catalogue for this workbook. These are TEST-ONLY steward mappings, one per call,

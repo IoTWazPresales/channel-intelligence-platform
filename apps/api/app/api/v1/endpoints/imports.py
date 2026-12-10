@@ -1730,18 +1730,19 @@ async def cst_retry_archived_workbook(
 
     # One retry of a former job at a time: a session-level lock held on an idle connection, so no
     # transaction stays open while the workbook is read. A concurrent click gets 409, then the new job.
-    lock_db = SessionLocal()
+    # One dedicated autocommit connection holds the lock and releases it (a Session would hand its
+    # connection back to the pool on commit and could unlock on another one).
+    from app.db.session_sync import sync_engine
+
+    lock_db = sync_engine.connect().execution_options(isolation_level="AUTOCOMMIT")
     lock_key = {"k": f"cst-retry:{job_id}"}
 
     def _claim() -> bool:
-        got = bool(lock_db.execute(text("SELECT pg_try_advisory_lock(hashtext(:k))"), lock_key).scalar())
-        lock_db.commit()
-        return got
+        return bool(lock_db.execute(text("SELECT pg_try_advisory_lock(hashtext(:k))"), lock_key).scalar())
 
     def _release() -> None:
         try:
             lock_db.execute(text("SELECT pg_advisory_unlock(hashtext(:k))"), lock_key)
-            lock_db.commit()
         finally:
             lock_db.close()
 
@@ -2704,6 +2705,8 @@ def cst_revalidate_assigned_rows(job_id: int, user: dict = Depends(get_current_u
                 status_code=409,
                 detail="Only a validated job can be validated again. Customer decisions apply to the feed's next file.",
             )
+    # The pipeline claim in the dispatcher admits one run at a time (review N2 follow-up: a losing
+    # concurrent click should get 409 rather than an error outcome).
     return _dispatch_cst_upload_job(job_id)
 
 
