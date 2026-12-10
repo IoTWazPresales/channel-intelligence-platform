@@ -203,7 +203,8 @@ def test_a_file_with_one_identifier_resolves_on_that_identifiers_tier(session: S
     assert float(session.scalar(select(func.sum(FactCustomerSellthrough.units_sold)).where(FactCustomerSellthrough.customer_id == cid))) == 10.0
 
 
-def test_identifiers_that_disagree_are_flagged_and_not_loaded_as_a_guess(session: Session) -> None:
+def test_a_barcode_decides_and_a_disagreeing_part_number_is_flagged_not_blocking(session: Session) -> None:
+    """D-068 step 3 (Warren 2026-12-10): replaces the former part-number conflict."""
     a, b = _two_products(session)
     cid = _customer(session, "N0111M-DISAGREE")
     data = _csv(
@@ -216,20 +217,44 @@ def test_identifiers_that_disagree_are_flagged_and_not_loaded_as_a_guess(session
     )
     out = _upload(session, cid, data, SLOTS)
     job_id = out["import_job_id"]
-    ok, bad, by_barcode = _lines(session, job_id)
+    ok, flagged, by_barcode = _lines(session, job_id)
     assert (ok.resolved_product_id, ok.product_match_tier) == (a.id, "part_number")
-    # The disagreeing row is not resolved to either product and says why.
+    assert (flagged.resolved_product_id, flagged.product_match_tier) == (b.id, "barcode_override")
+    flags = flagged.product_identifier_check["flags"]
+    assert [(f["code"], f["slot"], f["product_ids"]) for f in flags] == [
+        ("identifier_disagrees_with_barcode", "part_number", [a.id])
+    ]
+    assert (by_barcode.resolved_product_id, by_barcode.product_match_tier) == (b.id, "upc")
+    assert _fact_products(session, cid) == sorted([a.id, b.id])
+    assert float(session.scalar(select(func.sum(FactCustomerSellthrough.units_sold)).where(FactCustomerSellthrough.customer_id == cid))) == 12.0
+    # The disagreement is on the job for the Product Master worklist.
+    job = session.get(ImportJob, job_id)
+    entries = job.staged_metadata["cst_product_flags"]["entries"]
+    assert [(e["code"], e["token"], e["product_id"], e["rows"]) for e in entries] == [
+        ("identifier_disagrees_with_barcode", a.part_number, b.id, 1)
+    ]
+
+
+def test_identifiers_that_disagree_without_a_barcode_are_a_conflict_for_the_steward(session: Session) -> None:
+    a, b = _two_products(session)
+    cid = _customer(session, "N0111M-DISAGREE-NB")
+    data = _csv(
+        HEADER,
+        [
+            [a.part_number, None, a.sales_model_name, 3, 20, DAY],  # agrees
+            [a.part_number, None, b.sales_model_name, 7, 9, DAY],  # part number says A, model says B
+        ],
+    )
+    out = _upload(session, cid, data, SLOTS)
+    job_id = out["import_job_id"]
+    ok, bad = _lines(session, job_id)
+    assert (ok.resolved_product_id, ok.product_match_tier) == (a.id, "part_number")
     assert bad.resolved_product_id is None and bad.resolution_status == "unresolved"
     assert bad.product_match_tier == "identifier_conflict"
     assert bad.product_identifier_check["result"] == "conflict"
     assert {tuple(o["product_ids"]) for o in bad.product_identifier_check["outcomes"]} == {(a.id,), (b.id,)}
-    # An unmatched identifier is not a disagreement: the barcode decides.
-    assert (by_barcode.resolved_product_id, by_barcode.product_match_tier) == (b.id, "upc")
-    # Only the two agreeing rows loaded; the disagreeing row is nowhere in the facts.
-    assert _fact_products(session, cid) == sorted([a.id, b.id])
-    assert float(session.scalar(select(func.sum(FactCustomerSellthrough.units_sold)).where(FactCustomerSellthrough.customer_id == cid))) == 5.0
+    assert _fact_products(session, cid) == [a.id]
 
-    # The steward's candidate shows every identifier the row carried, and the conflict.
     cand = session.scalar(
         select(ImportEntityMappingCandidate).where(
             ImportEntityMappingCandidate.import_job_id == job_id,
@@ -239,9 +264,10 @@ def test_identifiers_that_disagree_are_flagged_and_not_loaded_as_a_guess(session
     assert cand is not None and cand.normalized_key == a.part_number.lower() and cand.row_count == 1
     assert cand.context["identifier_conflict_rows"] == 1
     shown = cand.context["identifier_rows"][0]
-    assert shown["identifiers"] == {"part_number": a.part_number, "barcode": b.ean}
+    assert shown["identifiers"] == {"part_number": a.part_number, "sales_model": b.sales_model_name}
     assert shown["tier"] == "identifier_conflict"
-    assert {m["slot"] for m in shown["matched"]} == {"part_number", "barcode"}
+    # Both products are in the catalogue: an ignore would not call this a catalogue gap.
+    assert sorted(cand.context["catalogue_product_ids"]) == sorted([a.id, b.id])
 
     # The steward chooses A; reprocessing the job then loads the row.
     from app.ingestion.pipeline import process_import_job_sync
@@ -251,9 +277,49 @@ def test_identifiers_that_disagree_are_flagged_and_not_loaded_as_a_guess(session
     resolve_cst_candidate_sync(session, job_id, int(cand.id), int(a.id))
     process_import_job_sync(session, job_id)
     lines = _lines(session, job_id)
-    assert [ln.resolved_product_id for ln in lines] == [a.id, a.id, b.id]
+    assert [ln.resolved_product_id for ln in lines] == [a.id, a.id]
     assert lines[1].product_match_tier == "steward"
-    assert float(session.scalar(select(func.sum(FactCustomerSellthrough.units_sold)).where(FactCustomerSellthrough.customer_id == cid))) == 12.0
+    assert float(session.scalar(select(func.sum(FactCustomerSellthrough.units_sold)).where(FactCustomerSellthrough.customer_id == cid))) == 10.0
+
+
+def test_a_product_whose_catalogue_barcode_differs_is_a_ready_suggestion_not_a_resolution(session: Session) -> None:
+    """D-068 step 5: the barcode names nothing; the model names A, which holds another barcode."""
+    from app.services.imports.cst_mapping_candidates import (
+        classify_cst_candidate_plan_class,
+        ignore_cst_candidate_sync,
+        serialize_cst_candidate,
+    )
+
+    a, _b = _two_products(session)
+    cid = _customer(session, "N0111M-BC-DIFFERS")
+    file_code = "4719999900017"
+    out = _upload(session, cid, _csv(HEADER, [[None, file_code, a.sales_model_name, 3, 20, DAY]]), SLOTS)
+    job_id = out["import_job_id"]
+    (line,) = _lines(session, job_id)
+    assert line.resolved_product_id is None and line.product_match_tier == "barcode_differs"
+    assert line.product_identifier_check["suggested_product_ids"] == [a.id]
+    assert _fact_products(session, cid) == []
+
+    cand = session.scalar(
+        select(ImportEntityMappingCandidate).where(
+            ImportEntityMappingCandidate.import_job_id == job_id,
+            ImportEntityMappingCandidate.entity_type == "cst_product_token",
+        )
+    )
+    (sug,) = cand.context["suggestions"]
+    assert (sug["dim_id"], sug["reason"]) == (a.id, "identifier_match_barcode_differs")
+    assert sug["file_barcodes"] == [file_code]
+    assert sorted(sug["catalogue_barcodes"]) == sorted([a.ean, a.upc])
+    assert classify_cst_candidate_plan_class(serialize_cst_candidate(cand)) == ("ready_to_map", True)
+    job = session.get(ImportJob, job_id)
+    (entry,) = job.staged_metadata["cst_product_flags"]["entries"]
+    assert (entry["code"], entry["barcode"], entry["product_id"]) == ("barcode_missing_in_catalogue", file_code, a.id)
+
+    # Ignoring it does not call it a catalogue gap: the catalogue has the product.
+    ignore_cst_candidate_sync(session, job_id, int(cand.id))
+    session.refresh(cand)
+    assert cand.context["steward_ignore_reason_code"] == "ignore_catalogue_has_product"
+    assert cand.context["catalogue_gap"] is False
 
 
 def test_the_customers_own_product_code_resolves_only_through_the_customers_aliases(session: Session) -> None:
@@ -673,10 +739,11 @@ def test_a_file_read_through_an_older_layout_loads_exactly_as_before(session: Se
     assert expected == [a.id, b.id, a.id, None]
     assert [ln.resolved_product_id for ln in lines] == expected
     assert [ln.product_match_tier for ln in lines] == ["any_identifier", "any_identifier", "any_identifier", None]
-    # The new slots stay empty and no per-identifier check is made for an older layout.
+    # The new slots stay empty; every row now keeps its per-identifier evidence (D-068 step 8).
     for ln in lines:
         assert ln.raw_part_number_token is None and ln.raw_barcode_token is None and ln.raw_sales_model_token is None
-        assert ln.product_identifier_check is None
+    assert [ln.product_identifier_check["result"] for ln in lines] == ["resolved", "resolved", "resolved", "unmatched"]
+    assert lines[0].product_identifier_check["tier"] == "ean"
     assert _fact_products(session, cid) == sorted([a.id, b.id])  # rows 1 and 3 are one product and week
     layout = find_matching_layout(session, cid, header)
     assert layout.field_mapping == old_mapping  # not rewritten

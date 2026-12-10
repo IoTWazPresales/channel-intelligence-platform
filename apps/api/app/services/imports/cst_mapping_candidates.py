@@ -23,7 +23,9 @@ from app.models.import_customer_sellthrough_staging import ImportCustomerSellthr
 from app.models.import_distributor_si import ImportEntityMappingCandidate
 from app.models.ingestion import ImportJob
 from app.services.imports.cst_candidate_suggestions import (
+    REASON_BARCODE_DIFFERS,
     REASON_PREFIX,
+    REASON_SHORTLIST,
     build_cst_suggestions_for_candidate,
     load_product_index,
 )
@@ -45,6 +47,11 @@ from app.services.imports.customer_sell_through import (
     resolve_customer_id_for_job,
 )
 from app.services.imports.distributor_sales_inventory import _product_token_key
+from app.services.imports.product_resolution_standard import (
+    FLAG_BARCODE_MISSING,
+    RESULT_CONFLICT,
+    SUGGEST_CATALOGUE_BARCODE_DIFFERS,
+)
 from app.utils.json_safe import to_jsonable
 
 logger = logging.getLogger(__name__)
@@ -56,6 +63,8 @@ _CST_TERMINAL_STATUSES = frozenset({"resolved", "ignored"})
 # Staging-line statuses a steward mapping turns into "resolved" (the same ones a re-process would).
 _STEWARD_RESOLVABLE_STATUSES = frozenset({"pending", "unresolved", "ai_suggested", "ai_auto_resolved"})
 _CST_READY_SCORE_THRESHOLD = 0.90
+#: Ignore reason when an identifier on the rows matched a catalogue product: not a catalogue gap.
+IGNORE_CATALOGUE_HAS_PRODUCT = "ignore_catalogue_has_product"
 
 
 def classify_cst_candidate_plan_class(cand: dict[str, Any]) -> tuple[str, bool]:
@@ -157,6 +166,7 @@ def open_cst_candidate_suggestions(
             db, entity_type=cand.entity_type, normalized_key=ctx.get("token", cand.normalized_key),
             product_index=product_index, customer_id=customer_id, sample_raw_values=samples,
             learned_trailers=trailers[customer_id], as_of=_context_date(ctx, "period_from"),
+            context=ctx,
         )
         if cand.entity_type == CST_PRODUCT_ENTITY and shares_article_numbers(job):
             shared = _shared_article_suggestion(db, job, ctx)
@@ -231,6 +241,69 @@ def _identifier_context(context: Any, data: dict[str, Any]) -> dict[str, Any]:
     return ctx
 
 
+_MAX_EVIDENCE_IDS = 10
+_MAX_IDENTIFIER_TOKENS = 5
+
+
+def _collect_identifier_evidence(
+    ctx: dict[str, Any], check: dict[str, Any] | None, identifiers: dict[str, str], candidate_key: str
+) -> None:
+    """Add one row's matcher evidence to its candidate (D-068 step 8).
+
+    ``identifier_suggestions``: products the matcher suggested from every identifier on the rows
+    (a single product whose catalogue barcode differs, or a shortlist), with row counts and barcodes.
+    ``catalogue_product_ids``: products any identifier on the rows matched, so an ignore can tell a
+    catalogue gap from a product the catalogue has. ``identifier_tokens``: the rows' other identifiers.
+    """
+    check = check if isinstance(check, dict) else {}
+    suggested = [int(p) for p in check.get("suggested_product_ids") or ()]
+    # A row whose identifiers, or whose customer aliases, name different products puts all of them
+    # before the steward, so the group's suggestions are never a single product that row contradicts.
+    contradicting: set[int] = set()
+    if check.get("result") == RESULT_CONFLICT:
+        contradicting |= {int(p) for o in check.get("outcomes") or () for p in o.get("product_ids") or ()}
+    contradicting |= {int(e["product_id"]) for e in check.get("customer_alias_disagrees") or ()}
+    suggested = suggested[:_MAX_EVIDENCE_IDS]
+    extra = sorted(contradicting - set(suggested))
+    if suggested or extra:
+        bucket = ctx.setdefault("identifier_suggestions", {})
+        row_reason = (
+            REASON_BARCODE_DIFFERS
+            if check.get("suggestion_reason") == SUGGEST_CATALOGUE_BARCODE_DIFFERS
+            else REASON_SHORTLIST
+        )
+        # A capped shortlist never drops a product the row's own evidence contradicts it with.
+        for pid in suggested + extra:
+            reason = row_reason if pid in suggested else REASON_SHORTLIST
+            entry = bucket.setdefault(str(int(pid)), {"rows": 0, "reasons": []})
+            entry["rows"] += 1
+            if reason not in entry["reasons"]:
+                entry["reasons"].append(reason)
+            if reason != REASON_BARCODE_DIFFERS:
+                continue
+            for flag in check.get("flags") or ():
+                if flag.get("code") != FLAG_BARCODE_MISSING or flag.get("product_id") != pid:
+                    continue
+                files = entry.setdefault("file_barcodes", [])
+                if flag.get("barcode") and flag["barcode"] not in files and len(files) < 3:
+                    files.append(flag["barcode"])
+                entry["catalogue_barcodes"] = list(flag.get("catalogue_barcodes") or [])
+    known = ctx.setdefault("catalogue_product_ids", [])
+    for outcome in check.get("outcomes") or ():
+        for pid in outcome.get("product_ids") or ():
+            if pid not in known and len(known) < _MAX_EVIDENCE_IDS:
+                known.append(int(pid))
+    if not known:
+        ctx.pop("catalogue_product_ids", None)
+    tokens = ctx.setdefault("identifier_tokens", [])
+    for value in identifiers.values():
+        key = _product_token_key(value)
+        if key and key != candidate_key and key not in tokens and len(tokens) < _MAX_IDENTIFIER_TOKENS:
+            tokens.append(key)
+    if not tokens:
+        ctx.pop("identifier_tokens", None)
+
+
 def upsert_cst_mapping_candidates(db: Session, job_id: int) -> None:
     """Aggregate unresolved staging tokens into ImportEntityMappingCandidate rows.
 
@@ -301,6 +374,7 @@ def upsert_cst_mapping_candidates(db: Session, job_id: int) -> None:
                 if conflict:
                     ctx["identifier_conflict_rows"] = ctx.get("identifier_conflict_rows", 0) + 1
                 ids = line_identifier_tokens(line)
+                _collect_identifier_evidence(ctx, line.product_identifier_check, ids, token)
                 if len(ids) > 1 or conflict:
                     shown = {"identifiers": ids, "tier": line.product_match_tier}
                     if line.product_identifier_check:
@@ -705,8 +779,12 @@ def ignore_cst_candidate_sync(
     ctx = dict(cand.context) if isinstance(cand.context, dict) else {}
     code = (reason_code or "ignore_no_catalogue").strip() or "ignore_no_catalogue"
     if cand.entity_type == CST_PRODUCT_ENTITY:
+        # Not a catalogue gap when an identifier on the rows matched a catalogue product (D-068).
+        in_catalogue = bool(ctx.get("catalogue_product_ids") or ctx.get("identifier_suggestions"))
+        if in_catalogue and code == "ignore_no_catalogue":
+            code = IGNORE_CATALOGUE_HAS_PRODUCT
         ctx["steward_ignore_reason_code"] = code
-        ctx["catalogue_gap"] = True
+        ctx["catalogue_gap"] = not in_catalogue
     elif "steward_ignore_reason_code" not in ctx:
         ctx["steward_ignore_reason_code"] = code
     cand.context = to_jsonable(ctx)

@@ -359,6 +359,45 @@ def load_customer_locations(session: Session, customer_id: int) -> list[Customer
     )
 
 
+#: One product the row's identifiers agree on, held only because the catalogue holds a different
+#: barcode (D-068 step 5): ready for the steward, never applied without them.
+IDENTIFIER_MATCH_SCORE = 0.95
+REASON_BARCODE_DIFFERS = "identifier_match_barcode_differs"
+REASON_SHORTLIST = "identifier_shortlist"
+
+
+def suggest_from_identifier_evidence(
+    context: dict[str, Any] | None,
+    *,
+    product_index: ProductResolutionIndex,
+    twin_picker: TwinPicker | None = None,
+) -> list[dict[str, Any]]:
+    """Suggestions from what the matcher found across every identifier on the candidate's rows
+    (``identifier_suggestions``, gathered by ``upsert_cst_mapping_candidates``)."""
+    bucket = (context or {}).get("identifier_suggestions") or {}
+    if not isinstance(bucket, dict) or not bucket:
+        return []
+    ranked = sorted(bucket.items(), key=lambda item: (-int(item[1].get("rows") or 0), int(item[0])))
+    ids = [int(pid) for pid, _ in ranked]
+    labels = {pid: _product_label(product_index.products_by_id.get(pid), pid) for pid in ids}
+    if len(ids) == 1 and REASON_BARCODE_DIFFERS in (ranked[0][1].get("reasons") or ()):
+        did = ids[0]
+        entry = ranked[0][1]
+        return [
+            _suggestion(
+                did,
+                labels.get(did, str(did)),
+                IDENTIFIER_MATCH_SCORE,
+                REASON_BARCODE_DIFFERS,
+                file_barcodes=entry.get("file_barcodes") or None,
+                catalogue_barcodes=entry.get("catalogue_barcodes") or None,
+            )
+        ]
+    return _twin_suggestions(
+        ids, labels=labels, reason=REASON_SHORTLIST, twin_picker=twin_picker, ready_score=IDENTIFIER_MATCH_SCORE, extra={}
+    )
+
+
 def build_cst_suggestions_for_candidate(
     session: Session,
     *,
@@ -369,20 +408,31 @@ def build_cst_suggestions_for_candidate(
     sample_raw_values: list[str] | None = None,
     learned_trailers: list[str] | None = None,
     as_of: date | None = None,
+    context: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
+    """A candidate's suggestions. Products: first what the matcher found across every identifier on
+    the rows (D-068 step 8), then the candidate key, then the rows' other identifiers."""
     if entity_type == CST_PRODUCT_ENTITY:
         article_token = None
         if sample_raw_values:
             article_token = str(sample_raw_values[0]) if sample_raw_values[0] else None
-        return suggest_cst_product_token(
-            normalized_key,
-            product_index=product_index,
-            session=session,
-            customer_id=customer_id,
-            article_token=article_token,
-            learned_trailers=learned_trailers,
-            twin_picker=cst_twin_picker(session, customer_id=customer_id, as_of=as_of),
-        )
+        picker = cst_twin_picker(session, customer_id=customer_id, as_of=as_of)
+        found = suggest_from_identifier_evidence(context, product_index=product_index, twin_picker=picker)
+        if found:
+            return found
+        for key in (normalized_key, *((context or {}).get("identifier_tokens") or ())):
+            found = suggest_cst_product_token(
+                key,
+                product_index=product_index,
+                session=session,
+                customer_id=customer_id,
+                article_token=article_token,
+                learned_trailers=learned_trailers,
+                twin_picker=picker,
+            )
+            if found:
+                return found
+        return []
     if entity_type == CST_LOCATION_ENTITY:
         if customer_id is None:
             return []

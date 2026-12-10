@@ -18,6 +18,8 @@ const REASON_LABELS: Record<string, string> = {
   ean: 'Exact EAN',
   upc: 'Exact UPC',
   sales_model_name: 'Exact sales model',
+  identifier_match_barcode_differs: "The row's identifiers name this product; its catalogue barcode differs from the file's",
+  identifier_shortlist: "Products the row's identifiers could be",
 };
 
 const FIELD_LABELS: Record<string, string> = {

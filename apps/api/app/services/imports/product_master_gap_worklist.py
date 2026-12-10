@@ -71,6 +71,7 @@ async def product_master_gap_worklist(
         await _merge_cpor_claim_tokens(db, rows_by_token)
     if source in (None, "cst"):
         await _merge_cst_tokens(db, rows_by_token)
+        await _merge_cst_product_flags(db, rows_by_token)
     if source in (None, "pricing"):
         await _merge_pricing_tokens(db, rows_by_token)
 
@@ -92,7 +93,10 @@ async def product_master_gap_worklist(
             "shipment": sorted(_SHIPMENT_UNRESOLVED_STATUSES),
             "dsi": ["needs_review", "ignored", "resolved"],
             "cpor_claim": ["unresolved", "ambiguous"],
-            "cst": ["needs_review", "ignored", "resolved"],
+            "cst": [
+                "needs_review", "ignored", "resolved",
+                "barcode_missing_in_catalogue", "identifier_disagrees_with_barcode",
+            ],
             "pricing": ["unresolved"],
             "worklist": ["unresolved", "ignored"],
         },
@@ -258,6 +262,9 @@ async def _merge_cst_tokens(db: AsyncSession, rows_by_token: dict[str, dict[str,
         if not token:
             continue
         ctx = cand.context if isinstance(cand.context, dict) else {}
+        if cand.status == "ignored" and ctx.get("catalogue_gap") is False:
+            # Ignored although an identifier on its rows matched a catalogue product: not a gap (D-068).
+            continue
         ignored_reason = None
         if cand.status == "ignored":
             ignored_reason = str(
@@ -283,6 +290,60 @@ async def _merge_cst_tokens(db: AsyncSession, rows_by_token: dict[str, dict[str,
             first_seen=cand.created_at,
             last_seen=cand.updated_at or cand.created_at,
         )
+
+
+async def _merge_cst_product_flags(db: AsyncSession, rows_by_token: dict[str, dict[str, Any]]) -> None:
+    """Product Master flags from sell-through matching (D-068), as the latest job holding each saw them.
+
+    ``barcode_missing_in_catalogue``: the file's barcode is not in the catalogue for a product the
+    other identifiers named. ``identifier_disagrees_with_barcode``: an identifier names another
+    product than the row's barcode (a Product Master quality item; the row still resolved).
+    """
+    from app.models.ingestion import ImportJob
+    from app.services.imports.customer_sell_through import CST_PRODUCT_FLAGS_KEY
+    from app.services.imports.product_resolution_standard import FLAG_BARCODE_MISSING
+
+    jobs = (
+        await db.execute(
+            select(ImportJob.id, ImportJob.staged_metadata[CST_PRODUCT_FLAGS_KEY], ImportJob.created_at, ImportJob.updated_at)
+            .where(ImportJob.staged_metadata.has_key(CST_PRODUCT_FLAGS_KEY))
+            .where(ImportJob.status.notin_(("failed", "cancelled")))
+            .order_by(ImportJob.id.desc())
+        )
+    ).all()
+    seen: set[tuple] = set()
+    for job_id, summary, created_at, updated_at in jobs:
+        for entry in (summary or {}).get("entries") or ():
+            code = entry.get("code")
+            pid = entry.get("product_id")
+            if pid is None and code != FLAG_BARCODE_MISSING:
+                continue  # the row did not resolve: its token is already an unresolved candidate
+            # A barcode missing from the catalogue is its own work item, keyed by the barcode, even
+            # when the row's other identifiers named no single product.
+            token = _norm_token(entry.get("barcode") if code == FLAG_BARCODE_MISSING else entry.get("token"))
+            key = (code, token, pid)
+            if not token or key in seen:
+                continue
+            seen.add(key)
+            if code == FLAG_BARCODE_MISSING and pid is None:
+                sample = "no single product named by the row's other identifiers"
+            elif code == FLAG_BARCODE_MISSING:
+                sample = f"product {pid} · catalogue barcode {', '.join(entry.get('catalogue_barcodes') or []) or 'none'}"
+            else:
+                sample = f"barcode {entry.get('barcode')} → product {pid}; {entry.get('slot')} names {entry.get('identifier_product_ids')}"
+            _upsert_token_row(
+                rows_by_token,
+                token=token,
+                source="cst",
+                status="unresolved",
+                resolution_status=str(code),
+                occurrence_count=int(entry.get("rows") or 0),
+                quantity_impact=0.0,
+                sample_identifiers=sample,
+                job_ids={int(job_id)},
+                first_seen=created_at,
+                last_seen=updated_at or created_at,
+            )
 
 
 async def _merge_pricing_tokens(db: AsyncSession, rows_by_token: dict[str, dict[str, Any]]) -> None:

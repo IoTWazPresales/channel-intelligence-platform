@@ -6,6 +6,7 @@ import hashlib
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
+from collections.abc import Callable
 from typing import Any
 
 import pandas as pd
@@ -23,14 +24,17 @@ from app.services.imports.distributor_sales_inventory import (
     _product_token_key,
 )
 from app.services.imports.product_resolution_standard import (
+    FLAG_BARCODE_MISSING,
+    FLAG_DISAGREES_WITH_BARCODE,
+    MATCH_CUSTOMER_ALIAS,
+    TIER_LIFECYCLE,
     SLOT_ANY,
     SLOT_BARCODE,
     SLOT_CUSTOMER_CODE,
     SLOT_PART_NUMBER,
-    RESULT_CONFLICT,
     SLOT_SALES_MODEL,
+    apply_customer_memory,
     resolve_product_by_identifiers,
-    resolve_product_id_single_match,
 )
 from app.services.imports.cst_d1 import (
     DEFAULT_VAT_BASIS,
@@ -307,6 +311,123 @@ def collect_cst_product_lookup_tokens(
     return ordered
 
 
+def _customer_alias_lookup(
+    session: Session | None,
+    customer_id: int | None,
+    as_of: date | None,
+    *,
+    aliases: dict[str, list[CustomerArticleAlias]] | None = None,
+    cache: dict[tuple[str, date | None], int | None] | None = None,
+):
+    """The row customer's confirmed, dated article alias for a token (D4), cached per customer, key
+    and date.
+
+    The customer's aliases are loaded at most once per ``cache`` (pass ``aliases`` to preload them
+    per job), so no query runs per row.
+    """
+    memo: dict[Any, Any] = cache if cache is not None else {}
+
+    def lookup(token: str) -> int | None:
+        if session is None or customer_id is None:
+            return None
+        key = (customer_id, _product_token_key(token), as_of)
+        if key not in memo:
+            loaded_key = ("aliases", customer_id)
+            if aliases is not None:
+                loaded = aliases
+            elif loaded_key in memo:
+                loaded = memo[loaded_key]
+            else:
+                loaded = memo[loaded_key] = load_customer_article_aliases(session, customer_id=customer_id)
+            memo[key] = resolve_customer_article_alias(
+                session, customer_id=customer_id, article_token=token, as_of=as_of, aliases=loaded
+            )
+        return memo[key]
+
+    return lookup
+
+
+def older_column_identifiers(
+    token: str | None,
+    *,
+    article_token: str | None = None,
+    raw_row_payload: dict[str, Any] | None = None,
+) -> list[tuple[str, str]]:
+    """An older layout's identifiers for the standard matcher: every lookup token (mapped column,
+    article and the payload's product columns). A value the payload holds under a Barcode, EAN or
+    UPC header is a barcode (D-068 steps 3-5 apply to it), whichever column it was read from;
+    every other token is an any-identifier."""
+    tokens = collect_cst_product_lookup_tokens(
+        primary=token, article_token=article_token, raw_row_payload=raw_row_payload
+    )
+    barcode_keys: set[str] = set()
+    if isinstance(raw_row_payload, dict):
+        for hdr, val in raw_row_payload.items():
+            if str(hdr).strip().lower() in _PAYLOAD_BARCODE_HEADERS and val is not None:
+                key = _product_token_key(str(val).strip())
+                if key and key != "nan":
+                    barcode_keys.add(key)
+    return [(SLOT_BARCODE if _product_token_key(t) in barcode_keys else SLOT_ANY, t) for t in tokens]
+
+
+#: Older-layout payload headers whose value is a barcode.
+_PAYLOAD_BARCODE_HEADERS = frozenset({"barcode", "ean", "upc"})
+
+
+def older_column_match(
+    idx: ProductResolutionIndex,
+    token: str | None,
+    *,
+    article_token: str | None,
+    raw_row_payload: dict[str, Any] | None,
+    customer_alias: Callable[[str], int | None],
+    as_of: date | None,
+) -> tuple[int | None, dict[str, Any]]:
+    """``(product_id, per-identifier check)`` for an older single-column row.
+
+    Memory is unchanged (D-068 step 7): Product Master first through the standard matcher, then the
+    customer's confirmed article aliases (as of the row date) for a row the catalogue leaves open,
+    only narrowed among twins by lifecycle, or bound by a tenant-wide steward alias (the customer's
+    own memory is the more specific).
+    """
+    identifiers = older_column_identifiers(token, article_token=article_token, raw_row_payload=raw_row_payload)
+    match = resolve_product_by_identifiers(idx, identifiers, as_of=as_of)
+    # The article is the customer's own column: it consults memory even when it repeats the barcode.
+    return apply_customer_memory(
+        idx, match, [t for _slot, t in identifiers], customer_alias, as_of=as_of,
+        independent=[article_token] if article_token else (),
+    )
+
+
+#: Row tier when the product came from a steward's mapping of the job's candidate.
+STEWARD_MAPPING_TIER = "steward"
+
+
+def record_steward_mapping(check: dict[str, Any] | None, product_id: int) -> dict[str, Any]:
+    """The row's check once a steward's candidate mapping supplied the product, so the stored
+    decision describes what loaded; the matcher's own result is kept under ``steward_mapping``."""
+    out = dict(check or {})
+    out["steward_mapping"] = {
+        "product_id": int(product_id),
+        "catalogue_result": out.get("result"),
+        "catalogue_tier": out.get("tier"),
+    }
+    out.update(result="resolved", product_id=int(product_id), tier=STEWARD_MAPPING_TIER)
+    out.pop("suggested_product_ids", None)
+    out.pop("suggestion_reason", None)
+    return out
+
+
+def _older_layout_tier(pid: int | None, check: dict[str, Any]) -> str | None:
+    """An older layout's row tier: "any_identifier" for a direct catalogue match (load report,
+    steward labels; the field that matched is in the check); the check's own tier when the product
+    was chosen another way (customer memory, lifecycle narrowing), so row and check agree."""
+    tier = check.get("tier")
+    if pid is None or tier in (MATCH_CUSTOMER_ALIAS, TIER_LIFECYCLE):
+        return tier
+    return SLOT_ANY
+
+
 def resolve_product_id_for_sellthrough(
     idx: ProductResolutionIndex,
     token: str | None,
@@ -316,33 +437,25 @@ def resolve_product_id_for_sellthrough(
     article_token: str | None = None,
     raw_row_payload: dict[str, Any] | None = None,
     as_of: date | None = None,
+    article_aliases: dict[str, list[CustomerArticleAlias]] | None = None,
+    alias_cache: dict[tuple[str, date | None], int | None] | None = None,
 ) -> int | None:
-    """PM single-match tiers on each candidate token, then customer_article_alias (confirmed only).
+    """An older single-column row's product through the product resolution standard (D-068).
 
-    Candidate tokens = mapped primary + article + common payload product columns
-    (supplier code / sales model / sku / barcode / …). First single-match wins.
-    Article alias resolve is as-of ``period_start_date`` when provided.
+    Candidate tokens = mapped primary + article + common payload product columns, matched against
+    Product Master; then the customer's confirmed article aliases as of ``as_of``.
     """
-    tokens = collect_cst_product_lookup_tokens(
-        primary=token,
+    pid, _check = older_column_match(
+        idx,
+        token,
         article_token=article_token,
         raw_row_payload=raw_row_payload,
+        customer_alias=_customer_alias_lookup(
+            session, customer_id, as_of, aliases=article_aliases, cache=alias_cache
+        ),
+        as_of=as_of,
     )
-    for candidate in tokens:
-        pid = resolve_product_id_single_match(idx, candidate)
-        if pid is not None:
-            return pid
-    if session is not None and customer_id is not None:
-        for candidate in tokens:
-            alias_pid = resolve_customer_article_alias(
-                session,
-                customer_id=customer_id,
-                article_token=candidate,
-                as_of=as_of,
-            )
-            if alias_pid is not None:
-                return alias_pid
-    return None
+    return pid
 
 
 def _steward_resolved_product_id(
@@ -424,56 +537,78 @@ def resolve_line_product(
 ) -> tuple[int | None, str | None, dict[str, Any] | None]:
     """``(product_id, match tier, per-identifier check)`` for a staged row.
 
-    Older layouts use ``resolve_product_id_for_sellthrough``. Separate identifier columns use CST
-    barcode precedence and confirmed aliases, with evidence for overrides and remaining conflicts.
+    Both layouts go through the product resolution standard (D-068): separate identifier columns by
+    slot, an older layout's single column as any-identifier. The row date is the as-of date.
     """
     as_of = line.get("period_start_date") if isinstance(line, dict) else getattr(line, "period_start_date", None)
     payload = line.get("raw_row_payload") if isinstance(line, dict) else getattr(line, "raw_row_payload", None)
+    customer_alias = _customer_alias_lookup(
+        session, customer_id, as_of, aliases=article_aliases, cache=alias_cache if alias_cache is not None else {}
+    )
     if not line_uses_identifier_slots(line):
-        pid = resolve_product_id_for_sellthrough(
+        pid, check = older_column_match(
             idx,
             _line_value(line, "raw_product_token"),
-            session=session,
-            customer_id=customer_id,
             article_token=_line_value(line, "raw_article_token"),
             raw_row_payload=payload if isinstance(payload, dict) else None,
+            customer_alias=customer_alias,
             as_of=as_of,
         )
-        return pid, ("any_identifier" if pid is not None else None), None
-
-    cache = alias_cache if alias_cache is not None else {}
-
-    def customer_alias(token: str) -> int | None:
-        if session is None or customer_id is None:
-            return None
-        key = (_product_token_key(token), as_of)
-        if key not in cache:
-            cache[key] = resolve_customer_article_alias(
-                session,
-                customer_id=customer_id,
-                article_token=token,
-                as_of=as_of,
-                aliases=article_aliases,
-            )
-        return cache[key]
+        # The older layout's tier stays "any_identifier" (load report, steward labels); the field
+        # that matched is in the per-identifier check.
+        return pid, _older_layout_tier(pid, check), check
 
     identifiers = line_identifier_tokens(line)
-    match = resolve_product_by_identifiers(idx, identifiers, customer_code_alias=customer_alias)
-    if (
-        match.product_id is None
-        and match.result != RESULT_CONFLICT
-        and SLOT_BARCODE not in identifiers
-    ):
-        # Steward memory (Warren 2026-12-04): a token the steward mapped is this customer's
-        # confirmed alias (exact key, as of the row's period), whichever identifier column it came in. A row
-        # whose identifiers disagree stays with the steward.
-        primary = line_primary_token(line)
-        pid = customer_alias(primary) if primary else None
-        if pid is not None:
-            check = match.to_json()
-            check["steward_alias"] = {"token": primary, "product_id": int(pid)}
-            return int(pid), "customer_alias", check
-    return match.product_id, match.tier, match.to_json()
+    match = resolve_product_by_identifiers(idx, identifiers, customer_code_alias=customer_alias, as_of=as_of)
+    # Steward memory (Warren 2026-12-04, D-068 step 7): a token the steward mapped is this
+    # customer's confirmed alias (exact key, as of the row's period). The standard decides when it
+    # applies (never over a barcode); a row whose identifiers disagree stays with the steward.
+    primary = line_primary_token(line)
+    # Each non-barcode slot is its own column, so it consults memory even when it repeats the barcode.
+    own = [t for slot, t in identifiers.items() if slot != SLOT_BARCODE and t]
+    pid, check = apply_customer_memory(
+        idx, match, [primary] if primary else [], customer_alias, as_of=as_of, independent=own
+    )
+    return pid, check.get("tier"), check
+
+
+#: Job metadata key: the job's Product Master flags from matching (D-068), read by the Product Master
+#: worklist. Barcode missing in the catalogue, identifier disagreeing with the barcode.
+CST_PRODUCT_FLAGS_KEY = "cst_product_flags"
+_WORKLIST_FLAGS = (FLAG_BARCODE_MISSING, FLAG_DISAGREES_WITH_BARCODE)
+
+
+def tally_product_flags(
+    tally: dict[tuple, dict[str, Any]], check: dict[str, Any] | None, *, customer_id: int | None
+) -> None:
+    """Count one row's worklist flags by (flag, identifier, product)."""
+    for flag in (check or {}).get("flags") or ():
+        code = flag.get("code")
+        if code not in _WORKLIST_FLAGS:
+            continue
+        if code == FLAG_BARCODE_MISSING:
+            key = (code, str(flag.get("barcode")), flag.get("product_id"))
+            entry = {"code": code, "barcode": flag.get("barcode"), "product_id": flag.get("product_id"),
+                     "catalogue_barcodes": flag.get("catalogue_barcodes") or []}
+        else:
+            key = (code, flag.get("slot"), str(flag.get("token")), (check or {}).get("product_id"))
+            entry = {"code": code, "slot": flag.get("slot"), "token": flag.get("token"),
+                     "barcode": flag.get("barcode"), "product_id": (check or {}).get("product_id"),
+                     "identifier_product_ids": flag.get("product_ids") or []}
+        held = tally.setdefault(key, {**entry, "rows": 0, "customer_ids": []})
+        held["rows"] += 1
+        if customer_id is not None and customer_id not in held["customer_ids"] and len(held["customer_ids"]) < 20:
+            held["customer_ids"].append(int(customer_id))
+
+
+def product_flag_summary(tally: dict[tuple, dict[str, Any]]) -> dict[str, Any]:
+    """Every flag on the job (one entry per flag, identifier and product), most rows first, with
+    totals per flag. Not capped: the Product Master worklist reads every entry."""
+    totals: dict[str, int] = {}
+    for entry in tally.values():
+        totals[entry["code"]] = totals.get(entry["code"], 0) + int(entry["rows"])
+    entries = sorted(tally.values(), key=lambda e: (-int(e["rows"]), str(e.get("barcode") or e.get("token"))))
+    return {"totals": totals, "entries": entries}
 
 
 def _steward_resolved_product_id_for_line(resolved_products: dict[str, int], line: Any) -> int | None:
@@ -905,6 +1040,10 @@ def _ingest_parse_result(
         on_progress("resolving_tokens", "Resolving CST tokens", 0, total_rows or 1)
 
     vat_rate = cst_vat_rate_for_customer(db, customer_id, job)
+    # Preloaded once: product matching makes no query per row (D-068).
+    article_aliases = load_customer_article_aliases(db, customer_id=customer_id)
+    alias_cache: dict[Any, Any] = {}
+    product_flags: dict[tuple, dict[str, Any]] = {}
     for idx, row in enumerate(result.rows):
         if isinstance(row, dict):
             apply_listing_seed_fields(row, feed_profile, session=db, customer_id=customer_id)
@@ -920,18 +1059,25 @@ def _ingest_parse_result(
 
         article_tok = getattr(line, "raw_article_token", None)
         payload = line.raw_row_payload if isinstance(line.raw_row_payload, dict) else None
-        if line.raw_product_token or payload:
-            pid = resolve_product_id_for_sellthrough(
+        matched_pid: int | None = None
+        if line.raw_product_token or payload or article_tok:
+            # D-068 step 8: the row keeps its per-identifier evidence on this path too.
+            as_of_row = getattr(line, "period_start_date", None)
+            matched_pid, check = older_column_match(
                 prod_idx,
                 line.raw_product_token,
-                session=db,
-                customer_id=customer_id,
                 article_token=article_tok,
                 raw_row_payload=payload,
-                as_of=getattr(line, "period_start_date", None),
+                customer_alias=_customer_alias_lookup(
+                    db, customer_id, as_of_row, aliases=article_aliases, cache=alias_cache
+                ),
+                as_of=as_of_row,
             )
-            if pid is not None:
-                line.resolved_product_id = pid
+            line.product_identifier_check = check
+            line.product_match_tier = _older_layout_tier(matched_pid, check)
+            tally_product_flags(product_flags, check, customer_id=customer_id)
+            if matched_pid is not None:
+                line.resolved_product_id = matched_pid
 
         product_ok, location_ok = _apply_ai_resolution_to_line(
             db,
@@ -941,19 +1087,9 @@ def _ingest_parse_result(
             ai_assist_used=ai_assist_used,
         )
 
-        if not product_ok and (line.raw_product_token or payload):
-            pid = resolve_product_id_for_sellthrough(
-                prod_idx,
-                line.raw_product_token,
-                session=db,
-                customer_id=customer_id,
-                article_token=article_tok,
-                raw_row_payload=payload,
-                as_of=getattr(line, "period_start_date", None),
-            )
-            if pid is not None:
-                line.resolved_product_id = pid
-                product_ok = True
+        if not product_ok and matched_pid is not None:
+            line.resolved_product_id = matched_pid
+            product_ok = True
 
         # Candidate resolution fallback (steward-resolved tokens from a prior validate pass)
         if not product_ok:
@@ -966,6 +1102,8 @@ def _ingest_parse_result(
             if pid is not None:
                 line.resolved_product_id = pid
                 product_ok = True
+                line.product_match_tier = STEWARD_MAPPING_TIER
+                line.product_identifier_check = record_steward_mapping(line.product_identifier_check, pid)
         if not location_ok and line.raw_location_token:
             loc_key = (line.raw_location_token or "").strip().lower()
             if loc_key and loc_key in resolved_locations:
@@ -1105,6 +1243,7 @@ def _ingest_parse_result(
          "files_not_read": [], "files_excluded": 0}
     )
     meta[summary_key] = to_jsonable(summary)
+    meta[CST_PRODUCT_FLAGS_KEY] = to_jsonable(product_flag_summary(product_flags))
     job.staged_metadata = to_jsonable(meta)
 
     _upsert_customer_report_config(
@@ -1235,6 +1374,7 @@ def _handle_flat(
     parse_mapping, money_spec = _build_parse_mapping(db, job, mapping, template, customer_basis=vat_basis)
     vat_rate = cst_vat_rate_for_customer(db, customer_id, job) if customer_id else None
     money_flags: dict[str, int] = {}
+    product_flags: dict[tuple, dict[str, Any]] = {}
     from app.services.imports.parsers.customer_sell_through_grain import (
         stamp_period_grain,
         suggest_year_from_names,
@@ -1308,7 +1448,7 @@ def _handle_flat(
 
     resolved_products, resolved_locations = load_resolved_cst_candidates(db, job.id)
     prod_idx = _load_product_resolution_index(db, tenant_id=job.tenant_id)
-    alias_cache: dict[tuple[str, date | None], int | None] = {}
+    alias_cache: dict[Any, Any] = {}
     article_aliases = load_customer_article_aliases(db, customer_id=customer_id) if customer_id else {}
     location_ids: dict[str, int | None] = {}
     resolved_n = 0
@@ -1513,13 +1653,16 @@ def _handle_flat(
                     article_aliases=article_aliases,
                 )
                 line.product_identifier_check = check
+                tally_product_flags(product_flags, check, customer_id=customer_id)
                 if pid is None:
                     if variable_customer:
                         token = _product_token_key(line_primary_token(line))
                         pid = resolved_products.get(scoped_key(line.raw_customer_token, token))
                     else:
                         pid = _steward_resolved_product_id_for_line(resolved_products, line)
-                    tier = "steward" if pid is not None else tier
+                    if pid is not None:
+                        tier = STEWARD_MAPPING_TIER
+                        line.product_identifier_check = record_steward_mapping(check, pid)
                 if pid is not None:
                     line.resolved_product_id = pid
                     product_ok = True
@@ -1627,6 +1770,7 @@ def _handle_flat(
         }
     )
     meta["cst_file_periods"] = to_jsonable(file_period_reports)
+    meta[CST_PRODUCT_FLAGS_KEY] = to_jsonable(product_flag_summary(product_flags))
     meta["cst_multi_file"] = len(raws) > 1
     job.staged_metadata = to_jsonable(meta)
     # Drop stale parse-failed banner from a prior attempt once rows staged.

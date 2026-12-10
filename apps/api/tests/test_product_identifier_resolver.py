@@ -83,13 +83,19 @@ def test_the_platform_order_picks_the_first_slot_that_matches() -> None:
     assert [o.status for o in m.outcomes] == ["no_match", "unique"]
 
 
-def test_identifiers_pointing_at_different_products_are_a_conflict_not_a_guess() -> None:
+def test_a_barcode_decides_and_disagreeing_identifiers_are_flagged_not_blocking() -> None:
+    """D-068 step 3 (Warren 2026-12-10): replaces the former part-number conflict."""
     m = resolve_product_by_identifiers(IDX, {SLOT_PART_NUMBER: "90NB1", SLOT_BARCODE: "4711000000028"})
+    assert (m.result, m.product_id, m.tier) == (RESULT_RESOLVED, 2, "barcode_override")
+    assert [(f["code"], f["slot"]) for f in m.flags] == [("identifier_disagrees_with_barcode", SLOT_PART_NUMBER)]
+    m2 = resolve_product_by_identifiers(IDX, {SLOT_BARCODE: "711000000012", SLOT_SALES_MODEL: "x2"})
+    assert (m2.result, m2.product_id) == (RESULT_RESOLVED, 1)
+
+
+def test_identifiers_pointing_at_different_products_without_a_barcode_are_a_conflict() -> None:
+    m = resolve_product_by_identifiers(IDX, {SLOT_PART_NUMBER: "90NB1", SLOT_SALES_MODEL: "x2"})
     assert (m.result, m.product_id, m.tier) == (RESULT_CONFLICT, None, TIER_CONFLICT)
     assert {o.product_ids for o in m.outcomes} == {(1,), (2,)}
-    # Barcode (EAN of one, UPC of the other) and sales model disagreeing is also a conflict.
-    m2 = resolve_product_by_identifiers(IDX, {SLOT_BARCODE: "711000000012", SLOT_SALES_MODEL: "x2"})
-    assert m2.result == RESULT_CONFLICT and m2.product_id is None
 
 
 def test_an_ambiguous_slot_is_passed_over_and_the_next_slot_decides_when_it_is_consistent() -> None:
@@ -98,14 +104,15 @@ def test_an_ambiguous_slot_is_passed_over_and_the_next_slot_decides_when_it_is_c
     assert m.outcomes[0].status == "ambiguous" and m.outcomes[0].product_ids == (1, 2)
 
 
-def test_an_ambiguous_slot_that_excludes_the_winner_is_a_conflict() -> None:
+def test_an_ambiguous_identifier_that_excludes_the_barcode_product_is_flagged() -> None:
     idx = _index(
         part_number_to_ids={"pn-12": (1, 2)},
         ean_to_ids={"4700000000003": (3,)},
         products_by_id={},
     )
     m = resolve_product_by_identifiers(idx, {SLOT_PART_NUMBER: "pn-12", SLOT_BARCODE: "4700000000003"})
-    assert (m.result, m.product_id) == (RESULT_CONFLICT, None)
+    assert (m.result, m.product_id) == (RESULT_RESOLVED, 3)
+    assert m.flags[0]["code"] == "identifier_disagrees_with_barcode"
 
 
 def test_only_ambiguous_matches_stay_unresolved() -> None:
@@ -117,10 +124,11 @@ def test_only_ambiguous_matches_stay_unresolved() -> None:
 
 
 def test_nothing_fuzzy_ever_matches() -> None:
+    # A one-segment peel is exact on the base (test_product_resolution_d068); prefixes never match.
     for slot, token in (
-        (SLOT_PART_NUMBER, "90NB1-X"),
+        (SLOT_PART_NUMBER, "90NB"),
         (SLOT_BARCODE, "471100000001"),
-        (SLOT_SALES_MODEL, "X1-CM"),  # the DSI channel-suffix peel is not used here
+        (SLOT_BARCODE, "4711000000011-X"),  # barcodes are never peeled
         (SLOT_SALES_MODEL, "x"),
     ):
         m = resolve_product_by_identifiers(IDX, {slot: token})

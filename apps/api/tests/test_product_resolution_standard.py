@@ -59,22 +59,31 @@ def test_unique_barcode_wins_with_a_disagreeing_model() -> None:
     assert [(o.slot, o.product_ids) for o in match.overridden_slots] == [("sales_model", (2,))]
 
 
-def test_ambiguous_barcode_requires_a_model_that_matches_one_of_its_products() -> None:
+def test_ambiguous_barcode_lets_the_other_identifiers_pick_among_its_products() -> None:
+    """D-068 step 4: a running change. Identifiers outside the barcode's products are flagged."""
     idx = _idx(ean_to_ids={"barcode": (1,)}, upc_to_ids={"barcode": (2,)},
                sales_model_name_to_ids={"model": (2,), "unrelated": (3,)})
-    for model, result, product_id in [(None, "ambiguous", None), ("model", "resolved", 2),
-                                      ("unrelated", "conflict", None)]:
+    for model, result, product_id in [(None, "resolved", 1), ("model", "conflict", None),
+                                      ("unrelated", "resolved", 1)]:
         match = resolve_product_by_identifiers(
             idx, {"barcode": "barcode", "sales_model": model, "customer_code": "article"},
             customer_code_alias=lambda _: 1,
         )
-        assert (match.result, match.product_id) == (result, product_id)
+        assert (match.result, match.product_id) == (result, product_id), model
+    unrelated = resolve_product_by_identifiers(
+        idx, {"barcode": "barcode", "sales_model": "unrelated", "customer_code": "article"},
+        customer_code_alias=lambda _: 1,
+    )
+    assert [f["code"] for f in unrelated.flags] == ["identifier_disagrees_with_barcode"]
 
 
-def test_supplied_unmatched_barcode_cannot_fall_back_to_article_or_model() -> None:
+def test_unmatched_barcode_lets_agreeing_identifiers_resolve_a_product_without_a_barcode() -> None:
+    """D-068 step 5: the barcode names nothing; model and article agree on a product that has no
+    catalogue barcode, so it resolves and the barcode is flagged as missing in the catalogue."""
     idx = _idx(sales_model_name_to_ids={"model": (1,)})
     match = resolve_product_by_identifiers(
         idx, {"barcode": "unmatched", "sales_model": "model", "customer_code": "article"},
         customer_code_alias=lambda _: 1,
     )
-    assert (match.product_id, match.result) == (None, "unmatched")
+    assert (match.product_id, match.result) == (1, "resolved")
+    assert match.flags[0]["code"] == "barcode_missing_in_catalogue"

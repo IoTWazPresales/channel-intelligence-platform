@@ -667,9 +667,26 @@ def reresolve_job_residuals(
         )
         newly = 0
         alias_cache: dict = {}
+        from app.services.imports.cst_d1 import load_customer_article_aliases
+
+        # Each row's own customer (a feed with a customer column carries several); the customer's
+        # aliases load once, before the loop, so no row queries (D-068).
+        def _line_customer(line) -> int | None:
+            raw = line.resolved_customer_id or customer_id
+            return int(raw) if raw is not None else None
+
+        aliases_by_customer: dict[int, dict] = {}
         for line in lines:
+            line_customer = _line_customer(line)
+            if line_customer is not None and line_customer not in aliases_by_customer:
+                aliases_by_customer[line_customer] = load_customer_article_aliases(
+                    session, customer_id=line_customer
+                )
+        for line in lines:
+            line_customer = _line_customer(line)  # None: no customer memory for this row
             pid, tier, check = resolve_line_product(
-                idx, line, session=session, customer_id=customer_id, alias_cache=alias_cache
+                idx, line, session=session, customer_id=line_customer, alias_cache=alias_cache,
+                article_aliases=aliases_by_customer.get(line_customer) if line_customer is not None else None,
             )
             line.product_identifier_check = check
             line.product_match_tier = tier

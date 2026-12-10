@@ -87,18 +87,44 @@ def _is_valid_derived_sales_model_code(candidate: str) -> bool:
     return True
 
 
-def extract_derived_sales_model_codes(raw: str | None) -> tuple[str, ...]:
-    """Return strict derived sales-model codes from *raw* (lowercase, unique, ordered)."""
+#: The same code shape with the hyphen optional (``FX608JHII716512G0W``). Used only when a caller
+#: asks for it (the product resolution standard); DSI keeps the strict hyphenated form.
+_SALES_MODEL_CODE_DASH_OPTIONAL_RE = re.compile(
+    r"\b([a-z]{1,3}\d{3,5}[a-z]{2,6}-?[a-z0-9]{4,24})\b",
+    re.IGNORECASE,
+)
+
+
+def _is_valid_dash_optional_code(candidate: str) -> bool:
+    if "-" in candidate:
+        return _is_valid_derived_sales_model_code(candidate)
+    c = candidate.strip().lower()
+    return (
+        c not in _GENERIC_DERIVED_BLOCKLIST
+        and 10 <= len(c) <= 40
+        and re.fullmatch(r"[a-z0-9]+", c) is not None
+        and re.search(r"\d", c) is not None
+    )
+
+
+def extract_derived_sales_model_codes(raw: str | None, *, dash_optional: bool = False) -> tuple[str, ...]:
+    """Return strict derived sales-model codes from *raw* (lowercase, unique, ordered).
+
+    ``dash_optional`` also accepts the code written without its hyphen. Off by default, so DSI and
+    shipment lookups are unchanged.
+    """
     if raw is None:
         return ()
     text = str(raw).strip()
     if not text:
         return ()
+    pattern = _SALES_MODEL_CODE_DASH_OPTIONAL_RE if dash_optional else _SALES_MODEL_CODE_RE
+    valid = _is_valid_dash_optional_code if dash_optional else _is_valid_derived_sales_model_code
     seen: set[str] = set()
     out: list[str] = []
-    for m in _SALES_MODEL_CODE_RE.finditer(text):
+    for m in pattern.finditer(text):
         tk = _product_token_key(m.group(1))
-        if not tk or not _is_valid_derived_sales_model_code(tk):
+        if not tk or not valid(tk):
             continue
         if tk in seen:
             continue

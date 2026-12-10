@@ -14,6 +14,9 @@ export type CstCandidateSuggestion = {
   matched_field?: string | null;
   leftover?: string | null;
   learned_trailer?: string | null;
+  /** D-068: the row's identifiers agree on this product but its catalogue barcode differs from the file's. */
+  file_barcodes?: string[] | null;
+  catalogue_barcodes?: string[] | null;
 };
 
 /** GET /imports/jobs/{job}/cst-candidates/{id}/evidence: the map drawer's evidence (read only). */

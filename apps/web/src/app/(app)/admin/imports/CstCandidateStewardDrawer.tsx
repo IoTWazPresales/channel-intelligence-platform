@@ -209,7 +209,12 @@ export function CstCandidateStewardDrawer({
         targetId: s.dim_id,
         label: s.label,
         score: s.score,
-        reason: [matchReasonLabel(s.reason) || s.reason, s.leftover ? `left over ${s.leftover}` : '']
+        reason: [
+          matchReasonLabel(s.reason) || s.reason,
+          s.leftover ? `left over ${s.leftover}` : '',
+          s.file_barcodes?.length ? `file barcode ${s.file_barcodes.join(', ')}` : '',
+          s.file_barcodes?.length ? `catalogue barcode ${s.catalogue_barcodes?.join(', ') || 'none'}` : '',
+        ]
           .filter(Boolean)
           .join(' · '),
         onMap: (dimId: number) => {

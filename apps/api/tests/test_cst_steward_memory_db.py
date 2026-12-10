@@ -301,7 +301,7 @@ def _ship(db: Session, cid: int, pid: int, pod: date, qty: float, n: int) -> Non
     db.flush()
 
 
-def _twins(db: Session) -> tuple[DimProduct, DimProduct]:
+def _twins(db: Session, *, new_launch: date = date(2026, 5, 1)) -> tuple[DimProduct, DimProduct]:
     old = DimProduct(
         sku="CSTMEM-TWIN-OLD",
         name="Twin old",
@@ -314,7 +314,7 @@ def _twins(db: Session) -> tuple[DimProduct, DimProduct]:
         name="Twin new",
         sales_model_name="CSTMEM-TWIN-MODEL",
         lifecycle_status="published",
-        launch_date=date(2026, 5, 1),
+        launch_date=new_launch,
     )
     db.add_all([old, new])
     db.flush()
@@ -354,12 +354,43 @@ def _upload_models(db: Session, cid: int, rows: list[list]) -> int:
     return int(out[0]["import_job_id"])
 
 
+def test_twins_only_one_of_which_is_current_on_the_row_date_resolve_by_lifecycle(session: Session) -> None:
+    """D-068 step 6: lifecycle dates as of the row date narrow twins before the steward sees them."""
+    old, _new = _twins(session)
+    cid = _customer(session, "CSTMEM-TWINS-LC")
+    job = _upload_models(session, cid, [["CSTMEM-TWIN-MODEL", 3, 9, "2025-09-01"]])
+    (line,) = _lines(session, job)
+    assert (line.resolved_product_id, line.product_match_tier) == (old.id, "lifecycle_narrowed")
+    narrowing = line.product_identifier_check["narrowing"]
+    assert narrowing["lifecycle_eligible"] == [old.id]
+    assert narrowing["shipment"] == "skipped_not_customer_scoped"
+    assert _candidate(session, job, "cstmem-twin-model") is None
+
+
+def test_the_customers_steward_memory_beats_lifecycle_narrowing_of_twins(session: Session) -> None:
+    """D-068 step 7: memory unchanged. The steward chose the newer twin for this customer; the
+    catalogue's lifecycle guess (the older twin) does not overrule it."""
+    _old, new = _twins(session)
+    cid = _customer(session, "CSTMEM-TWINS-MEMORY")
+    session.add(
+        CustomerArticleAlias(
+            customer_id=cid, article_no_normalized="cstmem-twin-model", product_id=new.id, status="confirmed"
+        )
+    )
+    session.flush()
+    job = _upload_models(session, cid, [["CSTMEM-TWIN-MODEL", 3, 9, "2025-09-01"]])
+    (line,) = _lines(session, job)
+    assert (line.resolved_product_id, line.product_match_tier) == (new.id, "customer_alias")
+    assert line.product_identifier_check["steward_alias"]["product_id"] == new.id
+
+
 def test_a_twin_pair_separated_by_this_customers_shipments_is_ready_with_evidence(
     session: Session,
 ) -> None:
     from app.services.imports.cst_mapping_candidates import cst_candidate_evidence_sync
 
-    old, new = _twins(session)
+    # Both twins are current on the row date (lifecycle cannot separate them): shipments rank them.
+    old, new = _twins(session, new_launch=date(2025, 1, 1))
     cid = _customer(session, "CSTMEM-TWINS")
     _ship(session, cid, old.id, date(2025, 2, 10), 40, 1)
     _ship(session, cid, old.id, date(2025, 3, 5), 10, 2)
@@ -368,7 +399,7 @@ def test_a_twin_pair_separated_by_this_customers_shipments_is_ready_with_evidenc
     job = _upload_models(session, cid, [["CSTMEM-TWIN-MODEL", 3, 9, "2025-09-01"]])
     cand = _candidate(session, job, "cstmem-twin-model")
     (sug,) = cand.context["suggestions"]
-    assert sug["dim_id"] == old.id and sug["reason"] == "sales_model_name:twin_shipping_as_of"
+    assert sug["dim_id"] == old.id and sug["reason"] == "identifier_shortlist:twin_shipping_as_of"
     assert classify_cst_candidate_plan_class(serialize_cst_candidate(cand)) == (
         "ready_to_map",
         True,
@@ -387,10 +418,6 @@ def test_a_twin_pair_separated_by_this_customers_shipments_is_ready_with_evidenc
     assert by_id[new.id]["shipments"]["first"] == "2026-06-02"
     assert by_id[old.id]["current_in_period"] is True
     assert (
-        by_id[new.id]["current_in_period"] is False
-        and "after the rows" in by_id[new.id]["current_reason"]
-    )
-    assert (
         by_id[old.id]["sku"] == "CSTMEM-TWIN-OLD"
         and by_id[old.id]["lifecycle_status"] == "published"
     )
@@ -399,7 +426,7 @@ def test_a_twin_pair_separated_by_this_customers_shipments_is_ready_with_evidenc
 def test_twins_this_customers_shipments_cannot_separate_are_suggestions_only(
     session: Session,
 ) -> None:
-    old, new = _twins(session)
+    old, new = _twins(session, new_launch=date(2025, 1, 1))
     cid = _customer(session, "CSTMEM-TWINS-TIED")
     _ship(session, cid, old.id, date(2025, 2, 10), 40, 1)
     _ship(session, cid, new.id, date(2025, 3, 2), 25, 2)
