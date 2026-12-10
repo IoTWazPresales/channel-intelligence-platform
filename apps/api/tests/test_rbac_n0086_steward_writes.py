@@ -71,6 +71,7 @@ _WRITE_MATRIX: dict[tuple[str, str], frozenset[Role]] = {
     ("POST", f"{_I}/cst/feeds"): _STEWARD,
     ("PATCH", f"{_I}/cst/feeds/{{source_id}}"): _STEWARD,
     ("POST", f"{_I}/jobs/{{job_id}}/cst-retry-archive"): _STEWARD,
+    ("POST", f"{_I}/jobs/{{job_id}}/cst-revalidate"): _STEWARD,
     ("PATCH", f"{_I}/cst/layouts/{{layout_id}}"): _STEWARD,  # N-0111 layouts
     ("POST", f"{_I}/jobs/{{job_id}}/cst-confirm-year"): _STEWARD,  # N-0111
     ("POST", f"{_I}/jobs/{{job_id}}/shipment-sheets"): _STEWARD,

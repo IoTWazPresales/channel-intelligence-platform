@@ -1281,6 +1281,15 @@ def _handle_flat(
 
     db.refresh(job)
     approved = approved_customer_ids(db, job) if variable_customer else {}
+    if variable_customer:
+        from app.services.imports.cst_mapping_candidates import job_customer_decisions
+
+        # This job's steward decisions win over the feed's aliases: ignored tokens stay held.
+        for token, decided in job_customer_decisions(db, job.id).items():
+            if decided is None:
+                approved.pop(token, None)
+            else:
+                approved[token] = decided
     customer_state = {}
     periods_by_customer = {}
     db.execute(
@@ -1599,6 +1608,7 @@ def _handle_flat(
 
     meta = dict(job.staged_metadata or {}) if isinstance(job.staged_metadata, dict) else {}
     meta.pop("customer_sellthrough_error", None)
+    meta.pop("cst_customer_decisions_pending", None)
     meta["customer_sellthrough_flat"] = to_jsonable(
         {
             "period_start_date": str(primary_period) if primary_period else None,

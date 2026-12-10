@@ -1120,6 +1120,11 @@ def create_customer_upload_jobs(
                 report_structure_type=DEFAULT_STRUCTURE,
             )
             db.commit()
+        if cid is None and report_week is None and "raw_period_ref" not in (layout.field_mapping or {}).values():
+            # A file whose rows carry the customer needs its period from a column or the report week.
+            outcomes.append({"outcome": "error", "filenames": [filename],
+                             "error": "Map a period column or choose the report week."})
+            continue
         placed.append((filename, raw, layout))
 
     for filename, raw, layout in placed:

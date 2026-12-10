@@ -322,6 +322,11 @@ def test_variable_feed_stages_all_entities_in_one_job_and_applies_only_assigned_
     assert ready["suggested_entity_id"] == second and ready["status"] == "needs_review"
     result = run_cst_resolution_plan_apply_orchestrator(session, job.id, {"candidate_ids": [ready["id"]]})
     assert result["applied"] == 1
+    # Customer decisions take effect through Validate assigned rows (the job's Validate again).
+    assert session.get(ImportJob, job.id).staged_metadata["cst_customer_decisions_pending"] is True
+    job = process_import_job_sync(session, job.id)
+    assert job.stage == "validated", job.error_summary
+    assert "cst_customer_decisions_pending" not in job.staged_metadata
     lines = session.scalars(select(ImportCustomerSellthroughStagingLine).where(
         ImportCustomerSellthroughStagingLine.import_job_id == job.id
     ).order_by(ImportCustomerSellthroughStagingLine.source_row_number)).all()

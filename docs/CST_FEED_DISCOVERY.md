@@ -45,3 +45,21 @@ CORRECT identifies a mechanism found in the tree. MIGRATE identifies a differenc
 * **CORRECT — Fact grain.** `customer_sell_through_apply.group_cst_fact_rows` checks `resolved_customer_id` and includes the row customer in the fact identity. `apply_customer_sellthrough_staging` batches conflict updates and refreshes stock per touched customer. Keep that writer.
 * **MIGRATE — Atomicity and receipts.** `cst_apply_sync.run_cst_apply_sync` calls the group orchestrator or the standard writer, then commits before final status. `customer_sell_through` and `cst_residual_recheck` derive configuration and received weeks from one customer. Compute and persist receipt and week evidence by customer for the file. Preserve delete/restore's per-customer/week lookup in `import_job_delete_figures`.
 * **MIGRATE — Retry.** Old group intake stores the original file storage key in job metadata. Failed job 1711 needs an explicit action to retry that archive through the new path. Verify this on a clone without modifying its live record.
+
+## Status on 10 Dec 2026 (branch `fix/cst-upload-async-20261206`)
+
+Decisions D1–D5 are recorded as D-067 in `docs/STEWARD_ENGINE_DECISIONS.md`. The rows above describe the baseline; this list states where each MIGRATE row stands now.
+
+* **Intake and mapper — done.** One feed picker (create only when nothing matches), worksheet, `cst/batch-propose`, the shared mapper with a Customer column, then one Validate. Retained metadata uses the feed's `source_id`.
+* **Layout ownership — done.** Migration `20261209_0069` gives each layout customer a fixed feed and moves its layouts one for one. `customer_sellthrough_layout.customer_id` is dropped. Readers resolve a customer's layouts through its fixed feed (`customer_feed_layouts`). Rehearsal: 14 layouts in 6 feeds; layout and header fingerprints unchanged; 134 historical CST jobs gave 0 layout-match differences between the old code on `cip` (read-only) and the new code on the rehearsal clone.
+* **Staging and steward memory — done.** Customer is per row (`raw_customer_token`), resolved through the feed's customer aliases. Product and location candidates are scoped to the row's customer. Mapping patches only that customer's open rows, in SQL.
+* **Atomicity and receipts — done.** Apply is one job in one transaction. A failure for one customer loads nobody (`test_apply_is_all_or_nothing`). Held customer rows stay visible and never load.
+* **Retry — done in code.** `POST /imports/jobs/{id}/cst-retry-archive` and **Retry workbook** on the job page. The former job is not changed. A repeat call returns the same new job.
+* **S2, S4, S6, S7 — done.** Customers, Products and Locations are filled on the first Validate, with per-customer units and value on the candidate. Shared article numbers are a feed setting that produces ready, exact suggestions that a steward applies (`test_shared_article_numbers_suggest_but_never_apply`).
+* **S9 — partial.** Candidates carry `ready` for every entity. The plan toolbar was not exercised on a group job.
+* **S14 — partial.** Tested on one job: held customer rows, dated aliases, location isolation and per-customer mapping (`test_mapping_a_product_or_location_changes_only_that_customers_rows`). Barcode precedence is the shared resolver's and was not re-tested on a group job.
+* **S8, S10 — done.** Candidate scope is the one job; dispatch uses the registered process and Apply tasks.
+* **S13 — done by construction.** With no child jobs there is no partial-commit state; the one job's error is shown.
+* **D-066 — done in code.** `StewardResolveWorkspace` mounts the same section. The Customers tab follows the job's mapping state, and **Continue to Apply** returns to the job. Not browser-verified.
+* **S11 progress — not changed.** The single job uses the existing CST phase progress. Bell terminal states were not re-verified.
+* **Operator verification — open.** No signed-in browser run of D1–D5 on this branch yet.

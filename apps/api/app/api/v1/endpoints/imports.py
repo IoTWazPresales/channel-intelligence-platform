@@ -1195,6 +1195,13 @@ def cst_create_feed(body: CstFeedCreate, user: dict = Depends(get_current_user))
         feeds = list(db.scalars(_cst_feeds_query(tenant)))
         for feed in feeds:
             if " ".join(feed.name.split()).casefold() == name.casefold():
+                # The same name is the same feed only for the same kind and customer (D5).
+                if feed.cst_fixed_customer_id != body.fixed_customer_id:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f'A feed named "{feed.name}" already exists for a different customer setup. '
+                               "Choose it from the list or use another name.",
+                    )
                 return _feed_record(feed)
         if body.fixed_customer_id is not None:
             try:
@@ -1687,37 +1694,64 @@ async def cst_retry_archived_workbook(
                 "mapping": {**mapping, column: "raw_customer_token"}, "feed_id": int(feed.id),
                 "sales_only": bool(state.get("sales_only")), "stock_only": bool(state.get("stock_only")),
                 "confirmed_year": state.get("confirmed_year"),
+                "report_week": date.fromisoformat(str(state["report_week"])[:10]) if state.get("report_week") else None,
             }
 
-    plan = await asyncio.to_thread(_plan)
-    if "existing" in plan:
-        return {"group_count": 0, "jobs": [{"outcome": "existing", "import_job_id": plan["existing"]}]}
-    # No transaction is open while the stored workbook is read.
-    data = await asyncio.to_thread(get_storage_backend().read, plan["key"])
-    payload = [(plan["filename"], data)]
-    expected = await asyncio.to_thread(_cst_expected_columns)
-    sniffed = await read_in_child(upload_columns, payload, expected, plan["sheet"])
-    info = sniffed[0] if sniffed else None
-    if not info or "error" in info:
-        raise HTTPException(status_code=400, detail="The stored workbook could not be read on its worksheet.")
-    layouts = [{
-        "signature": layout_signature(info["columns"]), "name": f"{plan['sheet']} layout",
-        "field_mapping": plan["mapping"],
-    }]
+    async def _retry() -> dict[str, Any]:
+        plan = await asyncio.to_thread(_plan)
+        if "existing" in plan:
+            return {"group_count": 0, "jobs": [{"outcome": "existing", "import_job_id": plan["existing"]}]}
+        # No transaction is open while the stored workbook is read.
+        data = await asyncio.to_thread(get_storage_backend().read, plan["key"])
+        payload = [(plan["filename"], data)]
+        expected = await asyncio.to_thread(_cst_expected_columns)
+        sniffed = await read_in_child(upload_columns, payload, expected, plan["sheet"])
+        info = sniffed[0] if sniffed else None
+        if not info or "error" in info:
+            raise HTTPException(status_code=400, detail="The stored workbook could not be read on its worksheet.")
+        layouts = [{
+            "signature": layout_signature(info["columns"]), "name": f"{plan['sheet']} layout",
+            "field_mapping": plan["mapping"],
+        }]
 
-    def _create() -> list[dict[str, Any]]:
-        return _create_and_dispatch_cst_jobs(
-            tenant_id=tenant, source_id=plan["feed_id"], sheet=plan["sheet"], payload=payload,
-            sniffed=sniffed, new_layouts=layouts, sales_only=plan["sales_only"],
-            stock_only=plan["stock_only"], confirmed_year=plan["confirmed_year"],
-            extra_metadata={"cst_retry_of": job_id},
-        )
+        def _create() -> list[dict[str, Any]]:
+            return _create_and_dispatch_cst_jobs(
+                tenant_id=tenant, source_id=plan["feed_id"], sheet=plan["sheet"], payload=payload,
+                sniffed=sniffed, new_layouts=layouts, sales_only=plan["sales_only"],
+                stock_only=plan["stock_only"], confirmed_year=plan["confirmed_year"],
+                report_week=plan["report_week"], extra_metadata={"cst_retry_of": job_id},
+            )
 
+        try:
+            outcomes = await asyncio.to_thread(_create)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"group_count": sum(1 for o in outcomes if o.get("outcome") == "created"), "jobs": outcomes}
+
+    # One retry of a former job at a time: a session-level lock held on an idle connection, so no
+    # transaction stays open while the workbook is read. A concurrent click gets 409, then the new job.
+    lock_db = SessionLocal()
+    lock_key = {"k": f"cst-retry:{job_id}"}
+
+    def _claim() -> bool:
+        got = bool(lock_db.execute(text("SELECT pg_try_advisory_lock(hashtext(:k))"), lock_key).scalar())
+        lock_db.commit()
+        return got
+
+    def _release() -> None:
+        try:
+            lock_db.execute(text("SELECT pg_advisory_unlock(hashtext(:k))"), lock_key)
+            lock_db.commit()
+        finally:
+            lock_db.close()
+
+    if not await asyncio.to_thread(_claim):
+        await asyncio.to_thread(lock_db.close)
+        raise HTTPException(status_code=409, detail="This workbook is already being retried. Refresh in a moment.")
     try:
-        outcomes = await asyncio.to_thread(_create)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"group_count": sum(1 for o in outcomes if o.get("outcome") == "created"), "jobs": outcomes}
+        return await _retry()
+    finally:
+        await asyncio.to_thread(_release)
 
 
 @router.get("/jobs/{job_id}/rows")
@@ -2647,6 +2681,32 @@ class CstLoadBody(BaseModel):
     preview_token: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
+@router.post("/jobs/{job_id}/cst-revalidate", status_code=200, dependencies=_STEWARD_WRITE)
+def cst_revalidate_assigned_rows(job_id: int, user: dict = Depends(get_current_user)) -> dict[str, Any]:
+    """Validate assigned rows: run the job's Validate again in the worker after customer decisions.
+
+    Validate resolves each row through the feed's aliases and this job's decisions, with that
+    customer's article aliases, locations, VAT and listing seeds. Steward product and location
+    mappings are kept. Only a validated (not yet loaded) job: its staging lines are rebuilt.
+    """
+    with SessionLocal() as sync_db:
+        job = sync_db.scalar(
+            select(ImportJob).where(ImportJob.id == job_id, where_tenant(ImportJob.tenant_id, user)).with_for_update()
+        )
+        if job is None or job.template_slug != CST_TEMPLATE_SLUG:
+            raise HTTPException(status_code=404, detail="Import job not found")
+        if (job.status or "").strip().lower() == "running":
+            raise HTTPException(status_code=409, detail="This import is already running. Wait for it to finish.")
+        if "raw_customer_token" not in (job.field_mapping or {}).values():
+            raise HTTPException(status_code=409, detail="This job's feed has a fixed customer.")
+        if (job.stage or "").strip() != "validated":
+            raise HTTPException(
+                status_code=409,
+                detail="Only a validated job can be validated again. Customer decisions apply to the feed's next file.",
+            )
+    return _dispatch_cst_upload_job(job_id)
+
+
 @router.post("/jobs/{job_id}/cst-load", status_code=200, dependencies=_STEWARD_WRITE)
 def cst_load_matched_rows(
     job_id: int, body: CstLoadBody | None = None, user: dict = Depends(get_current_user)
@@ -2687,6 +2747,8 @@ def cst_load_matched_rows(
             raise HTTPException(status_code=409, detail="Re-check is available for a loaded sell-through job.")
         if (job.staged_metadata or {}).get("cst_group_intake"):
             raise HTTPException(status_code=409, detail="This job used the former group upload. Use Retry workbook on the job.")
+        if (job.staged_metadata or {}).get("cst_customer_decisions_pending") and job.stage == "validated":
+            raise HTTPException(status_code=409, detail="Customer assignments changed. Use Validate assigned rows first.")
         job.status = "running"
         persist_pipeline_queued_at(sync_db, job)
         if recheck_task_id:

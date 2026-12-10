@@ -220,6 +220,10 @@ vi.mock('@/lib/api', async (importOriginal) => {
         mockState.cstJobDetail = { ...mockState.cstJobDetail, stage: 'loaded', status: 'completed' };
         return { async: false, task_id: null, status: 'completed', stage: 'loaded' };
       }
+      if (url.endsWith('/cst-revalidate')) {
+        mockState.cstRetryCalls.push(url);
+        return { status: 'completed', stage: 'validated' };
+      }
       if (url.endsWith('/cst-retry-archive')) {
         mockState.cstRetryCalls.push(url);
         return { group_count: 1, jobs: [{ outcome: 'created', import_job_id: 78 }] };
@@ -1490,6 +1494,19 @@ describe('AdminImportsPage customer sell-through finishes like the other importe
     await user.click(within(apply).getByTestId('cst-apply-import'));
 
     expect(await screen.findByTestId('cst-import-loaded-success')).toBeInTheDocument();
+  });
+
+  it('customer assignments wait for Validate assigned rows before Apply', async () => {
+    mockState.cstJobDetail = {
+      ...mockState.cstJobDetail,
+      staged_metadata: { cst_file_periods: [], cst_customer_decisions_pending: true },
+    };
+    mockState.cstRetryCalls = [];
+    const { user } = renderPage();
+    const pending = await screen.findByTestId('cst-customer-decisions-pending');
+    expect(screen.getByTestId('cst-continue-apply')).toBeDisabled();
+    await user.click(within(pending).getByTestId('cst-validate-assigned-rows'));
+    await waitFor(() => expect(mockState.cstRetryCalls).toEqual(['/api/v1/imports/jobs/77/cst-revalidate']));
   });
 
   it('a former group-upload job retries its stored workbook in a new job', async () => {

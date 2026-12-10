@@ -141,6 +141,16 @@ def _map_customers(client: TestClient, job_id: int, targets: dict[str, int]) -> 
             resp = client.post(f"{API}/jobs/{job_id}/cst-candidates/{item['id']}/resolve", headers=ADMIN,
                                json={"entity_id": cid})
             assert resp.status_code == 200, resp.text
+    _validate_assigned_rows(client, job_id)
+
+
+def _validate_assigned_rows(client: TestClient, job_id: int) -> None:
+    # Apply waits until the customer decisions have been validated.
+    blocked = client.post(f"{API}/jobs/{job_id}/cst-load", headers=ADMIN, json={})
+    assert blocked.status_code == 409 and "Validate assigned rows" in blocked.text, blocked.text
+    resp = client.post(f"{API}/jobs/{job_id}/cst-revalidate", headers=ADMIN, json={})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["stage"] == "validated", resp.json()
 
 
 def _setup(bound: Session, tag: str, *, shared: bool):
@@ -344,3 +354,87 @@ def test_mapping_a_product_or_location_changes_only_that_customers_rows(bound: S
     assert len(beta_art) == 2 and all(r[2:] == (prod.id, "steward", "resolved", store.id) for r in beta_art)
     assert len(beta_other) == 2 and all(r[2] is None and r[4] != "resolved" and r[5] == store.id for r in beta_other)
     assert len(gamma) == 2 and all(r[2] is None and r[4] != "resolved" and r[5] is None for r in gamma)
+
+
+def _rows(bound: Session, job_id: int, raw_customer: str) -> list:
+    bound.expire_all()
+    return bound.execute(select(Line.resolved_customer_id, Line.resolved_location_id, Line.resolution_status)
+                         .where(Line.import_job_id == job_id, Line.raw_customer_token == raw_customer)).all()
+
+
+def _resolve(client: TestClient, job_id: int, entity: str, key: str, target: int):
+    item = next(c for c in _tab(client, job_id, entity) if c["normalized_key"] == key)
+    return client.post(f"{API}/jobs/{job_id}/cst-candidates/{item['id']}/resolve", headers=ADMIN,
+                       json={"entity_id": target})
+
+
+def test_remapping_a_customer_revalidates_its_rows_for_the_new_customer(bound: Session) -> None:
+    from app.models.dimensions import CustomerLocation
+
+    tag = "g7"
+    client, alpha, beta, prod, feed_id = _setup(bound, tag, shared=False)
+    store = CustomerLocation(customer_id=beta, location_code="Store B1", location_name="Store B1")
+    bound.add(store)
+    bound.flush()
+    job_id = _upload(client, feed_id, "group.csv", _csv(tag))
+    # Wrong first: Beta's token to Alpha. Validate gives the rows Alpha's identity.
+    assert _resolve(client, job_id, "customer", f"beta {tag}", alpha).status_code == 200
+    _validate_assigned_rows(client, job_id)
+    assert {r[0] for r in _rows(bound, job_id, f"Beta {tag}")} == {alpha}
+    # Corrected: nothing of Alpha's survives on Beta's rows, and Beta's own store is found by Validate.
+    assert _resolve(client, job_id, "customer", f"beta {tag}", beta).status_code == 200
+    _validate_assigned_rows(client, job_id)
+    rows = _rows(bound, job_id, f"Beta {tag}")
+    assert rows and all(r[0] == beta and r[1] == store.id for r in rows), rows
+
+
+def test_ignoring_an_approved_customer_holds_its_rows_on_this_job(bound: Session) -> None:
+    tag = "g8"
+    client, alpha, beta, prod, feed_id = _setup(bound, tag, shared=False)
+    first = _upload(client, feed_id, "week1.csv", _csv(tag))
+    _map_customers(client, first, {f"alpha {tag}": alpha, f"beta {tag}": beta})
+    # The next file: Beta is approved through the feed's alias at the first Validate.
+    second = _upload(client, feed_id, "week2.csv", _csv(tag))
+    assert {r[0] for r in _rows(bound, second, f"Beta {tag}")} == {beta}
+    beta_cand = next(c for c in _tab(client, second, "customer") if c["normalized_key"] == f"beta {tag}")
+    resp = client.post(f"{API}/jobs/{second}/cst-candidates/{beta_cand['id']}/ignore", headers=ADMIN, json={})
+    assert resp.status_code == 200, resp.text
+    _validate_assigned_rows(client, second)
+    rows = _rows(bound, second, f"Beta {tag}")
+    assert rows and all(r[0] is None and r[2] != "resolved" for r in rows), rows
+    assert next(c for c in _tab(client, second, "customer") if c["normalized_key"] == f"beta {tag}")["status"] == "ignored"
+    resp = client.post(f"{API}/jobs/{second}/cst-load", headers=ADMIN, json={})
+    assert resp.status_code == 200, resp.text
+    bound.expire_all()
+    assert bound.scalar(select(func.count()).select_from(FactCustomerSellthrough).where(
+        FactCustomerSellthrough.import_job_id == second, FactCustomerSellthrough.customer_id == beta)) == 0
+
+
+def test_blank_customer_rows_stay_visible_and_cannot_be_assigned(bound: Session) -> None:
+    tag = "g9"
+    client, alpha, beta, prod, feed_id = _setup(bound, tag, shared=False)
+    data = _csv(tag) + f",ART-{tag},9,9,2026-03-02,Total\n".encode()
+    job_id = _upload(client, feed_id, "group.csv", data)
+    blank = next(c for c in _tab(client, job_id, "customer") if c["normalized_key"] == "")
+    assert blank["row_count"] == 1
+    resp = client.post(f"{API}/jobs/{job_id}/cst-candidates/{blank['id']}/resolve", headers=ADMIN,
+                       json={"entity_id": alpha})
+    assert resp.status_code == 400, resp.text
+    _map_customers(client, job_id, {f"alpha {tag}": alpha})
+    resp = client.post(f"{API}/jobs/{job_id}/cst-load", headers=ADMIN, json={})
+    assert resp.status_code == 200, resp.text
+    bound.expire_all()
+    loaded_units = bound.scalar(select(func.sum(FactCustomerSellthrough.units_sold)).where(
+        FactCustomerSellthrough.import_job_id == job_id))
+    assert float(loaded_units) == 6.0  # Alpha's two weeks of 3; the blank total row is held
+
+
+def test_a_feed_name_belongs_to_one_customer_setup(bound: Session) -> None:
+    client = TestClient(app)
+    alpha = _customer(bound, "ALPHA-g10")
+    fixed = client.post(f"{API}/cst/feeds", headers=ADMIN, json={"name": "Feed g10", "fixed_customer_id": alpha})
+    assert fixed.status_code == 200, fixed.text
+    again = client.post(f"{API}/cst/feeds", headers=ADMIN, json={"name": " feed  G10 ", "fixed_customer_id": alpha})
+    assert again.json()["id"] == fixed.json()["id"]
+    clash = client.post(f"{API}/cst/feeds", headers=ADMIN, json={"name": "Feed g10"})
+    assert clash.status_code == 409, clash.text

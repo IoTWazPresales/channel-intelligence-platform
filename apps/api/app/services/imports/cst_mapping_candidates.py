@@ -330,7 +330,7 @@ def upsert_cst_mapping_candidates(db: Session, job_id: int) -> None:
         cand.total_reported_value = agg["total_value"]
         cand.sample_raw_values = agg["samples"]
         cand.context = {**(cand.context or {}), **agg["ctx"]} if cand.status in _CST_TERMINAL_STATUSES else agg["ctx"]
-        if entity == CST_CUSTOMER_ENTITY and agg["ctx"].get("customer_id") is not None:
+        if entity == CST_CUSTOMER_ENTITY and agg["ctx"].get("customer_id") is not None and cand.status != "ignored":
             cand.suggested_entity_id = agg["ctx"]["customer_id"]
             cand.match_reason = "approved_alias"
             cand.confidence_score = 1
@@ -496,13 +496,11 @@ def _patch_staging_for_resolved_candidate(
             clauses.append(Line.raw_customer_token.is_(None))
         where.append(or_(*clauses))
     if cand.entity_type == CST_CUSTOMER_ENTITY:
-        lines = session.scalars(select(Line).where(*where)).all()
-        for line in lines:
-            line.resolved_customer_id = int(entity_id)
-            if line.resolved_product_id is not None:
-                line.resolution_status = "resolved"
-        _resolve_assigned_customer_rows(session, cand, lines, int(entity_id))
-    elif cand.entity_type == CST_PRODUCT_ENTITY:
+        # A customer decision changes aliases, VAT, locations, listing seeds and receipts for every
+        # row of that token. Validate does all of it per row, so the rows wait for Validate assigned
+        # rows (mark_customer_decisions_pending) instead of being patched here.
+        return
+    if cand.entity_type == CST_PRODUCT_ENTITY:
         token_cols = (Line.raw_product_token, Line.raw_part_number_token, Line.raw_barcode_token,
                       Line.raw_sales_model_token, Line.raw_article_token)
         rows = session.execute(select(Line.id, *token_cols).where(*where, Line.resolved_product_id.is_(None))).all()
@@ -542,35 +540,35 @@ def _expire_lines(session: Session, ids: list[int]) -> None:
             session.expire(obj)
 
 
-def _resolve_assigned_customer_rows(session, cand, lines, cid):
-    """Apply customer-specific identity and receipts as soon as an assignment is confirmed."""
-    from app.services.imports.cst_d1 import load_customer_article_aliases, mark_cst_report_slot_received, monday_of_week
-    from app.services.imports.customer_sell_through import _upsert_customer_report_config, resolve_line_product
+CUSTOMER_DECISIONS_PENDING = "cst_customer_decisions_pending"
 
-    job = session.get(ImportJob, cand.import_job_id)
-    products = load_product_index(session, tenant_id=job.tenant_id)
-    aliases = load_customer_article_aliases(session, customer_id=cid)
-    cache = {}
-    locations = dict(session.execute(select(CustomerLocation.location_code, CustomerLocation.id)
-                                     .where(CustomerLocation.customer_id == cid)).all())
-    weeks = set()
-    for line in lines:
-        if line.resolved_product_id is None:
-            pid, tier, check = resolve_line_product(products, line, session=session, customer_id=cid,
-                                                   alias_cache=cache, article_aliases=aliases)
-            if pid is not None:
-                line.resolved_product_id = pid
-                line.product_match_tier = tier
-                line.product_identifier_check = check
-                line.resolution_status = "resolved"
-        if line.resolved_location_id is None:
-            line.resolved_location_id = locations.get(line.raw_location_token)
-        if line.period_start_date:
-            weeks.add(monday_of_week(line.period_start_date))
-    _upsert_customer_report_config(session, customer_id=cid, period_start_date=max(weeks, default=None),
-                                   report_structure_type="flat")
-    for week in sorted(weeks):
-        mark_cst_report_slot_received(session, customer_id=cid, period_start_date=week, import_job_id=job.id)
+
+def mark_customer_decisions_pending(session: Session, job_id: int) -> None:
+    """A customer was mapped, re-mapped or ignored: the rows wait for Validate assigned rows."""
+    job = session.get(ImportJob, job_id)
+    job.staged_metadata = {**(job.staged_metadata or {}), CUSTOMER_DECISIONS_PENDING: True}
+
+
+def job_customer_decisions(session: Session, job_id: int) -> dict[str, int | None]:
+    """This job's steward customer decisions by token: a customer id, or None when ignored.
+
+    They override the feed's approved aliases for this job only, so an ignored token is held even
+    when an earlier file approved it (D2), and a re-mapped token takes its new customer.
+    """
+    rows = session.execute(select(
+        ImportEntityMappingCandidate.normalized_key, ImportEntityMappingCandidate.status,
+        ImportEntityMappingCandidate.suggested_entity_id, ImportEntityMappingCandidate.match_reason,
+    ).where(
+        ImportEntityMappingCandidate.import_job_id == job_id,
+        ImportEntityMappingCandidate.entity_type == CST_CUSTOMER_ENTITY,
+    )).all()
+    out: dict[str, int | None] = {}
+    for key, status, entity_id, reason in rows:
+        if status == "ignored":
+            out[key] = None
+        elif status == "resolved" and reason == "steward_resolve" and entity_id is not None:
+            out[key] = int(entity_id)
+    return out
 
 
 def _job_first_period(session: Session, job_id: int) -> date | None:
@@ -684,8 +682,7 @@ def resolve_cst_candidate_sync(
         enrich_cst_open_candidates(session, job_id)
     if cand.entity_type == CST_CUSTOMER_ENTITY:
         remember_customer(session, job, cand, entity_id)
-        session.flush()
-        upsert_cst_mapping_candidates(session, job_id)
+        mark_customer_decisions_pending(session, job_id)
     session.flush()
     return serialize_cst_candidate(cand)
 
@@ -714,6 +711,8 @@ def ignore_cst_candidate_sync(
         ctx["steward_ignore_reason_code"] = code
     cand.context = to_jsonable(ctx)
     session.add(cand)
+    if cand.entity_type == CST_CUSTOMER_ENTITY:
+        mark_customer_decisions_pending(session, cand.import_job_id)
     session.flush()
     return serialize_cst_candidate(cand)
 

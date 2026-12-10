@@ -346,9 +346,12 @@ export function CstBulkUploadDialog({
     queryFn: ({ signal }) => apiGet<{ feeds: Feed[] }>('/api/v1/imports/cst/feeds', { signal }),
     enabled: open,
   });
-  const normalizedName = feedInput.trim().toLowerCase();
+  // D5: create only when no feed has this exact name (spacing and case ignored). Feeds whose names
+  // merely contain the text stay in the list to pick from.
+  const normalizeFeedName = (value: string) => value.trim().split(/\s+/).join(' ').toLowerCase();
+  const normalizedName = normalizeFeedName(feedInput);
   const canCreate = !feed && normalizedName.length > 0 && feeds.isSuccess &&
-    !feeds.data.feeds.some((f) => f.name.toLowerCase().includes(normalizedName));
+    !feeds.data.feeds.some((f) => normalizeFeedName(f.name) === normalizedName);
   const customers = useQuery({
     queryKey: ['cst-upload-customers'],
     queryFn: ({ signal }) => apiGet<ReportingCustomer[]>('/api/v1/imports/cst/upload-customers', { signal }),

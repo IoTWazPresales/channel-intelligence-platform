@@ -786,6 +786,19 @@ function AdminImportsPageContent() {
       void qc.invalidateQueries({ queryKey: ['import-jobs'] });
     },
   });
+  // Customer decisions on a feed whose files carry the customer wait for Validate assigned rows:
+  // Validate gives each row its customer's aliases, locations, VAT and listing seeds (D-067).
+  const cstCustomerDecisionsPending = Boolean(cstJobDetail?.staged_metadata?.cst_customer_decisions_pending);
+  const revalidateCst = useMutation({
+    mutationFn: (id: number) => apiPost<{ status?: string; stage?: string; error?: string }>(
+      `/api/v1/imports/jobs/${id}/cst-revalidate`, {},
+    ),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['import-job', lastJobId, 'cst'] });
+      void qc.invalidateQueries({ queryKey: ['imports', 'cst-candidates', lastJobId] });
+      void qc.invalidateQueries({ queryKey: ['imports', 'cst-candidate-counts', lastJobId] });
+    },
+  });
   const { data: cstProgress } = useImportJobProgressQuery(lastJobId, { enabled: cstJobRunning });
   const cstProgressLabel = cstProgress?.phase_label ?? cstJobDetail?.stage?.replace(/_/g, ' ');
   const cstRunningReport = (
@@ -4937,15 +4950,34 @@ function AdminImportsPageContent() {
                 Matched rows have loaded. Map remaining product tokens here, then load the newly matched rows in Apply.
               </Alert>
             ) : null}
+            {!cstJobRunning && cstCustomerDecisionsPending ? (
+              <Alert
+                severity="warning"
+                data-testid="cst-customer-decisions-pending"
+                action={cstJobLoaded ? undefined : (
+                  <Button color="inherit" size="small" disabled={revalidateCst.isPending}
+                    onClick={() => revalidateCst.mutate(lastJobId)} data-testid="cst-validate-assigned-rows">
+                    Validate assigned rows
+                  </Button>
+                )}
+              >
+                {cstJobLoaded
+                  ? 'Customer assignments changed after this file loaded. They apply to the feed’s next file.'
+                  : 'Customer assignments changed. Validate assigned rows to match their products and locations before Apply.'}
+                {revalidateCst.isError ? ` ${String((revalidateCst.error as Error)?.message ?? '')}` : ''}
+              </Alert>
+            ) : null}
             <CstImportJobResolutionSection
               importJobId={lastJobId}
               onInvalidate={() => {
                 void refetchPreview();
+                void qc.invalidateQueries({ queryKey: ['import-job', lastJobId, 'cst'] });
               }}
             />
             <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
               <Button onClick={() => setActiveStep(4)}>Back</Button>
-              <Button variant="outlined" onClick={() => setActiveStep(6)} data-testid="cst-continue-apply">
+              <Button variant="outlined" onClick={() => setActiveStep(6)} data-testid="cst-continue-apply"
+                disabled={cstCustomerDecisionsPending && !cstJobLoaded}>
                 Continue to apply
               </Button>
             </Stack>
