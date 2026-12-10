@@ -4584,6 +4584,8 @@ Allow any eligible Customer Master account to receive a sell-through upload. Kee
 
 **Status** — `e711bfc8` keeps sheet selection and column mapping in the upload dialog and reuses the existing CST steward for Customers, Products and Locations in one group job. The worker validates by customer and the group Apply uses the existing writer. Tests on `cip_test` checked that only the chosen sheet reached stewardship and that sales and on-hand remained out of facts until Apply. The live report configuration associates the workbook’s `HiFi Corp` token with **Hifi** (`CUST-000005`).
 
+**Status (10 Dec 2026)** — Rebuilt to Warren's D1–D5 on `fix/cst-upload-async-20261206` (`d1edc795`–`3cae8f64`): a group upload is a feed with a customer column, resolved per row through the feed's customer aliases; one job per file; Apply all-or-nothing; unmatched-customer rows held and visible; the feed owns layouts (D-067, migration `20261209_0069`); shared article numbers only suggest. Customer assignments take effect through **Validate assigned rows**. Proved with the archived Pepkor workbook on `cip_test` (HIFI 38,590 and IC 74,028 facts, 13 chains held). Open: live migration as `postgres`, live Pepkor upload or **Retry workbook** on job 1711 (Warren); revalidate speed on large workbooks; residual re-check and rebuild for group-feed jobs.
+
 ## BACKLOG-301 — Remove the stale engineering-rules reference
 
 AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engineering-rules.mdc`. Git history contains no such file. Warren confirmed on 9 December that AGENTS.md and the existing project rules govern the CST feed work.

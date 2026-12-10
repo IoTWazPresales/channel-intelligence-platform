@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-10 — CST group feeds as one job per file per D1–D5 (`d1edc795`–`3cae8f64`): feed owns layouts (D-067, migration 0069, rehearsed on a clone with 0 layout-match differences over 134 jobs), Validate assigned rows, Retry workbook for job 1711. Pepkor proved on `cip_test`. Warren migrated `cip` to 0069 on 10 Dec after a full dump.
 - 2026-12-09 — `e711bfc8` puts sheet selection and column mapping in the CST upload dialog, then keeps Customers, Products, Locations and Apply on one group job.
 - 2026-12-09 — `a6205b7d` moves group sell-through workbook processing to one background upload and customer review to the existing CST steward.
 - 2026-12-09 — `0d64605a` adds group and ad hoc CST uploads through the existing import jobs. Verified the historical case and payment evidence upload entry points for CPOR.

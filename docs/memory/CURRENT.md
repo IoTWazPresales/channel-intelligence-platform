@@ -1,7 +1,19 @@
 # CURRENT state
 
-**Last updated:** 2026-12-09 (worksheet selection and three-tab group sell-through stewardship).
+**Last updated:** 2026-12-10 (one-job CST group feeds per Warren's D1–D5; feed owns layouts, D-067).
 **Branch:** `fix/cst-upload-async-20261206`.
+
+## CST feeds: one job per file, feed-owned layouts (9–10 Dec 2026)
+
+Warren's decisions of 9 Dec. D1: customer is a per-row value; a single-customer upload is a feed with a fixed customer, a group upload a feed with a customer column resolved through the feed's customer aliases. D2: one job per file, Apply all-or-nothing, rows with an unmatched customer held and visible. D3: the feed is the only owner of layouts (D-067, supersedes N-0111). D4: article aliases stay per customer; the feed setting "article numbers shared across this feed's customers" only suggests a ready match, never applies it. D5: feeds are picked from a list; typing creates one only when nothing matches.
+
+- Commits on the branch after `72eb71de`: `d1edc795`, `879d6631` (model + migration `20261209_0069`), `1ad62eb7` (retry former group jobs from the stored workbook), `b4b2cca7` (steward mapping patches only the candidate's rows in SQL), `99afee15` (sync steward endpoints, RBAC matrix), `2e5afc70`, `9ca07bf8`, `9520df10`, `5d34a612`, `3cae8f64` (review must-fixes). A customer assignment or ignore takes effect through **Validate assigned rows** (`POST /jobs/{id}/cst-revalidate`); Apply returns 409 until then. Validate claims the job, so mapping edits and a second Validate are refused while it runs. A revalidate withdraws the report slots, listing seeds and report dates it no longer carries.
+- Rehearsal on clone `cip_cst_d67_rehearsal_20261209`: migration 0069 moved 14 layouts into 6 fixed feeds one-for-one; layout fingerprints matched `cip`; every historical CST job file (134) matched the same layout before and after, 0 differences.
+- Pepkor on `cip_test`: the archived workbook made one job; Customers, Products and Locations filled on the first Validate; Apply loaded HIFI 38,590 and IC 74,028 facts in one transaction; 13 other chains held. Products were mapped TEST-ONLY to arbitrary `cip_test` products. Makro, Evetech and Computer Mania regressions gave identical staging digests. Workbook read holds no transaction (test past `idle_in_transaction_session_timeout`).
+- Job 1711: **Retry workbook** on the job page re-runs a former group job from its stored workbook. Proved on the clone (1711 → 1712); `cip` 1711 untouched.
+- Independent review: fresh `claude -p --model opus` over the diff, BACKLOG-300 and D1–D5; must-fixes fixed and re-reviewed until none remained (review 4).
+- Known limits: Validate assigned rows on the full Pepkor workbook takes about 8.5 minutes; residual re-check and rebuild skip group-feed jobs; browser walk-through of D1–D5 and S11 progress not yet verified; a seed or report date the wrong customer got from an older, pre-slot upload is not reconstructed.
+- 10 Dec: Warren migrated `cip` `20261204_0068` → `20261209_0069` as `postgres` after a full dump (`.tmp/backups/cip_pre0069.dump`, 3.4 GB). Read-only check: 14 layouts in 6 feeds, none without a feed, no `cst_group_layouts` left, as rehearsed. `customer_sellthrough_layout` is still owned by `postgres`, so future migrations on it need the superuser too.
 **Deployed:** Local API, worker and web at `e711bfc8` (web BUILD_ID `8yIKTipOHY_yJZa7JqvV5`). The build passed. The first deployment stopped waiting for the API during a host time gap (`deploy-20261209-190628.json`). The API recovered. The supervisor restarted the worker and web from the completed build. API readiness, a fresh worker heartbeat and two web checks 60 seconds apart passed.
 **Database:** live `cip` at `20261204_0068`. The new CST code was tested on `cip_test`. Live Makro checks used read-only transactions.
 
