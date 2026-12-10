@@ -547,9 +547,9 @@ def list_reporting_customers(db: Session) -> list[dict[str, Any]]:
     ).all()
     counts: dict[int, int] = {}
     for cid, n in db.execute(
-        select(CustomerSellthroughLayout.customer_id, CustomerSellthroughLayout.id).where(
-            CustomerSellthroughLayout.is_hidden.is_(False)
-        )
+        select(SourceDefinition.cst_fixed_customer_id, CustomerSellthroughLayout.id)
+        .join(SourceDefinition, SourceDefinition.id == CustomerSellthroughLayout.source_id)
+        .where(CustomerSellthroughLayout.is_hidden.is_(False))
     ).all():
         if cid is not None:
             counts[int(cid)] = counts.get(int(cid), 0) + 1
@@ -628,7 +628,7 @@ def layout_to_dict(layout: CustomerSellthroughLayout, customer_basis: str | None
     mapping = dict(layout.field_mapping or {})
     return {
         "id": int(layout.id),
-        "customer_id": layout.customer_id,
+        "customer_id": layout.fixed_customer_id,
         "source_id": layout.source_id,
         "name": layout.name,
         "header_signature": layout.header_signature,
@@ -648,12 +648,22 @@ def list_layouts(db: Session, customer_id: int | None = None, *, source_id: int 
     return list(db.scalars(stmt.order_by(CustomerSellthroughLayout.id)).all())
 
 
+def customer_feed_layouts(customer_id: int):
+    """Where-clause: the layouts of the customer's fixed feed (the feed is the owner, D3)."""
+    feed_id = (
+        select(SourceDefinition.id)
+        .where(SourceDefinition.cst_fixed_customer_id == int(customer_id))
+        .scalar_subquery()
+    )
+    return CustomerSellthroughLayout.source_id == feed_id
+
+
 def _layout_owner(customer_id: int | None, source_id: int | None):
     if source_id is not None:
         return CustomerSellthroughLayout.source_id == source_id
     if customer_id is None:
         raise ValueError("Choose a sell-through feed")
-    return CustomerSellthroughLayout.customer_id == customer_id
+    return customer_feed_layouts(customer_id)
 
 
 def find_matching_layout(db: Session, customer_id: int | None, columns: list[str], *, source_id: int | None = None) -> CustomerSellthroughLayout | None:
@@ -793,7 +803,7 @@ def money_review(db: Session, *, include_hidden: bool = False) -> dict[str, Any]
     layouts: list[dict[str, Any]] = []
     bases: dict[int | None, str] = {}
     for lay, cust_name in db.execute(stmt.order_by(SourceDefinition.name, CustomerSellthroughLayout.id)).all():
-        cid = lay.customer_id
+        cid = lay.fixed_customer_id
         if cid not in bases:
             bases[cid] = customer_vat_basis(db, cid)
         layouts.append(
@@ -829,7 +839,7 @@ def update_layout_money_mapping(
     column of the layout is stored with its basis in the name (the carried-over ones included).
     Only money targets are written here; other columns of the layout stay as they are.
     """
-    basis = customer_vat_basis(db, layout.customer_id)
+    basis = customer_vat_basis(db, layout.fixed_customer_id)
     mapping = carry_over_money_targets(dict(layout.field_mapping or {}), basis)
     by_norm = {normalize_header(h): h for h in mapping}
     allowed = {normalize_header(h) for h in (layout.headers or [])} | set(by_norm)

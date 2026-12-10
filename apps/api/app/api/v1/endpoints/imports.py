@@ -1144,12 +1144,13 @@ def cst_upload_customers(q: str = Query("", max_length=200), user: dict = Depend
 
 
 def _cst_feeds_query(tenant_id: str):
+    from app.services.imports.cst_feed_customers import cst_feed_clause
+
     return select(SourceDefinition).join(ImportTemplate).where(
         SourceDefinition.tenant_id == tenant_id,
         ImportTemplate.slug == CST_TEMPLATE_SLUG,
         SourceDefinition.is_active.is_(True),
-        SourceDefinition.cst_fixed_customer_id.is_not(None)
-        | SourceDefinition.code.startswith("cst_group_", autoescape=True),
+        cst_feed_clause(),
     )
 
 
@@ -1182,6 +1183,7 @@ class CstFeedCreate(BaseModel):
 
 @router.post("/cst/feeds", dependencies=_STEWARD_WRITE)
 def cst_create_feed(body: CstFeedCreate, user: dict = Depends(get_current_user)):
+    from app.services.imports.cst_feed_customers import VARIABLE_FEED_CODE_PREFIX
     from app.services.imports.cst_layouts import fixed_customer_feed, upload_customer
 
     name = " ".join(body.name.split())
@@ -1211,7 +1213,7 @@ def cst_create_feed(body: CstFeedCreate, user: dict = Depends(get_current_user))
                 raise HTTPException(status_code=409, detail="The sell-through import template is missing.")
             key = hashlib.sha256(name.casefold().encode()).hexdigest()[:32]
             feed = SourceDefinition(
-                tenant_id=tenant, import_template_id=template_id, code=f"cst_group_{key}",
+                tenant_id=tenant, import_template_id=template_id, code=f"{VARIABLE_FEED_CODE_PREFIX}{key}",
                 name=name, source_kind="file", is_active=True, is_hidden=False,
                 cst_shared_article_numbers=body.shared_article_numbers,
             )
@@ -1330,7 +1332,7 @@ def cst_patch_layout(layout_id: int, body: CstLayoutPatch, user: dict = Depends(
         sync_db.add(lay)
         sync_db.commit()
         sync_db.refresh(lay)
-        return layout_to_dict(lay, customer_vat_basis(sync_db, lay.customer_id))
+        return layout_to_dict(lay, customer_vat_basis(sync_db, lay.fixed_customer_id))
 
 
 @router.post("/cst/batch-propose", dependencies=_STEWARD_WRITE)
@@ -1574,7 +1576,7 @@ async def cst_batch_create_jobs(
                 _selected_cst_feed(sync_db, source_id, tenant_id)
             created = create_customer_upload_jobs(
                 sync_db,
-                customer_id=customer_id, source_id=source_id, sheet_name=sheet, report_week=report_week.isoformat() if report_week else None,
+                customer_id=customer_id, source_id=source_id, sheet_name=sheet, report_week=report_week,
                 tenant_id=tenant_id,
                 filenames_and_bytes=payload,
                 new_layouts=new_layouts,

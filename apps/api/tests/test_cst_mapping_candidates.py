@@ -276,6 +276,7 @@ def test_cst_mapping_state_dict_no_error():
         stage="validated",
         import_mode="validate",
         staged_metadata={"some_key": "val", "customer_id": 99},
+        field_mapping=None,
         source=None,
     )
     result = cst_mapping_state_dict(job)
@@ -292,6 +293,7 @@ def test_cst_mapping_state_dict_with_parse_error():
         stage="failed",
         import_mode="validate",
         staged_metadata={"customer_sellthrough_error": {"message": "bad header"}},
+        field_mapping=None,
         source=None,
     )
     result = cst_mapping_state_dict(job)
@@ -376,6 +378,7 @@ def test_serialize_suggestions_from_context():
         normalized_key="sku-a",
         row_count=2,
         total_units=10.0,
+        total_reported_value=None,
         sample_raw_values=["SKU-A"],
         suggested_entity_id=42,
         match_reason="item_code",
@@ -404,7 +407,6 @@ def test_serialize_suggestions_fallback_from_columns():
         entity_type=CST_LOCATION_ENTITY,
         normalized_key="store 1",
         row_count=1,
-        context={},
         total_reported_value=None,
         total_units=None,
         sample_raw_values=["Store 1"],
@@ -431,7 +433,6 @@ def test_serialize_plan_class_no_match():
         entity_type=CST_PRODUCT_ENTITY,
         normalized_key="unknown",
         row_count=1,
-        context={},
         total_reported_value=None,
         total_units=None,
         sample_raw_values=["UNKNOWN"],
@@ -459,7 +460,6 @@ def _full_candidate(**overrides):
         entity_type=CST_PRODUCT_ENTITY,
         normalized_key="widget x",
         row_count=1,
-        context={},
         total_reported_value=None,
         total_units=None,
         sample_raw_values=["Widget X"],
@@ -503,13 +503,14 @@ def test_resolve_marks_the_mapped_rows_resolved_so_they_can_load(_memory):
 
     cand = _full_candidate(normalized_key=_product_token_key("199291021372"))
     blank = dict(raw_product_token=None, raw_part_number_token=None, raw_sales_model_token=None, raw_article_token=None)
+    # A fixed-customer feed: every staged row already carries its customer.
     mapped = SimpleNamespace(
         **blank, raw_barcode_token="199291021372", resolved_product_id=None, resolution_status="unresolved",
-        product_match_tier=None,
+        product_match_tier=None, resolved_customer_id=10,
     )
     other = SimpleNamespace(
         **blank, raw_barcode_token="4711000000011", resolved_product_id=None, resolution_status="unresolved",
-        product_match_tier=None,
+        product_match_tier=None, resolved_customer_id=10,
     )
     session = MagicMock()
     session.get.return_value = cand

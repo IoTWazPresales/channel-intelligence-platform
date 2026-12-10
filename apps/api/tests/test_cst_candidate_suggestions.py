@@ -126,7 +126,7 @@ def test_enrich_open_candidate_writes_suggestions_without_changing_status():
         confidence_score=None,
         context=None,
     )
-    job = SimpleNamespace(id=1, staged_metadata={"customer_id": 10}, source=None)
+    job = SimpleNamespace(id=1, tenant_id="default", staged_metadata={"customer_id": 10}, source=None)
     session = MagicMock()
     session.get.return_value = job
     session.scalars.return_value.all.return_value = [cand]

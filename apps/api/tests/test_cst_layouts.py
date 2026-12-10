@@ -10,7 +10,6 @@ configuration is the saved column layout. Pure parts, no database:
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 
 import pytest
 
@@ -18,7 +17,6 @@ from app.services.imports.cst_layouts import (
     CANONICAL_LABELS,
     LEGACY_PRODUCT_TARGET,
     MONEY_LABELS,
-    _union_mapping,
     detect_mapping,
     layout_signature,
     mapping_targets,
@@ -132,8 +130,11 @@ def test_validate_field_mapping_refuses_gaps(mapping: dict, message: str) -> Non
 def test_every_standard_column_has_a_label_in_the_mapping_step() -> None:
     # The older single product column is not offered for a new mapping; money figures are offered
     # as pairs with their VAT basis (Warren 2026-12-04); every other column is offered as itself.
-    assert set(CANONICAL_LABELS) | {LEGACY_PRODUCT_TARGET} | set(MONEY_FIELDS) == set(CANONICAL_FIELDS)
+    # The customer column is offered only on a feed whose files carry the customer (D1).
+    assert set(CANONICAL_LABELS) | {LEGACY_PRODUCT_TARGET, "raw_customer_token"} | set(MONEY_FIELDS) == set(CANONICAL_FIELDS)
     assert set(MONEY_LABELS) == set(MONEY_FIELDS)
+    assert "raw_customer_token" not in {t["value"] for t in mapping_targets()}
+    assert "raw_customer_token" in {t["value"] for t in mapping_targets(variable_customer=True)}
 
 
 def test_the_mapping_step_offers_warrens_columns_main_list_then_more_columns() -> None:
@@ -205,15 +206,3 @@ def test_a_layout_with_only_the_older_product_column_is_flagged_for_re_mapping()
     assert not uses_legacy_product_slot({})
 
 
-def test_one_header_mapped_two_ways_is_refused_for_one_job() -> None:
-    a = SimpleNamespace(name="Weekly", field_mapping={"Qty": "units_sold", "SKU": "raw_product_token"})
-    b = SimpleNamespace(name="History", field_mapping={"qty": "reported_soh", "Code": "raw_product_token"})
-    with pytest.raises(ValueError, match="Upload these files separately"):
-        _union_mapping([a, b])
-    c = SimpleNamespace(name="Other", field_mapping={"Code": "raw_product_token", "On hand": "reported_soh"})
-    assert _union_mapping([a, c]) == {
-        "Qty": "units_sold",
-        "SKU": "raw_product_token",
-        "Code": "raw_product_token",
-        "On hand": "reported_soh",
-    }

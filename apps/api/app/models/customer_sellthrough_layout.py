@@ -1,10 +1,15 @@
-"""CST feed layouts. The source owns the layout and its header signature (D-067)."""
+"""CST feed layouts. The feed (``source_definition``) is the single owner of a layout (D-067, D3).
+
+A customer-based upload uses the customer's fixed feed (``source_definition.cst_fixed_customer_id``);
+a group report uses a feed whose files carry a customer column. A customer is never an owner here:
+to find a customer's layouts, go through its fixed feed (``cst_layouts.customer_feed_layouts``).
+"""
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, ForeignKey, Integer, String, UniqueConstraint, select
+from sqlalchemy import Boolean, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, column_property, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
 from app.models.ingestion import SourceDefinition
@@ -18,13 +23,7 @@ class CustomerSellthroughLayout(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     source_id: Mapped[int] = mapped_column(ForeignKey("source_definition.id"), nullable=False)
-    # Read projection for historical customer reports. Ownership is always source_id.
-    customer_id = column_property(
-        select(SourceDefinition.cst_fixed_customer_id)
-        .where(SourceDefinition.id == source_id)
-        .correlate_except(SourceDefinition)
-        .scalar_subquery()
-    )
+    source: Mapped[SourceDefinition] = relationship(SourceDefinition, foreign_keys=[source_id], lazy="joined")
     name: Mapped[str] = mapped_column(String(256), nullable=False)
     # Fingerprint of the normalised header set the layout was saved from (see cst_layouts.layout_signature).
     header_signature: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -41,3 +40,8 @@ class CustomerSellthroughLayout(Base, TimestampMixin):
     )
     # Soft remove: a hidden layout is not matched or listed; nothing is deleted.
     is_hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+
+    @property
+    def fixed_customer_id(self) -> int | None:
+        """The customer of the owning feed when that feed has a fixed customer (display only)."""
+        return self.source.cst_fixed_customer_id if self.source is not None else None

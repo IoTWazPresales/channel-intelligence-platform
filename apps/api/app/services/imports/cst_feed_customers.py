@@ -24,6 +24,23 @@ def scoped_key(raw_customer, key: str) -> str:
     return f"{digest}:{key}"
 
 
+VARIABLE_FEED_CODE_PREFIX = "cst_group_"
+
+
+def cst_feed_clause():
+    """Where-clause for sell-through feeds: a fixed-customer feed, or one whose files carry the customer."""
+    from app.models.ingestion import SourceDefinition
+
+    return SourceDefinition.cst_fixed_customer_id.is_not(None) | SourceDefinition.code.startswith(
+        VARIABLE_FEED_CODE_PREFIX, autoescape=True
+    )
+
+
+def shares_article_numbers(job) -> bool:
+    """D4: the job's feed opted in to article numbers shared across its customers."""
+    return bool(getattr(getattr(job, "source", None), "cst_shared_article_numbers", False))
+
+
 def feed_aliases(job):
     return select(CustomerSourceTokenAlias).where(
         CustomerSourceTokenAlias.tenant_id == job.tenant_id,

@@ -22,6 +22,7 @@ def test_ignore_cst_product_stamps_ignore_no_catalogue(monkeypatch) -> None:
         normalized_key="4711636028608",
         row_count=1,
         total_units=1,
+        total_reported_value=None,
         sample_raw_values=["4711636028608"],
         suggested_entity_id=None,
         match_reason=None,

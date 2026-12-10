@@ -26,6 +26,7 @@ from app.models.fact_customer_sellthrough import FactCustomerSellthrough
 from app.models.ingestion import ImportJob, SourceDefinition
 from app.services.imports.cst_d1 import advance_cst_report_slots
 from app.services.imports.cst_layouts import (
+    customer_feed_layouts,
     ANCHOR_SOURCE_CODE,
     create_customer_upload_jobs,
     find_matching_layout,
@@ -142,7 +143,7 @@ def test_unknown_layout_is_mapped_saved_matched_next_time_and_a_reupload_changes
         session, customer_id=cid, filenames_and_bytes=[("week 1.csv", first)], import_mode="apply"
     )
     assert [o["outcome"] for o in out] == ["error"] and "not mapped yet" in out[0]["error"]
-    assert session.scalar(select(func.count(CustomerSellthroughLayout.id)).where(CustomerSellthroughLayout.customer_id == cid)) == 0
+    assert session.scalar(select(func.count(CustomerSellthroughLayout.id)).where(customer_feed_layouts(cid))) == 0
 
     # 2. Mapped once: the layout is saved for the customer and the file loads through the pipeline.
     out = create_customer_upload_jobs(
@@ -155,7 +156,8 @@ def test_unknown_layout_is_mapped_saved_matched_next_time_and_a_reupload_changes
     assert [o["outcome"] for o in out] == ["created"]
     job1 = session.get(ImportJob, out[0]["import_job_id"])
     assert job1.stage == "loaded" and job1.field_mapping == MAPPING
-    assert job1.staged_metadata["customer_id"] == cid and job1.source.code == ANCHOR_SOURCE_CODE
+    # D3: the job and its layout belong to the customer's fixed feed.
+    assert job1.staged_metadata["customer_id"] == cid and job1.source.cst_fixed_customer_id == cid
     layout = find_matching_layout(session, cid, HEADER)
     assert layout is not None and layout.name == "Weekly report" and layout.field_mapping == MAPPING
     assert layout.origin == "upload" and layout.report_structure_type == "flat"
@@ -177,7 +179,7 @@ def test_unknown_layout_is_mapped_saved_matched_next_time_and_a_reupload_changes
     assert job2.stage == "loaded" and job2.field_mapping == job1.field_mapping == MAPPING
     assert job2.source_id == job1.source_id
     assert _facts(session, cid) == (4, 18.0, 100.0)
-    assert session.scalar(select(func.count(CustomerSellthroughLayout.id)).where(CustomerSellthroughLayout.customer_id == cid)) == 1
+    assert session.scalar(select(func.count(CustomerSellthroughLayout.id)).where(customer_feed_layouts(cid))) == 1
 
     # 4. Uploading the first file again changes nothing.
     out = create_customer_upload_jobs(
@@ -185,7 +187,7 @@ def test_unknown_layout_is_mapped_saved_matched_next_time_and_a_reupload_changes
     )
     assert [o["outcome"] for o in out] == ["created"]
     assert _facts(session, cid) == (4, 18.0, 100.0)
-    assert session.scalar(select(func.count(CustomerSellthroughLayout.id)).where(CustomerSellthroughLayout.customer_id == cid)) == 1
+    assert session.scalar(select(func.count(CustomerSellthroughLayout.id)).where(customer_feed_layouts(cid))) == 1
 
 
 def test_another_header_set_is_another_layout_and_starts_from_the_closest_one(session: Session) -> None:
@@ -221,7 +223,7 @@ def test_another_header_set_is_another_layout_and_starts_from_the_closest_one(se
     )
     assert [o["outcome"] for o in out] == ["created"]
     names = sorted(
-        session.scalars(select(CustomerSellthroughLayout.name).where(CustomerSellthroughLayout.customer_id == cid)).all()
+        session.scalars(select(CustomerSellthroughLayout.name).where(customer_feed_layouts(cid))).all()
     )
     assert names == ["Weekly report", "Weekly report (2)"]
 
@@ -239,7 +241,7 @@ def test_a_mapping_without_a_product_column_is_refused_and_saves_nothing(session
         import_mode="apply",
     )
     assert out[0]["outcome"] == "error" and "product" in out[0]["error"]
-    assert session.scalar(select(func.count(CustomerSellthroughLayout.id)).where(CustomerSellthroughLayout.customer_id == cid)) == 0
+    assert session.scalar(select(func.count(CustomerSellthroughLayout.id)).where(customer_feed_layouts(cid))) == 0
 
 
 def test_a_customer_that_is_not_ticked_can_upload_without_starting_a_reporting_schedule(session: Session) -> None:
@@ -462,12 +464,14 @@ def test_source_migration_keeps_applied_mappings_as_layouts_hides_every_source_a
     assert lay is not None and lay.field_mapping == MAPPING  # exactly as the job loaded
     assert lay.origin == "migrated_source" and lay.origin_source_id == used.id
     assert lay.report_structure_type == "flat"  # structure of the job that loaded last
-    assert session.scalar(select(func.count(CustomerSellthroughLayout.id)).where(CustomerSellthroughLayout.customer_id == not_reporting)) == 0
+    assert session.scalar(select(func.count(CustomerSellthroughLayout.id)).where(customer_feed_layouts(not_reporting))) == 0
     assert all(session.get(SourceDefinition, s.id).is_hidden for s in (used, twin, unused, other))
 
-    # Nothing is deleted, and a second run changes nothing.
+    # Nothing is deleted; the one new source is the customer's fixed feed that owns the layout (D3).
+    # A second run changes nothing.
     assert session.scalar(select(func.count(ImportJob.id))) == jobs_before
-    assert session.scalar(select(func.count(SourceDefinition.id))) == sources_before
+    assert session.scalar(select(func.count(SourceDefinition.id))) == sources_before + 1
+    assert session.get(SourceDefinition, lay.source_id).cst_fixed_customer_id == real
     again = apply_source_migration(session)
     assert again["layouts_created"] == 0 and again["sources_hidden"] == 0
 

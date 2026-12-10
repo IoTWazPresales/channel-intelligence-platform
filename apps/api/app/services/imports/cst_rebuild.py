@@ -29,7 +29,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -41,6 +41,7 @@ from app.models.ingestion import ImportJob
 from app.services.imports.cst_d1 import feed_profile_vat_basis
 from app.services.imports.cst_layouts import (
     cst_template_expected_columns,
+    customer_feed_layouts,
     layout_signature,
     normalize_header,
 )
@@ -204,11 +205,14 @@ def _layouts_for_job(
     files), else by the stored-row columns of the job a layout was made from."""
     meta = job.staged_metadata if isinstance(job.staged_metadata, dict) else {}
     job_ids = [int(i) for i in meta.get("cst_layout_ids") or [] if str(i).isdigit()]
+    # D3: the feed owns the layouts. A job made through a feed reads that feed's layouts; a job
+    # from before feeds (anchor or former per-customer source) reads its customer's fixed feed.
+    owner = customer_feed_layouts(int(customer_id))
+    if job.source_id is not None:
+        owner = or_(owner, CustomerSellthroughLayout.source_id == int(job.source_id))
     customer_layouts = list(
         db.scalars(
-            select(CustomerSellthroughLayout).where(
-                CustomerSellthroughLayout.customer_id == int(customer_id)
-            )
+            select(CustomerSellthroughLayout).where(owner).order_by(CustomerSellthroughLayout.id)
         ).all()
     )
     by_sig: dict[str, list[CustomerSellthroughLayout]] = defaultdict(list)

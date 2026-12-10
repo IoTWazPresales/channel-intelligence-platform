@@ -34,7 +34,7 @@ def upgrade() -> None:
     op.execute("""
         INSERT INTO customer_sellthrough_layout
             (source_id, name, header_signature, headers, field_mapping, report_structure_type, origin)
-        SELECT s.id, left(s.name, 230) || ' ' || m.key, m.key,
+        SELECT s.id, left(s.name, 190) || ' ' || m.key, m.key,
                COALESCE(intake.state->'columns', (SELECT jsonb_agg(k ORDER BY k)
                    FROM jsonb_object_keys(m.value) AS k), '[]'::jsonb),
                m.value || CASE WHEN customer_col.name IS NULL THEN '{}'::jsonb

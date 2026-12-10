@@ -21,7 +21,11 @@ from app.models.import_distributor_si import ImportEntityMappingCandidate
 from app.models.ingestion import ImportJob
 from app.services.imports.cst_apply_sync import run_cst_apply_sync
 from app.services.imports.cst_d1 import record_learned_trailer
-from app.services.imports.cst_layouts import create_customer_upload_jobs, inspect_files_for_customer
+from app.services.imports.cst_layouts import (
+    create_customer_upload_jobs,
+    customer_feed_layouts,
+    inspect_files_for_customer,
+)
 from app.services.imports.cst_mapping_candidates import resolve_cst_candidate_sync
 from app.services.imports.cst_rebuild import (
     STATUS_NEEDS_REUPLOAD,
@@ -130,7 +134,7 @@ def _upload(
 
 def _layout(db: Session, cid: int) -> CustomerSellthroughLayout:
     return db.scalar(
-        select(CustomerSellthroughLayout).where(CustomerSellthroughLayout.customer_id == cid)
+        select(CustomerSellthroughLayout).where(customer_feed_layouts(cid))
     )
 
 

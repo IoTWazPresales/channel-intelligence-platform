@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.models.dimensions import DimCustomer
 from app.models.ingestion import ImportJob, RawFileMetadata, SourceDefinition
+from app.services.imports.cst_feed_customers import cst_feed_clause
 from app.services.imports.cst_layouts import (
     ANCHOR_SOURCE_CODE,
     CST_TEMPLATE_SLUG,
@@ -97,7 +98,11 @@ def plan_source_migration(db: Session) -> tuple[list[SourceRow], list[LayoutCand
         db.scalars(
             select(SourceDefinition)
             .options(joinedload(SourceDefinition.import_template))
-            .where(SourceDefinition.code != ANCHOR_SOURCE_CODE)
+            .where(
+                SourceDefinition.code != ANCHOR_SOURCE_CODE,
+                # D3: sell-through feeds own the layouts; they are not former sources to hide.
+                ~cst_feed_clause(),
+            )
             .order_by(SourceDefinition.id)
         ).unique()
     )

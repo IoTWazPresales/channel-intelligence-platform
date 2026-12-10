@@ -651,15 +651,15 @@ export function CstBulkUploadDialog({
             {customers.isError && <Alert severity="error">{safeDisplayError(customers.error)}</Alert>}
             {!fixedCustomer && <FormControlLabel control={<Checkbox checked={shareArticles}
               onChange={(e) => setShareArticles(e.target.checked)} />}
-              label="Article numbers shared across this feed?s customers" />}
-            <Button disabled={createFeed.isPending} onClick={() => createFeed.mutate()}>Create feed ?{feedInput.trim()}?</Button>
+              label="Article numbers shared across this feed's customers" />}
+            <Button disabled={createFeed.isPending} onClick={() => createFeed.mutate()}>Create feed "{feedInput.trim()}"</Button>
             {createFeed.isError && <Alert severity="error">{safeDisplayError(createFeed.error)}</Alert>}
           </Stack>}
           {feed && feed.fixed_customer_id == null && (
             <FormControlLabel control={<Checkbox checked={feed.shared_article_numbers}
               disabled={busy || propose.isPending || updateFeed.isPending}
               onChange={(e) => updateFeed.mutate({ id: feed.id, enabled: e.target.checked })} />}
-              label="Article numbers shared across this feed?s customers" />
+              label="Article numbers shared across this feed's customers" />
           )}
           {updateFeed.isError && <Alert severity="error">{safeDisplayError(updateFeed.error)}</Alert>}
           {feed && <SavedLayouts feedId={feed.id} />}

@@ -34,6 +34,7 @@ from app.models.import_distributor_si import ImportEntityMappingCandidate
 from app.models.ingestion import ImportJob
 from app.services.imports.cst_batch import create_cst_batch_job_sync
 from app.services.imports.cst_layouts import (
+    customer_feed_layouts,
     create_customer_upload_jobs,
     find_matching_layout,
     get_or_create_anchor_source,
@@ -712,7 +713,7 @@ def test_an_older_layout_is_offered_a_re_map_and_keeps_loading_until_it_is_re_ma
     assert [o["outcome"] for o in out] == ["created"]
     session.refresh(layout)
     assert layout.field_mapping == new_mapping
-    assert session.scalar(select(func.count(CustomerSellthroughLayout.id)).where(CustomerSellthroughLayout.customer_id == cid)) == 1
+    assert session.scalar(select(func.count(CustomerSellthroughLayout.id)).where(customer_feed_layouts(cid))) == 1
     (line,) = _lines(session, out[0]["import_job_id"])
     assert (line.resolved_product_id, line.product_match_tier, line.raw_barcode_token) == (b.id, "ean", b.ean)
     info2 = inspect_files_for_customer(session, cid, [("x.csv", first)])[0]

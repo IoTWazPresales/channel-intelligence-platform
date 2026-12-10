@@ -32,7 +32,13 @@ from app.services.imports.cst_d1 import (
     record_learned_trailer,
     remember_cst_product_mapping,
 )
-from app.services.imports.cst_feed_customers import CST_CUSTOMER_ENTITY, customer_token, scoped_key, remember_customer
+from app.services.imports.cst_feed_customers import (
+    CST_CUSTOMER_ENTITY,
+    customer_token,
+    remember_customer,
+    scoped_key,
+    shares_article_numbers,
+)
 from app.services.imports.customer_sell_through import (
     line_identifier_tokens,
     line_primary_token,
@@ -152,7 +158,7 @@ def open_cst_candidate_suggestions(
             product_index=product_index, customer_id=customer_id, sample_raw_values=samples,
             learned_trailers=trailers[customer_id], as_of=_context_date(ctx, "period_from"),
         )
-        if cand.entity_type == CST_PRODUCT_ENTITY and job.source.cst_shared_article_numbers:
+        if cand.entity_type == CST_PRODUCT_ENTITY and shares_article_numbers(job):
             shared = _shared_article_suggestion(db, job, ctx)
             if shared:
                 suggestions = [shared]
@@ -585,7 +591,7 @@ def _remember_product_mapping(
             import_job_id=int(cand.import_job_id),
         )
     }
-    if job and job.source.cst_shared_article_numbers:
+    if shares_article_numbers(job):
         ctx = cand.context or {}
         for article in ctx.get("articles", []):
             if article != ctx.get("token") and not ctx.get("identifier_conflict_rows"):
@@ -650,7 +656,7 @@ def resolve_cst_candidate_sync(
         ctx["steward_memory"] = memory
     cand.context = to_jsonable(ctx)
     _patch_staging_for_resolved_candidate(session, cand)
-    if cand.entity_type == CST_PRODUCT_ENTITY and session.get(ImportJob, job_id).source.cst_shared_article_numbers:
+    if cand.entity_type == CST_PRODUCT_ENTITY and shares_article_numbers(session.get(ImportJob, job_id)):
         enrich_cst_open_candidates(session, job_id)
     if cand.entity_type == CST_CUSTOMER_ENTITY:
         remember_customer(session, job, cand, entity_id)
