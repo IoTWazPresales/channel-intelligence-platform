@@ -450,23 +450,38 @@ def test_a_feed_name_belongs_to_one_customer_setup(bound: Session) -> None:
 def test_a_receipt_only_this_file_gave_is_withdrawn_when_its_customer_is_ignored(bound: Session) -> None:
     from app.models.customer_cst_report_slot import CustomerCstReportSlot
 
+    from datetime import datetime, timezone
+
     tag = "g11"
     client, alpha, beta, prod, feed_id = _setup(bound, tag, shared=False)
+    # The schedule already expected Beta's week of 9 March (due Monday 16 March).
+    bound.add(CustomerCstReportSlot(customer_id=beta, week_start_date=date(2026, 3, 9), status="due",
+                                    due_at=datetime(2026, 3, 16, tzinfo=timezone.utc)))
+    bound.flush()
     job_id = _upload(client, feed_id, "group.csv", _csv(tag))
     _map_customers(client, job_id, {f"alpha {tag}": alpha, f"beta {tag}": beta})
     count = lambda: bound.scalar(select(func.count()).select_from(CustomerCstReportSlot).where(  # noqa: E731
         CustomerCstReportSlot.customer_id == beta, CustomerCstReportSlot.status == "received"))
     bound.expire_all()
     assert count() == 2
+    assert bound.scalar(select(CustomerReportConfig.last_report_received).where(
+        CustomerReportConfig.customer_id == beta)) == date(2026, 3, 9)
     beta_cand = next(c for c in _tab(client, job_id, "customer") if c["normalized_key"] == f"beta {tag}")
     assert client.post(f"{API}/jobs/{job_id}/cst-candidates/{beta_cand['id']}/ignore", headers=ADMIN,
                        json={}).status_code == 200
     _validate_assigned_rows(client, job_id)
     bound.expire_all()
     assert count() == 0
-    # Beta's last report date came only from this file, so it is withdrawn too.
+    # The scheduled week is long past its Tuesday: it is missing again, not received and not "due".
+    sched = bound.scalar(select(CustomerCstReportSlot).where(CustomerCstReportSlot.customer_id == beta,
+                                                             CustomerCstReportSlot.week_start_date == date(2026, 3, 9)))
+    assert (sched.status, sched.import_job_id, sched.received_at) == ("missing", None, None)
+    assert sched.late_at is not None
+    # Beta's last report date came only from this file, so it is withdrawn; Alpha's stays.
     cfg = bound.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == beta))
-    assert cfg is None or cfg.last_report_received is None, cfg.last_report_received
+    assert cfg is not None and cfg.last_report_received is None, cfg
+    alpha_cfg = bound.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == alpha))
+    assert alpha_cfg.last_report_received == date(2026, 3, 9)
 
 
 def test_validate_assigned_rows_on_a_running_job_is_refused_and_the_job_kept(bound: Session) -> None:
