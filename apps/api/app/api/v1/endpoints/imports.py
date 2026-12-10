@@ -2555,7 +2555,7 @@ async def get_cst_mapping_state(
 
 
 @router.get("/jobs/{job_id}/cst-candidates")
-async def list_cst_candidates(
+def list_cst_candidates(
     job_id: int,
     skip: int = Query(0, ge=0),
     limit: int = Query(200, ge=1, le=1000),
@@ -2595,7 +2595,7 @@ class CstResolveCandidateBody(BaseModel):
 
 
 @router.post("/jobs/{job_id}/cst-candidates/{candidate_id}/resolve", status_code=200, dependencies=_STEWARD_WRITE)
-async def resolve_cst_candidate(
+def resolve_cst_candidate(
     job_id: int,
     candidate_id: int,
     body: CstResolveCandidateBody,
@@ -2732,7 +2732,7 @@ def cst_load_matched_rows(
 
 
 @router.post("/jobs/{job_id}/cst-candidates/{candidate_id}/ignore", status_code=200, dependencies=_STEWARD_WRITE)
-async def ignore_cst_candidate(
+def ignore_cst_candidate(
     job_id: int,
     candidate_id: int,
     user: dict = Depends(get_current_user),
