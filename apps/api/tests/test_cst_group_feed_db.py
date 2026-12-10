@@ -464,6 +464,9 @@ def test_a_receipt_only_this_file_gave_is_withdrawn_when_its_customer_is_ignored
     _validate_assigned_rows(client, job_id)
     bound.expire_all()
     assert count() == 0
+    # Beta's last report date came only from this file, so it is withdrawn too.
+    cfg = bound.scalar(select(CustomerReportConfig).where(CustomerReportConfig.customer_id == beta))
+    assert cfg is None or cfg.last_report_received is None, cfg.last_report_received
 
 
 def test_validate_assigned_rows_on_a_running_job_is_refused_and_the_job_kept(bound: Session) -> None:
@@ -478,3 +481,32 @@ def test_validate_assigned_rows_on_a_running_job_is_refused_and_the_job_kept(bou
     assert resp.status_code == 409, resp.text
     bound.expire_all()
     assert bound.get(ImportJob, job_id).stage == "validated"
+
+
+def test_validate_assigned_rows_holds_the_job_until_its_run_finishes(bound: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.api.v1.endpoints import imports as imports_ep
+
+    tag = "g13"
+    client, alpha, beta, prod, feed_id = _setup(bound, tag, shared=False)
+    job_id = _upload(client, feed_id, "group.csv", _csv(tag))
+    beta_cand = next(c for c in _tab(client, job_id, "customer") if c["normalized_key"] == f"beta {tag}")
+    assert _resolve(client, job_id, "customer", f"alpha {tag}", alpha).status_code == 200
+    seen: dict = {}
+    real = imports_ep._dispatch_cst_upload_job
+
+    def dispatch(jid: int, *, claimed: bool = False):
+        # While the run is in flight: the job is claimed, a second Validate and a customer edit are refused.
+        bound.expire_all()
+        job = bound.get(ImportJob, jid)
+        seen["claimed"], seen["status"] = claimed, job.status
+        seen["claim_key"] = "pipeline_dispatch_claim" in (job.staged_metadata or {})
+        seen["again"] = client.post(f"{API}/jobs/{jid}/cst-revalidate", headers=ADMIN, json={}).status_code
+        seen["edit"] = client.post(f"{API}/jobs/{jid}/cst-candidates/{beta_cand['id']}/resolve", headers=ADMIN,
+                                   json={"entity_id": beta}).status_code
+        return real(jid, claimed=claimed)
+
+    monkeypatch.setattr(imports_ep, "_dispatch_cst_upload_job", dispatch)
+    resp = client.post(f"{API}/jobs/{job_id}/cst-revalidate", headers=ADMIN, json={})
+    assert resp.status_code == 200, resp.text
+    assert seen == {"claimed": True, "status": "running", "claim_key": True, "again": 409, "edit": 409}, seen
+    assert resp.json()["stage"] == "validated", resp.json()

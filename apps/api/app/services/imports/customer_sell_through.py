@@ -1293,6 +1293,7 @@ def _handle_flat(
         approved.pop("", None)  # a blank customer cell is never a customer (BACKLOG-300 group totals)
     customer_state = {}
     periods_by_customer = {}
+    seeds_kept: set[tuple[int, str, str]] = set()
     db.execute(
         delete(ImportCustomerSellthroughStagingLine).where(
             ImportCustomerSellthroughStagingLine.import_job_id == job.id
@@ -1568,7 +1569,7 @@ def _handle_flat(
 
             # Listing seed side-channel even when product unresolved (proposed, product_id null).
             if customer_id is not None:
-                upsert_cst_listing_seed(
+                seed = upsert_cst_listing_seed(
                     db,
                     customer_id=customer_id,
                     marketplace=getattr(line, "listing_marketplace", None),
@@ -1577,6 +1578,8 @@ def _handle_flat(
                     import_job_id=job.id,
                     raw=line.raw_row_payload if isinstance(line.raw_row_payload, dict) else None,
                 )
+                if seed is not None:
+                    seeds_kept.add((int(seed.customer_id), seed.marketplace, seed.external_id))
 
                 if line.period_start_date is not None:
                     periods_by_customer.setdefault(customer_id, set()).add(monday_of_week(line.period_start_date))
@@ -1639,7 +1642,7 @@ def _handle_flat(
         for report_week in sorted(weeks):
             mark_cst_report_slot_received(db, customer_id=cid, period_start_date=report_week, import_job_id=job.id)
     if variable_customer:
-        _withdraw_receipts_not_in(db, job.id, receipt_periods)
+        _withdraw_receipts_not_in(db, job.id, receipt_periods, seeds_kept)
 
     if (job.import_mode or "").strip().lower() == "apply":
         from app.services.imports.customer_sell_through_apply import apply_customer_sellthrough_staging
@@ -1649,32 +1652,86 @@ def _handle_flat(
     return 0 if total_rows else 0
 
 
-def _withdraw_receipts_not_in(db: Session, job_id: int, kept: dict[int, set[date]]) -> int:
+def _withdraw_receipts_not_in(
+    db: Session, job_id: int, kept: dict[int, set[date]], seeds_kept: set[tuple[int, str, str]] | None = None
+) -> int:
     """A re-validated group job no longer reports some customer-weeks (a token was ignored or moved
-    to another customer): their receipts from this job are withdrawn. A slot only this receipt made
-    is removed; a slot the schedule made goes back to missing (a past expected week, not received)."""
+    to another customer): what this job recorded for them is withdrawn.
+
+    * Report slot: handed to another validated/loaded file of that customer and week if one exists;
+      otherwise a slot only this receipt made is removed, and a scheduled slot goes back to ``due``
+      (the scheduler moves it to late/missing on its own dates).
+    * Listing seeds this job proposed for a customer it no longer carries are removed.
+    * ``last_report_received`` of a customer that lost a receipt is recomputed from its received slots.
+    """
+    from app.ingestion.pipeline import STAGE_LOADED, STAGE_VALIDATED
+    from app.models.cst_listing_seed import CstListingSeed
     from app.models.customer_cst_report_slot import CustomerCstReportSlot
 
     Line = ImportCustomerSellthroughStagingLine
     withdrawn = 0
-    for slot in db.scalars(select(CustomerCstReportSlot).where(CustomerCstReportSlot.import_job_id == job_id)):
+    touched: set[int] = set()
+    slots = db.scalars(
+        select(CustomerCstReportSlot)
+        .where(CustomerCstReportSlot.import_job_id == job_id)
+        .order_by(CustomerCstReportSlot.id)
+        .with_for_update()
+    ).all()
+    for slot in slots:
         if slot.week_start_date in kept.get(int(slot.customer_id), set()):
             continue
-        # Another file of this customer that week still counts: the receipt moves to it.
-        other = db.scalar(select(Line.import_job_id).where(
-            Line.import_job_id != job_id, Line.resolved_customer_id == slot.customer_id,
-            Line.period_start_date >= slot.week_start_date,
-            Line.period_start_date < slot.week_start_date + timedelta(days=7),
-        ).order_by(Line.import_job_id.desc()).limit(1))
+        # Another live file of this customer that week still counts: the receipt moves to it.
+        other = db.scalar(
+            select(Line.import_job_id)
+            .join(ImportJob, ImportJob.id == Line.import_job_id)
+            .where(
+                Line.import_job_id != job_id,
+                Line.resolved_customer_id == slot.customer_id,
+                Line.period_start_date >= slot.week_start_date,
+                Line.period_start_date < slot.week_start_date + timedelta(days=7),
+                ImportJob.stage.in_((STAGE_VALIDATED, STAGE_LOADED)),
+                ImportJob.status != "failed",
+            )
+            .order_by(Line.import_job_id.desc())
+            .limit(1)
+        )
         if other is not None:
             slot.import_job_id = int(other)
-        elif slot.due_at is None:
+            withdrawn += 1
+            continue
+        touched.add(int(slot.customer_id))
+        if slot.due_at is None:
             db.delete(slot)
         else:
-            slot.status = "missing"
+            slot.status = "due"
+            slot.late_at = None
             slot.received_at = None
             slot.import_job_id = None
         withdrawn += 1
+
+    if seeds_kept is not None:
+        for seed in db.scalars(
+            select(CstListingSeed).where(CstListingSeed.import_job_id == job_id, CstListingSeed.status == "proposed")
+        ).all():
+            if (int(seed.customer_id), seed.marketplace, seed.external_id) not in seeds_kept:
+                db.delete(seed)
+                withdrawn += 1
+
+    db.flush()
+    for cid in touched:
+        cfg = db.scalar(
+            select(CustomerReportConfig).where(CustomerReportConfig.customer_id == cid).with_for_update()
+        )
+        if cfg is None:
+            continue
+        latest = db.scalar(
+            select(func.max(CustomerCstReportSlot.week_start_date)).where(
+                CustomerCstReportSlot.customer_id == cid, CustomerCstReportSlot.status == "received"
+            )
+        )
+        if cfg.last_report_received is not None and (latest is None or cfg.last_report_received > latest + timedelta(days=6)):
+            cfg.last_report_received = latest
+            db.add(cfg)
     return withdrawn
 
 
