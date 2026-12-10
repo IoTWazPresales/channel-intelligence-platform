@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 import pandas as pd
@@ -1290,6 +1290,7 @@ def _handle_flat(
                 approved.pop(token, None)
             else:
                 approved[token] = decided
+        approved.pop("", None)  # a blank customer cell is never a customer (BACKLOG-300 group totals)
     customer_state = {}
     periods_by_customer = {}
     db.execute(
@@ -1637,6 +1638,8 @@ def _handle_flat(
         )
         for report_week in sorted(weeks):
             mark_cst_report_slot_received(db, customer_id=cid, period_start_date=report_week, import_job_id=job.id)
+    if variable_customer:
+        _withdraw_receipts_not_in(db, job.id, receipt_periods)
 
     if (job.import_mode or "").strip().lower() == "apply":
         from app.services.imports.customer_sell_through_apply import apply_customer_sellthrough_staging
@@ -1644,6 +1647,35 @@ def _handle_flat(
         apply_customer_sellthrough_staging(db, job.id)
 
     return 0 if total_rows else 0
+
+
+def _withdraw_receipts_not_in(db: Session, job_id: int, kept: dict[int, set[date]]) -> int:
+    """A re-validated group job no longer reports some customer-weeks (a token was ignored or moved
+    to another customer): their receipts from this job are withdrawn. A slot only this receipt made
+    is removed; a slot the schedule made goes back to missing (a past expected week, not received)."""
+    from app.models.customer_cst_report_slot import CustomerCstReportSlot
+
+    Line = ImportCustomerSellthroughStagingLine
+    withdrawn = 0
+    for slot in db.scalars(select(CustomerCstReportSlot).where(CustomerCstReportSlot.import_job_id == job_id)):
+        if slot.week_start_date in kept.get(int(slot.customer_id), set()):
+            continue
+        # Another file of this customer that week still counts: the receipt moves to it.
+        other = db.scalar(select(Line.import_job_id).where(
+            Line.import_job_id != job_id, Line.resolved_customer_id == slot.customer_id,
+            Line.period_start_date >= slot.week_start_date,
+            Line.period_start_date < slot.week_start_date + timedelta(days=7),
+        ).order_by(Line.import_job_id.desc()).limit(1))
+        if other is not None:
+            slot.import_job_id = int(other)
+        elif slot.due_at is None:
+            db.delete(slot)
+        else:
+            slot.status = "missing"
+            slot.received_at = None
+            slot.import_job_id = None
+        withdrawn += 1
+    return withdrawn
 
 
 def _handle_pivoted(

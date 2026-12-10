@@ -69,7 +69,8 @@ def remember_customer(db: Session, job: ImportJob, candidate, customer_id: int) 
     if alias is None:
         alias = CustomerSourceTokenAlias(
             tenant_id=job.tenant_id, source_definition_id=job.source_id,
-            normalized_token=candidate.normalized_key, raw_token=candidate.sample_raw_values[0],
+            normalized_token=candidate.normalized_key,
+            raw_token=(candidate.sample_raw_values or [candidate.normalized_key])[0],
         )
         db.add(alias)
     alias.status = "approved"

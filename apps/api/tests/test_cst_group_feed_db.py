@@ -403,6 +403,13 @@ def test_ignoring_an_approved_customer_holds_its_rows_on_this_job(bound: Session
     rows = _rows(bound, second, f"Beta {tag}")
     assert rows and all(r[0] is None and r[2] != "resolved" for r in rows), rows
     assert next(c for c in _tab(client, second, "customer") if c["normalized_key"] == f"beta {tag}")["status"] == "ignored"
+    # Beta's receipts for these weeks no longer come from the second file; the first file still counts.
+    from app.models.customer_cst_report_slot import CustomerCstReportSlot
+
+    slots = bound.execute(select(CustomerCstReportSlot.week_start_date, CustomerCstReportSlot.status,
+                                 CustomerCstReportSlot.import_job_id)
+                          .where(CustomerCstReportSlot.customer_id == beta)).all()
+    assert slots and all(status == "received" and jid == first for _w, status, jid in slots), slots
     resp = client.post(f"{API}/jobs/{second}/cst-load", headers=ADMIN, json={})
     assert resp.status_code == 200, resp.text
     bound.expire_all()
@@ -438,3 +445,36 @@ def test_a_feed_name_belongs_to_one_customer_setup(bound: Session) -> None:
     assert again.json()["id"] == fixed.json()["id"]
     clash = client.post(f"{API}/cst/feeds", headers=ADMIN, json={"name": "Feed g10"})
     assert clash.status_code == 409, clash.text
+
+
+def test_a_receipt_only_this_file_gave_is_withdrawn_when_its_customer_is_ignored(bound: Session) -> None:
+    from app.models.customer_cst_report_slot import CustomerCstReportSlot
+
+    tag = "g11"
+    client, alpha, beta, prod, feed_id = _setup(bound, tag, shared=False)
+    job_id = _upload(client, feed_id, "group.csv", _csv(tag))
+    _map_customers(client, job_id, {f"alpha {tag}": alpha, f"beta {tag}": beta})
+    count = lambda: bound.scalar(select(func.count()).select_from(CustomerCstReportSlot).where(  # noqa: E731
+        CustomerCstReportSlot.customer_id == beta, CustomerCstReportSlot.status == "received"))
+    bound.expire_all()
+    assert count() == 2
+    beta_cand = next(c for c in _tab(client, job_id, "customer") if c["normalized_key"] == f"beta {tag}")
+    assert client.post(f"{API}/jobs/{job_id}/cst-candidates/{beta_cand['id']}/ignore", headers=ADMIN,
+                       json={}).status_code == 200
+    _validate_assigned_rows(client, job_id)
+    bound.expire_all()
+    assert count() == 0
+
+
+def test_validate_assigned_rows_on_a_running_job_is_refused_and_the_job_kept(bound: Session) -> None:
+    tag = "g12"
+    client, alpha, beta, prod, feed_id = _setup(bound, tag, shared=False)
+    job_id = _upload(client, feed_id, "group.csv", _csv(tag))
+    job = bound.get(ImportJob, job_id)
+    job.status = "running"
+    job.staged_metadata = {**(job.staged_metadata or {}), "pipeline_dispatch_claim": "held"}
+    bound.flush()
+    resp = client.post(f"{API}/jobs/{job_id}/cst-revalidate", headers=ADMIN, json={})
+    assert resp.status_code == 409, resp.text
+    bound.expire_all()
+    assert bound.get(ImportJob, job_id).stage == "validated"

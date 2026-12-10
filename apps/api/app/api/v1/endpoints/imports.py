@@ -1500,7 +1500,7 @@ def cst_confirm_year(job_id: int, body: CstConfirmYearBody):
         }
 
 
-def _dispatch_cst_upload_job(job_id: int) -> dict[str, Any]:
+def _dispatch_cst_upload_job(job_id: int, *, claimed: bool = False) -> dict[str, Any]:
     """Hand a stored CST upload job to the worker (``imports.process_job``).
 
     Sync: call it off the event loop. Same claim, enqueue and task slot as ``/jobs/{id}/retry``.
@@ -1516,7 +1516,8 @@ def _dispatch_cst_upload_job(job_id: int) -> dict[str, Any]:
 
     task_id: str | None = None
     try:
-        claim_import_pipeline_dispatch(job_id)
+        if not claimed:
+            claim_import_pipeline_dispatch(job_id)
         _dispatched, task_id = _enqueue_import_pipeline_job(
             job_id, log_label="CST upload", in_process_thread_name=f"cst-upload-{job_id}"
         )
@@ -2705,9 +2706,22 @@ def cst_revalidate_assigned_rows(job_id: int, user: dict = Depends(get_current_u
                 status_code=409,
                 detail="Only a validated job can be validated again. Customer decisions apply to the feed's next file.",
             )
-    # The pipeline claim in the dispatcher admits one run at a time (review N2 follow-up: a losing
-    # concurrent click should get 409 rather than an error outcome).
-    return _dispatch_cst_upload_job(job_id)
+        # Claim the run under the same row lock (review N2/N3): a second click gets 409 instead of
+        # failing the job, and the job is running from here, so candidate edits are refused until
+        # Validate finishes and no decision is made during the run and lost when it clears the flag.
+        from app.services.imports.import_pipeline_dispatch_claim import (
+            PipelineDispatchBusyError,
+            claim_import_pipeline_dispatch_sync,
+            pipeline_dispatch_conflict_message,
+        )
+
+        try:
+            claim_import_pipeline_dispatch_sync(sync_db, job_id)
+        except PipelineDispatchBusyError:
+            sync_db.rollback()
+            raise HTTPException(status_code=409, detail=pipeline_dispatch_conflict_message(job_id)) from None
+        sync_db.commit()
+    return _dispatch_cst_upload_job(job_id, claimed=True)
 
 
 @router.post("/jobs/{job_id}/cst-load", status_code=200, dependencies=_STEWARD_WRITE)
