@@ -14,6 +14,7 @@ const mockState = vi.hoisted(() => ({
   cstJobDetail: null as any,
   cstNotLoadedExtra: [] as any[],
   cstLoadCalls: 0,
+  cstRetryCalls: [] as string[],
   templates: [
     {
       id: 10,
@@ -218,6 +219,10 @@ vi.mock('@/lib/api', async (importOriginal) => {
         // Broker unavailable in the test: apply ran inline, the job is already loaded.
         mockState.cstJobDetail = { ...mockState.cstJobDetail, stage: 'loaded', status: 'completed' };
         return { async: false, task_id: null, status: 'completed', stage: 'loaded' };
+      }
+      if (url.endsWith('/cst-retry-archive')) {
+        mockState.cstRetryCalls.push(url);
+        return { group_count: 1, jobs: [{ outcome: 'created', import_job_id: 78 }] };
       }
       return {};
     }),
@@ -1485,6 +1490,23 @@ describe('AdminImportsPage customer sell-through finishes like the other importe
     await user.click(within(apply).getByTestId('cst-apply-import'));
 
     expect(await screen.findByTestId('cst-import-loaded-success')).toBeInTheDocument();
+  });
+
+  it('a former group-upload job retries its stored workbook in a new job', async () => {
+    mockState.cstJobDetail = {
+      ...mockState.cstJobDetail,
+      file_name: 'Pepkor_Compiled.xlsx',
+      stage: 'failed',
+      status: 'failed',
+      error_summary: 'server closed the connection unexpectedly',
+      staged_metadata: { cst_group_intake: { feed_name: 'Pepkor', original_key: 'imports/x/Pepkor_Compiled.xlsx' } },
+    };
+    mockState.cstRetryCalls = [];
+    const { user } = renderPage();
+    const alert = await screen.findByTestId('cst-legacy-group-retry');
+    expect(alert).toHaveTextContent(/this job stays as it is/);
+    await user.click(within(alert).getByTestId('cst-retry-archive'));
+    await waitFor(() => expect(mockState.cstRetryCalls).toEqual(['/api/v1/imports/jobs/77/cst-retry-archive']));
   });
 
   it('a loaded job opens on Apply with its result', async () => {

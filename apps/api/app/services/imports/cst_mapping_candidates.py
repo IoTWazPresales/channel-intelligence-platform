@@ -15,7 +15,7 @@ import logging
 from datetime import date
 from typing import Any
 
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import String, cast, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models.dimensions import CustomerLocation, DimCustomer
@@ -482,40 +482,64 @@ def _patch_staging_for_resolved_candidate(
     entity_id = cand.suggested_entity_id
     if entity_id is None:
         return
-
-    lines = session.scalars(
-        select(ImportCustomerSellthroughStagingLine).where(
-            ImportCustomerSellthroughStagingLine.import_job_id == cand.import_job_id
-        )
-    ).all()
-
+    Line = ImportCustomerSellthroughStagingLine
     ctx = cand.context or {}
-    if "customer_token" in ctx:
-        lines = [line for line in lines if customer_token(line.raw_customer_token) == ctx["customer_token"]]
     token = ctx.get("token", cand.normalized_key)
+    # One file is one job (D-067), so a group job can hold hundreds of thousands of lines. Narrow in
+    # SQL to the candidate's customer and to lines still open, and read only the identifying columns.
+    where = [Line.import_job_id == cand.import_job_id]
+    if "customer_token" in ctx:
+        raws = session.scalars(select(Line.raw_customer_token).where(*where).distinct()).all()
+        mine = [r for r in raws if customer_token(r) == ctx["customer_token"]]
+        clauses = [Line.raw_customer_token.in_([r for r in mine if r is not None])]
+        if None in mine:
+            clauses.append(Line.raw_customer_token.is_(None))
+        where.append(or_(*clauses))
     if cand.entity_type == CST_CUSTOMER_ENTITY:
+        lines = session.scalars(select(Line).where(*where)).all()
         for line in lines:
             line.resolved_customer_id = int(entity_id)
             if line.resolved_product_id is not None:
                 line.resolution_status = "resolved"
         _resolve_assigned_customer_rows(session, cand, lines, int(entity_id))
     elif cand.entity_type == CST_PRODUCT_ENTITY:
-        for line in lines:
-            if line.resolved_product_id is not None:
-                continue
-            if _product_token_key(line_primary_token(line)) == token:
-                line.resolved_product_id = int(entity_id)
-                line.product_match_tier = "steward"
-                # The load step takes only rows marked resolved; a steward-mapped row is one (as a
-                # re-process would mark it). Without this, mapped rows never reached the facts.
-                if line.resolved_customer_id is not None and line.resolution_status in _STEWARD_RESOLVABLE_STATUSES:
-                    line.resolution_status = "resolved"
+        token_cols = (Line.raw_product_token, Line.raw_part_number_token, Line.raw_barcode_token,
+                      Line.raw_sales_model_token, Line.raw_article_token)
+        rows = session.execute(select(Line.id, *token_cols).where(*where, Line.resolved_product_id.is_(None))).all()
+        names = ("raw_product_token", "raw_part_number_token", "raw_barcode_token",
+                 "raw_sales_model_token", "raw_article_token")
+        ids = [r.id for r in rows if _product_token_key(line_primary_token(dict(zip(names, r[1:])))) == token]
+        for chunk in _chunks(ids):
+            session.execute(update(Line).where(Line.id.in_(chunk))
+                            .values(resolved_product_id=int(entity_id), product_match_tier="steward")
+                            .execution_options(synchronize_session=False))
+            # The load step takes only rows marked resolved; a steward-mapped row is one (as a
+            # re-process would mark it). Without this, mapped rows never reached the facts.
+            session.execute(update(Line).where(Line.id.in_(chunk), Line.resolved_customer_id.is_not(None),
+                                               Line.resolution_status.in_(tuple(_STEWARD_RESOLVABLE_STATUSES)))
+                            .values(resolution_status="resolved").execution_options(synchronize_session=False))
+        _expire_lines(session, ids)
     elif cand.entity_type == CST_LOCATION_ENTITY:
-        for line in lines:
-            if line.resolved_location_id is not None:
-                continue
-            if _location_token_key(line.raw_location_token) == token:
-                line.resolved_location_id = int(entity_id)
+        rows = session.execute(select(Line.id, Line.raw_location_token)
+                               .where(*where, Line.resolved_location_id.is_(None))).all()
+        ids = [r.id for r in rows if _location_token_key(r.raw_location_token) == token]
+        for chunk in _chunks(ids):
+            session.execute(update(Line).where(Line.id.in_(chunk)).values(resolved_location_id=int(entity_id))
+                            .execution_options(synchronize_session=False))
+        _expire_lines(session, ids)
+
+
+def _chunks(ids: list[int], size: int = 5000):
+    for i in range(0, len(ids), size):
+        yield ids[i:i + size]
+
+
+def _expire_lines(session: Session, ids: list[int]) -> None:
+    """Lines already loaded in this session must not keep the values the bulk update replaced."""
+    wanted = set(ids)
+    for obj in list(session.identity_map.values()):
+        if isinstance(obj, ImportCustomerSellthroughStagingLine) and obj.id in wanted:
+            session.expire(obj)
 
 
 def _resolve_assigned_customer_rows(session, cand, lines, cid):

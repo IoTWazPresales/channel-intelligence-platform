@@ -54,6 +54,8 @@ def main() -> int:
     parser.add_argument("--map", action="append", default=[], help="TOKEN=customer_id (repeatable)")
     parser.add_argument("--no-apply", action="store_true")
     parser.add_argument("--job-id", type=int, help="continue with a job already validated by this proof")
+    parser.add_argument("--map-products", type=int, default=0,
+                        help="TEST-ONLY: map each mapped customer's N largest product candidates to cip_test products")
     args = parser.parse_args()
 
     with SessionLocal() as db:
@@ -68,6 +70,7 @@ def main() -> int:
     from app.main import app
     from app.models.fact_customer_sellthrough import FactCustomerSellthrough
     from app.models.import_customer_sellthrough_staging import ImportCustomerSellthroughStagingLine as Line
+    from app.models.dimensions import DimProduct
     from app.models.ingestion import ImportJob
     from app.worker.celery_app import celery_app
 
@@ -158,7 +161,24 @@ def main() -> int:
                 f"{API}/jobs/{job_id}/cst-candidates/{item['id']}/resolve", headers=ADMIN,
                 json={"entity_id": targets[key]}))
     report("after mapping customers")
-    tabs()
+    mapped = tabs()
+    if args.map_products:
+        # cip_test has no catalogue for this workbook. These are TEST-ONLY steward mappings, one per call,
+        # to the first active cip_test products, so that Apply has rows to load for each mapped customer.
+        with SessionLocal() as db:
+            pool = list(db.scalars(select(DimProduct.id).where(DimProduct.is_active.is_(True))
+                                   .order_by(DimProduct.id).limit(args.map_products)))
+        wanted = set(targets.values())
+        for cid in sorted(wanted):
+            mine = sorted((p for p in mapped["product"]["items"]
+                           if p.get("customer_id") == cid and p["status"] == "needs_review"),
+                          key=lambda p: -int(p.get("row_count") or 0))[:len(pool)]
+            for cand, pid in zip(mine, pool):
+                call(f"TEST-ONLY map product {cand['normalized_key'][-24:]!r} ({cand.get('row_count')} rows, "
+                     f"customer {cid}) -> {pid}",
+                     client.post(f"{API}/jobs/{job_id}/cst-candidates/{cand['id']}/resolve", headers=ADMIN,
+                                 json={"entity_id": pid}))
+        report("after TEST-ONLY product mappings")
     if args.no_apply:
         return 0
     load = call("Apply (cst-load)", client.post(f"{API}/jobs/{job_id}/cst-load", headers=ADMIN, json={}))

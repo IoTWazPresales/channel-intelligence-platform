@@ -305,3 +305,42 @@ def test_former_group_job_is_retried_from_its_stored_workbook(bound: Session) ->
     again = client.post(f"{API}/jobs/{former.id}/cst-retry-archive", headers=ADMIN, json={})
     assert again.json()["jobs"] == [{"outcome": "existing", "import_job_id": new_id}]
     del alpha
+
+
+def test_mapping_a_product_or_location_changes_only_that_customers_rows(bound: Session) -> None:
+    from app.models.dimensions import CustomerLocation
+
+    tag = "g6"
+    client, alpha, beta, prod, feed_id = _setup(bound, tag, shared=False)
+    # Beta and Gamma report the same article at the same store name.
+    rows = [HEADER]
+    for week in ("2026-03-02", "2026-03-09"):
+        rows += [f"Beta {tag},ART-{tag},2,5,{week},Shared", f"Gamma {tag},ART-{tag},1,4,{week},Shared",
+                 f"Beta {tag},OTHER-{tag},1,1,{week},Shared"]
+    job_id = _upload(client, feed_id, "group.csv", ("\n".join(rows) + "\n").encode())
+    _map_customers(client, job_id, {f"beta {tag}": beta})
+    store = CustomerLocation(customer_id=beta, location_code="shared", location_name="Shared")
+    bound.add(store)
+    bound.flush()
+
+    products = [p for p in _tab(client, job_id, "product") if p.get("customer_id") == beta]
+    art = next(p for p in products if p["normalized_key"].endswith(f"art-{tag}"))
+    resp = client.post(f"{API}/jobs/{job_id}/cst-candidates/{art['id']}/resolve", headers=ADMIN,
+                       json={"entity_id": prod.id})
+    assert resp.status_code == 200, resp.text
+    location = next(c for c in _tab(client, job_id, "location") if c.get("customer_id") == beta)
+    resp = client.post(f"{API}/jobs/{job_id}/cst-candidates/{location['id']}/resolve", headers=ADMIN,
+                       json={"entity_id": store.id})
+    assert resp.status_code == 200, resp.text
+
+    bound.expire_all()
+    got = sorted(bound.execute(select(
+        Line.raw_customer_token, Line.raw_article_token, Line.resolved_product_id, Line.product_match_tier,
+        Line.resolution_status, Line.resolved_location_id,
+    ).where(Line.import_job_id == job_id)).all())
+    beta_art = [r for r in got if r[0] == f"Beta {tag}" and r[1] == f"ART-{tag}"]
+    beta_other = [r for r in got if r[0] == f"Beta {tag}" and r[1] == f"OTHER-{tag}"]
+    gamma = [r for r in got if r[0] == f"Gamma {tag}"]
+    assert len(beta_art) == 2 and all(r[2:] == (prod.id, "steward", "resolved", store.id) for r in beta_art)
+    assert len(beta_other) == 2 and all(r[2] is None and r[4] != "resolved" and r[5] == store.id for r in beta_other)
+    assert len(gamma) == 2 and all(r[2] is None and r[4] != "resolved" and r[5] is None for r in gamma)

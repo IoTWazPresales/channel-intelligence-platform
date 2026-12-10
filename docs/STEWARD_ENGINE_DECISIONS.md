@@ -799,7 +799,7 @@ restore or retire.
 
 ## D-067 · 2026-12-09 · A sell-through feed owns its layouts and one file produces one job
 
-Warren supersedes the N-0111 customer-owned layout decision. A feed is a tenant's CST `source_definition`. Each current layout customer gets a fixed-customer feed and keeps every saved layout, including hidden layouts. A variable-customer feed maps its customer column in the same mapper. Operators select an existing feed or create one when no feed matches.
+Warren supersedes the N-0111 customer-owned layout decision. A feed is a tenant's CST `source_definition`. Each current layout customer gets a fixed-customer feed and keeps every saved layout, including hidden layouts. The feed is the only owner: no layout belongs to a customer, and a customer's layouts are found through its fixed feed. A variable-customer feed maps its customer column in the same mapper. Operators select an existing feed or create one when no feed matches.
 
 Validation resolves customer identity per staging row and makes Customers, Products and Locations available together. Fixed-customer feeds hide Customers. Apply commits all eligible facts for the file together. Unmatched customer rows stay visible and held.
 
