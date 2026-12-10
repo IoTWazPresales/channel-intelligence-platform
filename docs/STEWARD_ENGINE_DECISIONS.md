@@ -817,4 +817,57 @@ supersedes D-0006 and D-0002.
 **Rejected:** Restore-vs-retire as a live choice; treating the queue as a UI to
 bring back or delete.
 
+## D-068 · 2026-12-10 · One product matcher: sell-through switches to the product resolution standard
+
+Warren's decisions of 7 and 10 Dec 2026. `product_resolution_standard.resolve_product_by_identifiers` is CIP's single product matcher. Sell-through uses it for both layouts: separate identifier columns by slot, and the older single column (a payload Barcode/EAN/UPC column as a barcode, every other lookup token as any-identifier). DSI, shipments, SKU economics, CPOR and line-up keep their resolvers and are compared in shadow only (BACKLOG-302). `_product_token_key`, the `ProductResolutionIndex` maps and the index cache are unchanged. The matcher derives separator-free maps beside the index, keyed by the index's identity. Normalisation lives in `product_identifier_keys.py`. There is no schema change, no new alias store and no per-row query.
+
+**The rules.**
+1. **Keys.** Exact keys on both sides, with case, spaces, ".0", dashes, underscores and slashes removed. A missing key may peel one final "-"/"_" segment, accepted only on a unique full-code match (sku, part number, sales model). The ending is recorded, and there is no trailer vocabulary. Embedded model codes are read from multi-word text, with the hyphen optional. There is no fuzzy or substring matching.
+2. **Barcode.** A barcode always wins. A unique barcode decides, and a disagreeing identifier is flagged `identifier_disagrees_with_barcode` (Product Master worklist) without blocking; this replaces the former part-number conflict. A barcode on several products is narrowed by the row's other identifiers.
+3. **Barcode not in the catalogue.** The row is flagged `barcode_missing_in_catalogue`, and the other identifiers must agree on one product. That product resolves only if it has no catalogue barcode. If it has a different catalogue barcode, the row becomes a ready suggestion showing both barcodes. Identifiers that disagree with each other are a steward conflict.
+4. **Narrowing.** Lifecycle dates (DSI eligibility) are applied as of the row date. The shipment tie-break is skipped for sell-through because it is distributor-scoped (`skipped_not_customer_scoped`). What remains goes to a steward shortlist. Lifecycle never rejects a single match; it flags `outside_lifecycle_dates`.
+5. **Memory is unchanged.** Dated customer article aliases still apply. A steward ProductAlias binds non-barcode identifiers. A barcode beats both. The customer's own memory beats lifecycle narrowing and a tenant-wide steward alias. In the older single-column layout the catalogue is checked first and the customer's aliases remain the fallback, as before. The D4 shared-feed suggestion stays approval-only.
+6. **Evidence.** Every row stores `product_identifier_check`. Candidate suggestions use every identifier on the row. Ignoring a candidate whose products the catalogue holds records `ignore_catalogue_has_product`, not a catalogue gap. Flags are summarised on the job (`cst_product_flags`) and listed on the Product Master gaps worklist under their own status. No separate quality worklist exists.
+
+**Rules applied strictly where the expected outcome differed.**
+- **Several products with a missing barcode.** When the row's barcode is not in the catalogue and its other identifiers name several products, the row becomes a steward shortlist, with the product current on the row date first. Lifecycle does not auto-load it, because step 5 requires agreement on exactly one product.
+- **FX608JHI (job 1712).** The rows carry `2050002265141`, a GS1 in-store number that the retailer also uses on three different desktops. Product 70085 holds `4711636577038`, so step 5 makes FX608JHI a ready suggestion, not a load. **Open decision for Warren:** treat in-store numbers (EAN-13/UPC-A starting "2") as "no barcode" in step 5, so they never downgrade a product or count as catalogue gaps. That would load FX608JHI automatically.
+
+**Evidence (10 Dec, rehearsal clone, read-only replay of 559,191 staged CST rows, HEAD vs new).**
+- **Makro 1703:** 123 rows newly resolved (NULL-EAN product 68519). No product changed.
+- **Evetech 1704:** 364 rows newly resolved (trailer peels such as `-3yrs`, `-e`, `-sn`). No product changed.
+- **Computer Mania 1709:** 449 rows newly resolved (peels such as `-cm`, `_16gb`). 4 rows moved from unmatched to a shortlist. No product changed.
+- **Job 1712:** 1,586 rows newly resolved: the NULL-EAN products 3811, 68519, 66918, 65109, 9020, 61573 and 55660. 2,621 rows became ready suggestions: 2972, 4516, 3033, FX608JHI 70085, and a 14-digit barcode typo naming 15121. The 90MP/90YH/90GC/90NV rows are unchanged: 874 held, 2,514 resolved by barcode. 71,321 rows the barcode already resolved now carry `identifier_disagrees_with_barcode` because their model column names another variant; these are worklist items and nothing is blocked. Rows that carry only an unknown barcode with an empty model stay held.
+- **Product changes:** 460 rows changed product, all in older-layout Incredible Connection jobs. Their own Barcode column names a different variant than the vendor code (for example a "PINK" article whose barcode is E510KA-C42P0W), so the barcode decides and the rows are flagged.
+- **cip_test:** the regression over Makro, Evetech and CM gave identical per-row product digests to HEAD. cip_test holds 161 products, so nothing resolved in either run.
+- **Shadow (DSI and shipments, not switched):** see BACKLOG-302.
+
+**Independent review (codex `exec`, given only the diff and this algorithm; a first review, four re-reviews and a final check of the fix diff).** Fixed:
+- **Step 5 strict.** No in-store exception. Several products with a missing barcode go to a shortlist.
+- **Customer memory in the standard** (`apply_customer_memory`, used by both layouts):
+  - It never overrides a unique barcode. A disagreeing alias is recorded and flagged for the Product Master worklist instead.
+  - It stays inside the products a running-change barcode and the row's other identifiers left, filtering before the agreement test.
+  - Every aliased token is kept as evidence. Each disagreement is flagged once.
+  - A barcode is never its own tie-breaker: an alias keyed by the row's barcode is not consulted.
+  - It does not choose when the row's aliases disagree.
+  - The stored check and the row's tier describe the product actually loaded.
+- **One exact lookup per slot** over full-code and family fields together.
+- **SKU buckets** are built from the product rows.
+- **The non-flat path** stores its check, puts its flags on the job, and matches article-only rows.
+- **A steward's candidate mapping** that supplies the product rewrites the stored check (tier `steward`; the matcher's own result is kept under `steward_mapping`).
+- **Older layouts:** a value held under a Barcode, EAN or UPC payload header is a barcode, whichever column it was read from, so steps 3–5 apply. Every other token stays any-identifier. On the clone, 2,135 older-layout rows become barcode-differs suggestions; all were already held in HEAD.
+- **Steward re-resolve** uses each row's own customer.
+- **Worklist:** the products a row's conflicting identifiers or conflicting customer aliases name join the candidate's suggestions, barcode-only flags reach the worklist, and the job's flag summary is uncapped.
+- **Aliases** load at most once per customer.
+
+Kept as built after the final check:
+- **Lifecycle winner with conflicting aliases.** When lifecycle picks A among barcode twins and the row's own aliases name both A and B, A still loads; the conflicting aliases are recorded (`customer_alias_disagrees`) and the products they name join the candidate's suggestions. Memory is a fallback that cannot decide here, so the catalogue's answer stands.
+- **One flag per value.** The same value in two columns disagreeing with the barcode is flagged once; the worklist counts rows.
+- **Older stored checks.** Rows staged before D-068 have no stored check; their candidates keep HEAD's first-hit labelling until revalidated.
+
+Left to Warren, with the code safe as it stands (the reviewer accepted this):
+- **Shipment ranking.** The customer-scoped shipment ranking (`cst_twin_picker`) orders the steward's ready suggestion and does not auto-load.
+
+**Commits.** a917d010 (code and tests; docs in the commit that adds this record).
+
 

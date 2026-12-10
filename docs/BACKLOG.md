@@ -4564,6 +4564,8 @@ Older CST layouts and the non-flat parser path still use first-match product res
 
 **TRIGGER** — A non-flat CST report needs barcode precedence, or a legacy layout is offered separate identifier columns.
 
+**Status (10 Dec 2026)** — Done under D-068. The older single column and the non-flat path go through `resolve_product_by_identifiers`: a payload column headed Barcode, EAN or UPC is a barcode, and every other lookup token is an any-identifier. The catalogue is checked first, and the customer's article aliases remain the fallback.
+
 ---
 
 ## BACKLOG-299 — CST stewarding needs a way to refresh catalogue suggestions
@@ -4591,3 +4593,63 @@ Allow any eligible Customer Master account to receive a sell-through upload. Kee
 AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engineering-rules.mdc`. Git history contains no such file. Warren confirmed on 9 December that AGENTS.md and the existing project rules govern the CST feed work.
 
 **TRIGGER** — At the next project instruction maintenance pass, align the read order and cross-references with the rules that exist.
+
+---
+
+## BACKLOG-302 — Switch the other product resolvers to the standard, one at a time
+
+**Idea** — D-068 makes `product_resolution_standard.resolve_product_by_identifiers` CIP's product matcher, but only sell-through uses it. DSI `_resolve_product`, shipment `resolve_product_for_evidence`, `sku_economics_import` and the CPOR resolvers keep their own logic. Move each one onto the standard in its own unit, gated on the shadow diff for its rows.
+
+**Why it matters** — Each resolver decides differently today, so the same token can map to different products in different reports. One matcher gives one answer, one evidence shape and one worklist.
+
+**Resume context** — The 10 Dec 2026 shadow run on `cip_cst_d67_rehearsal_20261209` (read-only, `.tmp/psu/shadow.py`, `.tmp/psu/shadow_examples.md`) produced these counts. **DSI:** 219,566 rows; 215,308 same, 1,426 newly resolved, 16 different, 2,816 newly held. **Shipment:** 110,938 rows; 106,385 same, 4,214 newly resolved, 228 different, 111 newly held. DSI's newly held rows are twin pairs that DSI separates with its distributor-scoped shipment tie-break (`_shipment_disambiguate_product_id`), which the standard skips (`skipped_not_customer_scoped`). Shipment's differences are twin catalogue rows where the barcode sits on the other twin from the part number. Under "barcode always wins" the barcode twin is chosen.
+
+**Regression traps** —
+- Before any DSI switch, give the standard a scoped tie-break hook (distributor for DSI, customer for CST) or DSI will hold about 2,800 rows it resolves today.
+- Shipments come from the manufacturer, so whether "barcode beats part number" holds there is Warren's call.
+- Line-up and SKU economics expect `resolve_product_id_single_match` to stay unchanged.
+- Run the shadow first and review the "different" list row by row.
+
+**TRIGGER** — A report disagrees with sell-through on the same token, or DSI/shipment resolution work is next.
+
+---
+
+## BACKLOG-303 — Retire the hardcoded `_CHANNEL_SUFFIX_SEGMENTS`
+
+**Idea** — `dsi_product_token_identity._CHANNEL_SUFFIX_SEGMENTS = {"cm", "e", "demo", "dem"}` is a fixed trailer vocabulary DSI uses to strip channel suffixes. D-068 deliberately has no vocabulary: it peels one final segment and accepts the base only on a unique full-code match, recording the ending as evidence.
+
+**Why it matters** — A fixed list misses new retailer trailers (`-3yrs`, `-sn`, `_16gb`, `-p` seen in the Evetech and CM files) and can strip a real code segment. The two rules disagree today.
+
+**Resume context** — The peel lives in `product_identifier_keys.peeled_key` and `_match_code` in `product_resolution_standard.py`. The peeled endings recorded in `product_identifier_check.outcomes[].peeled_ending` give the real trailer population per retailer.
+
+**Regression traps** — DSI `_resolve_product` must not change outside a BACKLOG-302 unit. A peel can collide with a real variant (`-E` vs `E` suffix codes), so a peel must stay unique-or-nothing.
+
+**TRIGGER** — DSI moves to the standard (BACKLOG-302), or a new trailer reaches DSI.
+
+---
+
+## BACKLOG-304 — The same consolidation for customer, location and distributor matching
+
+**Idea** — Give customer, location and distributor matching what D-068 gave products: one matcher module, exact normalised keys, evidence per identifier, memory precedence written down, and a shadow before each switch.
+
+**Why it matters** — Customer tokens (feed aliases, D-067), location tokens and distributor tokens each have their own normalisation and alias stores. Different importers can resolve the same name differently.
+
+**Resume context** — The template is `product_resolution_standard.py` plus `product_identifier_keys.py`, with extra maps derived beside the index and the cache untouched, a shadow script over staged rows, and a per-row evidence JSON. The existing stores are `customer_alias`/feed customer aliases, per-customer locations and the distributor alias tables.
+
+**Regression traps** — Feed customer aliases are per feed (D-067). Locations are per customer. Do not merge alias stores or change schema without a decision.
+
+**TRIGGER** — A customer, location or distributor resolves differently across importers, or the next steward-engine consolidation.
+
+---
+
+## BACKLOG-305 — Full pytest and vitest suites run in a Cursor cloud agent
+
+**Idea** — Local work runs only the tests of changed code and the matcher's importers. Run the full API pytest and web vitest suites in a Cursor cloud agent for each branch that changes shared resolution code, and report failures by file.
+
+**Why it matters** — The full suites take longer than the five-minute local limit. Callers far from the change, such as reports, can break silently.
+
+**Resume context** — Warren holds the prompt from the D-068 hand-off. The branch is `fix/cst-upload-async-20261206`. DB tests skip unless `current_database()` is `cip_test`.
+
+**Regression traps** — Never point the cloud run at `cip`. Known pre-existing `tsc` errors are not new failures; compare against `main`.
+
+**TRIGGER** — Before merging any branch that touches `product_resolution_standard.py`, `customer_sell_through.py` or the index cache.

@@ -1,7 +1,30 @@
 # CURRENT state
 
-**Last updated:** 2026-12-10 (one-job CST group feeds per Warren's D1–D5; feed owns layouts, D-067).
+**Last updated:** 2026-12-10 (D-068: sell-through switches to the one product matcher).
 **Branch:** `fix/cst-upload-async-20261206`.
+
+## D-068: one product matcher for sell-through (10 Dec 2026)
+
+Warren's algorithm of 7 and 10 Dec, recorded as D-068 in `docs/STEWARD_ENGINE_DECISIONS.md`. Sell-through matches both layouts through `product_resolution_standard.resolve_product_by_identifiers`. The rules:
+- exact separator-free keys;
+- a one-segment peel, accepted only on a unique full-code match;
+- embedded codes read from multi-word text;
+- a barcode always wins;
+- step 5 for barcodes missing from the catalogue;
+- lifecycle narrowing as of the row date;
+- customer memory unchanged (`apply_customer_memory`);
+- per-row evidence and worklist flags.
+
+DSI, shipments, line-up, SKU economics and CPOR are unchanged and were compared in shadow only. `_product_token_key`, the index maps and the index cache are unchanged (0 diff lines). Commits are listed in D-068.
+- **Clone replay** of every staged CST row (559,191, read-only): Makro +123, Evetech +364, CM +449 rows resolved, with no product changes. Job 1712: +1,586 resolved and 2,621 ready suggestions (2972, 4516, 3033, FX608JHI, one typo barcode); 90MP/90YH/90GC/90NV unchanged. 460 older-layout Incredible Connection rows move to the product their own Barcode column names, and are flagged. On older layouts a payload Barcode/EAN/UPC column now takes the barcode rules: 2,135 rows that HEAD already held become ready suggestions showing both barcodes.
+- **Shadow (clone, read-only)** of DSI and shipments: DSI 215,308 same, 1,426 newly resolved, 16 different, 2,816 newly held (twins DSI separates with its distributor tie-break). Shipments 106,385 same, 4,214 newly resolved, 228 different, 111 newly held. These are the gates for BACKLOG-302.
+- **Job 1712, units and value "?".** Units are parsed exactly (0 mismatches). 82 product candidates show 0 because their rows are stock-only. The value is a layout mapping gap, not a parser defect: only "Avg Price Sold Incl VAT" is mapped (26,192 rows); "Sales Value Excl VAT" (95,431 rows) is not.
+- **Open decision (Warren).** Treat GS1 in-store barcodes (starting "2") as "no barcode" in step 5? That would make FX608JHI auto-load instead of being a ready suggestion.
+- **cip_test.** An orphaned session (pid 36048) had held 1,243 locks for about 6.75 hours on a `DELETE FROM fact_customer_sellthrough`. Its client was gone, so it was cancelled with `pg_cancel_backend`. The 1712 workbook rerun under a new test feed (job 28499) stopped at the five-minute cap during its first Validate and was not rerun. Regression jobs 28493–28498 are on cip_test.
+- **Next.**
+  1. Full suites in a Cursor cloud agent (`docs/handoffs/2026-12-10/CLOUD-FULL-SUITES-PROMPT.md`, BACKLOG-305).
+  2. Warren's app test: see the D-068 hand-off.
+  3. BACKLOG-302–304.
 
 ## CST feeds: one job per file, feed-owned layouts (9–10 Dec 2026)
 
