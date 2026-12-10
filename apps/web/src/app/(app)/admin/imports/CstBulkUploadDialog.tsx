@@ -655,7 +655,7 @@ export function CstBulkUploadDialog({
             {!fixedCustomer && <FormControlLabel control={<Checkbox checked={shareArticles}
               onChange={(e) => setShareArticles(e.target.checked)} />}
               label="Article numbers shared across this feed's customers" />}
-            <Button disabled={createFeed.isPending} onClick={() => createFeed.mutate()}>Create feed "{feedInput.trim()}"</Button>
+            <Button disabled={createFeed.isPending} onClick={() => createFeed.mutate()}>Create feed &ldquo;{feedInput.trim()}&rdquo;</Button>
             {createFeed.isError && <Alert severity="error">{safeDisplayError(createFeed.error)}</Alert>}
           </Stack>}
           {feed && feed.fixed_customer_id == null && (
