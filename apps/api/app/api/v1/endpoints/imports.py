@@ -1183,7 +1183,6 @@ class CstFeedCreate(BaseModel):
 
 @router.post("/cst/feeds", dependencies=_STEWARD_WRITE)
 def cst_create_feed(body: CstFeedCreate, user: dict = Depends(get_current_user)):
-    from app.services.imports.cst_feed_customers import VARIABLE_FEED_CODE_PREFIX
     from app.services.imports.cst_layouts import fixed_customer_feed, upload_customer
 
     name = " ".join(body.name.split())
@@ -1208,20 +1207,40 @@ def cst_create_feed(body: CstFeedCreate, user: dict = Depends(get_current_user))
             feed = fixed_customer_feed(db, customer.id)
             feed.name = name
         else:
-            template_id = db.scalar(select(ImportTemplate.id).where(ImportTemplate.slug == CST_TEMPLATE_SLUG))
-            if template_id is None:
-                raise HTTPException(status_code=409, detail="The sell-through import template is missing.")
-            key = hashlib.sha256(name.casefold().encode()).hexdigest()[:32]
-            feed = SourceDefinition(
-                tenant_id=tenant, import_template_id=template_id, code=f"{VARIABLE_FEED_CODE_PREFIX}{key}",
-                name=name, source_kind="file", is_active=True, is_hidden=False,
-                cst_shared_article_numbers=body.shared_article_numbers,
-            )
-            db.add(feed)
+            feed = _new_variable_feed(db, tenant, name, shared_article_numbers=body.shared_article_numbers)
         db.flush()
         result = _feed_record(feed)
         db.commit()
         return result
+
+
+def _new_variable_feed(db: Session, tenant: str, name: str, *, shared_article_numbers: bool = False) -> SourceDefinition:
+    """A feed whose files carry the customer in a column (D1). Caller holds the feeds lock."""
+    from app.services.imports.cst_feed_customers import VARIABLE_FEED_CODE_PREFIX
+
+    template_id = db.scalar(select(ImportTemplate.id).where(ImportTemplate.slug == CST_TEMPLATE_SLUG))
+    if template_id is None:
+        raise HTTPException(status_code=409, detail="The sell-through import template is missing.")
+    key = hashlib.sha256(name.casefold().encode()).hexdigest()[:32]
+    feed = SourceDefinition(
+        tenant_id=tenant, import_template_id=template_id, code=f"{VARIABLE_FEED_CODE_PREFIX}{key}",
+        name=name, source_kind="file", is_active=True, is_hidden=False,
+        cst_shared_article_numbers=shared_article_numbers,
+    )
+    db.add(feed)
+    return feed
+
+
+def _variable_feed_named(db: Session, tenant: str, name: str) -> SourceDefinition:
+    """The active variable-customer feed with this name, created when none matches (D5)."""
+    name = " ".join(name.split())
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:scope))"), {"scope": f"cst-feeds:{tenant}"})
+    for feed in db.scalars(_cst_feeds_query(tenant).where(SourceDefinition.cst_fixed_customer_id.is_(None))):
+        if " ".join(feed.name.split()).casefold() == name.casefold():
+            return feed
+    feed = _new_variable_feed(db, tenant, name)
+    db.flush()
+    return feed
 
 
 class CstFeedSettings(BaseModel):
@@ -1542,8 +1561,6 @@ async def cst_batch_create_jobs(
         raise HTTPException(status_code=400, detail="Choose a Monday for the report week.")
     await db.rollback()
     confirmed_year = _confirmed_year_form(cst_confirmed_year)
-    from app.services.imports.cst_layouts import create_customer_upload_jobs
-
     if not files:
         raise HTTPException(status_code=400, detail="At least one file is required")
     new_layouts: list[dict[str, Any]] = []
@@ -1571,27 +1588,15 @@ async def cst_batch_create_jobs(
     sniffed = await read_in_child(upload_columns, payload, expected, sheet)
 
     def _create_and_dispatch() -> list[dict[str, Any]]:
-        with SessionLocal() as sync_db:
-            if source_id is not None:
-                _selected_cst_feed(sync_db, source_id, tenant_id)
-            created = create_customer_upload_jobs(
-                sync_db,
-                customer_id=customer_id, source_id=source_id, sheet_name=sheet, report_week=report_week,
-                tenant_id=tenant_id,
-                filenames_and_bytes=payload,
-                new_layouts=new_layouts,
-                sales_only=_truthy_form(cst_sales_only),
-                stock_only=_truthy_form(cst_stock_only),
-                confirmed_year=confirmed_year,
-                # The import mode picked in the wizard: apply loads matched rows as the file is read.
-                import_mode="validate" if source_id is not None else mode,
-                process=False,
-                sniffed=sniffed,
-            )
-        for outcome in created:
-            if outcome.get("outcome") == "created":
-                outcome.update(_dispatch_cst_upload_job(int(outcome["import_job_id"])))
-        return created
+        return _create_and_dispatch_cst_jobs(
+            tenant_id=tenant_id, customer_id=customer_id, source_id=source_id, sheet=sheet,
+            report_week=report_week, payload=payload, new_layouts=new_layouts,
+            sales_only=_truthy_form(cst_sales_only), stock_only=_truthy_form(cst_stock_only),
+            confirmed_year=confirmed_year,
+            # The import mode picked in the wizard: apply loads matched rows as the file is read.
+            import_mode="validate" if source_id is not None else mode,
+            sniffed=sniffed,
+        )
 
     try:
         outcomes = await asyncio.to_thread(_create_and_dispatch)
@@ -1601,6 +1606,118 @@ async def cst_batch_create_jobs(
         "group_count": sum(1 for o in outcomes if o.get("outcome") == "created"),
         "jobs": outcomes,
     }
+
+
+def _create_and_dispatch_cst_jobs(
+    *, tenant_id: str, payload: list[tuple[str, bytes]], sniffed: list, customer_id: int | None = None,
+    source_id: int | None = None, sheet: str | None = None, report_week: date | None = None,
+    new_layouts: list[dict[str, Any]] | None = None, sales_only: bool = False, stock_only: bool = False,
+    confirmed_year: int | None = None, import_mode: str = "validate", extra_metadata: dict | None = None,
+) -> list[dict[str, Any]]:
+    """Store one job per file (D2), then hand each to the worker. Sync: call off the event loop."""
+    from app.services.imports.cst_layouts import create_customer_upload_jobs
+
+    with SessionLocal() as sync_db:
+        if source_id is not None:
+            _selected_cst_feed(sync_db, source_id, tenant_id)
+        created = create_customer_upload_jobs(
+            sync_db,
+            customer_id=customer_id, source_id=source_id, sheet_name=sheet, report_week=report_week,
+            tenant_id=tenant_id, filenames_and_bytes=payload, new_layouts=new_layouts or [],
+            sales_only=sales_only, stock_only=stock_only, confirmed_year=confirmed_year,
+            import_mode=import_mode, process=False, sniffed=sniffed,
+        )
+        if extra_metadata:
+            for outcome in created:
+                if outcome.get("outcome") == "created":
+                    job = sync_db.get(ImportJob, int(outcome["import_job_id"]))
+                    job.staged_metadata = {**(job.staged_metadata or {}), **extra_metadata}
+            sync_db.commit()
+    for outcome in created:
+        if outcome.get("outcome") == "created":
+            outcome.update(_dispatch_cst_upload_job(int(outcome["import_job_id"])))
+    return created
+
+
+@router.post("/jobs/{job_id}/cst-retry-archive", dependencies=_STEWARD_WRITE)
+async def cst_retry_archived_workbook(
+    job_id: int, db: AsyncSession = Depends(get_db), user: dict = Depends(get_current_user),
+):
+    """Retry a former group intake job's stored workbook through its feed (D1-D3).
+
+    Jobs made by the former group upload keep the original workbook, its worksheet, its customer
+    column and its mapping in ``staged_metadata.cst_group_intake``. This makes one new job from that
+    stored file through the feed path, without a new upload. The former job is not changed; the new
+    job records ``cst_retry_of``. A second call while that retry exists returns it.
+    """
+    from app.services.imports.cst_file_preview import read_in_child, upload_columns
+    from app.services.imports.cst_layouts import layout_signature
+
+    await db.rollback()
+    tenant = tenant_id_from_user(user)
+
+    def _plan() -> dict[str, Any]:
+        with SessionLocal() as sync_db:
+            job = _get_cst_job_sync(sync_db, job_id, user)
+            state = (job.staged_metadata or {}).get("cst_group_intake") or {}
+            override = state.get("layout_override") or {}
+            key, sheet, column = state.get("original_key"), override.get("sheet"), override.get("customer_column")
+            mapping = {h: t for h, t in (state.get("field_mapping") or {}).items() if t != "raw_customer_token"}
+            if not key:
+                raise HTTPException(status_code=409, detail="This job has no stored group workbook to retry.")
+            if not (sheet and column and mapping):
+                raise HTTPException(
+                    status_code=409,
+                    detail="This workbook was never mapped. Upload it again from the sell-through upload dialog.",
+                )
+            existing = sync_db.scalar(
+                select(ImportJob.id).where(
+                    ImportJob.tenant_id == tenant,
+                    ImportJob.template_slug == CST_TEMPLATE_SLUG,
+                    ImportJob.staged_metadata["cst_retry_of"].as_integer() == job_id,
+                    ImportJob.status != "failed",
+                ).order_by(ImportJob.id.desc())
+            )
+            if existing is not None:
+                return {"existing": int(existing)}
+            feed = _variable_feed_named(sync_db, tenant, state.get("feed_name") or job.file_name or "Group report")
+            sync_db.commit()
+            return {
+                "key": key, "filename": job.file_name or "group-workbook.xlsx", "sheet": sheet,
+                "mapping": {**mapping, column: "raw_customer_token"}, "feed_id": int(feed.id),
+                "sales_only": bool(state.get("sales_only")), "stock_only": bool(state.get("stock_only")),
+                "confirmed_year": state.get("confirmed_year"),
+            }
+
+    plan = await asyncio.to_thread(_plan)
+    if "existing" in plan:
+        return {"group_count": 0, "jobs": [{"outcome": "existing", "import_job_id": plan["existing"]}]}
+    # No transaction is open while the stored workbook is read.
+    data = await asyncio.to_thread(get_storage_backend().read, plan["key"])
+    payload = [(plan["filename"], data)]
+    expected = await asyncio.to_thread(_cst_expected_columns)
+    sniffed = await read_in_child(upload_columns, payload, expected, plan["sheet"])
+    info = sniffed[0] if sniffed else None
+    if not info or "error" in info:
+        raise HTTPException(status_code=400, detail="The stored workbook could not be read on its worksheet.")
+    layouts = [{
+        "signature": layout_signature(info["columns"]), "name": f"{plan['sheet']} layout",
+        "field_mapping": plan["mapping"],
+    }]
+
+    def _create() -> list[dict[str, Any]]:
+        return _create_and_dispatch_cst_jobs(
+            tenant_id=tenant, source_id=plan["feed_id"], sheet=plan["sheet"], payload=payload,
+            sniffed=sniffed, new_layouts=layouts, sales_only=plan["sales_only"],
+            stock_only=plan["stock_only"], confirmed_year=plan["confirmed_year"],
+            extra_metadata={"cst_retry_of": job_id},
+        )
+
+    try:
+        outcomes = await asyncio.to_thread(_create)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"group_count": sum(1 for o in outcomes if o.get("outcome") == "created"), "jobs": outcomes}
 
 
 @router.get("/jobs/{job_id}/rows")
@@ -2569,7 +2686,7 @@ def cst_load_matched_rows(
         if preview_token and job.stage != "loaded":
             raise HTTPException(status_code=409, detail="Re-check is available for a loaded sell-through job.")
         if (job.staged_metadata or {}).get("cst_group_intake"):
-            raise HTTPException(status_code=409, detail="Retry this workbook from the sell-through upload dialog.")
+            raise HTTPException(status_code=409, detail="This job used the former group upload. Use Retry workbook on the job.")
         job.status = "running"
         persist_pipeline_queued_at(sync_db, job)
         if recheck_task_id:

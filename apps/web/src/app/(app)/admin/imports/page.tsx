@@ -771,6 +771,21 @@ function AdminImportsPageContent() {
   const cstJobLoaded = importJobApplyIsLoaded(cstJobDetail?.stage ?? '', cstJobDetail?.status ?? '');
   const cstJobMode = cstJobDetail?.import_mode?.trim().toLowerCase();
   const legacyCst = cstJobDetail?.staged_metadata?.cst_group_intake as { feed_name?: string } | undefined;
+  // A former group-upload job: retry its stored workbook through the feed, without a new upload.
+  const retryCstArchive = useMutation({
+    mutationFn: (id: number) =>
+      apiPost<{ jobs: { outcome: string; import_job_id?: number; error?: string }[] }>(
+        `/api/v1/imports/jobs/${id}/cst-retry-archive`, {},
+      ),
+    onSuccess: (data) => {
+      const next = data.jobs.find((j) => j.import_job_id != null)?.import_job_id;
+      if (next != null) {
+        setLastJobId(next);
+        setActiveStep(5);
+      }
+      void qc.invalidateQueries({ queryKey: ['import-jobs'] });
+    },
+  });
   const { data: cstProgress } = useImportJobProgressQuery(lastJobId, { enabled: cstJobRunning });
   const cstProgressLabel = cstProgress?.phase_label ?? cstJobDetail?.stage?.replace(/_/g, ' ');
   const cstRunningReport = (
@@ -4880,11 +4895,22 @@ function AdminImportsPageContent() {
         ) : null}
 
         {isCst && legacyCst && !cstJobLoaded && !cstJobRunning && lastJobId != null && activeStep >= 4 ? (
-          <Alert severity="warning" action={<Button onClick={() => {
-            setRetryCst({filename: cstJobDetail?.file_name ?? undefined, feed: legacyCst.feed_name});
-            setCstBulkUploadOpen(true);
-          }}>Retry workbook</Button>}>
-            {cstJobDetail?.error_summary || 'This upload uses the previous group workflow.'} Select the original file to validate it in a new job.
+          <Alert severity="warning" data-testid="cst-legacy-group-retry" action={
+            <Stack direction="row" spacing={1}>
+              <Button disabled={retryCstArchive.isPending} data-testid="cst-retry-archive"
+                onClick={() => retryCstArchive.mutate(lastJobId)}>
+                {retryCstArchive.isPending ? 'Retrying…' : 'Retry workbook'}
+              </Button>
+              <Button disabled={retryCstArchive.isPending} onClick={() => {
+                setRetryCst({filename: cstJobDetail?.file_name ?? undefined, feed: legacyCst.feed_name});
+                setCstBulkUploadOpen(true);
+              }}>Upload again</Button>
+            </Stack>}>
+            {cstJobDetail?.error_summary || 'This upload uses the previous group workflow.'} Retry validates the stored
+            workbook in a new job through its feed; this job stays as it is.
+            {retryCstArchive.isError && (
+              <Typography variant="body2" color="error" sx={{ mt: 1 }}>{safeDisplayError(retryCstArchive.error)}</Typography>
+            )}
           </Alert>
         ) : null}
 
