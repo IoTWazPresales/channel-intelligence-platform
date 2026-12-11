@@ -1,0 +1,90 @@
+# CPOR imports in the Import Centre: differences from the DSI flow
+
+**Date:** 2026-12-11 · **Branch:** `feat/cpor-import-centre-20261211` (from `b5a5db5c`)
+**Decision (Warren, 11 Dec):** CPOR historical cases and CPOR payment evidence become two import
+types in the Import Centre (`/admin/imports`). Same flow and shared components as the other
+imports: pick the type → upload → map → validate → steward → apply. The Plan templates entry and the
+payment-evidence-import page stop being separate flows; the old routes redirect.
+
+Reference: the DSI flow in `apps/web/src/app/(app)/admin/imports/page.tsx` (type card, Stepper,
+`ImportFileUploadZone`, `CanonicalColumnMappingPanel`, `ImportJobValidateProgressPanel`,
+`DsiImportJobResolutionSection`, Apply step) and `docs/STEWARD_EXPERIENCE_CONTRACT.md` S1–S14.
+
+Pages compared (AS-IS at `b5a5db5c`):
+- **H** = `commercial-planner/cpor-cases/historical-import/page.tsx` (`?upload=1` / `?learn=1`) +
+  `CporHistoricalImportJobResolutionSection.tsx`.
+- **P** = `commercial-planner/cpor-cases/payment-evidence-import/page.tsx`.
+
+Classes: **MIGRATE** = move to the shared Import Centre flow / shared component in this unit.
+**CORRECT** = the CPOR page was wrong or the decision changes it; fixed in this unit.
+**BLOCKED** = needs a decision, a schema change or new backend outside this unit's limits
+(no new importer, endpoint family or parser); recorded, not built.
+
+## 1. Latest-report safety (read first, kept exactly)
+
+Quoted from the code at `b5a5db5c`; nothing in this unit changes it.
+
+- **Historical, validate** (`services/cpor/historical_import/validate.py` lines 94–126): a row whose
+  case ID (upper-cased) equals a case with `origin == "native"` gets the flag and case blocker
+  `case_code_collision_native`; `case_apply_blockers` keeps the case staged.
+- **Historical, apply** (`historical_import/apply_sync.py` lines 181–183):
+  `existing = db.scalar(select(CporCase).where(CporCase.case_code == case_code))`
+  `if existing is not None and (existing.origin or "native") != "historical_import": raise RuntimeError("native_collision")`.
+  The case is counted blocked (`apply_error:RuntimeError:native_collision`), its rows stay in
+  `import_cpor_historical_staging_line`, and the existing case is not touched. Only a case that a
+  historical import created (`origin = historical_import`) is updated by a later historical file.
+- Planner-created cases carry `origin = proposed_by_cip` (`promo_plan_builder.py` line 1176) or
+  `stock_action`; they are not `native`, so validate does **not** flag them, but apply refuses them
+  (any origin other than `historical_import`). Observation: such a row reads "ready" until Apply,
+  which then reports it blocked. Kept exactly as instructed; recorded as a finding (BACKLOG).
+- **Payment evidence** (`payment_evidence/resolve.py` lines 32–94, `apply_sync.py`): a row whose
+  case ID equals an existing `cpor_case.case_code` is linked (`linked_case_id`) and written to
+  `cpor_payment_evidence` with the case id; file case status is stored as `case_status_raw` only
+  ("Case status from file is evidence-only — never overwrites cpor_case.status", `apply_sync.py`
+  line 3). A shell case is created only for a row the steward marked and only when no case has that
+  code (`_ensure_shell_case`, lines 40–49). `record_paid_evidence` adds one `paid` ledger row per
+  paid/closed evidence row; it does not change the case.
+
+Verdict: the current code does **not** overwrite the workflow state of a case created in CIP. No STOP.
+
+## 2. Difference table
+
+| # | Area | CPOR AS-IS | DSI reference | Class | Closed by |
+|---|------|------------|---------------|-------|-----------|
+| E1 | Entry, historical | Plan templates → **Upload historical cases** (`historical-import?upload=1`) and **Learn a column map** (`?learn=1`) open an own wizard inside Promotions & Funding | Type card in Import Centre | MIGRATE | Card in Import Centre; Plan templates buttons open `/admin/imports?template=cpor_historical_cases`; `?upload=1` / `?learn=1` redirect there |
+| E2 | Entry, payments | Payments lens, nav **Payments**, case panel "Payment import wizard" and unlinked overlay rows open `payment-evidence-import` | Type card | MIGRATE | Same; Payments lens and nav open `/admin/imports?template=cpor_payment_evidence`; the route redirects (keeps `?code=`) |
+| E3 | Type visibility | Both templates are `hidden` + `admin_only` (`template_definitions.py`); `/imports/templates` and `/imports/sources` hide them from everyone but admins, so a planner's old page showed "No active source" | Listed for every role; steward-only types are disabled for planners (N-0086) | CORRECT | API lists both CPOR types (and their default source) as Import Centre types for every signed-in role; definitions updated for fresh databases. The stored rows on `cip` are not written |
+| E4 | Access | Upload/process admit planners (`PLANNER_UPLOAD_TEMPLATES`); historical map/validate/plan/apply are **ADMIN only** (N-0038, `cpor_historical_import.py` line 60); payment writes admit steward, planner, admin | Steward/admin per type | CORRECT | Historical writes admit admin, steward and planner (Warren 11 Dec). Every other type stays steward/admin |
+| E5 | Access, finance | Decision names "finance"; no finance role exists (`finance_reviewer` → viewer, `core/security.py`) | — | BLOCKED | Needs Warren: give viewers CPOR imports, or add a role (role model change). Nothing granted to viewers |
+| S1 | Steps | H: four clickable chips (Upload / Validate / Resolve entities / Apply). P: no steps | `Stepper`: Import type → Data provider → Template details → Import mode → Upload → Column mapping → Validate → Apply | MIGRATE | Stepper: Import type → Template details → Upload file → Column mapping → Validate & resolve → Apply. No provider (one default source, `requires_provider=false`) and no mode (always validate first, like DSI) |
+| S2 | Template details | None; H shows "Profile: … column map is profile-driven" | Required / optional / accepted files / what happens | MIGRATE | Shared Template details step with CPOR "what happens" copy |
+| U1 | Upload control | H/P: plain button + hidden file input + "Upload & validate" | `ImportFileUploadZone` (drag and drop) | MIGRATE | `ImportFileUploadZone` |
+| U2 | Upload processing | H: `run_sync=false` then validate. P: `run_sync=true`, so parse + stage + resolve run inside the upload request | Upload stages; validate is async with progress | MIGRATE | Both upload with `run_sync=false`; validate after mapping |
+| M1 | Column mapping | None. The stored mapping profile's aliases decide columns silently | `CanonicalColumnMappingPanel`, samples, required chips, saved before validate | MIGRATE | Mapping step with the shared panel. Headers and samples read from the job file through the existing parsers' header rules; the job's choice is saved on the job and used by the existing parser on validate. Existing CPOR routers gain `mapping-state` / `field-mapping` on the job (no new family) |
+| M2 | Remap after validate | — | DSI can remap and re-validate | CORRECT (limit) | Mapping is editable until the first validate; after that it shows read-only and says to upload again. Re-validating with a new map would leave the old map's staging rows (staging keys are global, not per job) |
+| M3 | Sheet roles | Which sheets are read is fixed in the profile by sheet name | DSI picks sheets per file | BLOCKED | Changing sheet roles writes the tenant-wide mapping profile. Needs Warren's call; recorded |
+| M4 | Remembered mapping | Profile is the memory | DSI remembers per provider | BLOCKED | A job's mapping is not written back to the profile (same reason as M3) |
+| V1 | Validate, historical | Async (`imports.process_job`), progress panel, bell task `cpor_historical_import` | Same bar | MIGRATE | Same endpoint and progress, inside the Import Centre |
+| V2 | Validate, payments | Synchronous in the upload request; no progress; no bell | Async + progress + bell | MIGRATE | `/imports/jobs/{id}/process` (existing, async) + `ImportJobValidateProgressPanel` + bell registration |
+| V3 | Validate failure | H: generic "Validation failed… retry upload". P: a parse failure left a failed job with no message | Job error summary shown | MIGRATE | Failed state shows the job's error summary and blocking errors |
+| W1 | Steward, historical | `CporHistoricalImportJobResolutionSection` already composes the shared engine (S1 shell, S2 tabs, S3 filters + 300 ms search, S4 columns, S5–S7 drawer, S8 bulk, S9 plan, S12 pagination, S13 feedback) | `DsiImportJobResolutionSection` | MIGRATE | Moved (git mv, not copied) to `admin/imports/cpor/` as the importer's one section file (contract rule 5); mounted in the Import Centre |
+| W2 | Steward, payments | Bare MUI tabs, flat list cut at 40 rows, inline "Map" form, no drawer, no counts, no filters, no search, no selection | Shared engine S1–S13 | MIGRATE | `CporPaymentImportJobResolutionSection` composes `StewardWorkspaceViewportShell`, `StewardEntityTabsBar` (with counts), `StewardCandidateFilters` + debounced search, `ImportStewardCandidateWorkspace`, `StewardCandidateDrawer` + `StewardEvidenceSummary` + override search, `BulkSelectionToolbar` |
+| W3 | S7 ranked suggestions, payments | Payment resolve is exact name/code only; candidates carry no suggestions | Ranked cards | BLOCKED | Needs a suggestion engine for payment tokens (new resolver). Drawer shows evidence + search-any-master override |
+| W4 | S8 bulk, payments | None | Preview → apply with per-row errors | MIGRATE | Bulk map: preview dialog lists the tokens, apply runs the existing `map-token` per token and reports per-token errors |
+| W5 | S9 resolution plan, payments | None | Plan compute/apply | BLOCKED | No suggestions to plan from (W3); a payment plan engine is new backend |
+| W6 | S10 async apply, payments | `POST /payment-evidence/jobs/{id}/apply` writes in the request | Async apply + progress | BLOCKED | Needs a new worker task kind. Kept synchronous; the UI shows a running state and the result |
+| W7 | Unlinked cases / shell | "Unlinked cases" tab → "Mark shell"; customer map has "also mark shell cases" checkbox | — (CPOR-specific) | MIGRATE | Third entity tab "Unlinked cases"; drawer action "Create shell case on apply"; checkbox kept in the customer drawer |
+| W8 | Case ID focus | `payment-evidence-import?code=…` shows applied evidence for that case ID and filters tokens | — | MIGRATE | `?code=` is carried to the Import Centre; the payment step shows the applied evidence for that case ID and pre-fills the steward search |
+| W9 | Resolution destination (D-066) | CPOR tokens are not in `/admin/mappings?workspace=resolve` | Contract rule 7 | BLOCKED | Adding CPOR entity types to the mappings workspace is its own unit; unchanged by this one |
+| A1 | Apply, historical | Inline warning + Confirm, async apply, progress, "Apply finished… origin=historical_import" | Apply step, confirm, progress, load report | MIGRATE | Apply step: confirm dialog, same endpoint, progress panel, result |
+| A2 | Apply result detail | Applied / blocked counts only | Load report | CORRECT | Lists each blocked case ID with its reasons (for example `native_collision`: a case created in CIP is never overwritten) |
+| A3 | Apply, payments | One click "Apply evidence", no confirm in the UI | Confirm | MIGRATE | Confirm dialog with the row, case and shell counts |
+| P1 | Task manager | H registers bell tasks; P none | Bell for validate/apply | MIGRATE | Both register |
+| J1 | Import jobs grid / revisit | CPOR jobs appear in the grid; `?job=` does not reopen them | `?job=` reopens DSI/CST at the right step | MIGRATE | `?job=<id>` reopens a CPOR job at mapping, steward or apply |
+| X1 | Errors | `safeDisplayError` alerts | Same + dismissable feedback | MIGRATE | Shared feedback in the sections |
+| X2 | Empty states | H: "Upload and validate a CPOR historical workbook…"; P: "No unresolved customer tokens." | Workspace empty copy | MIGRATE | Workspace empty copy per tab |
+| X3 | Copy | P: "profile maps tenant columns onto case ID…", "Template-driven export is not built". H: "origin=historical_import", "entity tokens are stewarded" | Plain words | CORRECT | Plain copy |
+| X4 | CSV payments | Template accepts `.csv`; the payment parser opens files with openpyxl only | — | BLOCKED | Parser change; recorded. Accepted types left as the template states |
+
+Every MIGRATE and CORRECT row above is closed in the commits listed in `docs/memory/CURRENT.md`
+for 11 Dec. BLOCKED rows are BACKLOG-307.
