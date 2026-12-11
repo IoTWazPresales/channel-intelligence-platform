@@ -84,7 +84,14 @@ Verdict: the current code does **not** overwrite the workflow state of a case cr
 | X1 | Errors | `safeDisplayError` alerts | Same + dismissable feedback | MIGRATE | Shared feedback in the sections |
 | X2 | Empty states | H: "Upload and validate a CPOR historical workbook…"; P: "No unresolved customer tokens." | Workspace empty copy | MIGRATE | Workspace empty copy per tab |
 | X3 | Copy | P: "profile maps tenant columns onto case ID…", "Template-driven export is not built". H: "origin=historical_import", "entity tokens are stewarded" | Plain words | CORRECT | Plain copy |
-| X4 | CSV payments | Template accepts `.csv`; the payment parser opens files with openpyxl only | — | BLOCKED | Parser change; recorded. Accepted types left as the template states |
+| X4 | CSV payments | Template accepts `.csv`; the payment parser opens files with openpyxl only | — | BLOCKED (UI corrected) | The upload control now offers workbook types only, so nobody can pick a CSV the parser cannot read. Reading CSV is a parser change; the template row on `cip` still lists `.csv` |
+| X5 | Payment apply | Every payment apply raised `UnboundLocalError` (a function-local re-import shadowed `CporPaymentEvidence`); pre-existing on `main` | Apply writes | CORRECT | Fixed; regression test on cip_test |
+| X6 | Historical job note | A later successful apply left the earlier "N case(s) blocked; 0 applied" note in the jobs grid | Note matches the last apply | CORRECT | The note is written from each apply's own counts |
+| X7 | Learn a column map | Plan templates had a separate **Learn a column map** button | Mapping step per job | CORRECT | Button removed; `?learn=1` redirects to the Import Centre type, where the mapping step does this job by job (see M4 for remembering it) |
+| X8 | Payment amounts | Payment candidates carried no amount | Evidence shows value | CORRECT | `amount_total` per token in all three candidate branches; shown in the grid and drawer |
+| W10 | Payment S14 stable IDs | Payment candidates have no persisted surrogate ID (historical has one, Unit C) | Stable row IDs | BLOCKED | Needs a table (schema change). Rows key on the token for now |
+| F1 | Planner case reads "ready" | Validate flags only `origin == "native"`; a planner case (`proposed_by_cip`) with the same case ID reads ready until Apply blocks it (`native_collision`) | Collision shown at validate | BLOCKED (finding) | Apply is safe (proven on cip_test: workflow unchanged). Showing it at validate changes the validate rules; recorded |
+| F2 | Live configuration | The live tenant profile has no `cpor_channels` and no `profit_reservation_margins` | — | BLOCKED (config) | Historical apply reports "no CPOR channels are set up (Settings)" per case until channels are set in Settings. Not changed on `cip` |
 
-Every MIGRATE and CORRECT row above is closed in the commits listed in `docs/memory/CURRENT.md`
-for 11 Dec. BLOCKED rows are BACKLOG-307.
+Closed in commits `b186053f` (API), `db5ee84f` (web) and `ee437c3d` (payment apply, job note,
+refresh after async runs, copy). BLOCKED rows are BACKLOG-307.

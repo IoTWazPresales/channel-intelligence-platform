@@ -4667,3 +4667,15 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **Regression traps** — DSI's tie-break is distributor-scoped, so do not reuse it for a customer. A shipment ranking must never override a unique barcode or the customer's own alias. Run the clone replay before and after, and review every row whose product changes.
 
 **TRIGGER** — Running change (several products left after narrowing) becomes a top reason on the steward's sell-through worklist.
+
+## BACKLOG-307 — CPOR Import Centre: blocked rows from the 11 Dec move (open, 11 Dec 2026)
+
+**Idea** — Close the rows the CPOR Import Centre move could not close inside its limits (`docs/audits/CPOR_IMPORT_CENTRE_DIFFERENCES_20261211.md`): E5 (finance role), M3/M4 (sheet roles and remembered mapping write the tenant-wide profile), W3/W5 (ranked suggestions and a resolution plan for payment names), W6 (async payment apply), W9 (CPOR names in the mappings workspace), W10 (persisted payment row IDs, a schema change), X4 (CSV payments), F1 (show a planner-case collision at validate, not only at apply) and F2 (live `cpor_channels` and margins not configured).
+
+**Why it matters** — Both CPOR types run end to end in the Import Centre. These rows are where they still differ from DSI, plus two configuration gaps that stop a live historical apply.
+
+**Resume context** — Every row has its reason in the difference table. E5, M3/M4 and F2 need Warren's call. W10 needs a schema change and must stop for review.
+
+**Regression traps** — A case created in CIP must never be overwritten by a report row (`native_collision`; proven on cip_test 11 Dec). Payment case status stays evidence only.
+
+**TRIGGER** — Warren names the finance role, or a live CPOR import needs one of these rows.

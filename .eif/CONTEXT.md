@@ -19,6 +19,10 @@ owner:
 
 ## Core business rules
 
+- CPOR historical cases and CPOR payment evidence are imports, run only in the Import Centre (`/admin/imports`) with the shared steward workspace. Older entry routes redirect there (Warren, 11 Dec 2026).
+- A report row whose case ID matches a case created in CIP is never written over that case: historical apply blocks it (`native_collision`), and payment evidence links to the case with the file's case status kept as evidence only.
+- Planners can run the two CPOR import types; every other import type needs the steward or admin role (N-0086).
+
 ## Architecture overview
 
 ## Integration landscape
@@ -32,6 +36,8 @@ owner:
 ## Naming and coding conventions
 
 ## Enduring constraints
+
+- A historical CPOR apply needs `cpor_channels` configured in the tenant profile; planner case creation needs `profit_reservation_margins`.
 
 ## Canonical references
 
