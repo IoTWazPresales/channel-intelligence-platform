@@ -1070,3 +1070,46 @@ ASSERTED — the scoped graph filter returned no duplicate group for this stage.
 
 The shipment and CST compute wrappers are identical after normalization (group 15). The CST, shipment and CPOR apply-summary helpers also score 1 (group 18). Their summary chips and confidence cells have high, lower-than-one scores (groups 2 and 78). The three header detectors are grouped by name without a similarity score (group 161). Their search bounds and scoring policies must be compared before a swap. See the linked group members above.
 
+
+## 3. Speed from saved jobs
+
+ASSERTED — read-only observation from local `cip` on 2026-12-11. The identity query returned `cip` and the session reported `transaction_read_only = on`. The sample takes the three highest job IDs per importer, including failures. Population counts include all saved statuses. A variable customer mapping or the older group-intake metadata identifies the group flow. [Job timestamps](../../apps/api/app/models/ingestion.py#L84), [group discriminator](../../apps/api/app/services/imports/customer_sell_through.py#L1345).
+
+ASSERTED — seconds are completed_at minus started_at. Rates divide the specified row counter by that interval. It can span review, queuing or a retry. Stage timestamps outside that interval are retained as landmarks only. Current case-line counts can change on reparse. [Case ownership](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L878), [case lines](../../apps/api/app/models/commercial_lineup.py#L63), [PM timestamp begins during inference](../../apps/api/app/services/imports/product_master_workflow.py#L542).
+
+| Importer (population) | Job | Status | Rows and counter | Start (local SAST) | Seconds | Rows/s | Recorded stage landmarks or durations |
+|---|---:|---|---|---|---:|---:|---|
+| bulk_lineup_backfill (61) | 794 | completed | 120 · `lineup_parse_options.bu_report.per_tier.product.total_rows` | 2026-08-05 12:54:57 | 5.10 | 23.54 | No stage interval recorded |
+| bulk_lineup_backfill (61) | 792 | completed | 185 · `lineup_parse_options.bu_report.per_tier.product.total_rows` | 2026-08-04 16:55:46 | 5.42 | 34.13 | No stage interval recorded |
+| bulk_lineup_backfill (61) | 790 | completed | 289 · `lineup_parse_options.bu_report.per_tier.product.total_rows` | 2026-08-03 17:07:17 | 3.48 | 82.96 | No stage interval recorded |
+| cpor_historical_cases (5) | 978 | completed_with_errors | 18,302 · `cpor_historical.row_count` | 2026-08-13 10:26:31 | 651.24 | 28.10 | cpor_historical.apply.completed_at 2026-08-13 08:37:22+0000 |
+| cpor_historical_cases (5) | 560 | completed_with_errors | 17,256 · `cpor_historical.row_count` | 2026-07-23 14:07:26 | 722,454.71 | 0.02 | cpor_historical.apply.completed_at 2026-07-31 20:48:21+0000 |
+| cpor_historical_cases (5) | 559 | completed | 17,256 · `cpor_historical.row_count` | 2026-07-22 16:48:32 | 102.89 | 167.72 | No stage interval recorded |
+| cpor_payment_evidence (2) | 977 | completed | 3,375 · `cpor_payment_evidence.staged_rows` | 2026-08-12 12:28:25 | 239.99 | 14.06 | pipeline_started_at 2026-08-12 10:28:25+0000 |
+| cpor_payment_evidence (2) | 976 | failed | unrecorded | unrecorded | unrecorded | — | No stage interval recorded |
+| CST group (4) | 1713 | completed | 385,589 · `customer_sellthrough_flat.total_rows` | 2026-12-10 16:53:20 | 546.85 | 705.11 | No stage interval recorded |
+| CST group (4) | 1712 | completed | 385,589 · `customer_sellthrough_flat.total_rows` | 2026-12-10 17:10:53 | 557.24 | 691.97 | No stage interval recorded |
+| CST group (4) | 1711 | failed | unrecorded | 2026-12-09 19:20:12 | 1,070.03 | — | No stage interval recorded |
+| CST single (132) | 1709 | completed | 10,807 · `customer_sellthrough_flat.total_rows` | 2026-12-09 11:08:51 | 198.63 | 54.41 | No stage interval recorded |
+| CST single (132) | 1708 | completed_with_errors | 8 · `inferred_schema.row_count` | 2026-12-09 10:55:39 | 4.24 | 1.89 | No stage interval recorded |
+| CST single (132) | 1707 | completed_with_errors | 8 · `inferred_schema.row_count` | 2026-12-09 10:55:08 | 5.82 | 1.38 | No stage interval recorded |
+| current_lineup (10) | 789 | completed | 2 · `linked case lines (current)` | 2026-08-03 14:42:23 | 3.14 | 0.64 | No stage interval recorded |
+| current_lineup (10) | 788 | completed | 63 · `linked case lines (current)` | 2026-08-03 14:42:20 | 3.09 | 20.41 | No stage interval recorded |
+| current_lineup (10) | 787 | completed | 63 · `linked case lines (current)` | 2026-08-03 14:39:56 | 2.91 | 21.67 | No stage interval recorded |
+| distributor_inventory (71) | 1670 | completed | 36,275 · `dsi_validate_rows_committed` | 2026-10-18 21:08:04 | 251.43 | 144.28 | distributor_si.applied_at 2026-10-18 19:15:01+0000<br>dsi_validate_checkpoint_at 2026-10-18 19:12:15+0000<br>dsi_post_validate_auto_apply.queued_at 2026-10-18 11:51:42+0000 |
+| distributor_inventory (71) | 1668 | completed_with_errors | 36,276 · `inferred_schema.row_count` | 2026-10-16 16:59:32 | 11.67 | 3,107.96 | No stage interval recorded |
+| distributor_inventory (71) | 604 | completed_with_errors | 513 · `dsi_validate_rows_committed` | 2026-07-30 17:52:28 | 9.46 | 54.24 | dsi_validate_checkpoint_at 2026-07-30 15:52:37+0000 |
+| inbound_shipments (56) | 1697 | completed | 8,071 · `shipment_evidence.total_lines_written_estimate` | 2026-10-29 14:06:51 | 8,499.53 | 0.95 | shipment_evidence.processed_at 2026-11-02 07:19:14+0000 |
+| inbound_shipments (56) | 1696 | completed | 8,068 · `shipment_evidence.total_lines_written_estimate` | 2026-10-29 13:09:30 | 2,292.18 | 3.52 | shipment_evidence.processed_at 2026-10-29 11:15:06+0000 |
+| inbound_shipments (56) | 1695 | completed | 7,935 · `shipment_evidence.total_lines_written_estimate` | 2026-10-29 12:05:21 | 3,088.30 | 2.57 | shipment_evidence.processed_at 2026-10-29 10:18:39+0000 |
+| product_master (6) | 95 | completed | 978 · `pm_staged_row_count` | 2026-06-18 21:58:57 | 533.34 | 1.83 | No stage interval recorded |
+| product_master (6) | 88 | completed | 17,591 · `pm_staged_row_count` | 2026-06-15 18:02:59 | 997.66 | 17.63 | No stage interval recorded |
+| product_master (6) | 31 | completed | 17,136 · `pm_staged_row_count` | 2026-05-31 21:52:59 | 39,975.82 | 0.43 | No stage interval recorded |
+| unified_lineup (9) | 299 | completed | 104 · `lineup_bu_resolution.per_tier.product.total_rows` | 2026-07-03 15:46:19 | 14.34 | 7.25 | No stage interval recorded |
+| unified_lineup (9) | 298 | completed | 104 · `lineup_bu_resolution.per_tier.product.total_rows` | 2026-07-03 10:44:40 | 14.50 | 7.17 | No stage interval recorded |
+| unified_lineup (9) | 222 | completed | 159 · `linked case lines (current)` | 2026-06-28 21:20:34 | 3.34 | 47.68 | No stage interval recorded |
+
+ASSERTED — the query returned no job population for historical line-up, customer master, distributor master, CPOR claim evidence, SKU economics, customer calendar, CST article aliases, listing CSV, the five scaffold slugs or the legacy fallback. Direct-request flows in §1 have no comparable job-clock measurement in this sample. Missing counters stay blank even when a file exists.
+
+ASSERTED — the displayed landmarks do not supply paired parser, resolver, steward and writer times. Shipment emits stage durations to logs, and DSI can profile its row loop and insert time in-process. Neither establishes a timing series on these sampled job records. [Shipment logger](../../apps/api/app/services/imports/shipment_evidence_import.py#L1259), [DSI insert timer](../../apps/api/app/services/imports/distributor_sales_inventory.py#L1881), [DSI loop timer](../../apps/api/app/services/imports/distributor_sales_inventory.py#L3100).
+
