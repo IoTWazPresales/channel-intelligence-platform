@@ -4653,3 +4653,17 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **Regression traps** — Never point the cloud run at `cip`. Known pre-existing `tsc` errors are not new failures; compare against `main`.
 
 **TRIGGER** — Before merging any branch that touches `product_resolution_standard.py`, `customer_sell_through.py` or the index cache.
+
+---
+
+## BACKLOG-306 — Shipment ranking as a sell-through tie-break (decided not to build, 11 Dec 2026)
+
+**Idea** — When a running-change barcode or a shared model leaves several products after lifecycle narrowing, rank them by this customer's shipment history and load the top one. This would be step 6's tie-break, scoped to the row's customer. Today the standard skips the tie-break for sell-through (`skipped_not_customer_scoped`), and the customer-scoped ranking in `cst_candidate_suggestions` (`cst_twin_picker`) only orders the steward's ready suggestion.
+
+**Why it matters** — Each running-change row the tie-break could settle is a steward decision today. It is worth building only once those rows are a real share of the steward's work.
+
+**Resume context** — Warren decided on 11 Dec 2026 not to build it now (D-068 addendum, decision 3). The shortlist reason and the narrowing evidence are stored on every row (`product_identifier_check.narrowing`, `suggestion_reason`). Count those rows per job to see whether the trigger has fired.
+
+**Regression traps** — DSI's tie-break is distributor-scoped, so do not reuse it for a customer. A shipment ranking must never override a unique barcode or the customer's own alias. Run the clone replay before and after, and review every row whose product changes.
+
+**TRIGGER** — Running change (several products left after narrowing) becomes a top reason on the steward's sell-through worklist.

@@ -16,6 +16,9 @@ this one in shadow only.
 5. A barcode that names nothing is flagged ``barcode_missing_in_catalogue``; the other identifiers
    must agree on one product, which resolves only when it has no barcode in the catalogue. A
    different catalogue barcode makes it a ready suggestion for the steward, never a resolution.
+   A GS1 restricted-circulation number (EAN-13 020-029, 040-049, 200-299; UPC-A 2 and 4: a
+   retailer's in-store code) is no barcode: it abstains (``abstained``), sets off no step 5 and
+   is never looked up or stored as an alias (Warren 2026-12-11, D-068 addendum).
 6. Several products left: lifecycle eligibility as of the row date (DSI's rules), else a shortlist.
    Lifecycle never rejects a single match: it resolves and is flagged. Shipment history is not
    used here: DSI's tie-break is scoped by distributor, not by the row's customer.
@@ -43,7 +46,12 @@ from app.services.imports.distributor_sales_inventory import (
     _product_eligible_for_dsi_auto,
     _product_token_key,
 )
-from app.services.imports.product_identifier_keys import embedded_model_keys, exact_key, peeled_key
+from app.services.imports.product_identifier_keys import (
+    embedded_model_keys,
+    exact_key,
+    is_restricted_circulation_barcode,
+    peeled_key,
+)
 
 
 def resolve_product_id_single_match(idx: ProductResolutionIndex, token: str) -> int | None:
@@ -94,6 +102,8 @@ _FAMILY_FIELDS: dict[str, tuple[str, ...]] = {SLOT_SALES_MODEL: ("model_name", "
 STATUS_UNIQUE = "unique"
 STATUS_AMBIGUOUS = "ambiguous"
 STATUS_NO_MATCH = "no_match"
+#: A restricted-circulation number in the barcode slot: counts as no barcode (D-068 addendum).
+STATUS_ABSTAINED = "abstained"
 
 RESULT_RESOLVED = "resolved"
 RESULT_SUGGESTED = "suggested"
@@ -112,6 +122,7 @@ MATCH_PEELED = "peeled"
 MATCH_EMBEDDED = "embedded"
 MATCH_STEWARD_ALIAS = "steward_alias"
 MATCH_CUSTOMER_ALIAS = "customer_alias"
+MATCH_RESTRICTED_CIRCULATION = "restricted_circulation"
 
 FLAG_DISAGREES_WITH_BARCODE = "identifier_disagrees_with_barcode"
 FLAG_BARCODE_MISSING = "barcode_missing_in_catalogue"
@@ -389,6 +400,11 @@ class _Choice:
     product_ids: tuple[int, ...] = ()
 
 
+def _deciding_barcodes(outcomes: Iterable[IdentifierOutcome]) -> list[IdentifierOutcome]:
+    """The row's barcodes that take part: a restricted-circulation number abstains."""
+    return [o for o in outcomes if o.is_barcode and o.status != STATUS_ABSTAINED]
+
+
 def _agreement(others: list[IdentifierOutcome], among: set[int] | None = None) -> _Choice:
     """What the non-barcode identifiers agree on, optionally only among the barcode's products."""
     unique = [
@@ -494,12 +510,22 @@ def resolve_product_by_identifiers(
                         MATCH_CUSTOMER_ALIAS,
                     )
                 )
+        elif slot == SLOT_BARCODE and is_restricted_circulation_barcode(token):
+            outcomes.append(
+                IdentifierOutcome(
+                    slot,
+                    token,
+                    STATUS_ABSTAINED,
+                    match=MATCH_RESTRICTED_CIRCULATION,
+                    key=exact_key(token) or None,
+                )
+            )
         elif slot == SLOT_BARCODE:
             outcomes.append(_match_barcode(maps, slot, token))
         else:
             outcomes.append(_match_code(idx, maps, slot, token, customer_code_alias))
     all_outcomes = tuple(outcomes)
-    barcodes = [o for o in all_outcomes if o.is_barcode]
+    barcodes = _deciding_barcodes(all_outcomes)
     others = [o for o in all_outcomes if not o.is_barcode]
     shown_barcode = next((o.token for o in barcodes), None)
 
@@ -667,7 +693,7 @@ def apply_customer_memory(
     customer code). They consult memory even when their value repeats the barcode's.
     """
     check = match.to_json()
-    barcodes = [o for o in match.outcomes if o.is_barcode]
+    barcodes = _deciding_barcodes(match.outcomes)
     # A barcode is never its own tie-breaker: a token read only as the row's barcode does not
     # consult memory. Every token with an alias is kept as evidence; products deduplicate only to
     # decide.
@@ -678,6 +704,9 @@ def apply_customer_memory(
         # Eligibility follows the occurrence: an independent column is always looked up as
         # written; any other token that is the barcode's is not.
         if token not in own_column and exact_key(token) in barcode_keys:
+            continue
+        if is_restricted_circulation_barcode(token):
+            # An in-store code is never an alias (D-068 addendum): nothing to look up.
             continue
         pid = customer_alias(token)
         if pid is not None:

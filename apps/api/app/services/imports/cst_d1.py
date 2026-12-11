@@ -33,6 +33,14 @@ def normalize_article_token(raw: str | None) -> str:
     return t if t and t != "nan" else ""
 
 
+def is_alias_barred(token: str | None) -> bool:
+    """A GS1 restricted-circulation number (a retailer's in-store code) is never stored as an alias
+    (Warren 2026-12-11, D-068 addendum)."""
+    from app.services.imports.product_identifier_keys import is_restricted_circulation_barcode
+
+    return is_restricted_circulation_barcode(token)
+
+
 def load_customer_article_aliases(
     session: Session, *, customer_id: int
 ) -> dict[str, list[CustomerArticleAlias]]:
@@ -129,7 +137,7 @@ def propose_customer_article_alias(
     ``uq_customer_article_alias_customer_article``.
     """
     key = normalize_article_token(article_token)
-    if not key:
+    if not key or is_alias_barred(key):
         return None
     if aliases is not None and key in aliases:
         return aliases[key][0]
@@ -473,6 +481,8 @@ def remember_cst_product_mapping(
     out: dict[str, Any] = {"token": key, "product_id": int(product_id), "valid_from": valid_from}
     if not key:
         return {**out, "outcome": "no_token"}
+    if is_alias_barred(key):
+        return {**out, "outcome": "restricted_circulation_barcode"}
     cust = session.get(DimCustomer, int(customer_id))
     tid = effective_tenant_id(getattr(cust, "tenant_id", None) if cust is not None else None)
     rows = list(

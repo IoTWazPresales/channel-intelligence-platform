@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-11 — D-068 addendum: GS1 restricted-circulation numbers (EAN-13 020–029/040–049/200–299, UPC-A 2/4) count as no barcode in the matcher and are never stored as aliases. On the clone, 1,828 rows change, all in job 1712 (FX608JHI → 70085). Shipment ranking for sell-through is BACKLOG-306, not built. A read-only Pepkor double-count check is in CURRENT.md.
 - 2026-12-10 — D-068: sell-through product matching moves to `product_resolution_standard` for both layouts. The rules are a barcode always wins, exact separator-free keys, a one-segment peel, step 5, lifecycle as of the row date, and customer memory unchanged. Shadow only for DSI/shipments (BACKLOG-302). Clone replay: no product changes for Makro/Evetech/CM; 1712 +1,586 resolved, 2,621 ready suggestions. Codex review must-fixes fixed. BACKLOG-302–305. Commits: a917d010 (code and tests; docs in the commit that adds this record).
 - 2026-12-10 — CST group feeds as one job per file per D1–D5 (`d1edc795`–`3cae8f64`): feed owns layouts (D-067, migration 0069, rehearsed on a clone with 0 layout-match differences over 134 jobs), Validate assigned rows, Retry workbook for job 1711. Pepkor proved on `cip_test`. Warren migrated `cip` to 0069 on 10 Dec after a full dump.
 - 2026-12-09 — `e711bfc8` puts sheet selection and column mapping in the CST upload dialog, then keeps Customers, Products, Locations and Apply on one group job.

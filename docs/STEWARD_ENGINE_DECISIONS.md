@@ -831,14 +831,14 @@ Warren's decisions of 7 and 10 Dec 2026. `product_resolution_standard.resolve_pr
 
 **Rules applied strictly where the expected outcome differed.**
 - **Several products with a missing barcode.** When the row's barcode is not in the catalogue and its other identifiers name several products, the row becomes a steward shortlist, with the product current on the row date first. Lifecycle does not auto-load it, because step 5 requires agreement on exactly one product.
-- **FX608JHI (job 1712).** The rows carry `2050002265141`, a GS1 in-store number that the retailer also uses on three different desktops. Product 70085 holds `4711636577038`, so step 5 makes FX608JHI a ready suggestion, not a load. **Open decision for Warren:** treat in-store numbers (EAN-13/UPC-A starting "2") as "no barcode" in step 5, so they never downgrade a product or count as catalogue gaps. That would load FX608JHI automatically.
+- **FX608JHI (job 1712).** The rows carry `2050002265141`, a GS1 in-store number that the retailer also uses on three different desktops. Product 70085 holds `4711636577038`, so step 5 made FX608JHI a ready suggestion, not a load. Warren decided on 11 Dec to treat in-store numbers as no barcode; see the addendum below. FX608JHI now loads.
 
 **Evidence (10 Dec, rehearsal clone, read-only replay of 559,191 staged CST rows, HEAD vs new).**
 - **Makro 1703:** 123 rows newly resolved (NULL-EAN product 68519). No product changed.
 - **Evetech 1704:** 364 rows newly resolved (trailer peels such as `-3yrs`, `-e`, `-sn`). No product changed.
 - **Computer Mania 1709:** 449 rows newly resolved (peels such as `-cm`, `_16gb`). 4 rows moved from unmatched to a shortlist. No product changed.
 - **Job 1712:** 1,586 rows newly resolved: the NULL-EAN products 3811, 68519, 66918, 65109, 9020, 61573 and 55660. 2,621 rows became ready suggestions: 2972, 4516, 3033, FX608JHI 70085, and a 14-digit barcode typo naming 15121. The 90MP/90YH/90GC/90NV rows are unchanged: 874 held, 2,514 resolved by barcode. 71,321 rows the barcode already resolved now carry `identifier_disagrees_with_barcode` because their model column names another variant; these are worklist items and nothing is blocked. Rows that carry only an unknown barcode with an empty model stay held.
-- **Product changes:** 460 rows changed product, all in older-layout Incredible Connection jobs. Their own Barcode column names a different variant than the vendor code (for example a "PINK" article whose barcode is E510KA-C42P0W), so the barcode decides and the rows are flagged.
+- **Product changes:** 460 rows changed product, all in older-layout **Makro** jobs (customer 15, jobs 965–972 and their re-uploads 1659–1665; corrected on 11 Dec, the first version of this record said Incredible Connection). The rows are E510KA-C42B1W and X515MA-C42G0W lines whose own Barcode column names a different variant than the vendor code (for example a "PINK" article whose barcode is E510KA-C42P0W), so the barcode decides and the rows are flagged.
 - **cip_test:** the regression over Makro, Evetech and CM gave identical per-row product digests to HEAD. cip_test holds 161 products, so nothing resolved in either run.
 - **Shadow (DSI and shipments, not switched):** see BACKLOG-302.
 
@@ -866,8 +866,40 @@ Kept as built after the final check:
 - **Older stored checks.** Rows staged before D-068 have no stored check; their candidates keep HEAD's first-hit labelling until revalidated.
 
 Left to Warren, with the code safe as it stands (the reviewer accepted this):
-- **Shipment ranking.** The customer-scoped shipment ranking (`cst_twin_picker`) orders the steward's ready suggestion and does not auto-load.
+- **Shipment ranking.** The customer-scoped shipment ranking (`cst_twin_picker`) orders the steward's ready suggestion and does not auto-load. Warren decided on 11 Dec not to build it now (BACKLOG-306).
 
 **Commits.** a917d010 (code and tests; docs in the commit that adds this record).
+
+### D-068 addendum · 2026-12-11 · A restricted-circulation number is no barcode
+
+Warren's decisions of 11 Dec 2026:
+1. **GS1 restricted-circulation numbers are no barcode.** These are EAN-13 numbers starting 020–029, 040–049 or 200–299, and the 12-digit UPC-A numbers starting 2 or 4. They are a retailer's in-store or variable-measure codes.
+   - In the barcode slot such a number abstains: its outcome is `abstained` with match `restricted_circulation`, and it is kept as evidence.
+   - It does not decide, narrow or set off step 5, so it raises no `barcode_missing_in_catalogue` flag and is no catalogue gap.
+   - It is never looked up in customer memory.
+   - It never keys a steward candidate: the row is keyed by its next identifier.
+   - It is never stored as an alias. Every alias writer refuses it: the CST co-occurrence proposal, the steward's mapping memory, the article alias import (counted as `restricted_barcode_skipped`), the shipping-era derive and the catalogue-gap resolver's ProductAlias.
+   - The test is `product_identifier_keys.is_restricted_circulation_barcode`.
+   - The catalogue holds no such number (checked on the clone: 0 of 5,593 EANs), so only row values are affected.
+2. **The lifecycle-vs-alias behaviour stays as built.**
+3. **No shipment ranking for sell-through now:** BACKLOG-306, with the trigger "running change becomes a top steward reason".
+
+**Evidence (clone `cip_cst_d67_rehearsal_20261209`, read-only replay of all 559,191 staged CST rows, D-068 code vs this addendum).**
+- Exactly 1,828 rows change, all in job 1712 and all carrying a restricted number in the barcode column. No other job changes.
+- 1,170 rows go from ready suggestion to resolved, each to the product that was suggested:
+
+  | Restricted number | Sales model | Product | Rows |
+  |---|---|---|---|
+  | 2050002141230 | D500SD-I342B0W | 11113 | 703 |
+  | 2050002141230 | ASUS D500SC-I342B1W | 2289 | 303 |
+  | 2050002265141 | FX608JHII716512G0W | **70085** | 125 |
+  | 2050002141230 | D500SE-I382B0W | 3492 | 39 |
+
+  - FX608JHI (for example line 246664, week 2026-11-09) now resolves to 70085.
+  - One number, 2050002141230, sits on three desktops.
+- 658 rows stay unmatched. They lose the catalogue-gap flag and are keyed by their next identifier instead: article 10291265 (428 rows), "ASUSD500SCI342B1W" (104), and articles 10315895 (65), 10313483 (37) and 10313209 (24).
+- By customer, the 1,828 rows are Incredible Connection 1,635, HOUSE & HOME 65, OK FURNITURE 61, HIFI 36, and 31 rows of chains without a mapped account.
+
+**Commits.** The commit that adds this addendum (code, tests and docs together).
 
 

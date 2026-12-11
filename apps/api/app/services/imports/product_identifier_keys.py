@@ -21,6 +21,27 @@ from app.services.imports.dsi_product_token_identity import extract_derived_sale
 
 _SEPARATORS = re.compile(r"[-\s_/]+")
 
+# GS1 restricted-circulation numbers (Warren 2026-12-11, D-068 addendum): a retailer's in-store or
+# variable-measure code, not a product barcode. EAN-13 prefixes 020-029, 040-049 and 200-299, and
+# the 12-digit UPC-A equivalents (number system 2 and 4).
+_RESTRICTED_EAN13 = re.compile(r"^(?:0[24]\d|2\d\d)\d{10}$")
+_RESTRICTED_UPC12 = re.compile(r"^[24]\d{11}$")
+
+
+def is_restricted_circulation_barcode(raw: str | None) -> bool:
+    """True for a GS1 restricted-circulation number: it counts as no barcode.
+
+    Such a code abstains from matching, is never stored as an alias, and does not set off the
+    barcode-missing-from-catalogue rule.
+    """
+    if raw is None:
+        return False
+    text = str(raw).strip()
+    if text.endswith(".0"):
+        text = text[:-2]
+    digits = _SEPARATORS.sub("", text)
+    return bool(_RESTRICTED_EAN13.match(digits) or _RESTRICTED_UPC12.match(digits))
+
 
 def exact_key(raw: str | None) -> str:
     """The identifier with case, outer space, Excel ".0" and separators normalised away."""

@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from app.models.customer_article_alias import CustomerArticleAlias
 from app.models.dimensions import DimCustomer
 from app.models.import_distributor_si import CustomerSourceTokenAlias
-from app.services.imports.cst_d1 import normalize_article_token
+from app.services.imports.cst_d1 import is_alias_barred, normalize_article_token
 from app.services.imports.distributor_sales_inventory import (
     _load_product_resolution_index,
     _norm_key,
@@ -61,6 +61,8 @@ class AliasImportSummary:
     sku_twin_proposed: int = 0
     model_miss: int = 0
     blank_skipped: int = 0
+    #: Restricted-circulation numbers (in-store codes) are never stored as aliases (D-068 addendum).
+    restricted_barcode_skipped: int = 0
     collision_samples: list[dict[str, Any]] = field(default_factory=list)
     customer_unresolved_samples: list[str] = field(default_factory=list)
     model_miss_samples: list[str] = field(default_factory=list)
@@ -242,6 +244,9 @@ def import_article_alias_rows(
         art_key = normalize_article_token(art_raw)
         if not art_key:
             summary.blank_skipped += 1
+            continue
+        if is_alias_barred(art_key):
+            summary.restricted_barcode_skipped += 1
             continue
         grouped[(cid, art_key)].add(model_raw)
 

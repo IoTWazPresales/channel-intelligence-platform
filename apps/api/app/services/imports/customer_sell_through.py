@@ -23,6 +23,7 @@ from app.services.imports.distributor_sales_inventory import (
     _load_product_resolution_index,
     _product_token_key,
 )
+from app.services.imports.product_identifier_keys import is_restricted_circulation_barcode
 from app.services.imports.product_resolution_standard import (
     FLAG_BARCODE_MISSING,
     FLAG_DISAGREES_WITH_BARCODE,
@@ -518,9 +519,12 @@ def line_identifier_tokens(line: Any) -> dict[str, str]:
 
 def line_primary_token(line: Any) -> str | None:
     """The token a steward candidate is keyed by: the older single column, else the first identifier
-    in the platform order (part number, barcode, sales model), else the customer's product code."""
+    in the platform order (part number, barcode, sales model), else the customer's product code.
+    A restricted-circulation barcode (a retailer's in-store code) is no barcode and keys nothing."""
     for attr in ("raw_product_token", "raw_part_number_token", "raw_barcode_token", "raw_sales_model_token", "raw_article_token"):
         value = _line_value(line, attr)
+        if value and attr == "raw_barcode_token" and is_restricted_circulation_barcode(value):
+            continue
         if value:
             return value
     return None

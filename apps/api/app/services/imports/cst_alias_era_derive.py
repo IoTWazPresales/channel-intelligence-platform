@@ -23,7 +23,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.models.customer_article_alias import CustomerArticleAlias
-from app.services.imports.cst_d1 import normalize_article_token
+from app.services.imports.cst_d1 import is_alias_barred, normalize_article_token
 from app.services.imports.distributor_sales_inventory import _load_product_resolution_index
 from app.services.imports.product_resolution_standard import resolve_product_id_single_match
 from app.utils.json_safe import to_jsonable
@@ -125,7 +125,7 @@ def derive_alias_eras_from_shipping(
         cid = int(group["customer_id"])
         art = normalize_article_token(str(group.get("article") or ""))
         models = [str(m).strip() for m in (group.get("sales_models") or []) if str(m).strip()]
-        if not art or len(models) < 2:
+        if not art or len(models) < 2 or is_alias_barred(art):
             continue
 
         # Clear prior proposed shipping/scm multi-era stubs for this article

@@ -1,6 +1,6 @@
 # CURRENT state
 
-**Last updated:** 2026-12-10 (D-068: sell-through switches to the one product matcher).
+**Last updated:** 2026-12-11 (D-068 addendum: restricted-circulation barcodes; Pepkor double-count check).
 **Branch:** `fix/cst-upload-async-20261206`.
 
 ## D-068: one product matcher for sell-through (10 Dec 2026)
@@ -16,10 +16,21 @@ Warren's algorithm of 7 and 10 Dec, recorded as D-068 in `docs/STEWARD_ENGINE_DE
 - per-row evidence and worklist flags.
 
 DSI, shipments, line-up, SKU economics and CPOR are unchanged and were compared in shadow only. `_product_token_key`, the index maps and the index cache are unchanged (0 diff lines). Commits are listed in D-068.
-- **Clone replay** of every staged CST row (559,191, read-only): Makro +123, Evetech +364, CM +449 rows resolved, with no product changes. Job 1712: +1,586 resolved and 2,621 ready suggestions (2972, 4516, 3033, FX608JHI, one typo barcode); 90MP/90YH/90GC/90NV unchanged. 460 older-layout Incredible Connection rows move to the product their own Barcode column names, and are flagged. On older layouts a payload Barcode/EAN/UPC column now takes the barcode rules: 2,135 rows that HEAD already held become ready suggestions showing both barcodes.
+- **Clone replay** of every staged CST row (559,191, read-only): Makro +123, Evetech +364, CM +449 rows resolved, with no product changes. Job 1712: +1,586 resolved and 2,621 ready suggestions (2972, 4516, 3033, FX608JHI, one typo barcode); 90MP/90YH/90GC/90NV unchanged. 460 older-layout **Makro** rows (customer 15, jobs 965–972 and 1659–1665; the first version said Incredible Connection) move to the product their own Barcode column names, and are flagged. On older layouts a payload Barcode/EAN/UPC column now takes the barcode rules: 2,135 rows that HEAD already held become ready suggestions showing both barcodes.
 - **Shadow (clone, read-only)** of DSI and shipments: DSI 215,308 same, 1,426 newly resolved, 16 different, 2,816 newly held (twins DSI separates with its distributor tie-break). Shipments 106,385 same, 4,214 newly resolved, 228 different, 111 newly held. These are the gates for BACKLOG-302.
 - **Job 1712, units and value "?".** Units are parsed exactly (0 mismatches). 82 product candidates show 0 because their rows are stock-only. The value is a layout mapping gap, not a parser defect: only "Avg Price Sold Incl VAT" is mapped (26,192 rows); "Sales Value Excl VAT" (95,431 rows) is not.
-- **Open decision (Warren).** Treat GS1 in-store barcodes (starting "2") as "no barcode" in step 5? That would make FX608JHI auto-load instead of being a ready suggestion.
+- **D-068 addendum (11 Dec).** Warren decided that GS1 restricted-circulation numbers count as no barcode: EAN-13 starting 020–029, 040–049 or 200–299, and UPC-A starting 2 or 4.
+  - They abstain, set off no step 5, never key a candidate and are never stored as an alias.
+  - On the clone exactly 1,828 rows change, all in job 1712: 1,170 move from suggestion to resolved (FX608JHI → 70085, and the three D500 desktops on 2050002141230), and 658 stay unmatched without a gap flag.
+  - Lifecycle-vs-alias stays as built.
+  - Shipment ranking for sell-through is BACKLOG-306, not built.
+- **Pepkor double-count check (11 Dec, clone, read-only, `.tmp/psu/dcsim.py`).** This simulates applying job 1712 with the new matcher, with IC→12, HIFI→11, OK FURNITURE→3037 and HOUSE & HOME→2035 (the feed's approved aliases on `cip`).
+  - The only older overlapping facts are jobs 912 (IC) and 913 (HIFI), week 2025-06-09. `cip` holds the same.
+  - Superseded: IC 2,994 rows (192 units, SOH 3,880) and HIFI 709 rows (90 units, SOH 1,507).
+  - Kept because the product differs: IC 346 rows (4 units, SOH 76) and HIFI 161 rows (1 unit, SOH 28). These are four articles (10276805, 10274947, 10284643, 10288445) where the 2025 weekly file loaded the older variant and the history export carries the newer variant's barcode.
+  - Kept because the item is not in the new load that week: 1,571 rows with no units and SOH 1.
+  - No rows are kept for a different customer account or for an unresolved product.
+  - No existing path moves the product-differs rows aside. The recommendation is with Warren; nothing was applied.
 - **cip_test.** An orphaned session (pid 36048) had held 1,243 locks for about 6.75 hours on a `DELETE FROM fact_customer_sellthrough`. Its client was gone, so it was cancelled with `pg_cancel_backend`. The 1712 workbook rerun under a new test feed (job 28499) stopped at the five-minute cap during its first Validate and was not rerun. Regression jobs 28493–28498 are on cip_test.
 - **Next.**
   1. Full suites in a Cursor cloud agent (`docs/handoffs/2026-12-10/CLOUD-FULL-SUITES-PROMPT.md`, BACKLOG-305).

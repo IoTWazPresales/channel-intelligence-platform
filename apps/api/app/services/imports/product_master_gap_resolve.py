@@ -20,6 +20,7 @@ from app.models.import_distributor_si import ImportDistributorSiStagingLine, Imp
 from app.models.mapping import ProductAlias
 from app.models.shipment_evidence import ShipmentEvidenceLine
 from app.services.imports.distributor_sales_inventory import _product_token_key
+from app.services.imports.product_identifier_keys import is_restricted_circulation_barcode
 from app.services.imports.shipment_evidence_rows import (
     EvidenceRow,
     latest_observation_lateral,
@@ -470,7 +471,13 @@ def _repoint_cst_staging(session: Session, tok: str, product_id: int) -> int:
 def _ensure_product_alias(
     session: Session, tok: str, product_id: int, *, tenant_id: str | None = None
 ) -> tuple[bool, bool]:
-    """Return (written, skipped_conflict). Never auto-creates dim_product."""
+    """Return (written, skipped_conflict). Never auto-creates dim_product.
+
+    A restricted-circulation number (a retailer's in-store code) is never stored as an alias
+    (Warren 2026-12-11, D-068 addendum): the rows are repointed, no alias is written.
+    """
+    if is_restricted_circulation_barcode(tok):
+        return False, False
     alias_val = tok[:256]
     key = _product_token_key(alias_val)
     prod = session.get(DimProduct, int(product_id))

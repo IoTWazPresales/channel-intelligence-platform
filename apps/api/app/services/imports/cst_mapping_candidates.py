@@ -47,6 +47,7 @@ from app.services.imports.customer_sell_through import (
     resolve_customer_id_for_job,
 )
 from app.services.imports.distributor_sales_inventory import _product_token_key
+from app.services.imports.product_identifier_keys import is_restricted_circulation_barcode
 from app.services.imports.product_resolution_standard import (
     FLAG_BARCODE_MISSING,
     RESULT_CONFLICT,
@@ -368,7 +369,7 @@ def upsert_cst_mapping_candidates(db: Session, job_id: int) -> None:
                         articles.append(line.raw_article_token)
                 elif variable:
                     ctx["incomplete_article"] = True
-                if line.raw_barcode_token:
+                if line.raw_barcode_token and not is_restricted_circulation_barcode(line.raw_barcode_token):
                     ctx["has_barcode"] = True
                 conflict = line.product_match_tier == "identifier_conflict"
                 if conflict:

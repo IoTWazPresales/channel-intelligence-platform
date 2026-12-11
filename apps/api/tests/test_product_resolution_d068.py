@@ -14,8 +14,15 @@ from app.services.imports.distributor_sales_inventory import (
     _product_token_key,
 )
 from app.services.imports.dsi_product_token_identity import extract_derived_sales_model_codes
-from app.services.imports.product_identifier_keys import embedded_model_keys, exact_key, peeled_key
+from app.services.imports.product_identifier_keys import (
+    embedded_model_keys,
+    exact_key,
+    is_restricted_circulation_barcode,
+    peeled_key,
+)
 from app.services.imports.product_resolution_standard import (
+    MATCH_RESTRICTED_CIRCULATION,
+    STATUS_ABSTAINED,
     FLAG_BARCODE_MISSING,
     FLAG_DISAGREES_WITH_BARCODE,
     FLAG_NARROWED_BY_LIFECYCLE,
@@ -220,14 +227,72 @@ def test_a_product_holding_a_different_catalogue_barcode_is_a_ready_suggestion_n
     assert m.to_json()["suggested_product_ids"] == [2972]
 
 
-def test_an_in_store_barcode_is_still_step_5_the_agreed_product_with_its_own_barcode_is_a_suggestion() -> None:
-    """1712: FX608JHI rows carry 2050002265141 (an in-store number); 70085 holds 4711636577038. The
-    written rule applies: a ready suggestion showing both barcodes, not a load (D-068, review 1)."""
+def test_an_in_store_barcode_abstains_and_the_agreed_product_resolves() -> None:
+    """1712: FX608JHI rows carry 2050002265141, a GS1 restricted-circulation number (in-store);
+    70085 holds 4711636577038. The in-store code is no barcode, so step 5 does not apply and the
+    sales model loads 70085 (Warren 2026-12-11, D-068 addendum)."""
     m = resolve_product_by_identifiers(
         IDX, {SLOT_BARCODE: "2050002265141", SLOT_SALES_MODEL: "FX608JHII716512G0W"}, as_of=date(2026, 11, 2)
     )
-    assert (m.result, m.product_id, m.suggested_product_ids) == (RESULT_SUGGESTED, None, (70085,))
-    assert (m.flags[0]["code"], m.flags[0]["catalogue_barcodes"]) == (FLAG_BARCODE_MISSING, ["4711636577038"])
+    assert (m.result, m.product_id, m.suggested_product_ids) == (RESULT_RESOLVED, 70085, ())
+    assert FLAG_BARCODE_MISSING not in {f["code"] for f in m.flags}
+    barcode = next(o for o in m.outcomes if o.slot == SLOT_BARCODE)
+    assert (barcode.status, barcode.match, barcode.product_ids) == (
+        STATUS_ABSTAINED, MATCH_RESTRICTED_CIRCULATION, ()
+    )
+    assert m.to_json()["outcomes"][0]["status"] == STATUS_ABSTAINED
+
+
+def test_restricted_circulation_numbers_are_recognised_by_their_gs1_prefix() -> None:
+    restricted = [
+        "0212345678905", "0299999999999", "0401234567890", "0499999999999",  # EAN-13 020-029, 040-049
+        "2001234567890", "2050002265141", "2999999999999",  # EAN-13 200-299
+        "212345678901", "412345678901",  # UPC-A number systems 2 and 4
+        "2050002265141.0", " 2050002265141 ", "205-0002-265141",  # Excel suffix, spaces, separators
+    ]
+    ordinary = [
+        "4711636577038", "0123456789012", "0312345678901", "0501234567890", "3001234567890",
+        "199291577039", "512345678901", "012345678905", "02050002265141", "2050002265141A",
+        "20500", "", None, "FX608JHII716512G0W",
+    ]
+    assert [t for t in restricted if not is_restricted_circulation_barcode(t)] == []
+    assert [t for t in ordinary if is_restricted_circulation_barcode(t)] == []
+
+
+def test_an_in_store_barcode_alone_is_unmatched_without_a_catalogue_gap_flag() -> None:
+    m = resolve_product_by_identifiers(IDX, {SLOT_BARCODE: "2050002265141"})
+    assert (m.result, m.product_id, m.flags) == (RESULT_UNMATCHED, None, ())
+
+
+def test_an_in_store_barcode_never_blocks_and_never_decides() -> None:
+    # A catalogue barcode on the row still decides, with the in-store code beside it.
+    m = resolve_product_by_identifiers(
+        IDX, [(SLOT_BARCODE, "2050002265141"), (SLOT_BARCODE, "4711636287296"), (SLOT_SALES_MODEL, "X1504MA-I716512BL0W")]
+    )
+    assert (m.result, m.product_id) == (RESULT_RESOLVED, 2972)
+    assert m.flags[0]["barcode"] == "4711636287296"
+    # Identifiers that disagree are still a conflict, without a catalogue-gap flag.
+    c = resolve_product_by_identifiers(
+        IDX, {SLOT_BARCODE: "2050002265141", SLOT_PART_NUMBER: "90NB17I1-M00T90", SLOT_SALES_MODEL: "X1504MA-I382S0W"}
+    )
+    assert (c.result, c.flags) == (RESULT_CONFLICT, ())
+
+
+def test_customer_memory_applies_beside_an_in_store_barcode_but_never_looks_the_code_up() -> None:
+    match = resolve_product_by_identifiers(IDX, {SLOT_BARCODE: "2050002265141", SLOT_CUSTOMER_CODE: "10328683"})
+    pid, check = apply_customer_memory(
+        IDX, match, ["2050002265141", "10328683"], _memory({"10328683": 3811}), independent=["10328683"]
+    )
+    assert (pid, check["tier"]) == (3811, "customer_alias")
+    looked_up: list[str] = []
+
+    def memory(token: str) -> int | None:
+        looked_up.append(token)
+        return 3811
+
+    match = resolve_product_by_identifiers(IDX, {SLOT_BARCODE: "2050002265141"})
+    assert apply_customer_memory(IDX, match, ["2050002265141"], memory, independent=["2050002265141"])[0] is None
+    assert looked_up == []
 
 
 def test_a_missing_barcode_with_several_products_is_a_shortlist_even_when_lifecycle_picks_one() -> None:
@@ -572,3 +637,25 @@ def test_a_contradicting_product_in_the_truncated_tail_is_kept() -> None:
              "customer_alias_disagrees": [{"token": "A1", "product_id": 1}, {"token": "Z9", "product_id": long[-1]}]}
     cmc._collect_identifier_evidence(ctx, check, {}, "cand")
     assert str(long[-1]) in ctx["identifier_suggestions"]
+
+
+def test_an_in_store_barcode_never_keys_a_candidate_and_is_never_stored_as_an_alias() -> None:
+    """D-068 addendum: the steward candidate is keyed by the next identifier, and every alias
+    writer refuses the in-store code before touching the database."""
+    from app.services.imports import cst_d1
+    from app.services.imports.customer_sell_through import line_primary_token
+    from app.services.imports.product_master_gap_resolve import _ensure_product_alias
+
+    line = {"raw_barcode_token": "2050002265141", "raw_sales_model_token": "FX608JHII716512G0W"}
+    assert line_primary_token(line) == "FX608JHII716512G0W"
+    assert line_primary_token({"raw_barcode_token": "4711636577038", "raw_sales_model_token": "X"}) == "4711636577038"
+    assert line_primary_token({"raw_barcode_token": "2050002265141"}) is None
+
+    assert cst_d1.propose_customer_article_alias(
+        None, customer_id=1, article_token="2050002265141", product_id=70085  # type: ignore[arg-type]
+    ) is None
+    out = cst_d1.remember_cst_product_mapping(
+        None, customer_id=1, token="2050002265141.0", product_id=70085, valid_from=None, actor="t"  # type: ignore[arg-type]
+    )
+    assert out["outcome"] == "restricted_circulation_barcode"
+    assert _ensure_product_alias(None, "2050002265141", 70085) == (False, False)  # type: ignore[arg-type]
