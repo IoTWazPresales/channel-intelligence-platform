@@ -30,7 +30,15 @@ DSI, shipments, line-up, SKU economics and CPOR are unchanged and were compared 
   - Kept because the product differs: IC 346 rows (4 units, SOH 76) and HIFI 161 rows (1 unit, SOH 28). These are four articles (10276805, 10274947, 10284643, 10288445) where the 2025 weekly file loaded the older variant and the history export carries the newer variant's barcode.
   - Kept because the item is not in the new load that week: 1,571 rows with no units and SOH 1.
   - No rows are kept for a different customer account or for an unresolved product.
-  - No existing path moves the product-differs rows aside. The recommendation is with Warren; nothing was applied.
+  - No existing path moves the product-differs rows aside.
+  - **Warren accepted the residual on 11 Dec:** two same-week Pepkor reports disagree on the variant, 5 units and 104 SOH. The 507 facts of jobs 912 and 913 stay as loaded.
+- **Barcodes are point-in-time (Warren, 11 Dec).** There is no per-feed setting, and the July 2024 Pepkor file (46,130 rows, 2023-01-02 to 2024-06-17) is accepted as is. The evidence is in D-068's further decisions.
+- **Lifecycle check (11 Dec, clone, read-only, waiting for Warren's decision).**
+  - Lifecycle narrowing alone decided 0 rows.
+  - Lifecycle picks that customer memory then decided: 190 rows (CM 106, Evetech 84; memory agreed on 152).
+  - Shortlists that lifecycle only ordered: 2,548 rows.
+  - Product Master lifecycle defects, identical on the clone and `cip`: 3,960 of 18,157 products. 2,795 are retired before launch, 1,464 launch after their first shipment and 497 launch after their first sale.
+  - None of these defects is on the Product Master gaps worklist.
 - **cip_test.** An orphaned session (pid 36048) had held 1,243 locks for about 6.75 hours on a `DELETE FROM fact_customer_sellthrough`. Its client was gone, so it was cancelled with `pg_cancel_backend`. The 1712 workbook rerun under a new test feed (job 28499) stopped at the five-minute cap during its first Validate and was not rerun. Regression jobs 28493–28498 are on cip_test.
 - **Next.**
   1. Full suites in a Cursor cloud agent (`docs/handoffs/2026-12-10/CLOUD-FULL-SUITES-PROMPT.md`, BACKLOG-305).

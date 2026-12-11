@@ -900,6 +900,19 @@ Warren's decisions of 11 Dec 2026:
 - 658 rows stay unmatched. They lose the catalogue-gap flag and are keyed by their next identifier instead: article 10291265 (428 rows), "ASUSD500SCI342B1W" (104), and articles 10315895 (65), 10313483 (37) and 10313209 (24).
 - By customer, the 1,828 rows are Incredible Connection 1,635, HOUSE & HOME 65, OK FURNITURE 61, HIFI 36, and 31 rows of chains without a mapped account.
 
-**Commits.** The commit that adds this addendum (code, tests and docs together).
+**Commits.** 8d7802d6 (code, tests and docs together).
+
+**Further decisions, 11 Dec 2026 (read-only checks on the clone, `.tmp/psu/bf2.py`, `bf4.py`, `pk1.py`–`pk4.py`).**
+- **Barcodes in history files are point-in-time.** There is no per-feed "barcodes are not point-in-time" setting. The evidence:
+  - The compiled history jobs are stitched from the weekly files, and every row names its source file.
+  - Makro history vs original files: 409 of 409 (article, week) pairs carry the same barcode.
+  - Pepkor: 136 of 138 source files cover one week. 88% of job 1712's rows come from a file whose latest week is within a week of the row.
+  - Article 10301891's barcode changes at week 2025-11-10, in that week's file, and the earlier weeks keep the old barcode.
+  - Treating the barcode as evidence only would load the model column's product inside its lifecycle on 209 of the 63,693 barcode-overrides-model rows, and hold 30,101.
+- **The July 2024 Pepkor file is accepted as is.** It holds 46,130 rows covering 2023-01-02 to 2024-06-17, so its barcodes are as of July 2024 by construction.
+- **The 507-row residual is accepted.** In week 2025-06-09, two Pepkor reports of the same week disagree on the variant for four articles: 10276805, 10274947, 10284643 and 10288445. The Combined Chain Report's barcode and model name the newer variant; the single-chain IC and HIFI files (jobs 912 and 913) name the older one. Applying the history leaves 507 facts of jobs 912 and 913 beside it:
+  - IC: 346 rows, 4 units, SOH 76.
+  - HIFI: 161 rows, 1 unit, SOH 28.
+  - In total 5 units and 104 SOH. They stay as loaded.
 
 
