@@ -1,0 +1,4424 @@
+{
+  "source_head": "b5a5db5cfcca8e4a21eb41212fd87acc896f1af6",
+  "baseline": "37918d4e",
+  "stages": {
+    "entry": "Entry page",
+    "upload": "Upload and storage",
+    "read": "Workbook reader and mode",
+    "header": "Sheet and header selection",
+    "mapping": "Column mapping and layout memory",
+    "parse": "Parse and normalise",
+    "staging": "Staging write",
+    "product": "Product resolution",
+    "customer": "Customer resolution",
+    "location": "Location resolution",
+    "distributor": "Distributor resolution",
+    "candidates": "Candidates and suggestions",
+    "plan_compute": "Compute resolution plan",
+    "plan_apply": "Apply resolution plan",
+    "plan_enqueue": "Enqueue resolution plan",
+    "steward_ui": "Steward UI",
+    "apply": "Apply and fact write",
+    "supersede": "Supersession or replacement",
+    "progress": "Progress and background work"
+  },
+  "importers": [
+    {
+      "importer": "Sell-through, single customer",
+      "template_slug": "customer_sell_through",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Import centre",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "Workbook per job. Archived file can be retried",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 1549,
+              "symbol": "cst_batch_create_jobs"
+            },
+            {
+              "file": "apps/api/app/services/imports/cst_layouts.py",
+              "line": 1021,
+              "symbol": "create_customer_upload_jobs"
+            },
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 1651,
+              "symbol": "cst_retry_archived_workbook"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Preview in child process. Flat parser uses pandas CSV or ExcelFile with per-extension engine, object-valued sheets, bounded rows in sniff mode",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_file_preview.py",
+              "line": 129,
+              "symbol": "read_in_child"
+            },
+            {
+              "file": "apps/api/app/services/imports/parsers/customer_sell_through_flat.py",
+              "line": 369,
+              "symbol": "_read_workbook_sheets"
+            },
+            {
+              "file": "apps/api/app/services/imports/parsers/customer_sell_through_flat.py",
+              "line": 359,
+              "symbol": "_excel_engine_for_filename"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Preview and full parser score header rows and select sheets",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_layouts.py",
+              "line": 395,
+              "symbol": "sniff_preview"
+            },
+            {
+              "file": "apps/api/app/services/imports/parsers/customer_sell_through_flat.py",
+              "line": 521,
+              "symbol": "_select_sheet_with_header"
+            },
+            {
+              "file": "apps/api/app/services/imports/parsers/customer_sell_through_flat.py",
+              "line": 344,
+              "symbol": "_detect_header_row"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Feed-owned signature and persisted field decisions",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_layouts.py",
+              "line": 669,
+              "symbol": "find_matching_layout"
+            },
+            {
+              "file": "apps/api/app/services/imports/cst_layouts.py",
+              "line": 709,
+              "symbol": "save_layout"
+            },
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 661,
+              "symbol": "_build_parse_mapping"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Dispatch by structure; flat, pivoted, multi-sheet, MTD delta and wide extract",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 2013,
+              "symbol": "process_customer_sell_through"
+            },
+            {
+              "file": "apps/api/app/services/imports/parsers/customer_sell_through_flat.py",
+              "line": 906,
+              "symbol": "parse_flat_report"
+            },
+            {
+              "file": "apps/api/app/services/imports/parsers/customer_sell_through_pivoted.py",
+              "line": 211,
+              "symbol": "parse_pivoted_report"
+            },
+            {
+              "file": "apps/api/app/services/imports/parsers/customer_sell_through_multi_sheet.py",
+              "line": 116,
+              "symbol": "parse_multi_sheet_report"
+            },
+            {
+              "file": "apps/api/app/services/imports/parsers/customer_sell_through_mtd_delta.py",
+              "line": 105,
+              "symbol": "parse_mtd_delta_report"
+            },
+            {
+              "file": "apps/api/app/services/imports/parsers/customer_sell_through_wide_extract.py",
+              "line": 70,
+              "symbol": "parse_wide_extract_report"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "Per-line ORM add in both staging loops",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 1155,
+              "symbol": "_ingest_parse_result"
+            },
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 1734,
+              "symbol": "_handle_flat"
+            }
+          ]
+        },
+        "product": {
+          "detail": "Row identifiers and older layouts use D-068 and customer memory",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 533,
+              "symbol": "resolve_line_product"
+            },
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 378,
+              "symbol": "older_column_match"
+            },
+            {
+              "file": "apps/api/app/services/imports/product_resolution_standard.py",
+              "line": 482,
+              "symbol": "resolve_product_by_identifiers"
+            },
+            {
+              "file": "apps/api/app/services/imports/product_resolution_standard.py",
+              "line": 674,
+              "symbol": "apply_customer_memory"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "Fixed job owner",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 216,
+              "symbol": "resolve_customer_id_for_job"
+            }
+          ]
+        },
+        "location": {
+          "detail": "Customer-scoped location lookup and decision cache",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 1686,
+              "symbol": "_handle_flat"
+            },
+            {
+              "file": "apps/api/app/services/imports/cst_candidate_suggestions.py",
+              "line": 317,
+              "symbol": "suggest_cst_location_token"
+            }
+          ]
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "Accumulate entity candidates and enrich evidence",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_mapping_candidates.py",
+              "line": 308,
+              "symbol": "upsert_cst_mapping_candidates"
+            },
+            {
+              "file": "apps/api/app/services/imports/cst_candidate_suggestions.py",
+              "line": 401,
+              "symbol": "build_cst_suggestions_for_candidate"
+            }
+          ]
+        },
+        "plan_compute": {
+          "detail": "Compute wrapper and plan builder",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_resolution_plan_compute_sync.py",
+              "line": 14,
+              "symbol": "run_cst_resolution_plan_compute_sync"
+            },
+            {
+              "file": "apps/api/app/services/imports/cst_resolution_plan.py",
+              "line": 74,
+              "symbol": "build_cst_resolution_plan_sync"
+            }
+          ]
+        },
+        "plan_apply": {
+          "detail": "Bulk orchestrator",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_resolution_plan_apply_sync.py",
+              "line": 46,
+              "symbol": "run_cst_resolution_plan_apply_orchestrator"
+            }
+          ]
+        },
+        "plan_enqueue": {
+          "detail": "Celery or development fallback",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_resolution_plan_enqueue.py",
+              "line": 62,
+              "symbol": "enqueue_cst_resolution_plan_task"
+            }
+          ]
+        },
+        "steward_ui": {
+          "detail": "Product, location and customer review",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/CstImportJobResolutionSection.tsx",
+              "line": 202,
+              "symbol": "CstImportJobResolutionSection"
+            }
+          ]
+        },
+        "apply": {
+          "detail": "Group by source key, chunked fact upsert",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through_apply.py",
+              "line": 244,
+              "symbol": "group_cst_fact_rows"
+            },
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through_apply.py",
+              "line": 653,
+              "symbol": "apply_customer_sellthrough_staging"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "Figure-level ownership and restatements",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through_supersede.py",
+              "line": 220,
+              "symbol": "record_same_key_replacements"
+            },
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through_supersede.py",
+              "line": 357,
+              "symbol": "supersede_restated_rows"
+            }
+          ]
+        },
+        "progress": {
+          "detail": "Background upload and apply",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 1503,
+              "symbol": "_dispatch_cst_upload_job"
+            },
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 94,
+              "symbol": "process_import_job_task"
+            },
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 170,
+              "symbol": "cst_apply_task"
+            }
+          ]
+        }
+      },
+      "note": "Fixed customer feed"
+    },
+    {
+      "importer": "Sell-through, group or ad hoc",
+      "template_slug": "customer_sell_through",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Group feed selector and file upload",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/CstBulkUploadDialog.tsx",
+              "line": 320,
+              "symbol": "CstBulkUploadDialog"
+            },
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "Workbook per job. Archived file can be retried",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 1549,
+              "symbol": "cst_batch_create_jobs"
+            },
+            {
+              "file": "apps/api/app/services/imports/cst_layouts.py",
+              "line": 1021,
+              "symbol": "create_customer_upload_jobs"
+            },
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 1651,
+              "symbol": "cst_retry_archived_workbook"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Preview in child process. Flat parser uses pandas CSV or ExcelFile with per-extension engine, object-valued sheets, bounded rows in sniff mode",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_file_preview.py",
+              "line": 129,
+              "symbol": "read_in_child"
+            },
+            {
+              "file": "apps/api/app/services/imports/parsers/customer_sell_through_flat.py",
+              "line": 369,
+              "symbol": "_read_workbook_sheets"
+            },
+            {
+              "file": "apps/api/app/services/imports/parsers/customer_sell_through_flat.py",
+              "line": 359,
+              "symbol": "_excel_engine_for_filename"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Preview and full parser score header rows and select sheets",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_layouts.py",
+              "line": 395,
+              "symbol": "sniff_preview"
+            },
+            {
+              "file": "apps/api/app/services/imports/parsers/customer_sell_through_flat.py",
+              "line": 521,
+              "symbol": "_select_sheet_with_header"
+            },
+            {
+              "file": "apps/api/app/services/imports/parsers/customer_sell_through_flat.py",
+              "line": 344,
+              "symbol": "_detect_header_row"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Feed-owned signature and persisted field decisions",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_layouts.py",
+              "line": 669,
+              "symbol": "find_matching_layout"
+            },
+            {
+              "file": "apps/api/app/services/imports/cst_layouts.py",
+              "line": 709,
+              "symbol": "save_layout"
+            },
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 661,
+              "symbol": "_build_parse_mapping"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Flat group workbook, one job per file",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 1333,
+              "symbol": "_handle_flat"
+            },
+            {
+              "file": "apps/api/app/services/imports/parsers/customer_sell_through_flat.py",
+              "line": 906,
+              "symbol": "parse_flat_report"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "Per-line ORM add after customer partitioning",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 1734,
+              "symbol": "_handle_flat"
+            }
+          ]
+        },
+        "product": {
+          "detail": "Row identifiers and older layouts use D-068 and customer memory",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 533,
+              "symbol": "resolve_line_product"
+            },
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 378,
+              "symbol": "older_column_match"
+            },
+            {
+              "file": "apps/api/app/services/imports/product_resolution_standard.py",
+              "line": 482,
+              "symbol": "resolve_product_by_identifiers"
+            },
+            {
+              "file": "apps/api/app/services/imports/product_resolution_standard.py",
+              "line": 674,
+              "symbol": "apply_customer_memory"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "Resolve row token by approved feed aliases; hold unassigned rows",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 1427,
+              "symbol": "_handle_flat"
+            },
+            {
+              "file": "apps/api/app/services/imports/cst_feed_customers.py",
+              "line": 52,
+              "symbol": "approved_customer_ids"
+            },
+            {
+              "file": "apps/api/app/services/imports/cst_mapping_candidates.py",
+              "line": 627,
+              "symbol": "job_customer_decisions"
+            }
+          ]
+        },
+        "location": {
+          "detail": "Customer-scoped location lookup and decision cache",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through.py",
+              "line": 1686,
+              "symbol": "_handle_flat"
+            },
+            {
+              "file": "apps/api/app/services/imports/cst_candidate_suggestions.py",
+              "line": 317,
+              "symbol": "suggest_cst_location_token"
+            }
+          ]
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "Accumulate entity candidates and enrich evidence",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_mapping_candidates.py",
+              "line": 308,
+              "symbol": "upsert_cst_mapping_candidates"
+            },
+            {
+              "file": "apps/api/app/services/imports/cst_candidate_suggestions.py",
+              "line": 401,
+              "symbol": "build_cst_suggestions_for_candidate"
+            }
+          ]
+        },
+        "plan_compute": {
+          "detail": "Compute wrapper and plan builder",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_resolution_plan_compute_sync.py",
+              "line": 14,
+              "symbol": "run_cst_resolution_plan_compute_sync"
+            },
+            {
+              "file": "apps/api/app/services/imports/cst_resolution_plan.py",
+              "line": 74,
+              "symbol": "build_cst_resolution_plan_sync"
+            }
+          ]
+        },
+        "plan_apply": {
+          "detail": "Bulk orchestrator",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_resolution_plan_apply_sync.py",
+              "line": 46,
+              "symbol": "run_cst_resolution_plan_apply_orchestrator"
+            }
+          ]
+        },
+        "plan_enqueue": {
+          "detail": "Celery or development fallback",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_resolution_plan_enqueue.py",
+              "line": 62,
+              "symbol": "enqueue_cst_resolution_plan_task"
+            }
+          ]
+        },
+        "steward_ui": {
+          "detail": "Product, location and customer review",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/CstImportJobResolutionSection.tsx",
+              "line": 202,
+              "symbol": "CstImportJobResolutionSection"
+            }
+          ]
+        },
+        "apply": {
+          "detail": "Group by source key, chunked fact upsert",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through_apply.py",
+              "line": 244,
+              "symbol": "group_cst_fact_rows"
+            },
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through_apply.py",
+              "line": 653,
+              "symbol": "apply_customer_sellthrough_staging"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "Figure-level ownership and restatements",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through_supersede.py",
+              "line": 220,
+              "symbol": "record_same_key_replacements"
+            },
+            {
+              "file": "apps/api/app/services/imports/customer_sell_through_supersede.py",
+              "line": 357,
+              "symbol": "supersede_restated_rows"
+            }
+          ]
+        },
+        "progress": {
+          "detail": "Background upload and apply",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 1503,
+              "symbol": "_dispatch_cst_upload_job"
+            },
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 94,
+              "symbol": "process_import_job_task"
+            },
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 170,
+              "symbol": "cst_apply_task"
+            }
+          ]
+        }
+      },
+      "note": "Variable customer feed"
+    },
+    {
+      "importer": "Distributor sales and inventory",
+      "template_slug": "distributor_inventory",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Import centre",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "Single or batch file-backed jobs",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 701,
+              "symbol": "create_job"
+            },
+            {
+              "file": "apps/api/app/services/imports/dsi_batch.py",
+              "line": 138,
+              "symbol": "create_dsi_batch_job_sync"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas ExcelFile per extension or CSV; sheet frames and optional row override",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/dsi_workbook.py",
+              "line": 427,
+              "symbol": "load_dsi_workbook_sheet_frames"
+            },
+            {
+              "file": "apps/api/app/services/imports/dsi_workbook.py",
+              "line": 417,
+              "symbol": "_excel_engine_for_filename"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Scored header and per-sheet override",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/dsi_workbook.py",
+              "line": 218,
+              "symbol": "_detect_header_row"
+            },
+            {
+              "file": "apps/api/app/services/imports/dsi_workbook.py",
+              "line": 371,
+              "symbol": "_framed_sheet_read_excel"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Template aliases, identifier samples and saved mapping",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/dsi_mapping_workflow.py",
+              "line": 670,
+              "symbol": "build_initial_dsi_field_mapping"
+            },
+            {
+              "file": "apps/api/app/services/imports/dsi_mapping_workflow.py",
+              "line": 784,
+              "symbol": "merge_dsi_mapping_memory"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Canonical row projection",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/distributor_sales_inventory.py",
+              "line": 1665,
+              "symbol": "_build_mapped_canonical_at_index"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "Buffered dictionaries and chunk commits",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/distributor_sales_inventory.py",
+              "line": 1758,
+              "symbol": "_flush_dsi_staging_batch"
+            },
+            {
+              "file": "apps/api/app/services/imports/distributor_sales_inventory.py",
+              "line": 1836,
+              "symbol": "_commit_dsi_validate_chunk"
+            }
+          ]
+        },
+        "product": {
+          "detail": "Cached index and shipment disambiguation",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/distributor_sales_inventory.py",
+              "line": 951,
+              "symbol": "_resolve_product"
+            },
+            {
+              "file": "apps/api/app/services/imports/distributor_sales_inventory.py",
+              "line": 902,
+              "symbol": "_shipment_disambiguate_product_id"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "Cached names and aliases",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/distributor_sales_inventory.py",
+              "line": 1474,
+              "symbol": "_resolve_customer_from_cache"
+            }
+          ]
+        },
+        "location": {
+          "detail": "Region/channel evidence (geography)",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/dsi_geo_resolution_cache.py",
+              "line": 175,
+              "symbol": "resolve_source_geo_from_ctx_cached"
+            }
+          ]
+        },
+        "distributor": {
+          "detail": "Strict and cached distributor lookup",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/distributor_sales_inventory.py",
+              "line": 1245,
+              "symbol": "_resolve_distributor_strict_from_cache"
+            }
+          ]
+        },
+        "candidates": {
+          "detail": "Grouped candidate list and plan inputs",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/dsi_mapping_candidates_list.py",
+              "line": 104,
+              "symbol": "list_dsi_mapping_candidates_sync"
+            },
+            {
+              "file": "apps/api/app/services/imports/dsi_resolution_plan_compute_sync.py",
+              "line": 14,
+              "symbol": "run_dsi_resolution_plan_compute_sync"
+            }
+          ]
+        },
+        "plan_compute": {
+          "detail": "Worker compute",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/dsi_resolution_plan_compute_sync.py",
+              "line": 14,
+              "symbol": "run_dsi_resolution_plan_compute_sync"
+            }
+          ]
+        },
+        "plan_apply": {
+          "detail": "Bulk plan orchestration",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/dsi_resolution_plan_apply_sync.py",
+              "line": 229,
+              "symbol": "run_dsi_resolution_plan_apply_orchestrator"
+            }
+          ]
+        },
+        "plan_enqueue": {
+          "detail": "Separate compute and apply calls",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/dsi_resolution_plan_enqueue.py",
+              "line": 152,
+              "symbol": "enqueue_dsi_resolution_plan_compute"
+            },
+            {
+              "file": "apps/api/app/services/imports/dsi_resolution_plan_enqueue.py",
+              "line": 77,
+              "symbol": "enqueue_dsi_resolution_plan_apply"
+            }
+          ]
+        },
+        "steward_ui": {
+          "detail": "Import-centre resolution section",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/DsiImportJobResolutionSection.tsx",
+              "line": 80,
+              "symbol": "DsiImportJobResolutionSection"
+            }
+          ]
+        },
+        "apply": {
+          "detail": "Staging to DSI facts",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/dsi_apply_sync.py",
+              "line": 36,
+              "symbol": "run_dsi_apply_sync"
+            },
+            {
+              "file": "apps/api/app/services/imports/distributor_sales_inventory.py",
+              "line": 3926,
+              "symbol": "upsert_dsi_facts_for_staging_job"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "Prefetch and compare prior figures by source key",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/dsi_line_supersede.py",
+              "line": 83,
+              "symbol": "before_write"
+            }
+          ]
+        },
+        "progress": {
+          "detail": "Job progress, worker apply and validate heartbeat",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 1979,
+              "symbol": "get_dsi_job_progress"
+            },
+            {
+              "file": "apps/api/app/services/imports/distributor_sales_inventory.py",
+              "line": 1800,
+              "symbol": "_commit_dsi_validate_heartbeat"
+            },
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 446,
+              "symbol": "dsi_apply_task"
+            }
+          ]
+        }
+      },
+      "note": "DSI"
+    },
+    {
+      "importer": "Shipment evidence",
+      "template_slug": "inbound_shipments",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Import centre",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "File-backed job",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 701,
+              "symbol": "create_job"
+            },
+            {
+              "file": "apps/api/app/storage/local.py",
+              "line": 13,
+              "symbol": "save"
+            }
+          ]
+        },
+        "read": {
+          "detail": "CSV dataframe or openpyxl streaming cached values to dataframe",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 1197,
+              "symbol": "_load_frames_for_job"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 1215,
+              "symbol": "_load_frames_for_job"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Remembered sheets and per-sheet header interpretation",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 1134,
+              "symbol": "_openpyxl_sheet_to_dataframe"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 1188,
+              "symbol": "selected_sheets_for_job"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Header aliases and source memory",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_field_mapping.py",
+              "line": 332,
+              "symbol": "build_initial_shipment_field_mapping"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_field_mapping.py",
+              "line": 186,
+              "symbol": "merge_shipment_mapping_memory"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Report type and common fields",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_report_detect.py",
+              "line": 28,
+              "symbol": "detect_report_type"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 174,
+              "symbol": "_extract_common"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "Buffered conflict-aware upsert and error fallback",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 1001,
+              "symbol": "_flush_shipment_line_batch"
+            }
+          ]
+        },
+        "product": {
+          "detail": "Evidence identifiers and date",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 389,
+              "symbol": "resolve_product_for_evidence"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "Token and approved aliases",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_resolved_entities.py",
+              "line": 41,
+              "symbol": "resolve_shipment_customer_id_from_token"
+            }
+          ]
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "Evidence and line resolver",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 434,
+              "symbol": "resolve_distributor_for_evidence"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_resolved_entities.py",
+              "line": 65,
+              "symbol": "resolve_shipment_distributor_id_from_line"
+            }
+          ]
+        },
+        "candidates": {
+          "detail": "Rebuild grouped customer and distributor candidates",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 725,
+              "symbol": "_rebuild_shipment_customer_candidates"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 507,
+              "symbol": "_rebuild_shipment_distributor_candidates"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_mapping_candidates_list.py",
+              "line": 128,
+              "symbol": "list_shipment_mapping_candidates_sync"
+            }
+          ]
+        },
+        "plan_compute": {
+          "detail": "Effective shipment plan",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_resolution_plan_compute_sync.py",
+              "line": 14,
+              "symbol": "run_shipment_resolution_plan_compute_sync"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_resolution_plan.py",
+              "line": 476,
+              "symbol": "build_shipment_resolution_plan_effective_sync"
+            }
+          ]
+        },
+        "plan_apply": {
+          "detail": "Bulk plan orchestration",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_resolution_plan_apply_sync.py",
+              "line": 44,
+              "symbol": "run_shipment_resolution_plan_apply_orchestrator"
+            }
+          ]
+        },
+        "plan_enqueue": {
+          "detail": "Shipment bulk task dispatcher",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_bulk_steward_enqueue.py",
+              "line": 165,
+              "symbol": "enqueue_shipment_bulk_task"
+            }
+          ]
+        },
+        "steward_ui": {
+          "detail": "Shipment resolution section",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/shipment-evidence/ShipmentImportJobResolutionSection.tsx",
+              "line": 108,
+              "symbol": "ShipmentImportJobResolutionSection"
+            }
+          ]
+        },
+        "apply": {
+          "detail": "Open order and shipped facts",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_apply_sync.py",
+              "line": 154,
+              "symbol": "run_shipment_apply_sync"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_inbound_facts.py",
+              "line": 463,
+              "symbol": "upsert_inbound_shipment_facts_for_job"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "Conflict updates and orphaned source-line cleanup",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 984,
+              "symbol": "_purge_orphan_shipment_evidence_lines"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_inbound_facts.py",
+              "line": 319,
+              "symbol": "_upsert_shipped_chunk"
+            }
+          ]
+        },
+        "progress": {
+          "detail": "Apply task and phases",
+          "sources": [
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 127,
+              "symbol": "shipment_apply_task"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_apply_sync.py",
+              "line": 154,
+              "symbol": "run_shipment_apply_sync"
+            }
+          ]
+        }
+      },
+      "note": "Report-type specific facts"
+    },
+    {
+      "importer": "Historical line-up",
+      "template_slug": "historical_lineup",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Import centre",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "File-backed job",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 701,
+              "symbol": "create_job"
+            },
+            {
+              "file": "apps/api/app/storage/local.py",
+              "line": 13,
+              "symbol": "save"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas CSV or openpyxl all sheets, header=None",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/historical_lineup.py",
+              "line": 273,
+              "symbol": "parse_historical_workbook"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Score rows and build header map",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/historical_lineup.py",
+              "line": 247,
+              "symbol": "_detect_header_row"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Header map and override",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/historical_lineup.py",
+              "line": 144,
+              "symbol": "_build_header_map"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Extract row tokens",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/historical_lineup.py",
+              "line": 238,
+              "symbol": "_extract_row_tokens"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "ORM header and line records",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/historical_lineup.py",
+              "line": 556,
+              "symbol": "process_historical_lineup_import"
+            },
+            {
+              "file": "apps/api/app/services/imports/historical_lineup.py",
+              "line": 806,
+              "symbol": "process_historical_lineup_import"
+            }
+          ]
+        },
+        "product": {
+          "detail": "Prefetched SKU, part and model maps",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/historical_lineup.py",
+              "line": 677,
+              "symbol": "process_historical_lineup_import"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "Code/name index",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/historical_lineup.py",
+              "line": 582,
+              "symbol": "process_historical_lineup_import"
+            }
+          ]
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "Code/name index",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/historical_lineup.py",
+              "line": 631,
+              "symbol": "process_historical_lineup_import"
+            }
+          ]
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "History and row results",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/historical_lineup.py",
+              "line": 453,
+              "symbol": "process_historical_lineup_import"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Import worker and job metadata",
+          "sources": [
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 94,
+              "symbol": "process_import_job_task"
+            },
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 700,
+              "symbol": "process_import_job_sync"
+            }
+          ]
+        }
+      },
+      "note": "Archive to normalized history"
+    },
+    {
+      "importer": "Current line-up",
+      "template_slug": "current_lineup",
+      "route": "/commercial-planner",
+      "stages": {
+        "entry": {
+          "detail": "Planner case preview and apply",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/commercial-planner/page.tsx",
+              "line": 2265,
+              "symbol": "CommercialPlannerPageInner"
+            },
+            {
+              "file": "apps/web/src/features/commercial-planner/CurrentLineupSection.tsx",
+              "line": 2516,
+              "symbol": "RetryParseDialog"
+            },
+            {
+              "file": "apps/web/src/features/commercial-planner/CurrentLineupSection.tsx",
+              "line": 2547,
+              "symbol": "RetryParseDialog"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "Case workbook with asynchronous dispatch",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_parse_api.py",
+              "line": 24,
+              "symbol": "execute_lineup_parse_upload"
+            },
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_parse_dispatch.py",
+              "line": 60,
+              "symbol": "prepare_lineup_parse_import_job_sync"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas ExcelFile on selected sheet or raw CSV header=None",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 144,
+              "symbol": "_load_df"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Score header in selected frame",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 134,
+              "symbol": "_find_header_row"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Header to row fields",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 256,
+              "symbol": "_parse_file_to_row_dicts"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Extract, price and validate case lines",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 256,
+              "symbol": "_parse_file_to_row_dicts"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "Per-line case staging ORM",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 736,
+              "symbol": "parse_current_lineup_file"
+            }
+          ]
+        },
+        "product": {
+          "detail": "Prebuilt product lookup",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 322,
+              "symbol": "_parse_file_to_row_dicts"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "Token and alias resolution",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 334,
+              "symbol": "_parse_file_to_row_dicts"
+            }
+          ]
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "Prebuilt distributor map",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 180,
+              "symbol": "_build_distributor_map"
+            }
+          ]
+        },
+        "candidates": {
+          "detail": "Collect tokens for workbench",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_entity_resolution.py",
+              "line": 179,
+              "symbol": "collect_entity_resolution_candidates"
+            }
+          ]
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "Workbench entity decisions",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_entity_resolution.py",
+              "line": 339,
+              "symbol": "apply_entity_resolutions"
+            }
+          ]
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "Planner workbench",
+          "sources": [
+            {
+              "file": "apps/web/src/features/commercial-planner/CurrentLineupSection.tsx",
+              "line": 2928,
+              "symbol": "CurrentLineupSection"
+            },
+            {
+              "file": "apps/api/app/api/v1/endpoints/commercial_planner.py",
+              "line": 2650,
+              "symbol": "post_lineup_entity_resolutions_apply"
+            }
+          ]
+        },
+        "apply": {
+          "detail": "Persist case lines, optional sync to plan",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 504,
+              "symbol": "parse_current_lineup_file"
+            },
+            {
+              "file": "apps/api/app/api/v1/endpoints/commercial_planner.py",
+              "line": 4507,
+              "symbol": "sync_lineup_case_to_plan"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "Case replacement decision",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_supersession.py",
+              "line": 117,
+              "symbol": "decide_replacement_supersession"
+            }
+          ]
+        },
+        "progress": {
+          "detail": "Worker parse and slot",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_parse_dispatch.py",
+              "line": 97,
+              "symbol": "enqueue_lineup_parse_sync"
+            },
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 768,
+              "symbol": "commercial_planner_lineup_parse_task"
+            }
+          ]
+        }
+      },
+      "note": "Planner case parse"
+    },
+    {
+      "importer": "Unified line-up",
+      "template_slug": "unified_lineup",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Import centre dialog",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 3079,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "Create case and dispatch a parse",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/unified_lineup_import.py",
+              "line": 32,
+              "symbol": "dispatch_unified_lineup_import"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas ExcelFile on selected sheet or raw CSV header=None",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 144,
+              "symbol": "_load_df"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Score header in selected frame",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 134,
+              "symbol": "_find_header_row"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Header to row fields",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 256,
+              "symbol": "_parse_file_to_row_dicts"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Extract, price and validate case lines",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 256,
+              "symbol": "_parse_file_to_row_dicts"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "Per-line case staging ORM",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 736,
+              "symbol": "parse_current_lineup_file"
+            }
+          ]
+        },
+        "product": {
+          "detail": "Prebuilt product lookup",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 322,
+              "symbol": "_parse_file_to_row_dicts"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "Token and alias resolution",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 334,
+              "symbol": "_parse_file_to_row_dicts"
+            }
+          ]
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "Prebuilt distributor map",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 180,
+              "symbol": "_build_distributor_map"
+            }
+          ]
+        },
+        "candidates": {
+          "detail": "Collect tokens for workbench",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_entity_resolution.py",
+              "line": 179,
+              "symbol": "collect_entity_resolution_candidates"
+            }
+          ]
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "Workbench entity decisions",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_entity_resolution.py",
+              "line": 339,
+              "symbol": "apply_entity_resolutions"
+            }
+          ]
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "Planner workbench",
+          "sources": [
+            {
+              "file": "apps/web/src/features/commercial-planner/CurrentLineupSection.tsx",
+              "line": 2928,
+              "symbol": "CurrentLineupSection"
+            },
+            {
+              "file": "apps/api/app/api/v1/endpoints/commercial_planner.py",
+              "line": 2650,
+              "symbol": "post_lineup_entity_resolutions_apply"
+            }
+          ]
+        },
+        "apply": {
+          "detail": "Persist case lines, optional sync to plan",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 504,
+              "symbol": "parse_current_lineup_file"
+            },
+            {
+              "file": "apps/api/app/api/v1/endpoints/commercial_planner.py",
+              "line": 4507,
+              "symbol": "sync_lineup_case_to_plan"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "Case replacement decision",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_supersession.py",
+              "line": 117,
+              "symbol": "decide_replacement_supersession"
+            }
+          ]
+        },
+        "progress": {
+          "detail": "Worker parse and slot",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_parse_dispatch.py",
+              "line": 97,
+              "symbol": "enqueue_lineup_parse_sync"
+            },
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 768,
+              "symbol": "commercial_planner_lineup_parse_task"
+            }
+          ]
+        }
+      },
+      "note": "One case per upload"
+    },
+    {
+      "importer": "Bulk line-up backfill",
+      "template_slug": "bulk_lineup_backfill",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Backfill dialog",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 3122,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "Multi-file preview session",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/commercial_planner.py",
+              "line": 4019,
+              "symbol": "bulk_lineup_backfill_preview"
+            },
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_bulk_backfill_apply.py",
+              "line": 47,
+              "symbol": "persist_preview_session"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas ExcelFile on selected sheet or raw CSV header=None",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 144,
+              "symbol": "_load_df"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Score header in selected frame",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 134,
+              "symbol": "_find_header_row"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Header to row fields",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 256,
+              "symbol": "_parse_file_to_row_dicts"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Extract, price and validate case lines",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 256,
+              "symbol": "_parse_file_to_row_dicts"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "Per-line case staging ORM",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 736,
+              "symbol": "parse_current_lineup_file"
+            }
+          ]
+        },
+        "product": {
+          "detail": "Resolve products for preview slices and case parse",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_bulk_backfill_preview.py",
+              "line": 176,
+              "symbol": "_resolve_rows_products"
+            },
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 322,
+              "symbol": "_parse_file_to_row_dicts"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "Token and alias resolution",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 334,
+              "symbol": "_parse_file_to_row_dicts"
+            }
+          ]
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "Prebuilt distributor map",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 180,
+              "symbol": "_build_distributor_map"
+            }
+          ]
+        },
+        "candidates": {
+          "detail": "Collect tokens for workbench",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_entity_resolution.py",
+              "line": 179,
+              "symbol": "collect_entity_resolution_candidates"
+            }
+          ]
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "Workbench entity decisions",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_entity_resolution.py",
+              "line": 339,
+              "symbol": "apply_entity_resolutions"
+            }
+          ]
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "Planner workbench",
+          "sources": [
+            {
+              "file": "apps/web/src/features/commercial-planner/CurrentLineupSection.tsx",
+              "line": 2928,
+              "symbol": "CurrentLineupSection"
+            },
+            {
+              "file": "apps/api/app/api/v1/endpoints/commercial_planner.py",
+              "line": 2650,
+              "symbol": "post_lineup_entity_resolutions_apply"
+            }
+          ]
+        },
+        "apply": {
+          "detail": "Create cases and optionally parse selected winners",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_bulk_backfill_apply.py",
+              "line": 322,
+              "symbol": "apply_bulk_lineup_batch_sync"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "Detect and resolve collisions",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_bulk_backfill_preview.py",
+              "line": 592,
+              "symbol": "detect_supersession_collisions"
+            },
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_bulk_backfill_apply.py",
+              "line": 167,
+              "symbol": "_resolve_existing_case_collisions"
+            }
+          ]
+        },
+        "progress": {
+          "detail": "Worker parse and slot",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_parse_dispatch.py",
+              "line": 97,
+              "symbol": "enqueue_lineup_parse_sync"
+            },
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 768,
+              "symbol": "commercial_planner_lineup_parse_task"
+            }
+          ]
+        }
+      },
+      "note": "Preview partitions and collision winners"
+    },
+    {
+      "importer": "Product Master",
+      "template_slug": "product_master",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Import centre",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "Dedicated product master job",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports_product_master.py",
+              "line": 97,
+              "symbol": "create_product_master_job"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas CSV, openpyxl XLSX or xlrd XLS, materialized dataframe",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Default dataframe column labels",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Column decisions and mapping memory",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/product_master_workflow.py",
+              "line": 428,
+              "symbol": "suggest_mapping_decisions"
+            },
+            {
+              "file": "apps/api/app/services/imports/product_master_workflow.py",
+              "line": 554,
+              "symbol": "save_mapping_sync"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Read dataframe, sanitize and validate",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/product_master_workflow.py",
+              "line": 652,
+              "symbol": "validate_product_master_sync"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "Bulk row results and count metadata",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/product_master_workflow.py",
+              "line": 638,
+              "symbol": "_bulk_insert_row_results"
+            },
+            {
+              "file": "apps/api/app/services/imports/pm_staging.py",
+              "line": 76,
+              "symbol": "persist_pm_staged_row_count"
+            }
+          ]
+        },
+        "product": {
+          "detail": "Technical SKU catalogue identity",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/pm_staging.py",
+              "line": 88,
+              "symbol": "batch_load_dim_products_by_sku"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "Commit validated master and catalogue rows",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/product_master_workflow.py",
+              "line": 1320,
+              "symbol": "commit_product_master_sync"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Separate validate and commit jobs",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/product_master_workflow.py",
+              "line": 1074,
+              "symbol": "try_enqueue_pm_validate_sync"
+            },
+            {
+              "file": "apps/api/app/services/imports/product_master_workflow.py",
+              "line": 220,
+              "symbol": "try_enqueue_pm_commit_sync"
+            }
+          ]
+        }
+      },
+      "note": "Validate and commit catalogue"
+    },
+    {
+      "importer": "Customer master",
+      "template_slug": "customer_master",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Import centre",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "File-backed job",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 701,
+              "symbol": "create_job"
+            },
+            {
+              "file": "apps/api/app/storage/local.py",
+              "line": 13,
+              "symbol": "save"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas CSV, openpyxl XLSX or xlrd XLS, materialized dataframe",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Default dataframe column labels",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Map inferred columns against source template",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 59,
+              "symbol": "default_field_mapping"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Mapped row and identity normalization",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 222,
+              "symbol": "_process_customer_master"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "Row outcomes in job transaction",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 222,
+              "symbol": "_process_customer_master"
+            }
+          ]
+        },
+        "product": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "customer": {
+          "detail": "Master key and merge handling",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 222,
+              "symbol": "_process_customer_master"
+            }
+          ]
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "Per-row dimension upsert in pipeline",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 222,
+              "symbol": "_process_customer_master"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Import worker and job metadata",
+          "sources": [
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 94,
+              "symbol": "process_import_job_task"
+            },
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 700,
+              "symbol": "process_import_job_sync"
+            }
+          ]
+        }
+      },
+      "note": "Dimension master"
+    },
+    {
+      "importer": "Distributor master",
+      "template_slug": "distributor_master",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Import centre",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "File-backed job",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 701,
+              "symbol": "create_job"
+            },
+            {
+              "file": "apps/api/app/storage/local.py",
+              "line": 13,
+              "symbol": "save"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas CSV, openpyxl XLSX or xlrd XLS, materialized dataframe",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Default dataframe column labels",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Map inferred columns against source template",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 59,
+              "symbol": "default_field_mapping"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Mapped row and identity normalization",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 546,
+              "symbol": "_process_distributor_master"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "Row outcomes in job transaction",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 546,
+              "symbol": "_process_distributor_master"
+            }
+          ]
+        },
+        "product": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "customer": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "Master key and merge handling",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 546,
+              "symbol": "_process_distributor_master"
+            }
+          ]
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "Per-row dimension upsert in pipeline",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 546,
+              "symbol": "_process_distributor_master"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Import worker and job metadata",
+          "sources": [
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 94,
+              "symbol": "process_import_job_task"
+            },
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 700,
+              "symbol": "process_import_job_sync"
+            }
+          ]
+        }
+      },
+      "note": "Dimension master"
+    },
+    {
+      "importer": "CPOR historical cases",
+      "template_slug": "cpor_historical_cases",
+      "route": "/commercial-planner/cpor-cases/historical-import",
+      "stages": {
+        "entry": {
+          "detail": "Dedicated upload wizard",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/commercial-planner/cpor-cases/historical-import/page.tsx",
+              "line": 418,
+              "symbol": "CporHistoricalImportPage"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "File-backed job",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 701,
+              "symbol": "create_job"
+            },
+            {
+              "file": "apps/api/app/storage/local.py",
+              "line": 13,
+              "symbol": "save"
+            }
+          ]
+        },
+        "read": {
+          "detail": "openpyxl read_only and data_only",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/historical_import/parser.py",
+              "line": 16,
+              "symbol": "_load_workbook"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Profile-selected index and sheet",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/historical_import/parser.py",
+              "line": 129,
+              "symbol": "parse_historical_workbook"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Stored profile and column indices",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/historical_import/pipeline.py",
+              "line": 26,
+              "symbol": "_profile_for_job"
+            },
+            {
+              "file": "apps/api/app/services/cpor/historical_import/parser.py",
+              "line": 113,
+              "symbol": "_build_index"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Normalize profile fields and source key",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/historical_import/parser.py",
+              "line": 129,
+              "symbol": "parse_historical_workbook"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "Chunked conflict upsert",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/historical_import/staging.py",
+              "line": 106,
+              "symbol": "upsert_historical_staging_lines"
+            }
+          ]
+        },
+        "product": {
+          "detail": "Product suggestions and staging resolver",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/historical_import/resolve.py",
+              "line": 235,
+              "symbol": "suggest_product_token"
+            },
+            {
+              "file": "apps/api/app/services/cpor/historical_import/resolve.py",
+              "line": 358,
+              "symbol": "resolve_staging_entities"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "Resolve staging party tokens",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/historical_import/resolve.py",
+              "line": 358,
+              "symbol": "resolve_staging_entities"
+            }
+          ]
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "Resolve staging party tokens",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/historical_import/resolve.py",
+              "line": 358,
+              "symbol": "resolve_staging_entities"
+            }
+          ]
+        },
+        "candidates": {
+          "detail": "Fuzzy party suggestions and candidate enrichment",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/historical_import/resolve.py",
+              "line": 281,
+              "symbol": "enrich_unresolved_candidate"
+            }
+          ]
+        },
+        "plan_compute": {
+          "detail": "Historical case plan",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/historical_import/resolution_plan_compute_sync.py",
+              "line": 14,
+              "symbol": "run_cpor_historical_resolution_plan_compute_sync"
+            }
+          ]
+        },
+        "plan_apply": {
+          "detail": "Bulk orchestrator",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/historical_import/resolution_plan_apply_sync.py",
+              "line": 34,
+              "symbol": "run_cpor_historical_resolution_plan_apply_orchestrator"
+            }
+          ]
+        },
+        "plan_enqueue": {
+          "detail": "Compute and apply dispatcher",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/historical_import/resolution_plan_enqueue.py",
+              "line": 67,
+              "symbol": "enqueue_cpor_resolution_plan_task"
+            }
+          ]
+        },
+        "steward_ui": {
+          "detail": "Entity decisions",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/commercial-planner/cpor-cases/historical-import/CporHistoricalImportJobResolutionSection.tsx",
+              "line": 191,
+              "symbol": "CporHistoricalImportJobResolutionSection"
+            }
+          ]
+        },
+        "apply": {
+          "detail": "Case and line writer",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/historical_import/apply_sync.py",
+              "line": 51,
+              "symbol": "run_cpor_historical_apply_sync"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Pipeline and asynchronous apply",
+          "sources": [
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 94,
+              "symbol": "process_import_job_task"
+            },
+            {
+              "file": "apps/api/app/api/v1/endpoints/cpor_historical_import.py",
+              "line": 172,
+              "symbol": "_dispatch_cpor_historical_apply"
+            }
+          ]
+        }
+      },
+      "note": "Profile-specific workbook"
+    },
+    {
+      "importer": "CPOR payment evidence",
+      "template_slug": "cpor_payment_evidence",
+      "route": "/commercial-planner/cpor-cases/payment-evidence-import",
+      "stages": {
+        "entry": {
+          "detail": "Dedicated upload wizard",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/commercial-planner/cpor-cases/payment-evidence-import/page.tsx",
+              "line": 431,
+              "symbol": "CporPaymentEvidenceImportPage"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "File-backed job",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 701,
+              "symbol": "create_job"
+            },
+            {
+              "file": "apps/api/app/storage/local.py",
+              "line": 13,
+              "symbol": "save"
+            }
+          ]
+        },
+        "read": {
+          "detail": "openpyxl read_only and data_only",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/payment_evidence/parser.py",
+              "line": 97,
+              "symbol": "parse_payment_workbook"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Profile-selected index and sheet",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/payment_evidence/parser.py",
+              "line": 97,
+              "symbol": "parse_payment_workbook"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Stored profile and column indices",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/payment_evidence/pipeline.py",
+              "line": 123,
+              "symbol": "_profile_for_job"
+            },
+            {
+              "file": "apps/api/app/services/cpor/payment_evidence/parser.py",
+              "line": 62,
+              "symbol": "_build_index"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Normalize profile fields and source key",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/payment_evidence/parser.py",
+              "line": 97,
+              "symbol": "parse_payment_workbook"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "Chunked conflict upsert",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/payment_evidence/staging.py",
+              "line": 40,
+              "symbol": "upsert_payment_staging_lines"
+            }
+          ]
+        },
+        "product": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "customer": {
+          "detail": "Resolve staging party tokens",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/payment_evidence/resolve.py",
+              "line": 20,
+              "symbol": "resolve_payment_staging"
+            }
+          ]
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "Resolve staging party tokens",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/payment_evidence/resolve.py",
+              "line": 20,
+              "symbol": "resolve_payment_staging"
+            }
+          ]
+        },
+        "candidates": {
+          "detail": "Unresolved parties and shell-case decisions",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/payment_evidence/resolve.py",
+              "line": 240,
+              "symbol": "payment_job_summary"
+            },
+            {
+              "file": "apps/api/app/services/cpor/payment_evidence/resolve.py",
+              "line": 223,
+              "symbol": "mark_shell_case_for_code"
+            }
+          ]
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "Entity decisions",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/commercial-planner/cpor-cases/payment-evidence-import/page.tsx",
+              "line": 431,
+              "symbol": "CporPaymentEvidenceImportPage"
+            }
+          ]
+        },
+        "apply": {
+          "detail": "Case and line writer",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/payment_evidence/apply_sync.py",
+              "line": 90,
+              "symbol": "run_cpor_payment_apply_sync"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Validate through pipeline, synchronous apply endpoint",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 700,
+              "symbol": "process_import_job_sync"
+            },
+            {
+              "file": "apps/api/app/api/v1/endpoints/cpor_payment_evidence.py",
+              "line": 217,
+              "symbol": "apply_job"
+            }
+          ]
+        }
+      },
+      "note": "Profile-specific workbook"
+    },
+    {
+      "importer": "CPOR claim evidence",
+      "template_slug": "cpor_claim_evidence",
+      "route": "/commercial-planner/cpor-cases/[id]",
+      "stages": {
+        "entry": {
+          "detail": "Settlement desk",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/commercial-planner/cpor-cases/[id]/page.tsx",
+              "line": 16,
+              "symbol": "CporCaseDetailPage"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "Case attachment",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/cpor_cases.py",
+              "line": 2300,
+              "symbol": "import_claim_evidence"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas CSV or openpyxl dataframe",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/claim_evidence_apply.py",
+              "line": 127,
+              "symbol": "load_claim_evidence_frames"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Dataframe headers",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/claim_evidence_apply.py",
+              "line": 44,
+              "symbol": "_map_headers"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Alias dictionary",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/claim_evidence_apply.py",
+              "line": 44,
+              "symbol": "_map_headers"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Date, quantity and source identity",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/claim_evidence_apply.py",
+              "line": 86,
+              "symbol": "parse_claim_evidence_dataframe"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "product": {
+          "detail": "Evidence product resolver",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/claim_evidence.py",
+              "line": 28,
+              "symbol": "resolve_claim_product_id"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "Bulk evidence conflict upsert",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/claim_evidence_apply.py",
+              "line": 230,
+              "symbol": "apply_claim_evidence_to_case"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "Deterministic source key drives updates",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/claim_evidence.py",
+              "line": 13,
+              "symbol": "claim_evidence_source_key"
+            },
+            {
+              "file": "apps/api/app/services/cpor/claim_evidence_apply.py",
+              "line": 231,
+              "symbol": "apply_claim_evidence_to_case"
+            }
+          ]
+        },
+        "progress": {
+          "detail": "Request-scoped apply",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/cpor_cases.py",
+              "line": 2300,
+              "symbol": "import_claim_evidence"
+            }
+          ]
+        }
+      },
+      "note": "Case-scoped evidence"
+    },
+    {
+      "importer": "SKU economics / cost",
+      "template_slug": null,
+      "route": "/costs",
+      "stages": {
+        "entry": {
+          "detail": "Cost assumptions",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/costs/page.tsx",
+              "line": 14,
+              "symbol": "CostsPage"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "Preview and apply accept file bytes",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/commercial_planner.py",
+              "line": 1702,
+              "symbol": "sku_economics_import_preview"
+            },
+            {
+              "file": "apps/api/app/api/v1/endpoints/commercial_planner.py",
+              "line": 1710,
+              "symbol": "sku_economics_import_apply"
+            }
+          ]
+        },
+        "read": {
+          "detail": "CSV text in memory",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/sku_economics_import.py",
+              "line": 139,
+              "symbol": "decode_csv_rows"
+            }
+          ]
+        },
+        "header": {
+          "detail": "CSV keys and forbidden fields",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/sku_economics_import.py",
+              "line": 139,
+              "symbol": "decode_csv_rows"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Normalized header aliases",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/sku_economics_import.py",
+              "line": 86,
+              "symbol": "_norm_header"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Currency, rates and amounts",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/sku_economics_import.py",
+              "line": 245,
+              "symbol": "preview_sku_economics_import"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "product": {
+          "detail": "In-memory product index",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/sku_economics_import.py",
+              "line": 200,
+              "symbol": "build_product_index"
+            },
+            {
+              "file": "apps/api/app/services/commercial_planner/sku_economics_import.py",
+              "line": 215,
+              "symbol": "resolve_product_id"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "Preview again then apply assumptions",
+          "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/sku_economics_import.py",
+              "line": 403,
+              "symbol": "apply_sku_economics_import"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Request-scoped apply",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/commercial_planner.py",
+              "line": 1710,
+              "symbol": "sku_economics_import_apply"
+            }
+          ]
+        }
+      },
+      "note": "File preview and apply"
+    },
+    {
+      "importer": "Customer calendar",
+      "template_slug": null,
+      "route": "/promotions/timeline",
+      "stages": {
+        "entry": {
+          "detail": "Customer timeline",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/promotions/timeline/page.tsx",
+              "line": 4,
+              "symbol": "CustomerPromotionTimelinePage"
+            },
+            {
+              "file": "apps/web/src/features/promotions-funding/timeline/CalendarUploadPanel.tsx",
+              "line": 22,
+              "symbol": "CalendarUploadPanel"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "Read bounded request bytes",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/cpor_customer_calendar.py",
+              "line": 91,
+              "symbol": "_read_upload"
+            }
+          ]
+        },
+        "read": {
+          "detail": "CSV or streaming openpyxl cached values",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/customer_calendar/parser.py",
+              "line": 241,
+              "symbol": "parse_calendar_file"
+            },
+            {
+              "file": "apps/api/app/services/cpor/customer_calendar/parser.py",
+              "line": 218,
+              "symbol": "parse_calendar_workbook"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Profile-driven header index",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/customer_calendar/parser.py",
+              "line": 82,
+              "symbol": "parse_calendar_grid"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Saved or default profile",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/customer_calendar/pipeline.py",
+              "line": 174,
+              "symbol": "resolve_profile"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Normalize event types and dates",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/customer_calendar/parser.py",
+              "line": 82,
+              "symbol": "parse_calendar_grid"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "product": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "customer": {
+          "detail": "Resolve token set within tenant",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/customer_calendar/pipeline.py",
+              "line": 212,
+              "symbol": "resolve_customer_tokens"
+            }
+          ]
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "Apply preview plan",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/customer_calendar/pipeline.py",
+              "line": 409,
+              "symbol": "apply_upload"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "Upload-scoped replacement",
+          "sources": [
+            {
+              "file": "apps/api/app/services/cpor/customer_calendar/pipeline.py",
+              "line": 409,
+              "symbol": "apply_upload"
+            }
+          ]
+        },
+        "progress": {
+          "detail": "Request scoped",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/cpor_customer_calendar.py",
+              "line": 201,
+              "symbol": "apply_calendar_upload"
+            }
+          ]
+        }
+      },
+      "note": "Customer event profile"
+    },
+    {
+      "importer": "CST article aliases",
+      "template_slug": null,
+      "route": "/admin/cst-steward",
+      "stages": {
+        "entry": {
+          "detail": "Article aliases tab",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/cst-steward/page.tsx",
+              "line": 283,
+              "symbol": "CstStewardPage"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "File bytes on steward endpoint",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/cst_steward.py",
+              "line": 423,
+              "symbol": "import_article_aliases"
+            }
+          ]
+        },
+        "read": {
+          "detail": "openpyxl read_only and data_only",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_article_alias_import.py",
+              "line": 98,
+              "symbol": "parse_article_alias_workbook"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Worksheet columns",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_article_alias_import.py",
+              "line": 94,
+              "symbol": "parse_article_alias_workbook"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Fold headers and pick aliases",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_article_alias_import.py",
+              "line": 80,
+              "symbol": "_pick_columns"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Group customer/article/model identities",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_article_alias_import.py",
+              "line": 197,
+              "symbol": "import_article_alias_rows"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "product": {
+          "detail": "Single model plus shipment twin evidence",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_article_alias_import.py",
+              "line": 271,
+              "symbol": "import_article_alias_rows"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "Local cache and customer resolution",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_article_alias_import.py",
+              "line": 130,
+              "symbol": "_resolve_customer_id"
+            }
+          ]
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "Proposed aliases and collisions",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_article_alias_import.py",
+              "line": 197,
+              "symbol": "import_article_alias_rows"
+            }
+          ]
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "Confirm or reject alias proposals",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/cst-steward/CstArticleAliasesSection.tsx",
+              "line": 176,
+              "symbol": "CstArticleAliasesSection"
+            }
+          ]
+        },
+        "apply": {
+          "detail": "Per-alias ORM writes and explicit confirmation",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/cst_article_alias_import.py",
+              "line": 197,
+              "symbol": "import_article_alias_rows"
+            },
+            {
+              "file": "apps/api/app/services/imports/cst_article_alias_import.py",
+              "line": 345,
+              "symbol": "confirm_scm_unique_proposed"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Request scoped",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/cst_steward.py",
+              "line": 423,
+              "symbol": "import_article_aliases"
+            }
+          ]
+        }
+      },
+      "note": "Reference data"
+    },
+    {
+      "importer": "Listing registry CSV",
+      "template_slug": null,
+      "route": "/listing-capture, /competition",
+      "stages": {
+        "entry": {
+          "detail": "Market surface CSV upload",
+          "sources": [
+            {
+              "file": "apps/web/src/features/market-listings/MarketSurface.tsx",
+              "line": 573,
+              "symbol": "MarketSurface"
+            },
+            {
+              "file": "apps/web/src/app/(app)/listing-capture/page.tsx",
+              "line": 6,
+              "symbol": "ListingCapturePage"
+            },
+            {
+              "file": "apps/web/src/app/(app)/competition/page.tsx",
+              "line": 6,
+              "symbol": "CompetitionPage"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "Decode UTF-8 with BOM support",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/listing_capture.py",
+              "line": 523,
+              "symbol": "post_import_csv"
+            }
+          ]
+        },
+        "read": {
+          "detail": "CSV DictReader",
+          "sources": [
+            {
+              "file": "apps/api/app/services/listing_capture/registry.py",
+              "line": 126,
+              "symbol": "import_listings_csv"
+            }
+          ]
+        },
+        "header": {
+          "detail": "CSV keys",
+          "sources": [
+            {
+              "file": "apps/api/app/services/listing_capture/registry.py",
+              "line": 126,
+              "symbol": "import_listings_csv"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Fixed fields",
+          "sources": [
+            {
+              "file": "apps/api/app/services/listing_capture/registry.py",
+              "line": 126,
+              "symbol": "import_listings_csv"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Read listing identifiers and URL",
+          "sources": [
+            {
+              "file": "apps/api/app/services/listing_capture/registry.py",
+              "line": 126,
+              "symbol": "import_listings_csv"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "product": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "customer": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "Create listings in loop, commit request",
+          "sources": [
+            {
+              "file": "apps/api/app/services/listing_capture/registry.py",
+              "line": 66,
+              "symbol": "create_listing"
+            },
+            {
+              "file": "apps/api/app/api/v1/endpoints/listing_capture.py",
+              "line": 527,
+              "symbol": "post_import_csv"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Request scoped",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/listing_capture.py",
+              "line": 518,
+              "symbol": "post_import_csv"
+            }
+          ]
+        }
+      },
+      "note": "Listing URL registry"
+    },
+    {
+      "importer": "customer_channel_mapping (scaffold)",
+      "template_slug": "customer_channel_mapping",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Import centre",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "File-backed job",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 701,
+              "symbol": "create_job"
+            },
+            {
+              "file": "apps/api/app/storage/local.py",
+              "line": 13,
+              "symbol": "save"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas CSV, openpyxl XLSX or xlrd XLS, materialized dataframe",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Default dataframe column labels",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Map inferred columns against source template",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 59,
+              "symbol": "default_field_mapping"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Generic inferred schema only",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/template_definitions.py",
+              "line": 404,
+              "symbol": "<module>"
+            },
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 201,
+              "symbol": "_process_stub"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "product": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "customer": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "Stub handler",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 201,
+              "symbol": "_process_stub"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Import worker and job metadata",
+          "sources": [
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 94,
+              "symbol": "process_import_job_task"
+            },
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 700,
+              "symbol": "process_import_job_sync"
+            }
+          ]
+        }
+      },
+      "note": "Registered template with stub handler"
+    },
+    {
+      "importer": "customer_inventory_sales (scaffold)",
+      "template_slug": "customer_inventory_sales",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Import centre",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "File-backed job",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 701,
+              "symbol": "create_job"
+            },
+            {
+              "file": "apps/api/app/storage/local.py",
+              "line": 13,
+              "symbol": "save"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas CSV, openpyxl XLSX or xlrd XLS, materialized dataframe",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Default dataframe column labels",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Map inferred columns against source template",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 59,
+              "symbol": "default_field_mapping"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Generic inferred schema only",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/template_definitions.py",
+              "line": 421,
+              "symbol": "<module>"
+            },
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 201,
+              "symbol": "_process_stub"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "product": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "customer": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "Stub handler",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 201,
+              "symbol": "_process_stub"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Import worker and job metadata",
+          "sources": [
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 94,
+              "symbol": "process_import_job_task"
+            },
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 700,
+              "symbol": "process_import_job_sync"
+            }
+          ]
+        }
+      },
+      "note": "Registered template with stub handler"
+    },
+    {
+      "importer": "pricing_support (scaffold)",
+      "template_slug": "pricing_support",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Import centre",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "File-backed job",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 701,
+              "symbol": "create_job"
+            },
+            {
+              "file": "apps/api/app/storage/local.py",
+              "line": 13,
+              "symbol": "save"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas CSV, openpyxl XLSX or xlrd XLS, materialized dataframe",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Default dataframe column labels",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Map inferred columns against source template",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 59,
+              "symbol": "default_field_mapping"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Generic inferred schema only",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/template_definitions.py",
+              "line": 746,
+              "symbol": "<module>"
+            },
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 201,
+              "symbol": "_process_stub"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "product": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "customer": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "Stub handler",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 201,
+              "symbol": "_process_stub"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Import worker and job metadata",
+          "sources": [
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 94,
+              "symbol": "process_import_job_task"
+            },
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 700,
+              "symbol": "process_import_job_sync"
+            }
+          ]
+        }
+      },
+      "note": "Registered template with stub handler"
+    },
+    {
+      "importer": "lineup_plan (scaffold)",
+      "template_slug": "lineup_plan",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Import centre",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "File-backed job",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 701,
+              "symbol": "create_job"
+            },
+            {
+              "file": "apps/api/app/storage/local.py",
+              "line": 13,
+              "symbol": "save"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas CSV, openpyxl XLSX or xlrd XLS, materialized dataframe",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Default dataframe column labels",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Map inferred columns against source template",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 59,
+              "symbol": "default_field_mapping"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Generic inferred schema only",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/template_definitions.py",
+              "line": 759,
+              "symbol": "<module>"
+            },
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 201,
+              "symbol": "_process_stub"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "product": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "customer": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "Stub handler",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 201,
+              "symbol": "_process_stub"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Import worker and job metadata",
+          "sources": [
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 94,
+              "symbol": "process_import_job_task"
+            },
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 700,
+              "symbol": "process_import_job_sync"
+            }
+          ]
+        }
+      },
+      "note": "Registered template with stub handler"
+    },
+    {
+      "importer": "promotion_plan (scaffold)",
+      "template_slug": "promotion_plan",
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Import centre",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "File-backed job",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 701,
+              "symbol": "create_job"
+            },
+            {
+              "file": "apps/api/app/storage/local.py",
+              "line": 13,
+              "symbol": "save"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas CSV, openpyxl XLSX or xlrd XLS, materialized dataframe",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Default dataframe column labels",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Map inferred columns against source template",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 59,
+              "symbol": "default_field_mapping"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Generic inferred schema only",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/template_definitions.py",
+              "line": 772,
+              "symbol": "<module>"
+            },
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 201,
+              "symbol": "_process_stub"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "product": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "customer": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "Stub handler",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 201,
+              "symbol": "_process_stub"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Import worker and job metadata",
+          "sources": [
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 94,
+              "symbol": "process_import_job_task"
+            },
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 700,
+              "symbol": "process_import_job_sync"
+            }
+          ]
+        }
+      },
+      "note": "Registered template with stub handler"
+    },
+    {
+      "importer": "Legacy inventory SKU gate",
+      "template_slug": null,
+      "route": "/admin/imports",
+      "stages": {
+        "entry": {
+          "detail": "Import centre",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "File-backed job",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/imports.py",
+              "line": 701,
+              "symbol": "create_job"
+            },
+            {
+              "file": "apps/api/app/storage/local.py",
+              "line": 13,
+              "symbol": "save"
+            }
+          ]
+        },
+        "read": {
+          "detail": "Pandas CSV, openpyxl XLSX or xlrd XLS, materialized dataframe",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Default dataframe column labels",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/infer.py",
+              "line": 11,
+              "symbol": "read_tabular"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Map inferred columns against source template",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 59,
+              "symbol": "default_field_mapping"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Validate row SKU",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 141,
+              "symbol": "_process_inventory_sku_gate"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "product": {
+          "detail": "SKU gate",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 141,
+              "symbol": "_process_inventory_sku_gate"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "Record row outcomes",
+          "sources": [
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 141,
+              "symbol": "_process_inventory_sku_gate"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Import worker and job metadata",
+          "sources": [
+            {
+              "file": "apps/api/app/worker/tasks.py",
+              "line": 94,
+              "symbol": "process_import_job_task"
+            },
+            {
+              "file": "apps/api/app/ingestion/pipeline.py",
+              "line": 700,
+              "symbol": "process_import_job_sync"
+            }
+          ]
+        }
+      },
+      "note": "Handler fallback when a slug has no registered handler"
+    }
+  ]
+}
