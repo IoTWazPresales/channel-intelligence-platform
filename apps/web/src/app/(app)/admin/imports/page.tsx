@@ -3082,10 +3082,14 @@ function AdminImportsPageContent() {
       <StewardWriteNotice
         access={stewardAccess}
         id="import-center-steward-notice"
-        extra={
-          stewardAccess.role === 'planner'
-            ? 'As a planner you can run the lineup import cards and the two CPOR imports (historical cases and payment evidence) here.'
-            : undefined
+        message={
+          stewardAccess.role === 'planner' ? (
+            <>
+              <strong>Planner access.</strong> You can run the lineup imports and the two CPOR imports (historical
+              cases and payment evidence) from upload to apply. The other import types need the steward or admin role,
+              so their cards are turned off.
+            </>
+          ) : undefined
         }
       />
       <UnifiedLineupImportDialog

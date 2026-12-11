@@ -13,6 +13,7 @@ from contextlib import contextmanager
 
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
+from sqlalchemy import select
 
 from app.core.security import Role, get_current_user
 from app.db.session_sync import SessionLocal
@@ -257,4 +258,90 @@ def test_payment_candidates_carry_amount_total_per_token():
             ).delete()
             db.commit()
     finally:
+        _drop_job(job_id)
+
+
+def test_payment_apply_upserts_evidence_rows():
+    """Regression: a local re-import shadowed CporPaymentEvidence, so every payment apply raised
+    UnboundLocalError (seen on cip_test, 11 Dec 2026). Runs the real apply and rolls it back."""
+    from app.models.cpor_payment import CporPaymentEvidence, ImportCporPaymentStagingLine
+    from app.services.cpor.payment_evidence.pipeline import apply_cpor_payment_evidence_job
+
+    job_id = _job_with_file("cpor_payment_evidence", _payment_workbook())
+    tag = uuid.uuid4().hex[:8]
+    try:
+        with SessionLocal() as db:
+            db.add(
+                ImportCporPaymentStagingLine(
+                    import_job_id=job_id,
+                    source_key=f"test-apply:{tag}",
+                    source_row_number=2,
+                    sheet_name="Detail",
+                    external_case_code=f"NOCASE-{tag}",
+                    amount=125.0,
+                    currency_code="USD",
+                    payment_status="paid",
+                    case_status_raw="Closed",
+                    raw_source_row={},
+                )
+            )
+            db.flush()
+            job = db.get(ImportJob, job_id)
+            out = apply_cpor_payment_evidence_job(db, job, actor="test")
+            assert out["upserted"] == 1
+            row = db.scalar(
+                select(CporPaymentEvidence).where(CporPaymentEvidence.source_key == f"test-apply:{tag}")
+            )
+            assert row is not None and row.case_id is None and float(row.amount) == 125.0
+            db.rollback()
+    finally:
+        _drop_job(job_id)
+
+
+def test_historical_apply_note_describes_the_latest_apply():
+    """A later apply replaces the job note; a stale '0 applied' note stayed after a successful re-apply."""
+    from datetime import date
+
+    from app.models.cpor_historical import ImportCporHistoricalStagingLine
+    from app.services.cpor.historical_import.apply_sync import run_cpor_historical_apply_sync
+
+    job_id = _job_with_file("cpor_historical_cases", _historical_workbook())
+    tag = uuid.uuid4().hex[:8]
+    try:
+        with SessionLocal() as db:
+            job = db.get(ImportJob, job_id)
+            job.error_summary = "2 case(s) blocked; 0 applied"
+            db.add(
+                ImportCporHistoricalStagingLine(
+                    import_job_id=job_id,
+                    source_key=f"test-note:{tag}",
+                    source_row_number=2,
+                    sheet_name="Reseller Sell out",
+                    channel="reseller",
+                    case_code=f"NOTE-{tag}",
+                    customer_token="Nobody",
+                    sales_model_token="NOMODEL",
+                    window_start=date(2026, 1, 1),
+                    window_end=date(2026, 1, 31),
+                    raw_source_row={},
+                )
+            )
+            db.commit()
+        out = run_cpor_historical_apply_sync(job_id, actor="test")
+        assert out["applied_cases"] == 0 and out["blocked_cases"] == 1
+        with SessionLocal() as db:
+            assert db.get(ImportJob, job_id).error_summary == "1 case(s) blocked; 0 applied"
+            db.query(ImportCporHistoricalStagingLine).filter(
+                ImportCporHistoricalStagingLine.import_job_id == job_id
+            ).delete()
+            db.commit()
+        run_cpor_historical_apply_sync(job_id, actor="test")
+        with SessionLocal() as db:
+            assert db.get(ImportJob, job_id).error_summary is None
+    finally:
+        with SessionLocal() as db:
+            from app.models.cpor_historical import ImportCporHistoricalStagingLine as _S
+
+            db.query(_S).filter(_S.import_job_id == job_id).delete()
+            db.commit()
         _drop_job(job_id)

@@ -132,9 +132,8 @@ def run_cpor_historical_apply_sync(
         job.staged_metadata = to_jsonable(meta)
         job.stage = STAGE_LOADED if applied > 0 else job.stage
         job.status = "completed" if blocked == 0 else "completed_with_errors"
-        if applied == 0 and blocked > 0:
-            job.status = "completed_with_errors"
-            job.error_summary = f"{blocked} case(s) blocked; 0 applied"[0:2000]
+        # The note describes this apply, so a later apply replaces an earlier "0 applied" note.
+        job.error_summary = f"{blocked} case(s) blocked; {applied} applied"[0:2000] if blocked > 0 else None
         job.completed_at = datetime.now(timezone.utc)
         persist_clear_background_task_metadata(db, job)
         db.commit()

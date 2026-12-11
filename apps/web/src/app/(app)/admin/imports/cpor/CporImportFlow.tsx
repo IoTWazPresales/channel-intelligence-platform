@@ -20,7 +20,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { registerClientBackgroundTask } from '@/features/background-tasks/backgroundTaskRegistry';
 import { useImportJobProgressQuery } from '@/features/background-tasks/useImportJobProgressQuery';
@@ -88,6 +88,8 @@ type CporJob = {
   status?: string | null;
   file_name?: string | null;
   error_summary?: string | null;
+  completed_at?: string | null;
+  updated_at?: string | null;
   staged_metadata?: Record<string, unknown> | null;
 };
 
@@ -125,11 +127,44 @@ const COPY: Record<CporImportSlug, { what: string; noun: string }> = {
   },
 };
 
+/** Plain names for the template's field codes (same wording as the mapping step). */
+const FIELD_NAMES: Record<string, string> = {
+  case_code: 'Case ID',
+  external_case_code: 'Case ID',
+  customer_token: 'Customer (dealer / retailer)',
+  sales_model_token: 'Sales model (product)',
+  credit_note_id: 'Credit note ID',
+  amount: 'Amount',
+  payment_status: 'Payment status',
+};
+
+function fieldNames(codes: string[]): string {
+  return codes.map((c) => FIELD_NAMES[c] ?? c.replace(/_/g, ' ')).join(', ') || '—';
+}
+
+/** The CPOR parsers read workbooks only (difference table X4): CSV is not offered. */
+function workbookTypes(types: string[]): string[] {
+  return types.filter((t) => t.trim().toLowerCase() !== '.csv');
+}
+
 function blockingErrorsFromJob(job: CporJob | undefined, slug: CporImportSlug): string[] {
   const meta = (job?.staged_metadata ?? {}) as Record<string, unknown>;
   const key = slug === 'cpor_historical_cases' ? 'cpor_historical' : 'cpor_payment_evidence';
   const block = (meta[key] ?? {}) as { blocking_errors?: Array<{ message?: string; code?: string }> };
   return (block.blocking_errors ?? []).map((e) => String(e.message ?? e.code ?? ''));
+}
+
+/** What changes when a sent validate or apply finishes (status, stage, timestamps, apply result). */
+export function jobFingerprint(job: CporJob): string {
+  const meta = (job.staged_metadata ?? {}) as Record<string, unknown>;
+  const hist = (meta.cpor_historical ?? {}) as Record<string, unknown>;
+  return JSON.stringify([
+    job.status ?? null,
+    job.stage ?? null,
+    job.completed_at ?? null,
+    job.updated_at ?? null,
+    hist.apply ?? null,
+  ]);
 }
 
 export function CporImportFlow({
@@ -157,6 +192,21 @@ export function CporImportFlow({
   const [paymentApplyResult, setPaymentApplyResult] = useState<{ upserted?: number; shell_cases_created?: number } | null>(
     null,
   );
+  /** Job fingerprint when an async step was sent; null when nothing is awaited. */
+  const [awaiting, setAwaiting] = useState<string | null>(null);
+  const awaitingRef = useRef<string | null>(null);
+  const startAwaiting = (current: CporJob | undefined) => {
+    const fp = current ? jobFingerprint(current) : '';
+    awaitingRef.current = fp;
+    setAwaiting(fp);
+    // Stop polling after 10 minutes if the job never changes (the bell keeps tracking the task).
+    window.setTimeout(() => {
+      if (awaitingRef.current === fp) {
+        awaitingRef.current = null;
+        setAwaiting(null);
+      }
+    }, 600_000);
+  };
 
   const { data: sources } = useQuery({
     queryKey: ['import-sources', slug],
@@ -169,13 +219,16 @@ export function CporImportFlow({
     queryKey: ['import-job', jobId, 'cpor'],
     enabled: jobId != null,
     queryFn: ({ signal }) => apiGet<CporJob>(`/api/v1/imports/jobs/${jobId}`, { signal }),
-    refetchInterval: (q) => ((q.state.data?.status ?? '').trim().toLowerCase() === 'running' ? 1500 : false),
+    // Poll while a step runs, and after an async validate/apply is sent until the job shows it finished
+    // (a fast worker can finish before the first poll ever sees "running").
+    refetchInterval: (q) =>
+      (q.state.data?.status ?? '').trim().toLowerCase() === 'running' || awaitingRef.current != null ? 1500 : false,
   });
   const job = jobQuery.data;
   const jobStage = (job?.stage ?? '').trim().toLowerCase();
   const jobStatus = (job?.status ?? '').trim().toLowerCase();
-  const jobRunning = jobStatus === 'running';
-  const jobFailed = jobStatus === 'failed' || jobStage === 'failed';
+  const jobRunning = jobStatus === 'running' || (awaiting != null && (jobStatus === 'pending' || jobStatus === 'queued'));
+  const jobFailed = !jobRunning && (jobStatus === 'failed' || jobStage === 'failed');
   const jobValidated = jobStage === 'validated' || jobStage === 'loaded';
 
   const { data: progress } = useImportJobProgressQuery(jobId, {
@@ -183,20 +236,22 @@ export function CporImportFlow({
     kind: historical ? 'cpor_historical_import' : undefined,
   });
 
-  // Refresh steward + case data once a running step settles.
-  const [wasRunning, setWasRunning] = useState(false);
+  // Refresh steward + case data once a sent step settles: the job is not running and differs from
+  // what it was when the step was sent.
   useEffect(() => {
-    if (jobRunning) {
-      setWasRunning(true);
-      return;
+    if (awaiting == null || jobId == null || !job || jobRunning) return;
+    if (jobFingerprint(job) === awaiting) return;
+    awaitingRef.current = null;
+    setAwaiting(null);
+    if (historical) {
+      invalidateCporHistoricalStewardQueries(qc, jobId);
+      void qc.invalidateQueries({ queryKey: CPOR_HISTORICAL_STEWARD_CONFIG.summaryQueryKey(jobId) });
+    } else {
+      void qc.invalidateQueries({ queryKey: cporPaymentQueryKeys.root(jobId) });
     }
-    if (!wasRunning || jobId == null) return;
-    setWasRunning(false);
-    if (historical) invalidateCporHistoricalStewardQueries(qc, jobId);
-    else void qc.invalidateQueries({ queryKey: cporPaymentQueryKeys.root(jobId) });
     void qc.invalidateQueries({ queryKey: ['import-jobs'] });
     if (jobStage === 'loaded') void invalidateAfterCaseWrite(qc);
-  }, [jobRunning, wasRunning, jobId, historical, qc, jobStage]);
+  }, [awaiting, job, jobRunning, jobId, historical, qc, jobStage]);
 
   const mappingQuery = useQuery({
     queryKey: ['cpor-import-mapping-state', slug, jobId],
@@ -268,7 +323,9 @@ export function CporImportFlow({
         ? validateCporHistoricalJob(jobId)
         : apiPost<{ async: boolean; task_id: string | null }>(`/api/v1/imports/jobs/${jobId}/process`, {});
     },
-    onSuccess: (res) => {
+    onMutate: () => ({ baseline: job }),
+    onSuccess: (res, _vars, ctx) => {
+      startAwaiting(ctx?.baseline);
       if (jobId != null && res.task_id) {
         registerClientBackgroundTask({
           taskId: res.task_id,
@@ -289,8 +346,10 @@ export function CporImportFlow({
       if (historical) return { historical: await applyCporHistoricalJob(jobId) };
       return { payment: await applyCporPaymentJob(jobId) };
     },
-    onSuccess: (res) => {
+    onMutate: () => ({ baseline: job }),
+    onSuccess: (res, _vars, ctx) => {
       setApplyConfirmOpen(false);
+      if ('historical' in res && res.historical?.async) startAwaiting(ctx?.baseline);
       if ('historical' in res && res.historical?.task_id && jobId != null) {
         registerClientBackgroundTask({
           taskId: res.historical.task_id,
@@ -320,7 +379,8 @@ export function CporImportFlow({
       shell_cases_created?: number;
     } | null);
 
-  const accept = template.accepted_file_types.join(',');
+  const fileTypes = workbookTypes(template.accepted_file_types);
+  const accept = fileTypes.join(',');
 
   return (
     <Stack spacing={2} data-testid={`cpor-import-flow-${slug}`}>
@@ -330,13 +390,13 @@ export function CporImportFlow({
             Selected type: <strong>{template.display_name}</strong>
           </Typography>
           <Typography variant="body2">
-            <strong>Required:</strong> {template.required_fields.join(', ') || '—'}
+            <strong>Required:</strong> {fieldNames(template.required_fields)}
           </Typography>
           <Typography variant="body2">
-            <strong>Optional:</strong> {template.optional_fields.join(', ') || '—'}
+            <strong>Optional:</strong> {fieldNames(template.optional_fields)}
           </Typography>
           <Typography variant="body2">
-            <strong>Accepted files:</strong> {template.accepted_file_types.join(', ')}
+            <strong>Accepted files:</strong> {fileTypes.join(', ')}
           </Typography>
           <Typography variant="body2" color="text.secondary">
             <strong>What happens:</strong> {COPY[slug].what}
@@ -368,7 +428,7 @@ export function CporImportFlow({
               if (f) upload.mutate(f);
             }}
             title={`Drop the ${COPY[slug].noun} workbook here`}
-            subtitle={`Accepted: ${template.accepted_file_types.join(', ')}. Nothing is written until you apply.`}
+            subtitle={`Accepted: ${fileTypes.join(', ')}. Nothing is written until you apply.`}
             testIdPrefix="cpor-import-upload"
             accept={accept}
           />
@@ -484,6 +544,7 @@ export function CporImportFlow({
                       label: `CPOR historical cases #${importJobId}`,
                     });
                   }
+                  startAwaiting(job);
                   void qc.invalidateQueries({ queryKey: ['import-job', jobId, 'cpor'] });
                 }}
               />
@@ -628,5 +689,16 @@ function describeBlockReason(reason: string): string {
   if (reason.startsWith('unresolved_customer')) return 'customer not resolved';
   if (reason.startsWith('unresolved_distributor')) return 'distributor not resolved';
   if (reason === 'case_code_collision_native') return 'this case ID belongs to a case created in CIP';
+  const applyError = /^apply error:(?:[A-Za-z]+Error:)?(.*)$/.exec(reason);
+  if (applyError) {
+    const detail = applyError[1].trim();
+    if (detail === 'channel not configured' || detail === 'channel_not_configured') {
+      return 'not written: no CPOR channels are set up (Settings)';
+    }
+    if (detail.startsWith('unknown channel=') || detail.startsWith('unknown_channel=')) {
+      return `not written: channel "${detail.split('=')[1]}" is not one of the CPOR channels set up in Settings`;
+    }
+    return `not written: ${detail.replace(/_/g, ' ')}`;
+  }
   return reason.replace(/_/g, ' ');
 }

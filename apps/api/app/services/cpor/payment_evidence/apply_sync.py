@@ -198,7 +198,8 @@ def run_cpor_payment_apply_sync(
         upserted += len(batch)
 
     db.flush()
-    from app.models.cpor_payment import CporPaymentEvidence
+    # CporPaymentEvidence comes from the module imports: importing it again here made the name local to
+    # the whole function, so the upsert above raised UnboundLocalError on every apply.
     from app.services.budget_ledger import record_paid_evidence
 
     for source_key in by_key:

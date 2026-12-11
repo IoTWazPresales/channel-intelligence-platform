@@ -23,18 +23,25 @@ const BareFieldset = styled('fieldset')({
 export function StewardWriteNotice({
   access,
   extra,
+  message,
   id,
 }: {
   access: StewardWriteAccess;
   /** One more sentence for this page, e.g. what still works for the role. */
   extra?: ReactNode;
+  /** Replaces the "view only" heading and reason where the role can still do part of the page's work. */
+  message?: ReactNode;
   id?: string;
 }) {
   if (access.allowed || !access.reason) return null;
   return (
     <Alert severity="info" sx={{ mb: 2 }} role="status" id={id} data-testid="steward-write-notice">
-      <strong>View only for your role.</strong> {access.reason}
-      {extra ? <> {extra}</> : null}
+      {message ?? (
+        <>
+          <strong>View only for your role.</strong> {access.reason}
+          {extra ? <> {extra}</> : null}
+        </>
+      )}
     </Alert>
   );
 }
