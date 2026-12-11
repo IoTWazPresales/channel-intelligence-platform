@@ -4,7 +4,7 @@
 
 ASSERTED — source snapshot **b5a5db5c** on **fix/cst-upload-async-20261206**. File and symbol links below refer to that snapshot. Each table follows a single entry path. The JSON contains the same stages, including explicit absence assertions. A source key or an upsert alone does not establish historical supersession.
 
-ASSERTED — refreshed the supplied 37918d4e graph in place by file ID. Of 73 app paths in the Git delta, 71 fall within the original inventory. Alembic migrations and generated next-env.d.ts fall outside it. Unchanged file inventories come from the supplied map. Graph edges and copy scores are static approximations.
+ASSERTED — refreshed the supplied 37918d4e graph in place by file ID. All 73 app paths in the Git delta are represented. The 0069 migration and generated next-env.d.ts are appended after the runtime files, preserving the original numeric IDs. Unchanged file inventories come from the supplied map. Graph edges and copy scores are static approximations.
 
 ### Sell-through, single customer
 
@@ -223,7 +223,7 @@ Entry route `/admin/imports`. [`page:AdminImportsPageContent L565`](../../apps/w
 | Parse and normalise | Read dataframe, sanitize and validate. [`product_master_workflow:validate_product_master_sync L652`](../../apps/api/app/services/imports/product_master_workflow.py#L652) |
 | Staging write | Bulk row results and count metadata. [`product_master_workflow:_bulk_insert_row_results L638`](../../apps/api/app/services/imports/product_master_workflow.py#L638), [`pm_staging:persist_pm_staged_row_count L76`](../../apps/api/app/services/imports/pm_staging.py#L76) |
 | Product resolution | Technical SKU catalogue identity. [`pm_staging:batch_load_dim_products_by_sku L88`](../../apps/api/app/services/imports/pm_staging.py#L88) |
-| Apply and fact write | Commit validated master and catalogue rows. [`product_master_workflow:commit_product_master_sync L1320`](../../apps/api/app/services/imports/product_master_workflow.py#L1320) |
+| Apply and fact write | Set-based SKU merge of validated master and catalogue rows. [`product_master_workflow:commit_product_master_sync L1370`](../../apps/api/app/services/imports/product_master_workflow.py#L1370), [`product_import_sync:sync_bulk_upsert_products_from_rows L261`](../../apps/api/app/services/catalog/product_import_sync.py#L261) |
 | Progress and background work | Separate validate and commit jobs. [`product_master_workflow:try_enqueue_pm_validate_sync L1074`](../../apps/api/app/services/imports/product_master_workflow.py#L1074), [`product_master_workflow:try_enqueue_pm_commit_sync L220`](../../apps/api/app/services/imports/product_master_workflow.py#L220) |
 
 ASSERTED — no separate implementation located for Customer resolution, Location resolution, Distributor resolution, Candidates and suggestions, Compute resolution plan, Apply resolution plan, Enqueue resolution plan, Steward UI, Supersession or replacement.
@@ -240,7 +240,7 @@ Entry route `/admin/imports`. [`page:AdminImportsPageContent L565`](../../apps/w
 | Sheet and header selection | Default dataframe column labels. [`infer:read_tabular L11`](../../apps/api/app/ingestion/infer.py#L11) |
 | Column mapping and layout memory | Map inferred columns against source template. [`pipeline:default_field_mapping L59`](../../apps/api/app/ingestion/pipeline.py#L59) |
 | Parse and normalise | Mapped row and identity normalization. [`pipeline:_process_customer_master L222`](../../apps/api/app/ingestion/pipeline.py#L222) |
-| Staging write | Row outcomes in job transaction. [`pipeline:_process_customer_master L222`](../../apps/api/app/ingestion/pipeline.py#L222) |
+| Staging write | Per-row ORM job outcomes. [`pipeline:_process_customer_master L222`](../../apps/api/app/ingestion/pipeline.py#L222) |
 | Customer resolution | Master key and merge handling. [`pipeline:_process_customer_master L222`](../../apps/api/app/ingestion/pipeline.py#L222) |
 | Apply and fact write | Per-row dimension upsert in pipeline. [`pipeline:_process_customer_master L222`](../../apps/api/app/ingestion/pipeline.py#L222) |
 | Progress and background work | Import worker and job metadata. [`tasks:process_import_job_task L94`](../../apps/api/app/worker/tasks.py#L94), [`pipeline:process_import_job_sync L700`](../../apps/api/app/ingestion/pipeline.py#L700) |
@@ -259,7 +259,7 @@ Entry route `/admin/imports`. [`page:AdminImportsPageContent L565`](../../apps/w
 | Sheet and header selection | Default dataframe column labels. [`infer:read_tabular L11`](../../apps/api/app/ingestion/infer.py#L11) |
 | Column mapping and layout memory | Map inferred columns against source template. [`pipeline:default_field_mapping L59`](../../apps/api/app/ingestion/pipeline.py#L59) |
 | Parse and normalise | Mapped row and identity normalization. [`pipeline:_process_distributor_master L546`](../../apps/api/app/ingestion/pipeline.py#L546) |
-| Staging write | Row outcomes in job transaction. [`pipeline:_process_distributor_master L546`](../../apps/api/app/ingestion/pipeline.py#L546) |
+| Staging write | Per-row ORM job outcomes. [`pipeline:_process_distributor_master L546`](../../apps/api/app/ingestion/pipeline.py#L546) |
 | Distributor resolution | Master key and merge handling. [`pipeline:_process_distributor_master L546`](../../apps/api/app/ingestion/pipeline.py#L546) |
 | Apply and fact write | Per-row dimension upsert in pipeline. [`pipeline:_process_distributor_master L546`](../../apps/api/app/ingestion/pipeline.py#L546) |
 | Progress and background work | Import worker and job metadata. [`tasks:process_import_job_task L94`](../../apps/api/app/worker/tasks.py#L94), [`pipeline:process_import_job_sync L700`](../../apps/api/app/ingestion/pipeline.py#L700) |
@@ -511,6 +511,24 @@ Entry route `/admin/imports`. [`page:AdminImportsPageContent L565`](../../apps/w
 
 ASSERTED — no separate implementation located for Staging write, Customer resolution, Location resolution, Distributor resolution, Candidates and suggestions, Compute resolution plan, Apply resolution plan, Enqueue resolution plan, Steward UI, Supersession or replacement.
 
+### Competitor prices (JSON)
+
+Entry route `/competition, /listing-capture`. [`MarketSurface:MarketSurface L637`](../../apps/web/src/features/market-listings/MarketSurface.tsx#L637), [`page:CompetitionPage L6`](../../apps/web/src/app/%28app%29/competition/page.tsx#L6), [`page:ListingCapturePage L6`](../../apps/web/src/app/%28app%29/listing-capture/page.tsx#L6)
+
+| Stage | Implementation and source |
+|---|---|
+| Entry page | Market surface price import. [`MarketSurface:MarketSurface L637`](../../apps/web/src/features/market-listings/MarketSurface.tsx#L637), [`page:CompetitionPage L6`](../../apps/web/src/app/%28app%29/competition/page.tsx#L6), [`page:ListingCapturePage L6`](../../apps/web/src/app/%28app%29/listing-capture/page.tsx#L6) |
+| Upload and storage | Array of price observations posted in request. [`MarketSurface:MarketSurface L637`](../../apps/web/src/features/market-listings/MarketSurface.tsx#L637) |
+| Workbook reader and mode | In-memory JSON array. [`MarketSurface:MarketSurface L629`](../../apps/web/src/features/market-listings/MarketSurface.tsx#L629) |
+| Column mapping and layout memory | Typed competitor SKU, price, date and channel fields. [`competition:<module> L26`](../../apps/api/app/api/v1/endpoints/competition.py#L26) |
+| Parse and normalise | Reject empty or oversized batch and normalize timestamps. [`competition:import_comp_prices L166`](../../apps/api/app/api/v1/endpoints/competition.py#L166) |
+| Product resolution | Exact competitor SKU lookup in competitor catalogue. [`competition:import_comp_prices L183`](../../apps/api/app/api/v1/endpoints/competition.py#L183) |
+| Apply and fact write | Append one ORM observation per known SKU, one commit for the request. [`competition:import_comp_prices L190`](../../apps/api/app/api/v1/endpoints/competition.py#L190) |
+| Progress and background work | Synchronous result counts created and skipped rows. [`competition:import_comp_prices L166`](../../apps/api/app/api/v1/endpoints/competition.py#L166) |
+
+ASSERTED — no separate implementation located for Sheet and header selection, Staging write, Customer resolution, Location resolution, Distributor resolution, Candidates and suggestions, Compute resolution plan, Apply resolution plan, Enqueue resolution plan, Steward UI, Supersession or replacement.
+
+
 ## 2. Duplicate implementations by stage
 
 ASSERTED — the first table in each stage inverts the matrix. A row is a source implementation or a call site when a larger function owns several stages. Call sites in one function may therefore appear more than once. Counts below are distinct mapped comparison groups assigned to a primary stage. Same-name, structural, endpoint and table matches are leads with different meanings. A score of 1 after normalization permits changed identifiers and literals.
@@ -550,13 +568,14 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`page.tsx · CporHistoricalImportPage @418`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/historical-import/page.tsx#L418) | CPOR historical cases |
 | [`page.tsx · CporPaymentEvidenceImportPage @431`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/payment-evidence-import/page.tsx#L431) | CPOR payment evidence |
 | [`page.tsx · CommercialPlannerPageInner @2265`](../../apps/web/src/app/%28app%29/commercial-planner/page.tsx#L2265) | Current line-up |
-| [`page.tsx · CompetitionPage @6`](../../apps/web/src/app/%28app%29/competition/page.tsx#L6) | Listing registry CSV |
+| [`page.tsx · CompetitionPage @6`](../../apps/web/src/app/%28app%29/competition/page.tsx#L6) | Competitor prices (JSON), Listing registry CSV |
 | [`page.tsx · CostsPage @14`](../../apps/web/src/app/%28app%29/costs/page.tsx#L14) | SKU economics / cost |
-| [`page.tsx · ListingCapturePage @6`](../../apps/web/src/app/%28app%29/listing-capture/page.tsx#L6) | Listing registry CSV |
+| [`page.tsx · ListingCapturePage @6`](../../apps/web/src/app/%28app%29/listing-capture/page.tsx#L6) | Competitor prices (JSON), Listing registry CSV |
 | [`page.tsx · CustomerPromotionTimelinePage @4`](../../apps/web/src/app/%28app%29/promotions/timeline/page.tsx#L4) | Customer calendar |
 | [`CurrentLineupSection.tsx · RetryParseDialog @2516`](../../apps/web/src/features/commercial-planner/CurrentLineupSection.tsx#L2516) | Current line-up |
 | [`CurrentLineupSection.tsx · RetryParseDialog @2547`](../../apps/web/src/features/commercial-planner/CurrentLineupSection.tsx#L2547) | Current line-up |
 | [`MarketSurface.tsx · MarketSurface @573`](../../apps/web/src/features/market-listings/MarketSurface.tsx#L573) | Listing registry CSV |
+| [`MarketSurface.tsx · MarketSurface @637`](../../apps/web/src/features/market-listings/MarketSurface.tsx#L637) | Competitor prices (JSON) |
 | [`CalendarUploadPanel.tsx · CalendarUploadPanel @22`](../../apps/web/src/features/promotions-funding/timeline/CalendarUploadPanel.tsx#L22) | Customer calendar |
 
 | Graph group (zero-based) | Evidence | Family | Members |
@@ -588,6 +607,7 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`cst_layouts.py · create_customer_upload_jobs @1021`](../../apps/api/app/services/imports/cst_layouts.py#L1021) | Sell-through, group or ad hoc, Sell-through, single customer |
 | [`dsi_batch.py · create_dsi_batch_job_sync @138`](../../apps/api/app/services/imports/dsi_batch.py#L138) | Distributor sales and inventory |
 | [`local.py · save @13`](../../apps/api/app/storage/local.py#L13) | CPOR historical cases, CPOR payment evidence, Customer master, Distributor master, Historical line-up, Legacy inventory SKU gate, Shipment evidence, customer_channel_mapping (scaffold), customer_inventory_sales (scaffold), lineup_plan (scaffold), pricing_support (scaffold), promotion_plan (scaffold) |
+| [`MarketSurface.tsx · MarketSurface @637`](../../apps/web/src/features/market-listings/MarketSurface.tsx#L637) | Competitor prices (JSON) |
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
@@ -618,6 +638,7 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`shipment_evidence_import.py · _load_frames_for_job @1197`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1197) | Shipment evidence |
 | [`shipment_evidence_import.py · _load_frames_for_job @1215`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1215) | Shipment evidence |
 | [`registry.py · import_listings_csv @126`](../../apps/api/app/services/listing_capture/registry.py#L126) | Listing registry CSV |
+| [`MarketSurface.tsx · MarketSurface @629`](../../apps/web/src/features/market-listings/MarketSurface.tsx#L629) | Competitor prices (JSON) |
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
@@ -655,6 +676,7 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 
 | Implementation | Importers on this path |
 |---|---|
+| [`competition.py · <module> @26`](../../apps/api/app/api/v1/endpoints/competition.py#L26) | Competitor prices (JSON) |
 | [`pipeline.py · default_field_mapping @59`](../../apps/api/app/ingestion/pipeline.py#L59) | Customer master, Distributor master, Legacy inventory SKU gate, customer_channel_mapping (scaffold), customer_inventory_sales (scaffold), lineup_plan (scaffold), pricing_support (scaffold), promotion_plan (scaffold) |
 | [`lineup_case_parser.py · _parse_file_to_row_dicts @256`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L256) | Bulk line-up backfill, Current line-up, Unified line-up |
 | [`sku_economics_import.py · _norm_header @86`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L86) | SKU economics / cost |
@@ -692,6 +714,7 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 
 | Implementation | Importers on this path |
 |---|---|
+| [`competition.py · import_comp_prices @166`](../../apps/api/app/api/v1/endpoints/competition.py#L166) | Competitor prices (JSON) |
 | [`pipeline.py · _process_customer_master @222`](../../apps/api/app/ingestion/pipeline.py#L222) | Customer master |
 | [`pipeline.py · _process_distributor_master @546`](../../apps/api/app/ingestion/pipeline.py#L546) | Distributor master |
 | [`pipeline.py · _process_inventory_sku_gate @141`](../../apps/api/app/ingestion/pipeline.py#L141) | Legacy inventory SKU gate |
@@ -762,6 +785,7 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 
 | Implementation | Importers on this path |
 |---|---|
+| [`competition.py · import_comp_prices @183`](../../apps/api/app/api/v1/endpoints/competition.py#L183) | Competitor prices (JSON) |
 | [`pipeline.py · _process_inventory_sku_gate @141`](../../apps/api/app/ingestion/pipeline.py#L141) | Legacy inventory SKU gate |
 | [`lineup_bulk_backfill_preview.py · _resolve_rows_products @176`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_preview.py#L176) | Bulk line-up backfill |
 | [`lineup_case_parser.py · _parse_file_to_row_dicts @322`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L322) | Bulk line-up backfill, Current line-up, Unified line-up |
@@ -978,11 +1002,13 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | Implementation | Importers on this path |
 |---|---|
 | [`commercial_planner.py · sync_lineup_case_to_plan @4507`](../../apps/api/app/api/v1/endpoints/commercial_planner.py#L4507) | Current line-up, Unified line-up |
+| [`competition.py · import_comp_prices @190`](../../apps/api/app/api/v1/endpoints/competition.py#L190) | Competitor prices (JSON) |
 | [`listing_capture.py · post_import_csv @527`](../../apps/api/app/api/v1/endpoints/listing_capture.py#L527) | Listing registry CSV |
 | [`pipeline.py · _process_customer_master @222`](../../apps/api/app/ingestion/pipeline.py#L222) | Customer master |
 | [`pipeline.py · _process_distributor_master @546`](../../apps/api/app/ingestion/pipeline.py#L546) | Distributor master |
 | [`pipeline.py · _process_inventory_sku_gate @141`](../../apps/api/app/ingestion/pipeline.py#L141) | Legacy inventory SKU gate |
 | [`pipeline.py · _process_stub @201`](../../apps/api/app/ingestion/pipeline.py#L201) | customer_channel_mapping (scaffold), customer_inventory_sales (scaffold), lineup_plan (scaffold), pricing_support (scaffold), promotion_plan (scaffold) |
+| [`product_import_sync.py · sync_bulk_upsert_products_from_rows @261`](../../apps/api/app/services/catalog/product_import_sync.py#L261) | Product Master |
 | [`lineup_bulk_backfill_apply.py · apply_bulk_lineup_batch_sync @322`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_apply.py#L322) | Bulk line-up backfill |
 | [`lineup_case_parser.py · parse_current_lineup_file @504`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L504) | Current line-up, Unified line-up |
 | [`sku_economics_import.py · apply_sku_economics_import @403`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L403) | SKU economics / cost |
@@ -997,7 +1023,7 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`distributor_sales_inventory.py · upsert_dsi_facts_for_staging_job @3926`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L3926) | Distributor sales and inventory |
 | [`dsi_apply_sync.py · run_dsi_apply_sync @36`](../../apps/api/app/services/imports/dsi_apply_sync.py#L36) | Distributor sales and inventory |
 | [`historical_lineup.py · process_historical_lineup_import @453`](../../apps/api/app/services/imports/historical_lineup.py#L453) | Historical line-up |
-| [`product_master_workflow.py · commit_product_master_sync @1320`](../../apps/api/app/services/imports/product_master_workflow.py#L1320) | Product Master |
+| [`product_master_workflow.py · commit_product_master_sync @1370`](../../apps/api/app/services/imports/product_master_workflow.py#L1370) | Product Master |
 | [`shipment_apply_sync.py · run_shipment_apply_sync @154`](../../apps/api/app/services/imports/shipment_apply_sync.py#L154) | Shipment evidence |
 | [`shipment_inbound_facts.py · upsert_inbound_shipment_facts_for_job @463`](../../apps/api/app/services/imports/shipment_inbound_facts.py#L463) | Shipment evidence |
 | [`registry.py · create_listing @66`](../../apps/api/app/services/listing_capture/registry.py#L66) | Listing registry CSV |
@@ -1033,6 +1059,7 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | Implementation | Importers on this path |
 |---|---|
 | [`commercial_planner.py · sku_economics_import_apply @1710`](../../apps/api/app/api/v1/endpoints/commercial_planner.py#L1710) | SKU economics / cost |
+| [`competition.py · import_comp_prices @166`](../../apps/api/app/api/v1/endpoints/competition.py#L166) | Competitor prices (JSON) |
 | [`cpor_cases.py · import_claim_evidence @2300`](../../apps/api/app/api/v1/endpoints/cpor_cases.py#L2300) | CPOR claim evidence |
 | [`cpor_customer_calendar.py · apply_calendar_upload @201`](../../apps/api/app/api/v1/endpoints/cpor_customer_calendar.py#L201) | Customer calendar |
 | [`cpor_historical_import.py · _dispatch_cpor_historical_apply @172`](../../apps/api/app/api/v1/endpoints/cpor_historical_import.py#L172) | CPOR historical cases |
@@ -1100,7 +1127,7 @@ ASSERTED — seconds are completed_at minus started_at. Rates divide the specifi
 | unified_lineup (9) | 298 | completed | 104 · `lineup_bu_resolution.per_tier.product.total_rows` | 2026-07-03 10:44:40 | 14.50 | 7.17 | No stage interval recorded |
 | unified_lineup (9) | 222 | completed | 159 · `linked case lines (current)` | 2026-06-28 21:20:34 | 3.34 | 47.68 | No stage interval recorded |
 
-ASSERTED — the query returned no job population for historical line-up, customer master, distributor master, CPOR claim evidence, SKU economics, customer calendar, CST article aliases, listing CSV, the five scaffold slugs or the legacy fallback. Direct-request flows in §1 have no comparable job-clock measurement in this sample. Missing counters stay blank even when a file exists.
+ASSERTED — the query returned no job population for historical line-up, customer master, distributor master, CPOR claim evidence, SKU economics, customer calendar, CST article aliases, listing CSV, competitor prices, the five scaffold slugs or the legacy fallback. Direct-request flows in §1 have no comparable job-clock measurement in this sample. Missing counters stay blank even when a file exists.
 
 ASSERTED — the displayed landmarks do not supply paired parser, resolver, steward and writer times. Shipment emits stage durations to logs, and DSI can profile its row loop and insert time in-process. Neither establishes a timing series on these sampled job records. [Shipment logger](../../apps/api/app/services/imports/shipment_evidence_import.py#L1259), [DSI insert timer](../../apps/api/app/services/imports/distributor_sales_inventory.py#L1881), [DSI loop timer](../../apps/api/app/services/imports/distributor_sales_inventory.py#L3100).
 
@@ -1127,6 +1154,7 @@ ASSERTED — the displayed landmarks do not supply paired parser, resolver, stew
 | Listing CSV | Uses the single-listing create path for registry rows and commits at the request boundary. | Its URL/ID schema and registry behavior require a distinct apply adapter. | [`registry.py:126`](../../apps/api/app/services/listing_capture/registry.py#L126), [`registry.py:66`](../../apps/api/app/services/listing_capture/registry.py#L66), [`listing_capture.py:527`](../../apps/api/app/api/v1/endpoints/listing_capture.py#L527) |
 | Four steward workspaces | CST, DSI, shipment and historical CPOR mount the same candidate workspace. Summary formatting, bands and polling wrappers still have importer-owned implementations in §2. | Presentation helpers can converge independently of the decisions performed by each row action. | [`CstImportJobResolutionSection.tsx:545`](../../apps/web/src/app/%28app%29/admin/imports/CstImportJobResolutionSection.tsx#L545), [`DsiImportJobResolutionSection.tsx:578`](../../apps/web/src/app/%28app%29/admin/imports/DsiImportJobResolutionSection.tsx#L578), [`ShipmentImportJobResolutionSection.tsx:501`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/ShipmentImportJobResolutionSection.tsx#L501), [`CporHistoricalImportJobResolutionSection.tsx:519`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/historical-import/CporHistoricalImportJobResolutionSection.tsx#L519) |
 | Fallback and scaffold | The inventory fallback validates SKUs. The inert handler records generic results. | Treating either as a production fact writer would distort coverage. | [`pipeline.py:141`](../../apps/api/app/ingestion/pipeline.py#L141), [`pipeline.py:201`](../../apps/api/app/ingestion/pipeline.py#L201) |
+| Competitor prices | Accepts up to 500 pasted observations, skips unknown competitor SKUs and normalizes timestamp timezones. | Competitor catalogue identity is distinct from the internal Product Master matcher. | [competition.py:166](../../apps/api/app/api/v1/endpoints/competition.py#L166) |
 
 ## 5. Decisions and consolidation order
 
@@ -1197,7 +1225,7 @@ ASSERTED — the displayed landmarks do not supply paired parser, resolver, stew
 
 ### D-068 remaining product call sites
 
-**DECIDED — use the named multi-identifier matcher. PROPOSAL — the following swaps preserve importer policy where the shared matcher returns ambiguity.** The decision log records clone-only comparisons: DSI had 16 changed products and 2,816 newly held rows; shipment had 228 changed products and 111 newly held. These gates concern which product receives a fact. Prior approval covers the matcher, while each migration needs its discrepancy disposition. [Recorded shadow results](../../docs/memory/CURRENT.md#L16), [D-068 addendum](../../docs/STEWARD_ENGINE_DECISIONS.md#L873).
+**DECIDED — use the named multi-identifier matcher. PROPOSAL — the following swaps preserve importer policy where the shared matcher returns ambiguity.** The decision log records clone-only comparisons: DSI had 16 changed products and 2,816 newly held rows; shipment had 228 changed products and 111 newly held. These gates concern which product receives a fact. Prior approval covers the matcher, while each migration needs its discrepancy disposition. [Recorded shadow results](../../docs/memory/CURRENT.md#L20), [D-068 addendum](../../docs/STEWARD_ENGINE_DECISIONS.md#L873).
 
 - **PROPOSAL — Article aliases and alias-era derivation.** Pass model in its named slot, preserve proposals and customer-specific twin evidence. [`cst_article_alias_import.py:271`](../../apps/api/app/services/imports/cst_article_alias_import.py#L271), [`cst_alias_era_derive.py:148`](../../apps/api/app/services/imports/cst_alias_era_derive.py#L148)
 - **PROPOSAL — Historical/current/unified/bulk line-ups.** Replace the historical tier chain and current parser’s first-hit map. Update the BU resolver and bulk preview at the same time so partitioning and persistence see one decision. [`historical_lineup.py:677`](../../apps/api/app/services/imports/historical_lineup.py#L677), [`historical_lineup.py:699`](../../apps/api/app/services/imports/historical_lineup.py#L699), [`lineup_case_parser.py:322`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L322), [`lineup_business_unit_resolution.py:141`](../../apps/api/app/services/commercial_planner/lineup_business_unit_resolution.py#L141), [`lineup_bulk_backfill_preview.py:191`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_preview.py#L191)

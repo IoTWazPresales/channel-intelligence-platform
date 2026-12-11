@@ -2051,12 +2051,17 @@
           "sources": []
         },
         "apply": {
-          "detail": "Commit validated master and catalogue rows",
+          "detail": "Set-based SKU merge of validated master and catalogue rows",
           "sources": [
             {
               "file": "apps/api/app/services/imports/product_master_workflow.py",
-              "line": 1320,
+              "line": 1370,
               "symbol": "commit_product_master_sync"
+            },
+            {
+              "file": "apps/api/app/services/catalog/product_import_sync.py",
+              "line": 261,
+              "symbol": "sync_bulk_upsert_products_from_rows"
             }
           ]
         },
@@ -2153,7 +2158,7 @@
           ]
         },
         "staging": {
-          "detail": "Row outcomes in job transaction",
+          "detail": "Per-row ORM job outcomes",
           "sources": [
             {
               "file": "apps/api/app/ingestion/pipeline.py",
@@ -2307,7 +2312,7 @@
           ]
         },
         "staging": {
-          "detail": "Row outcomes in job transaction",
+          "detail": "Per-row ORM job outcomes",
           "sources": [
             {
               "file": "apps/api/app/ingestion/pipeline.py",
@@ -4419,6 +4424,148 @@
         }
       },
       "note": "Handler fallback when a slug has no registered handler"
+    },
+    {
+      "importer": "Competitor prices (JSON)",
+      "template_slug": null,
+      "route": "/competition, /listing-capture",
+      "stages": {
+        "entry": {
+          "detail": "Market surface price import",
+          "sources": [
+            {
+              "file": "apps/web/src/features/market-listings/MarketSurface.tsx",
+              "line": 637,
+              "symbol": "MarketSurface"
+            },
+            {
+              "file": "apps/web/src/app/(app)/competition/page.tsx",
+              "line": 6,
+              "symbol": "CompetitionPage"
+            },
+            {
+              "file": "apps/web/src/app/(app)/listing-capture/page.tsx",
+              "line": 6,
+              "symbol": "ListingCapturePage"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "Array of price observations posted in request",
+          "sources": [
+            {
+              "file": "apps/web/src/features/market-listings/MarketSurface.tsx",
+              "line": 637,
+              "symbol": "MarketSurface"
+            }
+          ]
+        },
+        "read": {
+          "detail": "In-memory JSON array",
+          "sources": [
+            {
+              "file": "apps/web/src/features/market-listings/MarketSurface.tsx",
+              "line": 629,
+              "symbol": "MarketSurface"
+            }
+          ]
+        },
+        "header": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "mapping": {
+          "detail": "Typed competitor SKU, price, date and channel fields",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/competition.py",
+              "line": 26,
+              "symbol": "<module>"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Reject empty or oversized batch and normalize timestamps",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/competition.py",
+              "line": 166,
+              "symbol": "import_comp_prices"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "product": {
+          "detail": "Exact competitor SKU lookup in competitor catalogue",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/competition.py",
+              "line": 183,
+              "symbol": "import_comp_prices"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "candidates": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_compute": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_apply": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "plan_enqueue": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "steward_ui": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "apply": {
+          "detail": "Append one ORM observation per known SKU, one commit for the request",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/competition.py",
+              "line": 190,
+              "symbol": "import_comp_prices"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "progress": {
+          "detail": "Synchronous result counts created and skipped rows",
+          "sources": [
+            {
+              "file": "apps/api/app/api/v1/endpoints/competition.py",
+              "line": 166,
+              "symbol": "import_comp_prices"
+            }
+          ]
+        }
+      },
+      "note": "Direct batch observation import"
     }
   ]
 }
