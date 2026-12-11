@@ -26,7 +26,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { BulkTableSelectionMode } from '@/components/bulkTable/BulkSelectionToolbar';
 import { BulkSelectionToolbar } from '@/components/bulkTable/BulkSelectionToolbar';
@@ -111,9 +111,27 @@ function filterRows(rows: CporPaymentStewardRow[], filters: StewardCandidateFilt
   );
 }
 
-function toRows(entity: CporPaymentEntityTabId, items: CporPaymentCandidate[]): CporPaymentStewardRow[] {
-  return items.map((c, i) => ({
-    id: i + 1,
+/**
+ * Row ids are numbers fixed per (tab, token) for the life of the section, so a selection or an open
+ * drawer keeps pointing at the same names when the list refetches, re-sorts or shrinks.
+ */
+function stableRowId(ids: Map<string, number>, entity: CporPaymentEntityTabId, token: string): number {
+  const key = `${entity}\u0000${token}`;
+  let id = ids.get(key);
+  if (id == null) {
+    id = ids.size + 1;
+    ids.set(key, id);
+  }
+  return id;
+}
+
+function toRows(
+  entity: CporPaymentEntityTabId,
+  items: CporPaymentCandidate[],
+  ids: Map<string, number>,
+): CporPaymentStewardRow[] {
+  return items.map((c) => ({
+    id: stableRowId(ids, entity, c.token),
     entity_type: entity,
     normalized_key: c.token,
     token: c.token,
@@ -190,7 +208,11 @@ export function CporPaymentImportJobResolutionSection({
     return out;
   }, [candidateQueries]);
 
-  const openRows = useMemo(() => toRows(activeTab, activeQuery?.data ?? []), [activeTab, activeQuery?.data]);
+  const rowIdsRef = useRef(new Map<string, number>());
+  const openRows = useMemo(
+    () => toRows(activeTab, activeQuery?.data ?? [], rowIdsRef.current),
+    [activeTab, activeQuery?.data],
+  );
   const filteredRows = useMemo(() => filterRows(openRows, filters, search), [openRows, filters, search]);
 
   useEffect(() => {

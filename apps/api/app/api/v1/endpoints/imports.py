@@ -84,8 +84,9 @@ _IMPORT_RUNNER = [Depends(require_roles(Role.ADMIN, Role.STEWARD, Role.PLANNER))
 # CPOR uploads only stage rows; every CPOR write after that is gated again on the CPOR routers (N-0038).
 PLANNER_UPLOAD_TEMPLATES = frozenset({"cpor_historical_cases", "cpor_payment_evidence"})
 # Warren 11 Dec 2026: CPOR historical cases and payment evidence are Import Centre types, the only
-# place to upload them. Their stored template rows still say hidden / admin-only from when each had
-# its own page; the listing treats them as visible to every signed-in role without rewriting the rows.
+# place to upload them. Rows stored before this change still say hidden / admin-only from when each had
+# its own page; the listing treats them as visible to every signed-in role whatever the row says. The
+# seed (template_definitions) now writes them visible, so CPOR jobs also count in the steward summary.
 IMPORT_CENTRE_CPOR_TEMPLATES = PLANNER_UPLOAD_TEMPLATES
 # Lineup jobs are created by the commercial-planner routes; planners may cancel or retry them.
 PLANNER_RUN_TEMPLATES = PLANNER_UPLOAD_TEMPLATES | frozenset(

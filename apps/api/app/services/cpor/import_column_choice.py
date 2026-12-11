@@ -51,16 +51,20 @@ def required_fields(template_slug: str) -> list[str]:
 def draft_from_profile(
     headers: list[str], column_map: dict[str, list[str]], normalize: HeaderNormalizer
 ) -> dict[str, str]:
-    """Header -> field as the profile's aliases would read the file (first alias match per field)."""
+    """Header -> field as the profile's aliases would read the file.
+
+    Every alias found is kept, in alias order: sheets of one workbook name a field differently
+    (Disti "Disti System Cost", Reseller "Dealer System Cost"), and the parser picks per sheet the first
+    of a field's headers that the sheet has, exactly as it does with the profile's alias list.
+    """
     norm = {h: normalize(h) for h in headers}
     out: dict[str, str] = {}
     for field, aliases in column_map.items():
         for alias in aliases or []:
             want = normalize(alias)
-            hit = next((h for h in headers if norm[h] == want and h not in out), None)
-            if hit is not None:
-                out[hit] = field
-                break
+            for h in headers:
+                if norm[h] == want and h not in out:
+                    out[h] = field
     return out
 
 
@@ -76,13 +80,9 @@ def column_choice_errors(
             errors.append({"code": "unknown_header", "message": f"{h!r} is not a column in this file"})
         if c not in field_set:
             errors.append({"code": "unknown_field", "message": f"{c!r} is not a field of this import type"})
-    seen: dict[str, str] = {}
-    for h, c in choice.items():
-        if c in seen:
-            errors.append(
-                {"code": "field_mapped_twice", "message": f"{c} is mapped from both {seen[c]!r} and {h!r}"}
-            )
-        seen.setdefault(c, h)
+    # Several headers may feed one field: they are alternatives (per sheet the first one present is read),
+    # the same as the profile's alias list. The panel warns "also mapped from" without blocking.
+    seen = set(choice.values())
     for field in required:
         if field not in seen:
             errors.append({"code": f"missing_{field}", "message": f"Map a column to {field}"})
@@ -93,7 +93,8 @@ def column_choice_editable(job: ImportJob) -> bool:
     """Editable before the first validate, or after a validate that failed before staging rows."""
     stage = (job.stage or "").strip().lower()
     status = (job.status or "").strip().lower()
-    if status in ("running", "pending") and stage != "uploaded":
+    # A queued or running validate writes staged_metadata; saving a mapping then would race it.
+    if status in ("running", "queued") or (status == "pending" and stage != "uploaded"):
         return False
     return stage == "uploaded" or (stage == "failed" and status == "failed")
 

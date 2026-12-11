@@ -326,6 +326,13 @@ def historical_field_mapping(
         )
         if errors:
             raise HTTPException(status_code=400, detail={"error": "mapping_invalid", "blocking_errors": errors})
+        # Lock the row (the validate dispatch claims it the same way) and re-check before writing.
+        db.refresh(job, with_for_update=True)
+        if not column_choice_editable(job):
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "mapping_locked", "message": "Validation has started on this file."},
+            )
         meta = dict(job.staged_metadata or {})
         meta[COLUMN_CHOICE_KEY] = choice
         job.staged_metadata = to_jsonable(meta)

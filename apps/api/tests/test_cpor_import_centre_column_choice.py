@@ -125,7 +125,8 @@ def test_choice_errors_name_missing_required_and_duplicates():
         {"A": "case_code", "B": "case_code"}, headers=headers, fields=fields, required=required
     )
     codes = {e["code"] for e in errs}
-    assert "field_mapped_twice" in codes
+    # Two headers for one field are alternatives (per sheet the first present is read), not an error.
+    assert "field_mapped_twice" not in codes
     assert "missing_customer_token" in codes and "missing_sales_model_token" in codes
     assert required_fields("cpor_payment_evidence") == ["external_case_code"]
 
@@ -345,3 +346,21 @@ def test_historical_apply_note_describes_the_latest_apply():
             db.query(_S).filter(_S.import_job_id == job_id).delete()
             db.commit()
         _drop_job(job_id)
+
+
+def test_draft_keeps_every_sheet_alias_so_each_sheet_reads_its_own_column():
+    """Review must-fix: the draft kept only the first alias per field, so after a saved choice the
+    sheet that names the field differently (Disti and Reseller cost columns) staged nulls."""
+    profile = asus_default_profile_dict()
+    headers = ["Case ID", "Dealer System Cost", "Disti System Cost"]
+    draft = draft_from_profile(headers, profile["column_map_json"], hist_normalize)
+    assert draft["Dealer System Cost"] == "cost_basis"
+    assert draft["Disti System Cost"] == "cost_basis"
+    chosen = profile_with_column_choice(profile, draft)
+    assert chosen["column_map_json"]["cost_basis"] == ["Dealer System Cost", "Disti System Cost"]
+
+
+def test_mapping_locked_while_validate_is_queued_or_running():
+    assert column_choice_editable(ImportJob(stage="uploaded", status="pending")) is True
+    for status in ("queued", "running"):
+        assert column_choice_editable(ImportJob(stage="uploaded", status=status)) is False
