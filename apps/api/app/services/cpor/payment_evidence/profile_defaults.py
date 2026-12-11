@@ -137,3 +137,26 @@ def normalize_header(value: str | None) -> str:
         .lower()
         .replace("  ", " ")
     )
+
+
+# Plain names for the Import Centre column-mapping step (one per column_map_json field).
+FIELD_LABELS: dict[str, str] = {
+    "external_case_code": "Case ID",
+    "credit_note_id": "Credit note ID",
+    "deduction_no": "Deduction number",
+    "cn_status_raw": "Credit note status",
+    "cn_closed_date": "Credit note closed date",
+    "latest_comment": "Latest comment",
+    "case_status_raw": "Case status (kept as evidence)",
+    "payment_status_raw": "Payment status",
+    "payment_date": "Payment date",
+    "amount": "Amount",
+    "currency_code": "Currency",
+    "customer_token": "Customer",
+    "distributor_token": "Distributor",
+    "description": "Description",
+    "window_start": "Start date",
+    "window_end": "End date",
+    "promotion_type_raw": "Promotion type",
+    "owed_amount_file": "Amount owed (file)",
+}

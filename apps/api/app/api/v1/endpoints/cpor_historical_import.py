@@ -19,6 +19,7 @@ from app.core.security import Role, get_current_user, require_roles
 from app.db.session_sync import SessionLocal
 from app.models.cpor_historical import CporHistoricalMappingProfile, ImportCporHistoricalStagingLine
 from app.models.ingestion import ImportJob
+from app.utils.json_safe import to_jsonable
 from app.services.steward_audit import record_steward_audit_sync
 from app.services.cpor.historical_import.apply_sync import run_cpor_historical_apply_sync
 from app.services.cpor.historical_import.pipeline import ensure_default_mapping_profile
@@ -54,10 +55,10 @@ from app.worker.celery_app import celery_app
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# N-0038 (BACKLOG-136 regression trap): these routes were admin-only before R1, and R2 must
-# restore an equivalent or stronger check, so historical-import writes stay ADMIN-only.
-# GETs remain authentication-only (reads).
-_require_cpor_historical_writer = require_roles(Role.ADMIN)
+# N-0038 kept these writes ADMIN-only. Warren 11 Dec 2026: CPOR historical cases are an Import Centre
+# type that planners keep (per-type permission), with stewards and admins as for every import.
+# Viewers stay out. GETs remain authentication-only (reads).
+_require_cpor_historical_writer = require_roles(Role.ADMIN, Role.STEWARD, Role.PLANNER)
 
 TEMPLATE_SLUG = "cpor_historical_cases"
 
@@ -248,6 +249,90 @@ async def list_mapping_profiles(
             for r in rows
         ]
     }
+
+
+class FieldMappingBody(BaseModel):
+    """Header -> field for the job's file (Import Centre column-mapping step)."""
+
+    mapping: dict[str, str]
+
+
+def _historical_mapping_state(db: Session, job: ImportJob) -> dict[str, Any]:
+    from app.services.cpor.historical_import.parser import read_historical_headers
+    from app.services.cpor.historical_import.pipeline import _profile_for_job
+    from app.services.cpor.historical_import.profile_defaults import FIELD_LABELS, normalize_header
+    from app.services.cpor.import_column_choice import load_job_file_bytes, mapping_state_payload
+
+    ensure_default_mapping_profile(db)
+    profile = _profile_for_job(db, job)
+    data = load_job_file_bytes(db, int(job.id))
+    if data is None:
+        raise HTTPException(status_code=409, detail={"error": "no_file", "message": "This job has no stored file."})
+    try:
+        sheets = read_historical_headers(data, profile=profile)
+    except Exception as exc:  # unreadable workbook: same failure validate would report
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "unreadable_workbook", "message": f"The workbook could not be read: {exc}"},
+        ) from exc
+    return mapping_state_payload(
+        job, sheets=sheets, profile=profile, field_labels=FIELD_LABELS, normalize=normalize_header
+    )
+
+
+@router.get("/historical-import/jobs/{job_id}/mapping-state")
+def historical_mapping_state(
+    job_id: int,
+    _user: dict = Depends(get_current_user),
+) -> dict[str, Any]:
+    """File headers, samples and the column each field reads (before validate)."""
+    with SessionLocal() as db:
+        job = _get_job_sync(db, job_id)
+        out = _historical_mapping_state(db, job)
+        db.commit()
+        return out
+
+
+@router.put("/historical-import/jobs/{job_id}/field-mapping")
+def historical_field_mapping(
+    job_id: int,
+    body: FieldMappingBody,
+    _user: dict = Depends(_require_cpor_historical_writer),
+) -> dict[str, Any]:
+    """Save the job's header -> field choice; validate reads the profile with it."""
+    from app.services.cpor.import_column_choice import (
+        COLUMN_CHOICE_KEY,
+        column_choice_editable,
+        column_choice_errors,
+    )
+
+    with SessionLocal() as db:
+        job = _get_job_sync(db, job_id)
+        if not column_choice_editable(job):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": "mapping_locked",
+                    "message": "This file was validated with its mapping. Upload the file again to change it.",
+                },
+            )
+        state = _historical_mapping_state(db, job)
+        choice = {str(h): str(c) for h, c in body.mapping.items() if str(c).strip()}
+        errors = column_choice_errors(
+            choice,
+            headers=state["file_headers"],
+            fields=[t["value"] for t in state["targets"]],
+            required=state["required_fields"],
+        )
+        if errors:
+            raise HTTPException(status_code=400, detail={"error": "mapping_invalid", "blocking_errors": errors})
+        meta = dict(job.staged_metadata or {})
+        meta[COLUMN_CHOICE_KEY] = choice
+        job.staged_metadata = to_jsonable(meta)
+        db.flush()
+        out = _historical_mapping_state(db, job)
+        db.commit()
+        return out
 
 
 @router.get("/historical-import/jobs/{job_id}/summary")

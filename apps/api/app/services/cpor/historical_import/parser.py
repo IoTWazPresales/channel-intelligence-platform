@@ -126,6 +126,51 @@ def _cell(vals: list[Any], idx_map: dict[str, int], key: str) -> Any:
     return vals[i]
 
 
+def read_historical_headers(
+    data: bytes,
+    *,
+    profile: dict[str, Any] | None = None,
+    sample_rows: int = 5,
+) -> list[dict[str, Any]]:
+    """Headers and sample values of the sheets ``parse_historical_workbook`` would read.
+
+    Same sheet roles and header row as the parse, so the mapping step shows what validate reads.
+    """
+    prof = profile or asus_default_profile_dict()
+    sheet_roles: dict[str, str] = dict(prof.get("sheet_roles_json") or {})
+    header_row_index = int(prof.get("header_row_index", 1))
+    wb = _load_workbook(data)
+    out: list[dict[str, Any]] = []
+    try:
+        for sheet_name in wb.sheetnames:
+            role = sheet_roles.get(sheet_name)
+            if role not in ("disti", "reseller"):
+                continue
+            rows: list[Any] = []
+            for i, raw in enumerate(wb[sheet_name].iter_rows(values_only=True)):
+                rows.append(raw)
+                if i >= header_row_index + sample_rows:
+                    break
+            if len(rows) <= header_row_index:
+                continue
+            headers = [
+                str(h).replace("\xa0", " ").strip() if h is not None else f"col_{i}"
+                for i, h in enumerate(rows[header_row_index])
+            ]
+            samples: dict[str, list[str]] = {h: [] for h in headers}
+            for raw in rows[header_row_index + 1 :]:
+                for i, h in enumerate(headers):
+                    v = _str(raw[i]) if i < len(raw) else None
+                    if v is not None and len(samples[h]) < sample_rows:
+                        samples[h].append(v)
+            out.append({"sheet": sheet_name, "role": role, "headers": headers, "samples": samples})
+    finally:
+        close = getattr(wb, "close", None)
+        if callable(close):
+            close()
+    return out
+
+
 def parse_historical_workbook(
     data: bytes,
     *,

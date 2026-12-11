@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, joinedload
@@ -83,6 +83,10 @@ _STEWARD_WRITE = [Depends(require_roles(Role.ADMIN, Role.STEWARD))]
 _IMPORT_RUNNER = [Depends(require_roles(Role.ADMIN, Role.STEWARD, Role.PLANNER))]
 # CPOR uploads only stage rows; every CPOR write after that is gated again on the CPOR routers (N-0038).
 PLANNER_UPLOAD_TEMPLATES = frozenset({"cpor_historical_cases", "cpor_payment_evidence"})
+# Warren 11 Dec 2026: CPOR historical cases and payment evidence are Import Centre types, the only
+# place to upload them. Their stored template rows still say hidden / admin-only from when each had
+# its own page; the listing treats them as visible to every signed-in role without rewriting the rows.
+IMPORT_CENTRE_CPOR_TEMPLATES = PLANNER_UPLOAD_TEMPLATES
 # Lineup jobs are created by the commercial-planner routes; planners may cancel or retry them.
 PLANNER_RUN_TEMPLATES = PLANNER_UPLOAD_TEMPLATES | frozenset(
     {"current_lineup", "unified_lineup", "bulk_lineup_backfill"}
@@ -323,6 +327,14 @@ class ImportJobBulkArchiveBody(ImportJobBulkIdsBody):
     archive: bool = True
 
 
+def _template_visible_to_non_admin():
+    """SQL filter: templates a non-admin may list (open ones, plus the CPOR Import Centre types)."""
+    return or_(
+        and_(ImportTemplate.hidden.is_(False), ImportTemplate.admin_only.is_(False)),
+        ImportTemplate.slug.in_(sorted(IMPORT_CENTRE_CPOR_TEMPLATES)),
+    )
+
+
 def _template_to_api(t: ImportTemplate) -> dict[str, Any]:
     ec = t.expected_columns or {}
     required: list[str] = []
@@ -338,8 +350,8 @@ def _template_to_api(t: ImportTemplate) -> dict[str, Any]:
         "display_name": t.display_name,
         "description": t.description,
         "enabled": t.enabled,
-        "hidden": t.hidden,
-        "admin_only": t.admin_only,
+        "hidden": False if t.slug in IMPORT_CENTRE_CPOR_TEMPLATES else t.hidden,
+        "admin_only": False if t.slug in IMPORT_CENTRE_CPOR_TEMPLATES else t.admin_only,
         "requires_provider": t.requires_provider,
         "pipeline_handler": t.pipeline_handler,
         "destructive_apply_requires_confirm": t.destructive_apply_requires_confirm,
@@ -360,7 +372,7 @@ async def list_import_templates(
     admin = user["role"] == Role.ADMIN
     stmt = select(ImportTemplate).where(ImportTemplate.enabled.is_(True)).order_by(ImportTemplate.slug)
     if not admin:
-        stmt = stmt.where(ImportTemplate.hidden.is_(False), ImportTemplate.admin_only.is_(False))
+        stmt = stmt.where(_template_visible_to_non_admin())
     res = await db.execute(stmt)
     rows = res.scalars().all()
     return [_template_to_api(t) for t in rows]
@@ -376,7 +388,7 @@ async def get_import_template(
     t = await db.scalar(select(ImportTemplate).where(ImportTemplate.slug == slug))
     if not t or not t.enabled:
         raise HTTPException(status_code=404, detail="Template not found")
-    if (t.hidden or t.admin_only) and not admin:
+    if (t.hidden or t.admin_only) and not admin and t.slug not in IMPORT_CENTRE_CPOR_TEMPLATES:
         raise HTTPException(status_code=404, detail="Template not found")
     return _template_to_api(t)
 
@@ -412,7 +424,7 @@ async def list_sources(
         )
     )
     if not admin:
-        stmt = stmt.where(ImportTemplate.hidden.is_(False), ImportTemplate.admin_only.is_(False))
+        stmt = stmt.where(_template_visible_to_non_admin())
     # Admins: may still filter by template_slug; otherwise see feeds for hidden/admin templates too
     if template_slug:
         stmt = stmt.where(ImportTemplate.slug == template_slug.strip())

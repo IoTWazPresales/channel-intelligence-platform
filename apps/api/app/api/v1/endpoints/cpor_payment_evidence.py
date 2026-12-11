@@ -118,6 +118,85 @@ def payment_evidence_overlay(
     return out
 
 
+class FieldMappingBody(BaseModel):
+    """Header -> field for the job's file (Import Centre column-mapping step)."""
+
+    mapping: dict[str, str]
+
+
+def _payment_mapping_state(db: Session, job: ImportJob) -> dict[str, Any]:
+    from app.services.cpor.import_column_choice import load_job_file_bytes, mapping_state_payload
+    from app.services.cpor.payment_evidence.parser import read_payment_headers
+    from app.services.cpor.payment_evidence.pipeline import _profile_for_job
+    from app.services.cpor.payment_evidence.profile_defaults import FIELD_LABELS, normalize_header
+
+    ensure_default_payment_profile(db)
+    profile = _profile_for_job(db, job)
+    data = load_job_file_bytes(db, int(job.id))
+    if data is None:
+        raise HTTPException(status_code=409, detail={"error": "no_file", "message": "This job has no stored file."})
+    try:
+        sheets = read_payment_headers(data, profile=profile)
+    except Exception as exc:  # unreadable workbook: same failure validate would report
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "unreadable_workbook", "message": f"The workbook could not be read: {exc}"},
+        ) from exc
+    return mapping_state_payload(
+        job, sheets=sheets, profile=profile, field_labels=FIELD_LABELS, normalize=normalize_header
+    )
+
+
+@router.get("/payment-evidence/jobs/{job_id}/mapping-state")
+def payment_mapping_state(
+    job_id: int,
+    _user: Annotated[dict, Depends(get_current_user)] = None,
+    db: Session = Depends(_sync_db),
+) -> dict[str, Any]:
+    """File headers, samples and the column each field reads (before validate)."""
+    return _payment_mapping_state(db, _job_or_404(db, job_id))
+
+
+@router.put("/payment-evidence/jobs/{job_id}/field-mapping")
+def payment_field_mapping(
+    job_id: int,
+    body: FieldMappingBody,
+    _user: Annotated[dict, Depends(_require_cpor_steward)] = None,
+    db: Session = Depends(_sync_db),
+) -> dict[str, Any]:
+    """Save the job's header -> field choice; validate reads the profile with it."""
+    from app.services.cpor.import_column_choice import (
+        COLUMN_CHOICE_KEY,
+        column_choice_editable,
+        column_choice_errors,
+    )
+
+    job = _job_or_404(db, job_id)
+    if not column_choice_editable(job):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "mapping_locked",
+                "message": "This file was validated with its mapping. Upload the file again to change it.",
+            },
+        )
+    state = _payment_mapping_state(db, job)
+    choice = {str(h): str(c) for h, c in body.mapping.items() if str(c).strip()}
+    errors = column_choice_errors(
+        choice,
+        headers=state["file_headers"],
+        fields=[t["value"] for t in state["targets"]],
+        required=state["required_fields"],
+    )
+    if errors:
+        raise HTTPException(status_code=400, detail={"error": "mapping_invalid", "blocking_errors": errors})
+    meta = dict(job.staged_metadata or {})
+    meta[COLUMN_CHOICE_KEY] = choice
+    job.staged_metadata = meta
+    db.flush()
+    return _payment_mapping_state(db, job)
+
+
 @router.get("/payment-evidence/jobs/{job_id}/summary")
 def job_summary(
     job_id: int,

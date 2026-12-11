@@ -94,6 +94,68 @@ def _source_key(*, case_code: str, credit_note_id: str | None, row_number: int, 
     return f"pay:{case_code}:row:{sheet}:{row_number}"
 
 
+def _load_payment_workbook(data: bytes):
+    from io import BytesIO
+
+    import openpyxl.styles.stylesheet as _excel_mod
+
+    original_apply = _excel_mod.apply_stylesheet
+    _excel_mod.apply_stylesheet = lambda *a, **k: None  # type: ignore[assignment]
+    try:
+        return load_workbook(BytesIO(data), read_only=True, data_only=True)
+    finally:
+        _excel_mod.apply_stylesheet = original_apply
+
+
+def read_payment_headers(
+    data: bytes, profile: dict[str, Any] | None = None, sample_rows: int = 5
+) -> list[dict[str, Any]]:
+    """Headers and sample values of the sheets ``parse_payment_workbook`` would read.
+
+    Same sheet roles and (1-based) header row as the parse, so the mapping step shows what validate reads.
+    """
+    prof = profile or asus_pending_report_profile_dict()
+    sheet_roles: dict[str, str] = dict(prof.get("sheet_roles_json") or {})
+    header_row_index = int(prof.get("header_row_index") or 1)
+    wb = _load_payment_workbook(data)
+    out: list[dict[str, Any]] = []
+    try:
+        for sheet_name in wb.sheetnames:
+            if sheet_roles.get(sheet_name) != "payment_evidence":
+                continue
+            headers: list[str] | None = None
+            samples: dict[str, list[str]] = {}
+            for i, raw in enumerate(wb[sheet_name].iter_rows(values_only=True), start=1):
+                if i < header_row_index:
+                    continue
+                if i == header_row_index:
+                    headers = [str(c) if c is not None else "" for c in raw]
+                    samples = {h: [] for h in headers if h}
+                    continue
+                if i > header_row_index + sample_rows:
+                    break
+                for j, h in enumerate(headers or []):
+                    if not h or j >= len(raw):
+                        continue
+                    v = _cell_str(raw[j])
+                    if v is not None and len(samples[h]) < sample_rows:
+                        samples[h].append(v)
+            if headers:
+                out.append(
+                    {
+                        "sheet": sheet_name,
+                        "role": "payment_evidence",
+                        "headers": [h for h in headers if h],
+                        "samples": samples,
+                    }
+                )
+    finally:
+        close = getattr(wb, "close", None)
+        if callable(close):
+            close()
+    return out
+
+
 def parse_payment_workbook(data: bytes, profile: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return {ok, rows, sheet_summaries, profile_code, blocking_errors}."""
     prof = profile or asus_pending_report_profile_dict()

@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session
 
 from app.models.cpor_payment import CporPaymentMappingProfile
 from app.models.ingestion import ImportJob
+from app.services.cpor.import_column_choice import job_column_choice, profile_with_column_choice
+from app.services.imports.import_job_background_metadata import persist_clear_background_task_metadata
 from app.services.cpor.payment_evidence.apply_sync import run_cpor_payment_apply_sync
 from app.services.cpor.payment_evidence.parser import parse_payment_workbook
 from app.services.cpor.payment_evidence.profile_defaults import asus_pending_report_profile_dict
@@ -153,7 +155,7 @@ def _profile_for_job(db: Session, job: ImportJob) -> dict[str, Any]:
 
 def process_cpor_payment_evidence_import(db: Session, job: ImportJob, data: bytes) -> dict[str, Any]:
     refresh_default_payment_profile_maps(db)
-    profile = _profile_for_job(db, job)
+    profile = profile_with_column_choice(_profile_for_job(db, job), job_column_choice(job))
     file_hash = hashlib.sha256(data).hexdigest()
     result = parse_payment_workbook(data, profile=profile)
     if not result.get("ok"):
@@ -171,6 +173,7 @@ def process_cpor_payment_evidence_import(db: Session, job: ImportJob, data: byte
             "profile_code": profile.get("profile_code"),
         }
         job.staged_metadata = meta
+        persist_clear_background_task_metadata(db, job)
         db.flush()
         return meta["cpor_payment_evidence"]
 
@@ -191,6 +194,7 @@ def process_cpor_payment_evidence_import(db: Session, job: ImportJob, data: byte
         "summary": summary,
     }
     job.staged_metadata = meta
+    persist_clear_background_task_metadata(db, job)
     db.flush()
     return meta["cpor_payment_evidence"]
 

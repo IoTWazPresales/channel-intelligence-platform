@@ -101,3 +101,42 @@ def normalize_header(value: str | None) -> str:
         .lower()
         .replace("  ", " ")
     )
+
+
+# Plain names for the Import Centre column-mapping step (one per column_map_json field).
+FIELD_LABELS: dict[str, str] = {
+    "case_code": "Case ID",
+    "case_name": "Case name",
+    "promotion_type": "Promotion type",
+    "window_start": "Start date",
+    "window_end": "End date",
+    "status": "Case status",
+    "pod_quarter": "POD quarter",
+    "product_line": "Product line",
+    "distributor_token": "Distributor",
+    "customer_token": "Customer (dealer / retailer)",
+    "sales_model_token": "Sales model (product)",
+    "soh_snapshot": "Stock on hand",
+    "estimate_qty": "Estimate quantity",
+    "result_qty": "Result quantity",
+    "srp": "SRP",
+    "vat_rate": "VAT rate",
+    "dealer_margin_pct": "Dealer margin %",
+    "rebate_pct": "Rebate %",
+    "disti_margin_pct": "Distributor margin %",
+    "dealer_price": "Dealer price",
+    "cost_basis": "System cost",
+    "disti_price": "Distributor price",
+    "support_unit": "Support per unit (local)",
+    "ttl_support": "Total support (local)",
+    "roe_snapshot": "Exchange rate (ROE)",
+    "support_usd": "Support per unit (USD)",
+    "ttl_support_usd": "Total support (USD)",
+    "ttl_result": "Total support result (local)",
+    "ttl_result_usd": "Total support result (USD)",
+    "remark": "Remark",
+    "dap_invoiced": "DAP invoiced",
+    "disti_roe": "Distributor exchange rate",
+    "new_dap": "New DAP",
+    "new_disti_customer_cost": "New distributor / customer cost",
+}

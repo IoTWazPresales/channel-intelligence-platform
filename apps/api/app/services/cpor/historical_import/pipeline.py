@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models.cpor_historical import CporHistoricalMappingProfile
 from app.models.ingestion import ImportJob
+from app.services.cpor.import_column_choice import job_column_choice, profile_with_column_choice
 from app.services.cpor.historical_import.profile_defaults import asus_default_profile_dict
 from app.services.cpor.historical_import.resolve import resolve_staging_entities
 from app.services.cpor.historical_import.staging import upsert_historical_staging_lines
@@ -83,7 +84,7 @@ def ensure_default_mapping_profile(db: Session) -> CporHistoricalMappingProfile:
 def process_cpor_historical_import(db: Session, job: ImportJob, data: bytes) -> dict[str, Any]:
     """Validate workbook into staging. Does not write cpor_case (apply is separate)."""
     ensure_default_mapping_profile(db)
-    profile = _profile_for_job(db, job)
+    profile = profile_with_column_choice(_profile_for_job(db, job), job_column_choice(job))
     file_hash = hashlib.sha256(data).hexdigest()
 
     result = parse_and_validate_historical_workbook(data, profile=profile, session=db)

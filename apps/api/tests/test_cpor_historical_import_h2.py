@@ -19,7 +19,9 @@ def test_template_handler_not_stub():
     row = next(r for r in IMPORT_TEMPLATE_ROWS if r["slug"] == "cpor_historical_cases")
     assert row["pipeline_handler"] == "cpor_historical_cases_import"
     assert row["destructive_apply_requires_confirm"] is True
-    assert row["hidden"] is True
+    # Import Centre type since Warren's 11 Dec 2026 decision (was hidden with its own page).
+    assert row["hidden"] is False
+    assert row["admin_only"] is False
 
 
 def test_background_slot_kind_for_historical():

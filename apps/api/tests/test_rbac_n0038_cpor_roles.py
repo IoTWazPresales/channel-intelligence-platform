@@ -60,15 +60,18 @@ _CPOR_WRITE_MATRIX: dict[tuple[str, str], frozenset[Role]] = {
     ("POST", f"{_P}/fx/rates/fetch"): _PLANNER,
     ("POST", f"{_P}/fx/backfill-confirm"): _PLANNER,
     ("POST", f"{_P}/fx/declare-mode"): _PLANNER,
-    # cpor_historical_import.py — ADMIN-only (BACKLOG-136 regression trap: equivalent or stronger)
-    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/map-token"): _ADMIN,
-    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/bulk-map-token"): _ADMIN,
-    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/validate"): _ADMIN,
-    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/apply"): _ADMIN,
-    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/resolution-plan"): _ADMIN,
-    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/resolution-plan/compute-async"): _ADMIN,
-    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/resolution-plan/apply-async"): _ADMIN,
+    # cpor_historical_import.py — Import Centre type: admin, steward, planner (Warren 11 Dec 2026;
+    # was ADMIN-only under N-0038)
+    ("PUT", f"{_P}/historical-import/jobs/{{job_id}}/field-mapping"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/map-token"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/bulk-map-token"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/validate"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/apply"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/resolution-plan"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/resolution-plan/compute-async"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/resolution-plan/apply-async"): _STEWARD_PLANNER,
     # cpor_payment_evidence.py — data-steward work
+    ("PUT", f"{_P}/payment-evidence/jobs/{{job_id}}/field-mapping"): _STEWARD_PLANNER,
     ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/map-token"): _STEWARD_PLANNER,
     ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/mark-shell-case"): _STEWARD_PLANNER,
     ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/re-resolve"): _STEWARD_PLANNER,
@@ -232,7 +235,10 @@ _BEHAVIOUR_CASES = [
     ("POST", f"{_P}/cases/not-an-int/settlement/rollup", None, Role.PLANNER, [Role.VIEWER]),
     ("POST", f"{_P}/fx/backfill-confirm", {"items": []}, Role.PLANNER, [Role.VIEWER, Role.STEWARD]),
     ("POST", f"{_P}/fx/declare-mode", {"case_ids": "x"}, Role.PLANNER, [Role.VIEWER]),
-    ("POST", f"{_P}/historical-import/jobs/not-an-int/apply", {}, Role.ADMIN, [Role.VIEWER, Role.PLANNER, Role.STEWARD]),
+    ("POST", f"{_P}/historical-import/jobs/not-an-int/apply", {}, Role.PLANNER, [Role.VIEWER]),
+    ("POST", f"{_P}/historical-import/jobs/not-an-int/apply", {}, Role.STEWARD, [Role.VIEWER]),
+    ("PUT", f"{_P}/historical-import/jobs/not-an-int/field-mapping", {"mapping": {}}, Role.PLANNER, [Role.VIEWER]),
+    ("PUT", f"{_P}/payment-evidence/jobs/not-an-int/field-mapping", {"mapping": {}}, Role.PLANNER, [Role.VIEWER]),
     ("POST", f"{_P}/payment-evidence/jobs/not-an-int/apply", {"confirm": True}, Role.STEWARD, [Role.VIEWER]),
     ("POST", f"{_P}/payment-evidence/jobs/not-an-int/map-token", {}, Role.PLANNER, [Role.VIEWER]),
     (
