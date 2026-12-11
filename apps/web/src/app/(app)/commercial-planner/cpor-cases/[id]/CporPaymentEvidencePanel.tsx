@@ -173,12 +173,8 @@ export function CporPaymentEvidencePanel({ caseId }: { caseId: number }) {
         empty={{
           title: 'No payment / CN evidence for this case',
           description:
-            'Paid is mapped payment and credit-note evidence. Import cpor_payment_evidence via Import Center, or use the payment import wizard.',
-          primary: { label: 'Import Center', href: '/admin/imports?template=cpor_payment_evidence' },
-          secondary: {
-            label: 'Payment import wizard',
-            href: '/commercial-planner/cpor-cases/payment-evidence-import',
-          },
+            'Paid is mapped payment and credit-note evidence. Upload the payment evidence file in the Import Centre.',
+          primary: { label: 'Upload payment evidence', href: '/admin/imports?template=cpor_payment_evidence' },
         }}
         loadingLabel="Loading payment evidence…"
       >

@@ -86,8 +86,10 @@ describe('PlanTemplatesSurface', () => {
     await waitFor(() => {
       expect(screen.getByTestId('template-asus_consumer_cpor_tracking_v1')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('historical-cases-upload')).toHaveTextContent('Upload historical cases');
-    expect(screen.getByTestId('template-learn')).toHaveTextContent('Learn a new template from a workbook');
+    const upload = screen.getByTestId('historical-cases-upload');
+    expect(upload).toHaveTextContent('Upload historical cases in the Import Centre');
+    expect(upload).toHaveAttribute('href', '/admin/imports?template=cpor_historical_cases');
+    expect(screen.queryByTestId('template-learn')).toBeNull();
     expect(screen.getAllByText(/export writes a plan back into the stored layout/i).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByTestId('capability-status-planned')).toBeNull();
     expect(screen.getByTestId('capability-status-partial')).toBeInTheDocument();

@@ -237,16 +237,17 @@ export const navGroups: NavGroup[] = [
       },
       {
         label: 'Payments',
-        href: '/commercial-planner/cpor-cases/payment-evidence-import',
+        // CPOR uploads are Import Centre imports (Warren 11 Dec 2026).
+        href: '/admin/imports?template=cpor_payment_evidence',
         roles: PLANNER_PLUS,
-        what: 'Payment / credit-note evidence import matched to cases; delivery rate (result ÷ estimate).',
+        what: 'Upload payment and credit-note evidence in the Import Centre; rows are matched to cases by case ID.',
       },
       {
         label: 'Plan templates',
         href: '/commercial-planner/cpor-cases/historical-import',
         roles: PLANNER_PLUS,
         status: 'partial',
-        what: 'Upload historical CPOR and funding workbooks. Learn a column map when the layout is new. Export writes a plan back into that stored layout.',
+        what: 'Stored layouts for past promotion workbooks. Historical cases are uploaded in the Import Centre. Export writes a plan back into that stored layout.',
       },
       {
         label: 'Terms & assumptions',

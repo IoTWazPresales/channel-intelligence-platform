@@ -118,6 +118,7 @@ import {
   useImportJobLoadReport,
 } from './ImportJobLoadReport';
 import { DsiImportJobResolutionSection } from './DsiImportJobResolutionSection';
+import { CPOR_IMPORT_STEPS, CporImportFlow, cporStepForJob, isCporImportSlug } from './cpor/CporImportFlow';
 import { DsiIntelligenceStatusPanel, type DsiIntelligenceState } from './DsiIntelligenceStatusPanel';
 import { ImportJobValidateProgressPanel } from '@/features/import-steward/ImportJobValidateProgressPanel';
 import type { DsiValidateProgress } from '@/features/import-steward/ImportJobValidateProgressPanel';
@@ -646,6 +647,8 @@ function AdminImportsPageContent() {
   const isDsi = selectedSlug === 'distributor_inventory';
   const isShipmentEvidence = selectedSlug === 'inbound_shipments';
   const isCst = selectedSlug === 'customer_sell_through';
+  // CPOR historical cases and payment evidence (Warren 11 Dec 2026) run their own steps in CporImportFlow.
+  const isCpor = isCporImportSlug(selectedSlug);
   const steps = isPm
     ? stepsPm
     : isDsi
@@ -654,7 +657,9 @@ function AdminImportsPageContent() {
         ? stepsShipmentEvidence
         : isCst
           ? stepsCst
-          : stepsDefault;
+          : isCpor
+            ? CPOR_IMPORT_STEPS
+            : stepsDefault;
   const { data: templates } = useQuery({
     queryKey: ['import-templates'],
     queryFn: ({ signal }) => apiGet<ImportTemplate[]>('/api/v1/imports/templates', { signal }),
@@ -843,6 +848,7 @@ function AdminImportsPageContent() {
 
   /** Job whose opening wizard step was set from ?job= (sell-through), so it is set once, not on every render. */
   const cstOpeningStepJobRef = useRef<number | null>(null);
+  const cporOpeningStepJobRef = useRef<number | null>(null);
 
   // The sell-through Apply step (N-0111): loads the matched rows and marks the job loaded.
   const cstApply = useMutation({
@@ -958,6 +964,12 @@ function AdminImportsPageContent() {
         if (cstOpeningStepJobRef.current !== jobDetail.id) {
           cstOpeningStepJobRef.current = jobDetail.id;
           setActiveStep((jobDetail.stage ?? '').trim() === 'loaded' || searchParams.get('step') === 'apply' ? 6 : 5);
+        }
+      } else if (isCporImportSlug(jobDetail.template_slug)) {
+        // CPOR imports (Warren 11 Dec 2026): open at mapping, steward or apply from the job's stage, once.
+        if (cporOpeningStepJobRef.current !== jobDetail.id) {
+          cporOpeningStepJobRef.current = jobDetail.id;
+          setActiveStep(cporStepForJob(jobDetail.stage, jobDetail.status));
         }
       } else if (jobDetail.template_slug === 'historical_lineup') {
         setActiveStep(4);
@@ -3072,7 +3084,7 @@ function AdminImportsPageContent() {
         id="import-center-steward-notice"
         extra={
           stewardAccess.role === 'planner'
-            ? 'The lineup import cards, CPOR historical cases and payment evidence still work for planners.'
+            ? 'As a planner you can run the lineup import cards and the two CPOR imports (historical cases and payment evidence) here.'
             : undefined
         }
       />
@@ -3299,7 +3311,7 @@ function AdminImportsPageContent() {
         ) : null}
 
         <StewardWriteFieldset disabled={!wizardWriteAllowed} describedBy="import-center-steward-notice">
-        {activeStep === 1 ? (
+        {activeStep === 1 && !isCpor ? (
           <Stack spacing={2}>
             <Typography variant="body2">
               Selected type: <strong>{selectedTemplate?.display_name}</strong>
@@ -3342,7 +3354,7 @@ function AdminImportsPageContent() {
           </Stack>
         ) : null}
 
-        {activeStep === 2 && selectedTemplate ? (
+        {activeStep === 2 && selectedTemplate && !isCpor ? (
           <Stack spacing={2}>
             <Typography variant="subtitle2">Expected columns</Typography>
             <Typography variant="body2">
@@ -3407,7 +3419,7 @@ function AdminImportsPageContent() {
           </Stack>
         ) : null}
 
-        {activeStep === 3 && selectedTemplate && !isPm && !isShipmentEvidence ? (
+        {activeStep === 3 && selectedTemplate && !isPm && !isShipmentEvidence && !isCpor ? (
           <Stack spacing={2}>
             <FormControl size="small" sx={{ maxWidth: 360 }}>
               <InputLabel id="mode-label">Import mode</InputLabel>
@@ -5088,7 +5100,7 @@ function AdminImportsPageContent() {
           </Stack>
         ) : null}
 
-        {activeStep === 4 && !isPm && !isDsi && !isShipmentEvidence ? (
+        {activeStep === 4 && !isPm && !isDsi && !isShipmentEvidence && !isCpor ? (
           <Stack spacing={2}>
             {isCst ? (
               <Typography variant="body2">
@@ -5499,6 +5511,16 @@ function AdminImportsPageContent() {
               </Button>
             </Stack>
           </Stack>
+        ) : null}
+        {isCpor && selectedTemplate && activeStep >= 1 ? (
+          <CporImportFlow
+            template={selectedTemplate}
+            activeStep={activeStep}
+            setActiveStep={setActiveStep}
+            jobId={lastJobId}
+            setJobId={setLastJobId}
+            focusCode={searchParams.get('code')}
+          />
         ) : null}
         </StewardWriteFieldset>
       </Paper>

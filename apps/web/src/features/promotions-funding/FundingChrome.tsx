@@ -16,6 +16,8 @@ import { WorkbenchCanvas } from '@/features/workbench-ui/WorkbenchCanvas';
 import { LensTabs } from '@/features/workbench-ui/controls';
 import type { ReactNode } from 'react';
 
+import { cporPaymentImportHref } from './cporImportLinks';
+
 export const FUNDING_TITLE = 'Promotions & Funding';
 
 export const FUNDING_DESCRIPTION =
@@ -27,7 +29,8 @@ const LENSES: { value: FundingLens; label: string; href: string }[] = [
   { value: 'planner', label: 'Promotion planner', href: '/promotions' },
   { value: 'book', label: 'Case book', href: '/commercial-planner/cpor-cases' },
   { value: 'claims', label: 'Claims evidence', href: '/commercial-planner/cpor-cases/claims' },
-  { value: 'payments', label: 'Payments', href: '/commercial-planner/cpor-cases/payment-evidence-import' },
+  // CPOR payment evidence is uploaded in the Import Centre (Warren 11 Dec 2026).
+  { value: 'payments', label: 'Payments', href: cporPaymentImportHref() },
   { value: 'templates', label: 'Plan templates', href: '/commercial-planner/cpor-cases/historical-import' },
   { value: 'pricing', label: 'Terms & assumptions', href: '/admin/customer-commercial-terms' },
   { value: 'budgets', label: 'Budget ledger', href: '/budgets' },

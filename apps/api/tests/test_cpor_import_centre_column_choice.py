@@ -221,3 +221,40 @@ def test_mapping_routes_save_choice_until_validate():
             assert locked.status_code == 409
     finally:
         _drop_job(job_id)
+
+
+def test_payment_candidates_carry_amount_total_per_token():
+    """Payment steward rows show the amount behind each unresolved name (shared evidence summary)."""
+    from app.models.cpor_payment import ImportCporPaymentStagingLine
+    from app.services.cpor.payment_evidence.resolve import list_unresolved_payment_tokens
+
+    job_id = _job_with_file("cpor_payment_evidence", _payment_workbook())
+    tag = uuid.uuid4().hex[:8]
+    try:
+        with SessionLocal() as db:
+            for i, (code, amount) in enumerate([("C-1", 100), ("C-2", 250.5), ("C-3", None)]):
+                db.add(
+                    ImportCporPaymentStagingLine(
+                        import_job_id=job_id,
+                        source_key=f"test:{tag}:{i}",
+                        source_row_number=i + 2,
+                        sheet_name="Sheet1",
+                        external_case_code=f"{code}-{tag}",
+                        amount=amount,
+                        customer_token="Acme Retail",
+                        raw_source_row={},
+                    )
+                )
+            db.commit()
+            items = list_unresolved_payment_tokens(db, import_job_id=job_id, entity="customer")
+            assert len(items) == 1
+            assert items[0]["row_count"] == 3
+            assert items[0]["amount_total"] == 350.5
+            cases = list_unresolved_payment_tokens(db, import_job_id=job_id, entity="case")
+            assert sorted(c["amount_total"] for c in cases) == [0.0, 100.0, 250.5]
+            db.query(ImportCporPaymentStagingLine).filter(
+                ImportCporPaymentStagingLine.import_job_id == job_id
+            ).delete()
+            db.commit()
+    finally:
+        _drop_job(job_id)

@@ -10,6 +10,8 @@ import { HeadlineFigure, HeadlineStrip } from '@/features/workbench-ui/HeadlineF
 import { Panel, PanelRow } from '@/features/workbench-ui/Panel';
 import { apiGet } from '@/lib/api';
 
+import { cporPaymentImportHref } from './cporImportLinks';
+
 export type PaymentEvidenceOverlay = {
   row_count: number;
   distinct_file_case_codes: number;
@@ -56,7 +58,7 @@ export function paymentEvidenceRowHref(row: {
   if (row.case_id != null) {
     return `/commercial-planner/cpor-cases?case=${row.case_id}`;
   }
-  return `/commercial-planner/cpor-cases/payment-evidence-import?code=${encodeURIComponent(row.external_case_code)}`;
+  return cporPaymentImportHref(row.external_case_code);
 }
 
 export function PaymentEvidenceOverlayPanel() {

@@ -21,6 +21,8 @@ export type ImportFileUploadZoneProps = {
   title?: string;
   subtitle?: string;
   testIdPrefix?: string;
+  /** File types the picker offers (input `accept`); defaults to CSV and XLSX. */
+  accept?: string;
 };
 
 export function ImportFileUploadZone({
@@ -36,6 +38,7 @@ export function ImportFileUploadZone({
   title = 'Drop CSV or XLSX here',
   subtitle = 'Or choose a file.',
   testIdPrefix = 'import-upload',
+  accept,
 }: ImportFileUploadZoneProps) {
   const [dragActive, setDragActive] = useState(false);
   const collapsed = boundJobId != null && !expanded;
@@ -145,7 +148,7 @@ export function ImportFileUploadZone({
           <input
             hidden
             type="file"
-            accept={DEFAULT_ACCEPT}
+            accept={accept ?? DEFAULT_ACCEPT}
             onChange={(e) => {
               handleDrop(e.target.files?.[0]);
               e.target.value = '';

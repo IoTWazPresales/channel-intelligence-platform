@@ -71,14 +71,8 @@ describe('PaymentEvidenceOverlayPanel', () => {
     // The unmatched file row is labelled by its evidence basis (evidenceBasis.ts): 'Source attested'.
     expect(screen.getByText(/C19A50693 · Source attested/)).toBeInTheDocument();
     const unmatched = screen.getByRole('link', { name: /C19A50693/i });
-    expect(unmatched).toHaveAttribute(
-      'href',
-      '/commercial-planner/cpor-cases/payment-evidence-import?code=C19A50693',
-    );
+    expect(unmatched).toHaveAttribute('href', '/admin/imports?template=cpor_payment_evidence&code=C19A50693');
     const pending = screen.getByRole('link', { name: /C25659655/i });
-    expect(pending).toHaveAttribute(
-      'href',
-      '/commercial-planner/cpor-cases/payment-evidence-import?code=C25659655',
-    );
+    expect(pending).toHaveAttribute('href', '/admin/imports?template=cpor_payment_evidence&code=C25659655');
   });
 });

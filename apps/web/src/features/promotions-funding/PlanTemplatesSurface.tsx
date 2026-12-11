@@ -36,6 +36,8 @@ import { StatusChip } from '@/features/workbench-ui/controls';
 import { HeadlineFigure, HeadlineStrip } from '@/features/workbench-ui/HeadlineFigure';
 import { Panel } from '@/features/workbench-ui/Panel';
 
+import { CPOR_HISTORICAL_IMPORT_HREF } from './cporImportLinks';
+
 /** Canonical targets for the stored historical-import profile (not the frozen 32-column export). */
 export const TEMPLATE_CANONICAL: CanonicalTargetOption[] = [
   { value: 'case_code', label: 'Case reference' },
@@ -248,24 +250,16 @@ export function PlanTemplatesSurface() {
                 );
               })}
               <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                {/* CPOR uploads are Import Centre imports (Warren 11 Dec 2026). */}
                 <Button
                   component={Link}
-                  href="/commercial-planner/cpor-cases/historical-import?upload=1"
+                  href={CPOR_HISTORICAL_IMPORT_HREF}
                   variant="contained"
                   size="small"
                   startIcon={<UploadFileOutlinedIcon />}
                   data-testid="historical-cases-upload"
                 >
-                  Upload historical cases
-                </Button>
-                <Button
-                  component={Link}
-                  href="/commercial-planner/cpor-cases/historical-import?learn=1"
-                  variant="outlined"
-                  size="small"
-                  data-testid="template-learn"
-                >
-                  Learn a new template from a workbook
+                  Upload historical cases in the Import Centre
                 </Button>
               </Stack>
             </Stack>

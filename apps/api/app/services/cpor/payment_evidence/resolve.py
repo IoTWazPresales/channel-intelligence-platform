@@ -184,6 +184,7 @@ def list_unresolved_payment_tokens(
             key = _norm(tok)
             b = buckets.setdefault(key, {"token": tok, "row_count": 0, "sample_case_codes": []})
             b["row_count"] += 1
+            b["amount_total"] = b.get("amount_total", 0.0) + float(ln.amount or 0)
             if len(b["sample_case_codes"]) < 5 and ln.external_case_code not in b["sample_case_codes"]:
                 b["sample_case_codes"].append(ln.external_case_code)
         elif entity == "distributor":
@@ -193,6 +194,7 @@ def list_unresolved_payment_tokens(
             key = _norm(tok)
             b = buckets.setdefault(key, {"token": tok, "row_count": 0, "sample_case_codes": []})
             b["row_count"] += 1
+            b["amount_total"] = b.get("amount_total", 0.0) + float(ln.amount or 0)
             if len(b["sample_case_codes"]) < 5 and ln.external_case_code not in b["sample_case_codes"]:
                 b["sample_case_codes"].append(ln.external_case_code)
         elif entity == "case":
@@ -213,6 +215,7 @@ def list_unresolved_payment_tokens(
                 },
             )
             b["row_count"] += 1
+            b["amount_total"] = b.get("amount_total", 0.0) + float(ln.amount or 0)
             if ln.create_shell_case:
                 b["create_shell_case"] = True
             if ln.resolved_customer_id is not None:
