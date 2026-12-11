@@ -11,7 +11,9 @@ Warren's decisions of 11 Dec: CPOR uploads are always imports; the Import Centre
 - No new importer or endpoint family: the existing CPOR routers gained `mapping-state` / `field-mapping` on the job.
 - Fixed along the way: every payment apply raised `UnboundLocalError` (pre-existing on main); the historical job note now follows the latest apply.
 - Proven on cip_test in the browser at 1280x800 as a planner: historical job 29042 and payment job 29043 each went upload → map → validate → steward → apply. Planner case C26C00003 kept workflow `draft` after both; the payment row is linked to it as evidence with "Closed" kept only as evidence.
-- Commits: `b186053f` (API), `db5ee84f` (web), `ee437c3d` (fixes), plus cip_test proof tooling in `apps/api/scripts/ops/cpor_ic_*`.
+- Commits: `b186053f` (API), `db5ee84f` (web), `ee437c3d` (fixes), `b16159e4` (independent-review fixes: every sheet's alias kept in the column choice, mapping locked during validate, stable payment row ids), plus cip_test proof tooling in `apps/api/scripts/ops/cpor_ic_*`.
+- Review: codex was at its usage limit (no review); an independent fresh-context reviewer (same model family, not a different model) reviewed the diff and the fix diff: one must-fix, fixed; re-review READY.
+- Deployed 11 Dec 12:55 at `b16159e4` through the supervisor (api, worker, web restarted; /health/ready 200). Live still needs `cpor_channels` and margins in Settings before a historical apply writes cases.
 - Difference table: `docs/audits/CPOR_IMPORT_CENTRE_DIFFERENCES_20261211.md`. Open rows: BACKLOG-307 (finance role, sheet roles, payment suggestions/plan/async apply, payment row IDs (schema), CSV payments, planner-case collision shown only at apply, live `cpor_channels` and margins not configured).
 
 ## D-068: one product matcher for sell-through (10 Dec 2026)
