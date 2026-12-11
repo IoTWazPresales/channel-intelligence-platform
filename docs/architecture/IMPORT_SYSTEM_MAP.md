@@ -511,29 +511,30 @@ Entry route `/admin/imports`. [`page:AdminImportsPageContent L565`](../../apps/w
 
 ASSERTED — no separate implementation located for Staging write, Customer resolution, Location resolution, Distributor resolution, Candidates and suggestions, Compute resolution plan, Apply resolution plan, Enqueue resolution plan, Steward UI, Supersession or replacement.
 
-
 ## 2. Duplicate implementations by stage
 
 ASSERTED — the first table in each stage inverts the matrix. A row is a source implementation or a call site when a larger function owns several stages. Call sites in one function may therefore appear more than once. Counts below are distinct mapped comparison groups assigned to a primary stage. Same-name, structural, endpoint and table matches are leads with different meanings. A score of 1 after normalization permits changed identifiers and literals.
 
 | Primary stage | Mapped comparison groups |
 |---|---:|
-| Parse and normalise | 38 |
 | Steward UI | 25 |
 | Enqueue resolution plan | 9 |
-| Compute resolution plan | 6 |
-| Apply resolution plan | 5 |
-| Column mapping and layout memory | 5 |
+| Parse and normalise | 9 |
+| Column mapping and layout memory | 8 |
+| Compute resolution plan | 7 |
+| Apply resolution plan | 6 |
+| Customer resolution | 6 |
 | Location resolution | 5 |
+| Upload and storage | 4 |
 | Entry page | 4 |
-| Customer resolution | 4 |
-| Candidates and suggestions | 3 |
+| Candidates and suggestions | 4 |
+| Progress and background work | 3 |
+| Supersession or replacement | 2 |
 | Staging write | 2 |
 | Workbook reader and mode | 2 |
 | Product resolution | 2 |
+| Sheet and header selection | 2 |
 | Apply and fact write | 2 |
-| Progress and background work | 1 |
-| Sheet and header selection | 1 |
 | Distributor resolution | 1 |
 
 ### Entry page
@@ -588,7 +589,12 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`dsi_batch.py · create_dsi_batch_job_sync @138`](../../apps/api/app/services/imports/dsi_batch.py#L138) | Distributor sales and inventory |
 | [`local.py · save @13`](../../apps/api/app/storage/local.py#L13) | CPOR historical cases, CPOR payment evidence, Customer master, Distributor master, Historical line-up, Legacy inventory SKU gate, Shipment evidence, customer_channel_mapping (scaffold), customer_inventory_sales (scaffold), lineup_plan (scaffold), pricing_support (scaffold), promotion_plan (scaffold) |
 
-ASSERTED — the scoped graph filter returned no duplicate group for this stage.
+| Graph group (zero-based) | Evidence | Family | Members |
+|---|---|---|---|
+| 24 | copy-paste, similarity 1.0 | DSI, Sell-through | [`dsi_batch.py · _batch_job_display_name @128`](../../apps/api/app/services/imports/dsi_batch.py#L128), [`cst_batch.py · _batch_job_display_name @164`](../../apps/api/app/services/imports/cst_batch.py#L164) |
+| 241 | same-job, same name | DSI, Sell-through | [`dsi_batch.py · _batch_job_display_name @128`](../../apps/api/app/services/imports/dsi_batch.py#L128), [`cst_batch.py · _batch_job_display_name @164`](../../apps/api/app/services/imports/cst_batch.py#L164) |
+| 242 | same-job, same name | DSI, Sell-through | [`dsi_batch.py · batch_groups_preview_to_dict @206`](../../apps/api/app/services/imports/dsi_batch.py#L206), [`cst_batch.py · batch_groups_preview_to_dict @290`](../../apps/api/app/services/imports/cst_batch.py#L290) |
+| 243 | same-job, same name | DSI, Sell-through | [`dsi_batch.py · list_raw_files_for_job @226`](../../apps/api/app/services/imports/dsi_batch.py#L226), [`cst_batch.py · list_raw_files_for_job @314`](../../apps/api/app/services/imports/cst_batch.py#L314) |
 
 ### Workbook reader and mode
 
@@ -642,6 +648,7 @@ ASSERTED — the scoped graph filter returned no duplicate group for this stage.
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
+| 156 | same-job, same name | CPOR historical, CPOR payment, Calendar | [`profile_defaults.py · normalize_header @96`](../../apps/api/app/services/cpor/historical_import/profile_defaults.py#L96), [`profile_defaults.py · normalize_header @131`](../../apps/api/app/services/cpor/payment_evidence/profile_defaults.py#L131), [`profiles.py · normalize_header @50`](../../apps/api/app/services/cpor/customer_calendar/profiles.py#L50) |
 | 161 | same-job, same name | DSI, Historical line-up, Sell-through | [`historical_lineup.py · _detect_header_row @247`](../../apps/api/app/services/imports/historical_lineup.py#L247), [`dsi_workbook.py · _detect_header_row @218`](../../apps/api/app/services/imports/dsi_workbook.py#L218), [`customer_sell_through_flat.py · _detect_header_row @344`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L344) |
 
 ### Column mapping and layout memory
@@ -672,11 +679,14 @@ ASSERTED — the scoped graph filter returned no duplicate group for this stage.
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
+| 104 | same-job, similarity 0.59 | CPOR historical, CPOR payment | [`pipeline.py · ensure_default_mapping_profile @59`](../../apps/api/app/services/cpor/historical_import/pipeline.py#L59), [`pipeline.py · ensure_default_payment_profile @85`](../../apps/api/app/services/cpor/payment_evidence/pipeline.py#L85) |
+| 108 | copy-paste, similarity 0.88 | Shipment | [`shipment_field_mapping.py · _effective_mapping_template @19`](../../apps/api/app/services/imports/shipment_field_mapping.py#L19), [`pipeline.py · effective_mapping_template @38`](../../apps/api/app/ingestion/pipeline.py#L38) |
 | 113 | same-job, similarity 0.56 | DSI, Shipment | [`dsi_mapping_workflow.py · merge_dsi_mapping_memory @784`](../../apps/api/app/services/imports/dsi_mapping_workflow.py#L784), [`shipment_field_mapping.py · merge_shipment_mapping_memory @186`](../../apps/api/app/services/imports/shipment_field_mapping.py#L186) |
 | 129 | same-job, similarity 0.5 | CPOR historical, CPOR payment | [`pipeline.py · _profile_for_job @26`](../../apps/api/app/services/cpor/historical_import/pipeline.py#L26), [`pipeline.py · _profile_for_job @123`](../../apps/api/app/services/cpor/payment_evidence/pipeline.py#L123) |
 | 157 | same-job, same name | CPOR historical, CPOR payment, Calendar | [`parser.py · _build_index @113`](../../apps/api/app/services/cpor/historical_import/parser.py#L113), [`parser.py · _build_index @62`](../../apps/api/app/services/cpor/payment_evidence/parser.py#L62), [`parser.py · _build_index @27`](../../apps/api/app/services/cpor/customer_calendar/parser.py#L27) |
 | 234 | same-job, same name | CPOR historical, CPOR payment | [`pipeline.py · _profile_for_job @26`](../../apps/api/app/services/cpor/historical_import/pipeline.py#L26), [`pipeline.py · _profile_for_job @123`](../../apps/api/app/services/cpor/payment_evidence/pipeline.py#L123) |
 | 258 | same-job, same name | Sell-through | [`cst_layout_migration.py · _job_columns @71`](../../apps/api/app/services/imports/cst_layout_migration.py#L71), [`cip_test_leak_census.py · job_columns @83`](../../apps/api/scripts/ops/cip_test_leak_census.py#L83) |
+| 259 | same-job, same name | Shipment | [`shipment_field_mapping.py · _effective_mapping_template @19`](../../apps/api/app/services/imports/shipment_field_mapping.py#L19), [`pipeline.py · effective_mapping_template @38`](../../apps/api/app/ingestion/pipeline.py#L38) |
 
 ### Parse and normalise
 
@@ -714,42 +724,13 @@ ASSERTED — the scoped graph filter returned no duplicate group for this stage.
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
-| 24 | copy-paste, similarity 1.0 | DSI, Sell-through | [`dsi_batch.py · _batch_job_display_name @128`](../../apps/api/app/services/imports/dsi_batch.py#L128), [`cst_batch.py · _batch_job_display_name @164`](../../apps/api/app/services/imports/cst_batch.py#L164) |
 | 28 | copy-paste, similarity 0.9 | Shipment | [`shipment_evidence_text_normalize.py · unwrap_excel_double_quoted_literal @21`](../../apps/api/app/services/imports/shipment_evidence_text_normalize.py#L21), [`shipment_evidence_text_normalize.py · unwrap_excel_single_quoted_literal @36`](../../apps/api/app/services/imports/shipment_evidence_text_normalize.py#L36) |
-| 96 | same-job, similarity 0.62 | Shipment | [`shipment_null_distributor_sibling_po_merge.py · _require_repoint_rowcount @138`](../../apps/api/app/services/imports/shipment_null_distributor_sibling_po_merge.py#L138), [`shipment_shipped_fact_identity_twin_merge.py · _require_repoint_rowcount @266`](../../apps/api/app/services/imports/shipment_shipped_fact_identity_twin_merge.py#L266) |
-| 104 | same-job, similarity 0.59 | CPOR historical, CPOR payment | [`pipeline.py · ensure_default_mapping_profile @59`](../../apps/api/app/services/cpor/historical_import/pipeline.py#L59), [`pipeline.py · ensure_default_payment_profile @85`](../../apps/api/app/services/cpor/payment_evidence/pipeline.py#L85) |
-| 108 | copy-paste, similarity 0.88 | Shipment | [`shipment_field_mapping.py · _effective_mapping_template @19`](../../apps/api/app/services/imports/shipment_field_mapping.py#L19), [`pipeline.py · effective_mapping_template @38`](../../apps/api/app/ingestion/pipeline.py#L38) |
-| 110 | same-job, similarity 0.57 | DSI | [`dsi_steward_task_dispatch.py · read_dsi_bulk_celery_state @26`](../../apps/api/app/services/imports/dsi_steward_task_dispatch.py#L26), [`import_job_background_metadata.py · read_main_celery_state @42`](../../apps/api/app/services/imports/import_job_background_metadata.py#L42) |
-| 115 | same-job, similarity 0.54 | CPOR, Shipment | [`settle_readiness.py · load_claim_counts_by_case_id @83`](../../apps/api/app/services/cpor/settle_readiness.py#L83), [`shipment_null_distributor_po_merge.py · _evidence_counts @32`](../../apps/api/app/services/imports/shipment_null_distributor_po_merge.py#L32), [`shipment_null_distributor_po_merge.py · _case_link_counts @43`](../../apps/api/app/services/imports/shipment_null_distributor_po_merge.py#L43) |
-| 132 | same-job, same name | DSI | [`velocity_compute.py · _table_exists @38`](../../apps/api/app/services/demand_forecast/velocity_compute.py#L38), [`dsi_coverage.py · _table_exists @32`](../../apps/api/app/services/imports/dsi_coverage.py#L32), [`dsi_forecasting.py · _table_exists @25`](../../apps/api/app/services/imports/dsi_forecasting.py#L25), [`dsi_import_state_awareness.py · _table_exists @41`](../../apps/api/app/services/imports/dsi_import_state_awareness.py#L41), [`dsi_soh_reconciliation.py · _table_exists @28`](../../apps/api/app/services/imports/dsi_soh_reconciliation.py#L28), [`dsi_velocity_intelligence.py · _table_exists @25`](../../apps/api/app/services/imports/dsi_velocity_intelligence.py#L25), [`channel_ops.py · _table_exists @69`](../../apps/api/app/api/v1/endpoints/channel_ops.py#L69) |
-| 139 | same-job, same name | Shipment | [`distributor_full_repoint.py · _require_repoint_rowcount @90`](../../apps/api/app/services/distributor_full_repoint.py#L90), [`customer_full_repoint.py · _require_repoint_rowcount @163`](../../apps/api/app/services/customer_full_repoint.py#L163), [`shipment_null_distributor_sibling_po_merge.py · _require_repoint_rowcount @138`](../../apps/api/app/services/imports/shipment_null_distributor_sibling_po_merge.py#L138), [`shipment_shipped_fact_identity_twin_merge.py · _require_repoint_rowcount @266`](../../apps/api/app/services/imports/shipment_shipped_fact_identity_twin_merge.py#L266) |
 | 142 | same-job, same name | CPOR payment, Sell-through, Shipment | [`parser.py · _as_date @28`](../../apps/api/app/services/cpor/payment_evidence/parser.py#L28), [`shipment_open_book.py · _as_date @473`](../../apps/api/app/services/imports/shipment_open_book.py#L473), [`customer_sell_through_grain.py · _as_date @277`](../../apps/api/app/services/imports/parsers/customer_sell_through_grain.py#L277), [`calendar_grain.py · as_date @150`](../../apps/api/app/query/calendar_grain.py#L150) |
-| 144 | same-job, same name | CPOR payment, Calendar | [`tenant_settings.py · _sync_db @19`](../../apps/api/app/api/v1/endpoints/tenant_settings.py#L19), [`cpor_customer_calendar.py · _sync_db @57`](../../apps/api/app/api/v1/endpoints/cpor_customer_calendar.py#L57), [`store_dc.py · _sync_db @32`](../../apps/api/app/api/v1/endpoints/store_dc.py#L32), [`cpor_payment_evidence.py · _sync_db @62`](../../apps/api/app/api/v1/endpoints/cpor_payment_evidence.py#L62) |
-| 145 | same-job, same name | CPOR, CPOR historical | [`cpor_cases.py · _actor @129`](../../apps/api/app/api/v1/endpoints/cpor_cases.py#L129), [`shipping_mailer.py · _actor @54`](../../apps/api/app/api/v1/endpoints/shipping_mailer.py#L54), [`cpor_exports.py · _actor @25`](../../apps/api/app/api/v1/endpoints/cpor_exports.py#L25), [`cpor_historical_import.py · _actor @96`](../../apps/api/app/api/v1/endpoints/cpor_historical_import.py#L96) |
-| 153 | same-job, same name | Shipment | [`distributor_full_repoint.py · _assert_zero_loser_refs @78`](../../apps/api/app/services/distributor_full_repoint.py#L78), [`customer_full_repoint.py · _assert_zero_loser_refs @151`](../../apps/api/app/services/customer_full_repoint.py#L151), [`shipment_null_distributor_sibling_po_merge.py · _assert_zero_loser_refs @125`](../../apps/api/app/services/imports/shipment_null_distributor_sibling_po_merge.py#L125) |
 | 155 | same-job, same name | CPOR claim, DSI, Shipment | [`claim_evidence_apply.py · _parse_date @56`](../../apps/api/app/services/cpor/claim_evidence_apply.py#L56), [`shipment_evidence_import.py · _parse_date @106`](../../apps/api/app/services/imports/shipment_evidence_import.py#L106), [`distributor_sales_inventory.py · _parse_date @291`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L291) |
-| 156 | same-job, same name | CPOR historical, CPOR payment, Calendar | [`profile_defaults.py · normalize_header @96`](../../apps/api/app/services/cpor/historical_import/profile_defaults.py#L96), [`profile_defaults.py · normalize_header @131`](../../apps/api/app/services/cpor/payment_evidence/profile_defaults.py#L131), [`profiles.py · normalize_header @50`](../../apps/api/app/services/cpor/customer_calendar/profiles.py#L50) |
-| 158 | same-job, same name | DSI, Shipment | [`shipment_evidence_customer_token_naming.py · _norm_key @23`](../../apps/api/app/services/imports/shipment_evidence_customer_token_naming.py#L23), [`distributor_sales_inventory.py · _norm_key @186`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L186), [`dsi_customer_intelligence.py · _norm_key @25`](../../apps/api/app/services/imports/dsi_customer_intelligence.py#L25) |
-| 159 | same-job, same name | DSI, Shipment | [`shipment_customer_alias_scope.py · _first_sample_raw @34`](../../apps/api/app/services/imports/shipment_customer_alias_scope.py#L34), [`shipment_evidence_steward_ops.py · _first_sample_raw @65`](../../apps/api/app/services/imports/shipment_evidence_steward_ops.py#L65), [`dsi_steward_candidate_ops.py · _first_sample_raw @70`](../../apps/api/app/services/imports/dsi_steward_candidate_ops.py#L70) |
 | 160 | same-job, same name | DSI, Historical line-up, Sell-through | [`historical_lineup.py · _parse_decimal @119`](../../apps/api/app/services/imports/historical_lineup.py#L119), [`distributor_sales_inventory.py · _parse_decimal @361`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L361), [`customer_sell_through_flat.py · _parse_decimal @201`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L201) |
-| 208 | same-job, same name | Calendar | [`grid_fields.py · _json_safe @338`](../../apps/api/app/services/grid_fields.py#L338), [`parser.py · _json_safe @54`](../../apps/api/app/services/cpor/customer_calendar/parser.py#L54) |
-| 212 | same-job, same name | Sell-through | [`master_entity_bulk_delete.py · _preview_row @220`](../../apps/api/app/services/master_entity_bulk_delete.py#L220), [`cst_steward_bulk.py · _preview_row @32`](../../apps/api/app/services/imports/cst_steward_bulk.py#L32) |
 | 218 | same-job, same name | CPOR historical | [`product_import_sync.py · _excel_serial_to_date @79`](../../apps/api/app/services/catalog/product_import_sync.py#L79), [`parser.py · _excel_serial_to_date @31`](../../apps/api/app/services/cpor/historical_import/parser.py#L31) |
-| 222 | same-job, same name | Sell-through | [`cst_read_model.py · _period_end @52`](../../apps/api/app/services/channel_intelligence/cst_read_model.py#L52), [`customer_sell_through_grain.py · period_end @437`](../../apps/api/app/services/imports/parsers/customer_sell_through_grain.py#L437) |
 | 235 | same-job, same name | CPOR payment, Shipment | [`parser.py · _cell_str @17`](../../apps/api/app/services/cpor/payment_evidence/parser.py#L17), [`shipment_evidence_import.py · _cell_str @95`](../../apps/api/app/services/imports/shipment_evidence_import.py#L95) |
-| 240 | same-job, same name | Shipment | [`shipment_customer_alias_scope.py · _source_tokens_from_context @23`](../../apps/api/app/services/imports/shipment_customer_alias_scope.py#L23), [`shipment_evidence_steward_ops.py · _source_tokens_from_context @76`](../../apps/api/app/services/imports/shipment_evidence_steward_ops.py#L76) |
-| 241 | same-job, same name | DSI, Sell-through | [`dsi_batch.py · _batch_job_display_name @128`](../../apps/api/app/services/imports/dsi_batch.py#L128), [`cst_batch.py · _batch_job_display_name @164`](../../apps/api/app/services/imports/cst_batch.py#L164) |
-| 242 | same-job, same name | DSI, Sell-through | [`dsi_batch.py · batch_groups_preview_to_dict @206`](../../apps/api/app/services/imports/dsi_batch.py#L206), [`cst_batch.py · batch_groups_preview_to_dict @290`](../../apps/api/app/services/imports/cst_batch.py#L290) |
-| 243 | same-job, same name | DSI, Sell-through | [`dsi_batch.py · list_raw_files_for_job @226`](../../apps/api/app/services/imports/dsi_batch.py#L226), [`cst_batch.py · list_raw_files_for_job @314`](../../apps/api/app/services/imports/cst_batch.py#L314) |
 | 246 | same-job, same name | DSI, Historical line-up | [`historical_lineup.py · _clean_str @110`](../../apps/api/app/services/imports/historical_lineup.py#L110), [`distributor_sales_inventory.py · _clean_str @252`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L252) |
-| 247 | same-job, same name | Shipment | [`shipment_bulk_steward_enqueue.py · run_shipment_bulk_ignore_sync @119`](../../apps/api/app/services/imports/shipment_bulk_steward_enqueue.py#L119), [`shipment_bulk_ignore_sync.py · run_shipment_bulk_ignore_sync @17`](../../apps/api/app/services/imports/shipment_bulk_ignore_sync.py#L17) |
-| 252 | same-job, same name | DSI, Shipment | [`dsi_resolution_plan.py · _plan_common @476`](../../apps/api/app/services/imports/dsi_resolution_plan.py#L476), [`shipment_resolution_plan.py · _plan_common @53`](../../apps/api/app/services/imports/shipment_resolution_plan.py#L53) |
-| 255 | same-job, same name | DSI | [`dsi_line_supersede.py · _same @47`](../../apps/api/app/services/imports/dsi_line_supersede.py#L47), [`restore_listing_site_readers.py · _same @92`](../../apps/api/scripts/ops/restore_listing_site_readers.py#L92) |
-| 256 | same-job, same name | DSI, Sell-through | [`dsi_line_supersede.py · source_identity @178`](../../apps/api/app/services/imports/dsi_line_supersede.py#L178), [`customer_sell_through_apply.py · _source_identity @111`](../../apps/api/app/services/imports/customer_sell_through_apply.py#L111) |
-| 259 | same-job, same name | Shipment | [`shipment_field_mapping.py · _effective_mapping_template @19`](../../apps/api/app/services/imports/shipment_field_mapping.py#L19), [`pipeline.py · effective_mapping_template @38`](../../apps/api/app/ingestion/pipeline.py#L38) |
-| 298 | same-job, same-job | Shared | [`imports.py · _in_process @239`](../../apps/api/app/api/v1/endpoints/imports.py#L239), [`import_dispatch.py · _in_process @80`](../../apps/api/app/services/imports/import_dispatch.py#L80) |
-| 299 | same-job, same-job | Calendar | [`imports.py · _plan @1667`](../../apps/api/app/api/v1/endpoints/imports.py#L1667), [`pipeline.py · _plan @259`](../../apps/api/app/services/cpor/customer_calendar/pipeline.py#L259) |
-| 301 | same-job, same-job | Sell-through | [`customer_sell_through.py · _add @283`](../../apps/api/app/services/imports/customer_sell_through.py#L283), [`customer_sell_through_flat.py · _add @274`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L274) |
 | 302 | same-job, same-job | Historical line-up, Product Master | [`historical_lineup.py · _norm_token @103`](../../apps/api/app/services/imports/historical_lineup.py#L103), [`product_master_gap_resolve.py · _norm_token @41`](../../apps/api/app/services/imports/product_master_gap_resolve.py#L41) |
 | 303 | same-job, same-job | Sell-through, Shipment | [`customer_sell_through_flat.py · _row_dict @899`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L899), [`shipment_evidence_import.py · _row_dict @152`](../../apps/api/app/services/imports/shipment_evidence_import.py#L152) |
 
@@ -826,7 +807,9 @@ ASSERTED — the scoped graph filter returned no duplicate group for this stage.
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
 | 151 | same-job, same name | Sell-through | [`facts_upsert.py · resolve_customer_id @61`](../../apps/api/app/services/facts_upsert.py#L61), [`cst_article_alias_import.py · _resolve_customer_id @130`](../../apps/api/app/services/imports/cst_article_alias_import.py#L130), [`forecasts.py · _resolve_customer_id @74`](../../apps/api/app/api/v1/endpoints/forecasts.py#L74) |
+| 158 | same-job, same name | DSI, Shipment | [`shipment_evidence_customer_token_naming.py · _norm_key @23`](../../apps/api/app/services/imports/shipment_evidence_customer_token_naming.py#L23), [`distributor_sales_inventory.py · _norm_key @186`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L186), [`dsi_customer_intelligence.py · _norm_key @25`](../../apps/api/app/services/imports/dsi_customer_intelligence.py#L25) |
 | 221 | same-job, same name | Line-up, Sell-through | [`new_customer_proposal.py · list_reporting_customers @271`](../../apps/api/app/services/lineup/new_customer_proposal.py#L271), [`cst_layouts.py · list_reporting_customers @534`](../../apps/api/app/services/imports/cst_layouts.py#L534) |
+| 240 | same-job, same name | Shipment | [`shipment_customer_alias_scope.py · _source_tokens_from_context @23`](../../apps/api/app/services/imports/shipment_customer_alias_scope.py#L23), [`shipment_evidence_steward_ops.py · _source_tokens_from_context @76`](../../apps/api/app/services/imports/shipment_evidence_steward_ops.py#L76) |
 | 257 | same-job, same name | DSI | [`dsi_steward_candidate_ops.py · generate_tmp_customer_code @576`](../../apps/api/app/services/imports/dsi_steward_candidate_ops.py#L576), [`customers.py · _generate_tmp_customer_code @227`](../../apps/api/app/api/v1/endpoints/customers.py#L227) |
 | 297 | same-job, same-job | Sell-through | [`forecasts.py · _resolve_customer_id @74`](../../apps/api/app/api/v1/endpoints/forecasts.py#L74), [`cst_article_alias_import.py · _resolve_customer_id @130`](../../apps/api/app/services/imports/cst_article_alias_import.py#L130) |
 
@@ -882,6 +865,7 @@ ASSERTED — the scoped graph filter returned no duplicate group for this stage.
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
+| 159 | same-job, same name | DSI, Shipment | [`shipment_customer_alias_scope.py · _first_sample_raw @34`](../../apps/api/app/services/imports/shipment_customer_alias_scope.py#L34), [`shipment_evidence_steward_ops.py · _first_sample_raw @65`](../../apps/api/app/services/imports/shipment_evidence_steward_ops.py#L65), [`dsi_steward_candidate_ops.py · _first_sample_raw @70`](../../apps/api/app/services/imports/dsi_steward_candidate_ops.py#L70) |
 | 232 | same-job, same name | CPOR historical, Sell-through | [`resolve.py · _suggestion @100`](../../apps/api/app/services/cpor/historical_import/resolve.py#L100), [`cst_candidate_suggestions.py · _suggestion @61`](../../apps/api/app/services/imports/cst_candidate_suggestions.py#L61) |
 | 233 | same-job, same name | CPOR historical, Sell-through | [`resolution_plan.py · _plan_row_from_candidate @32`](../../apps/api/app/services/cpor/historical_import/resolution_plan.py#L32), [`cst_resolution_plan.py · _plan_row_from_candidate @49`](../../apps/api/app/services/imports/cst_resolution_plan.py#L49) |
 | 238 | same-job, same name | DSI, Shipment | [`shipment_mapping_candidates_list.py · _serialize_candidate @46`](../../apps/api/app/services/imports/shipment_mapping_candidates_list.py#L46), [`dsi_mapping_candidates_list.py · _serialize_candidate @27`](../../apps/api/app/services/imports/dsi_mapping_candidates_list.py#L27) |
@@ -905,6 +889,7 @@ ASSERTED — the scoped graph filter returned no duplicate group for this stage.
 | 228 | same-job, same name | CPOR historical | [`resolution_plan_enqueue.py · run_cpor_historical_resolution_plan_compute_sync @49`](../../apps/api/app/services/cpor/historical_import/resolution_plan_enqueue.py#L49), [`resolution_plan_compute_sync.py · run_cpor_historical_resolution_plan_compute_sync @14`](../../apps/api/app/services/cpor/historical_import/resolution_plan_compute_sync.py#L14) |
 | 236 | same-job, same name | Sell-through | [`cst_resolution_plan_enqueue.py · run_cst_resolution_plan_compute_sync @44`](../../apps/api/app/services/imports/cst_resolution_plan_enqueue.py#L44), [`cst_resolution_plan_compute_sync.py · run_cst_resolution_plan_compute_sync @14`](../../apps/api/app/services/imports/cst_resolution_plan_compute_sync.py#L14) |
 | 248 | same-job, same name | Shipment | [`shipment_bulk_steward_enqueue.py · run_shipment_resolution_plan_compute_sync @136`](../../apps/api/app/services/imports/shipment_bulk_steward_enqueue.py#L136), [`shipment_resolution_plan_compute_sync.py · run_shipment_resolution_plan_compute_sync @14`](../../apps/api/app/services/imports/shipment_resolution_plan_compute_sync.py#L14) |
+| 252 | same-job, same name | DSI, Shipment | [`dsi_resolution_plan.py · _plan_common @476`](../../apps/api/app/services/imports/dsi_resolution_plan.py#L476), [`shipment_resolution_plan.py · _plan_common @53`](../../apps/api/app/services/imports/shipment_resolution_plan.py#L53) |
 
 ### Apply resolution plan
 
@@ -922,6 +907,7 @@ ASSERTED — the scoped graph filter returned no duplicate group for this stage.
 | 141 | same-job, same name | CPOR historical, DSI, Sell-through, Shipment | [`resolution_plan_apply_sync.py · _empty_combined @24`](../../apps/api/app/services/cpor/historical_import/resolution_plan_apply_sync.py#L24), [`dsi_resolution_plan_apply_sync.py · _empty_combined @92`](../../apps/api/app/services/imports/dsi_resolution_plan_apply_sync.py#L92), [`shipment_resolution_plan_apply_sync.py · _empty_combined @33`](../../apps/api/app/services/imports/shipment_resolution_plan_apply_sync.py#L33), [`cst_resolution_plan_apply_sync.py · _empty_combined @24`](../../apps/api/app/services/imports/cst_resolution_plan_apply_sync.py#L24) |
 | 229 | same-job, same name | CPOR historical | [`resolution_plan_enqueue.py · run_cpor_historical_resolution_plan_apply_sync @58`](../../apps/api/app/services/cpor/historical_import/resolution_plan_enqueue.py#L58), [`resolution_plan_apply_sync.py · run_cpor_historical_resolution_plan_apply_sync @94`](../../apps/api/app/services/cpor/historical_import/resolution_plan_apply_sync.py#L94) |
 | 237 | same-job, same name | Sell-through | [`cst_resolution_plan_enqueue.py · run_cst_resolution_plan_apply_sync @53`](../../apps/api/app/services/imports/cst_resolution_plan_enqueue.py#L53), [`cst_resolution_plan_apply_sync.py · run_cst_resolution_plan_apply_sync @110`](../../apps/api/app/services/imports/cst_resolution_plan_apply_sync.py#L110) |
+| 247 | same-job, same name | Shipment | [`shipment_bulk_steward_enqueue.py · run_shipment_bulk_ignore_sync @119`](../../apps/api/app/services/imports/shipment_bulk_steward_enqueue.py#L119), [`shipment_bulk_ignore_sync.py · run_shipment_bulk_ignore_sync @17`](../../apps/api/app/services/imports/shipment_bulk_ignore_sync.py#L17) |
 | 249 | same-job, same name | Shipment | [`shipment_bulk_steward_enqueue.py · run_shipment_resolution_plan_apply_sync @149`](../../apps/api/app/services/imports/shipment_bulk_steward_enqueue.py#L149), [`shipment_resolution_plan_apply_sync.py · run_shipment_resolution_plan_apply_sync @248`](../../apps/api/app/services/imports/shipment_resolution_plan_apply_sync.py#L248) |
 
 ### Enqueue resolution plan
@@ -1037,7 +1023,10 @@ ASSERTED — the scoped graph filter returned no duplicate group for this stage.
 | [`shipment_evidence_import.py · _purge_orphan_shipment_evidence_lines @984`](../../apps/api/app/services/imports/shipment_evidence_import.py#L984) | Shipment evidence |
 | [`shipment_inbound_facts.py · _upsert_shipped_chunk @319`](../../apps/api/app/services/imports/shipment_inbound_facts.py#L319) | Shipment evidence |
 
-ASSERTED — the scoped graph filter returned no duplicate group for this stage.
+| Graph group (zero-based) | Evidence | Family | Members |
+|---|---|---|---|
+| 255 | same-job, same name | DSI | [`dsi_line_supersede.py · _same @47`](../../apps/api/app/services/imports/dsi_line_supersede.py#L47), [`restore_listing_site_readers.py · _same @92`](../../apps/api/scripts/ops/restore_listing_site_readers.py#L92) |
+| 256 | same-job, same name | DSI, Sell-through | [`dsi_line_supersede.py · source_identity @178`](../../apps/api/app/services/imports/dsi_line_supersede.py#L178), [`customer_sell_through_apply.py · _source_identity @111`](../../apps/api/app/services/imports/customer_sell_through_apply.py#L111) |
 
 ### Progress and background work
 
@@ -1067,6 +1056,8 @@ ASSERTED — the scoped graph filter returned no duplicate group for this stage.
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
 | 90 | copy-paste, similarity 0.907 | CPOR historical | [`imports.py · cst_resolution_plan_task_status @3159`](../../apps/api/app/api/v1/endpoints/imports.py#L3159), [`cpor_historical_import.py · historical_resolution_plan_task_status @667`](../../apps/api/app/api/v1/endpoints/cpor_historical_import.py#L667) |
+| 110 | same-job, similarity 0.57 | DSI | [`dsi_steward_task_dispatch.py · read_dsi_bulk_celery_state @26`](../../apps/api/app/services/imports/dsi_steward_task_dispatch.py#L26), [`import_job_background_metadata.py · read_main_celery_state @42`](../../apps/api/app/services/imports/import_job_background_metadata.py#L42) |
+| 298 | same-job, same-job | Shared | [`imports.py · _in_process @239`](../../apps/api/app/api/v1/endpoints/imports.py#L239), [`import_dispatch.py · _in_process @80`](../../apps/api/app/services/imports/import_dispatch.py#L80) |
 
 The shipment and CST compute wrappers are identical after normalization (group 15). The CST, shipment and CPOR apply-summary helpers also score 1 (group 18). Their summary chips and confidence cells have high, lower-than-one scores (groups 2 and 78). The three header detectors are grouped by name without a similarity score (group 161). Their search bounds and scoring policies must be compared before a swap. See the linked group members above.
 
