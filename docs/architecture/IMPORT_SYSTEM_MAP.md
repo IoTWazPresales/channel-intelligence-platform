@@ -1324,3 +1324,22 @@ ASSERTED — on CST job 1709 the process task took 45.721 s, resolution-plan app
 - PROPOSAL — Perform the D-068 swaps below after reconciling the named shadow differences. [`distributor_sales_inventory.py:2494`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L2494), [`shipment_evidence_import.py:413`](../../apps/api/app/services/imports/shipment_evidence_import.py#L413)
 
 ##
+
+## 6. Proposed import-boundary check
+
+**PROPOSAL ? fail a pull request when it introduces a dependency on a retired implementation.** Start with D-068. Add one rule for each subsequent stage once Warren approves the public entry point and any domain adapters. The approved matcher and the older single-token helper share a file, so this rule must distinguish their exported names. [product_resolution_standard.py:482](../../apps/api/app/services/imports/product_resolution_standard.py#L482), [product_resolution_standard.py:57](../../apps/api/app/services/imports/product_resolution_standard.py#L57).
+
+| Decision | Proposed behavior |
+|---|---|
+| Scope | PROPOSAL ? cover production Python, TS and TSX consumers, including entry pages, task wrappers and re-export modules. For each stage list the public path, approved exported names, retired modules or symbols and narrowly scoped adapters. |
+| Fast path | PROPOSAL ? compare a PR with its merge base. Parse changed files only, using the Python AST and TypeScript compiler resolver. Cache the module index by commit and resolver configuration. For a changed re-export, revisit the affected reverse importers. A path-alias or rule change invalidates the corresponding cache entries. |
+| Resolution | PROPOSAL ? normalize package-relative paths, aliases, named imports, namespace-member access, re-exports and literal dynamic imports to the defining module and symbol. Report unresolved computed imports in governed packages for review. |
+| Decision rule | PROPOSAL ? fail on new forbidden caller/module/symbol relationships or additional forbidden import sites in an existing caller. Compare multisets of normalized imports, ignoring line moves. An existing call site can survive unrelated edits. Retire its exception as the swap lands. Apply whole-module rules only to modules devoted to a retired implementation. |
+| Example | PROPOSAL ? reject a new import of the private DSI product resolver from a CPOR parser. Report the caller file and line, forbidden target, approved symbol and D-068. Accept the approved named matcher. Keep legitimate imports of unrelated index types available. [distributor_sales_inventory.py:951](../../apps/api/app/services/imports/distributor_sales_inventory.py#L951), [claim_evidence.py:10](../../apps/api/app/services/cpor/claim_evidence.py#L10). |
+| Limits | PROPOSAL ? run the check without services, database access, type-checking the whole application or loading workbooks. Verify direct, aliased, namespace, re-exported, added and removed dependencies before activation. An algorithm copied into a new file may have no import dependency, so duplicate detection remains a separate review. |
+
+### Decisions for Warren
+
+**ASSERTED ?** `docs/import-system-audit-20261211` covers source HEAD `b5a5db5c`. The largest groups in ?2 are steward UI (23), parsing and normalization (10), mapping and layout memory (10), and background work (9).
+
+**PROPOSAL ?** approve or amend the owners in ?5 for intake and workbooks, mapping, parsing, entity resolution, steward UI and plans, staging, fact writes, supersession and progress. Decide whether to enforce each approved boundary as its adapters land. D-068 settles product matching. The open product decision is how to handle changed and newly held rows before migrating DSI and shipments. [Recorded differences](../../docs/memory/CURRENT.md#L20).
