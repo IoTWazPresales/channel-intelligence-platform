@@ -42,6 +42,11 @@
           "detail": "Workbook per job. Archived file can be retried",
           "sources": [
             {
+              "file": "apps/api/app/services/imports/cst_batch.py",
+              "line": 267,
+              "symbol": "create_cst_batch_job_sync"
+            },
+            {
               "file": "apps/api/app/api/v1/endpoints/imports.py",
               "line": 1549,
               "symbol": "cst_batch_create_jobs"
@@ -59,7 +64,7 @@
           ]
         },
         "read": {
-          "detail": "Preview in child process. Flat parser uses pandas CSV or ExcelFile with per-extension engine, object-valued sheets, bounded rows in sniff mode",
+          "detail": "Preview in child process. Flat parser uses pandas CSV or ExcelFile with openpyxl for XLSX/XLSM and xlrd for XLS, object-valued sheets, bounded rows in sniff mode",
           "sources": [
             {
               "file": "apps/api/app/services/imports/cst_file_preview.py",
@@ -359,6 +364,11 @@
           "detail": "Workbook per job. Archived file can be retried",
           "sources": [
             {
+              "file": "apps/api/app/services/imports/cst_batch.py",
+              "line": 267,
+              "symbol": "create_cst_batch_job_sync"
+            },
+            {
               "file": "apps/api/app/api/v1/endpoints/imports.py",
               "line": 1549,
               "symbol": "cst_batch_create_jobs"
@@ -376,7 +386,7 @@
           ]
         },
         "read": {
-          "detail": "Preview in child process. Flat parser uses pandas CSV or ExcelFile with per-extension engine, object-valued sheets, bounded rows in sniff mode",
+          "detail": "Preview in child process. Flat parser uses pandas CSV or ExcelFile with openpyxl for XLSX/XLSM and xlrd for XLS, object-valued sheets, bounded rows in sniff mode",
           "sources": [
             {
               "file": "apps/api/app/services/imports/cst_file_preview.py",
@@ -668,7 +678,7 @@
           ]
         },
         "read": {
-          "detail": "Pandas ExcelFile per extension or CSV; sheet frames and optional row override",
+          "detail": "Pandas ExcelFile with openpyxl for XLSX/XLSM and xlrd for XLS or CSV; sheet frames and optional row override",
           "sources": [
             {
               "file": "apps/api/app/services/imports/dsi_workbook.py",
@@ -783,8 +793,18 @@
           ]
         },
         "candidates": {
-          "detail": "Grouped candidate list and plan inputs",
+          "detail": "Grouped candidate list, running-change evidence and candidate plan",
           "sources": [
+            {
+              "file": "apps/api/app/services/imports/distributor_sales_inventory.py",
+              "line": 3240,
+              "symbol": "process_distributor_sales_inventory"
+            },
+            {
+              "file": "apps/api/app/services/imports/dsi_resolution_plan.py",
+              "line": 491,
+              "symbol": "plan_dsi_candidate_sync"
+            },
             {
               "file": "apps/api/app/services/imports/dsi_mapping_candidates_list.py",
               "line": 104,
@@ -798,12 +818,17 @@
           ]
         },
         "plan_compute": {
-          "detail": "Worker compute",
+          "detail": "Worker and effective plan builder",
           "sources": [
             {
               "file": "apps/api/app/services/imports/dsi_resolution_plan_compute_sync.py",
               "line": 14,
               "symbol": "run_dsi_resolution_plan_compute_sync"
+            },
+            {
+              "file": "apps/api/app/services/imports/dsi_resolution_plan.py",
+              "line": 1581,
+              "symbol": "build_dsi_resolution_plan_effective_sync"
             }
           ]
         },
@@ -1143,6 +1168,283 @@
       "note": "Report-type specific facts"
     },
     {
+      "importer": "Shipment evidence by mailbox",
+      "template_slug": "inbound_shipments",
+      "route": "Mailbox poller, then /admin/imports for review",
+      "stages": {
+        "entry": {
+          "detail": "Graph or IMAP attachment intake, manual review via import centre",
+          "sources": [
+            {
+              "file": "apps/api/app/services/mailbox_ingest_runner.py",
+              "line": 51,
+              "symbol": "_default_fetch"
+            },
+            {
+              "file": "apps/api/app/services/mailbox_ingest_runner.py",
+              "line": 82,
+              "symbol": "run_mailbox_ingest_once"
+            },
+            {
+              "file": "apps/web/src/app/(app)/admin/imports/page.tsx",
+              "line": 565,
+              "symbol": "AdminImportsPageContent"
+            }
+          ]
+        },
+        "upload": {
+          "detail": "Message ID and checksum duplicate gate, raw attachment, job and mail metadata",
+          "sources": [
+            {
+              "file": "apps/api/app/services/mailbox_ingest/shipment_intake.py",
+              "line": 179,
+              "symbol": "ingest_mailbox_attachment"
+            },
+            {
+              "file": "apps/api/app/services/mailbox_ingest/shipment_intake.py",
+              "line": 68,
+              "symbol": "create_shipment_job_from_attachment"
+            }
+          ]
+        },
+        "read": {
+          "detail": "CSV dataframe or openpyxl streaming cached values to dataframe",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 1197,
+              "symbol": "_load_frames_for_job"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 1215,
+              "symbol": "_load_frames_for_job"
+            }
+          ]
+        },
+        "header": {
+          "detail": "Remembered sheets and per-sheet header interpretation",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 1134,
+              "symbol": "_openpyxl_sheet_to_dataframe"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 1188,
+              "symbol": "selected_sheets_for_job"
+            }
+          ]
+        },
+        "mapping": {
+          "detail": "Infer after job commit and stop for incomplete mappings",
+          "sources": [
+            {
+              "file": "apps/api/app/services/mailbox_ingest/shipment_intake.py",
+              "line": 121,
+              "symbol": "create_shipment_job_from_attachment"
+            },
+            {
+              "file": "apps/api/app/services/mailbox_ingest/shipment_intake.py",
+              "line": 200,
+              "symbol": "ingest_mailbox_attachment"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_field_mapping.py",
+              "line": 584,
+              "symbol": "infer_shipment_import_job_sync"
+            }
+          ]
+        },
+        "parse": {
+          "detail": "Report type and common fields",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_report_detect.py",
+              "line": 28,
+              "symbol": "detect_report_type"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 174,
+              "symbol": "_extract_common"
+            }
+          ]
+        },
+        "staging": {
+          "detail": "Buffered conflict-aware upsert and error fallback",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 1001,
+              "symbol": "_flush_shipment_line_batch"
+            }
+          ]
+        },
+        "product": {
+          "detail": "Evidence identifiers and date",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 389,
+              "symbol": "resolve_product_for_evidence"
+            }
+          ]
+        },
+        "customer": {
+          "detail": "Token and approved aliases",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_resolved_entities.py",
+              "line": 41,
+              "symbol": "resolve_shipment_customer_id_from_token"
+            }
+          ]
+        },
+        "location": {
+          "detail": "ASSERTED — no separate stage located on this path.",
+          "sources": []
+        },
+        "distributor": {
+          "detail": "Evidence and line resolver",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 434,
+              "symbol": "resolve_distributor_for_evidence"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_resolved_entities.py",
+              "line": 65,
+              "symbol": "resolve_shipment_distributor_id_from_line"
+            }
+          ]
+        },
+        "candidates": {
+          "detail": "Rebuild grouped customer and distributor candidates",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 725,
+              "symbol": "_rebuild_shipment_customer_candidates"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 507,
+              "symbol": "_rebuild_shipment_distributor_candidates"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_mapping_candidates_list.py",
+              "line": 128,
+              "symbol": "list_shipment_mapping_candidates_sync"
+            }
+          ]
+        },
+        "plan_compute": {
+          "detail": "Build effective plan for review candidates only",
+          "sources": [
+            {
+              "file": "apps/api/app/services/mailbox_ingest/shipment_intake.py",
+              "line": 145,
+              "symbol": "apply_unattended_provisionals"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_resolution_plan.py",
+              "line": 476,
+              "symbol": "build_shipment_resolution_plan_effective_sync"
+            }
+          ]
+        },
+        "plan_apply": {
+          "detail": "Restrict unattended decisions to ready provisional actions",
+          "sources": [
+            {
+              "file": "apps/api/app/services/mailbox_ingest/shipment_intake.py",
+              "line": 140,
+              "symbol": "apply_unattended_provisionals"
+            },
+            {
+              "file": "apps/api/app/services/mailbox_ingest/shipment_intake.py",
+              "line": 155,
+              "symbol": "apply_unattended_provisionals"
+            }
+          ]
+        },
+        "plan_enqueue": {
+          "detail": "Inline plan call within the poller",
+          "sources": [
+            {
+              "file": "apps/api/app/services/mailbox_ingest/shipment_intake.py",
+              "line": 174,
+              "symbol": "run_known_layout_pipeline"
+            }
+          ]
+        },
+        "steward_ui": {
+          "detail": "Shipment resolution section",
+          "sources": [
+            {
+              "file": "apps/web/src/app/(app)/admin/shipment-evidence/ShipmentImportJobResolutionSection.tsx",
+              "line": 108,
+              "symbol": "ShipmentImportJobResolutionSection"
+            }
+          ]
+        },
+        "apply": {
+          "detail": "Require validated job then apply synchronously",
+          "sources": [
+            {
+              "file": "apps/api/app/services/mailbox_ingest/shipment_intake.py",
+              "line": 175,
+              "symbol": "run_known_layout_pipeline"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_apply_sync.py",
+              "line": 154,
+              "symbol": "run_shipment_apply_sync"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_inbound_facts.py",
+              "line": 463,
+              "symbol": "upsert_inbound_shipment_facts_for_job"
+            }
+          ]
+        },
+        "supersede": {
+          "detail": "Conflict updates and orphaned source-line cleanup",
+          "sources": [
+            {
+              "file": "apps/api/app/services/imports/shipment_evidence_import.py",
+              "line": 984,
+              "symbol": "_purge_orphan_shipment_evidence_lines"
+            },
+            {
+              "file": "apps/api/app/services/imports/shipment_inbound_facts.py",
+              "line": 319,
+              "symbol": "_upsert_shipped_chunk"
+            }
+          ]
+        },
+        "progress": {
+          "detail": "Poll and persist flagged failures",
+          "sources": [
+            {
+              "file": "apps/api/app/services/mailbox_ingest_runner.py",
+              "line": 157,
+              "symbol": "spawn_mailbox_ingest_poller"
+            },
+            {
+              "file": "apps/api/app/services/mailbox_ingest/shipment_intake.py",
+              "line": 216,
+              "symbol": "ingest_mailbox_attachment"
+            }
+          ]
+        }
+      },
+      "note": "Unattended shipment intake"
+    },
+    {
       "importer": "Historical line-up",
       "template_slug": "historical_lineup",
       "route": "/admin/imports",
@@ -1394,8 +1696,13 @@
           ]
         },
         "staging": {
-          "detail": "Per-line case staging ORM",
+          "detail": "Replace case lines then add ORM objects individually",
           "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 676,
+              "symbol": "parse_current_lineup_file"
+            },
             {
               "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
               "line": 736,
@@ -1589,8 +1896,13 @@
           ]
         },
         "staging": {
-          "detail": "Per-line case staging ORM",
+          "detail": "Replace case lines then add ORM objects individually",
           "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 676,
+              "symbol": "parse_current_lineup_file"
+            },
             {
               "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
               "line": 736,
@@ -1789,8 +2101,13 @@
           ]
         },
         "staging": {
-          "detail": "Per-line case staging ORM",
+          "detail": "Replace case lines then add ORM objects individually",
           "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
+              "line": 676,
+              "symbol": "parse_current_lineup_file"
+            },
             {
               "file": "apps/api/app/services/commercial_planner/lineup_case_parser.py",
               "line": 736,
@@ -1906,17 +2223,22 @@
           ]
         },
         "progress": {
-          "detail": "Worker parse and slot",
+          "detail": "In-process batch apply with task ledger and job slot. Individual cases have separate parse work",
           "sources": [
             {
-              "file": "apps/api/app/services/commercial_planner/lineup_parse_dispatch.py",
-              "line": 97,
-              "symbol": "enqueue_lineup_parse_sync"
+              "file": "apps/api/app/services/commercial_planner/lineup_bulk_backfill_api.py",
+              "line": 70,
+              "symbol": "execute_bulk_lineup_apply"
             },
             {
-              "file": "apps/api/app/worker/tasks.py",
-              "line": 768,
-              "symbol": "commercial_planner_lineup_parse_task"
+              "file": "apps/api/app/services/commercial_planner/lineup_bulk_backfill_api.py",
+              "line": 119,
+              "symbol": "execute_bulk_lineup_apply"
+            },
+            {
+              "file": "apps/api/app/services/commercial_planner/lineup_bulk_backfill_apply.py",
+              "line": 236,
+              "symbol": "_create_case_and_maybe_parse"
             }
           ]
         }
@@ -3054,8 +3376,18 @@
           "sources": []
         },
         "apply": {
-          "detail": "Preview again then apply assumptions",
+          "detail": "Preview again, write ORM assumptions per row and commit",
           "sources": [
+            {
+              "file": "apps/api/app/services/commercial_planner/sku_economics_import.py",
+              "line": 432,
+              "symbol": "apply_sku_economics_import"
+            },
+            {
+              "file": "apps/api/app/services/commercial_planner/sku_economics_import.py",
+              "line": 446,
+              "symbol": "apply_sku_economics_import"
+            },
             {
               "file": "apps/api/app/services/commercial_planner/sku_economics_import.py",
               "line": 403,

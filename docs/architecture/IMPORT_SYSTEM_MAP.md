@@ -4,7 +4,7 @@
 
 ASSERTED — source snapshot **b5a5db5c** on **fix/cst-upload-async-20261206**. File and symbol links below refer to that snapshot. Each table follows a single entry path. The JSON contains the same stages, including explicit absence assertions. A source key or an upsert alone does not establish historical supersession.
 
-ASSERTED — refreshed the supplied 37918d4e graph in place by file ID. All 73 app paths in the Git delta are represented. The 0069 migration and generated next-env.d.ts are appended after the runtime files, preserving the original numeric IDs. Unchanged file inventories come from the supplied map. Graph edges and copy scores are static approximations.
+ASSERTED — refreshed the supplied 37918d4e graph in place by file ID. All 73 changed app files are represented, including migration 0069 and next-env.d.ts. The baseline file IDs are stable. Unchanged file inventories come from the supplied map. Graph edges and copy scores are static approximations.
 
 ### Sell-through, single customer
 
@@ -13,8 +13,8 @@ Entry route `/admin/imports`. [`page:AdminImportsPageContent L565`](../../apps/w
 | Stage | Implementation and source |
 |---|---|
 | Entry page | Import centre. [`page:AdminImportsPageContent L565`](../../apps/web/src/app/%28app%29/admin/imports/page.tsx#L565) |
-| Upload and storage | Workbook per job. Archived file can be retried. [`imports:cst_batch_create_jobs L1549`](../../apps/api/app/api/v1/endpoints/imports.py#L1549), [`cst_layouts:create_customer_upload_jobs L1021`](../../apps/api/app/services/imports/cst_layouts.py#L1021), [`imports:cst_retry_archived_workbook L1651`](../../apps/api/app/api/v1/endpoints/imports.py#L1651) |
-| Workbook reader and mode | Preview in child process. Flat parser uses pandas CSV or ExcelFile with per-extension engine, object-valued sheets, bounded rows in sniff mode. [`cst_file_preview:read_in_child L129`](../../apps/api/app/services/imports/cst_file_preview.py#L129), [`customer_sell_through_flat:_read_workbook_sheets L369`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L369), [`customer_sell_through_flat:_excel_engine_for_filename L359`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L359) |
+| Upload and storage | Workbook per job. Archived file can be retried. [`cst_batch:create_cst_batch_job_sync L267`](../../apps/api/app/services/imports/cst_batch.py#L267), [`imports:cst_batch_create_jobs L1549`](../../apps/api/app/api/v1/endpoints/imports.py#L1549), [`cst_layouts:create_customer_upload_jobs L1021`](../../apps/api/app/services/imports/cst_layouts.py#L1021), [`imports:cst_retry_archived_workbook L1651`](../../apps/api/app/api/v1/endpoints/imports.py#L1651) |
+| Workbook reader and mode | Preview in child process. Flat parser uses pandas CSV or ExcelFile with openpyxl for XLSX/XLSM and xlrd for XLS, object-valued sheets, bounded rows in sniff mode. [`cst_file_preview:read_in_child L129`](../../apps/api/app/services/imports/cst_file_preview.py#L129), [`customer_sell_through_flat:_read_workbook_sheets L369`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L369), [`customer_sell_through_flat:_excel_engine_for_filename L359`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L359) |
 | Sheet and header selection | Preview and full parser score header rows and select sheets. [`cst_layouts:sniff_preview L395`](../../apps/api/app/services/imports/cst_layouts.py#L395), [`customer_sell_through_flat:_select_sheet_with_header L521`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L521), [`customer_sell_through_flat:_detect_header_row L344`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L344) |
 | Column mapping and layout memory | Feed-owned signature and persisted field decisions. [`cst_layouts:find_matching_layout L669`](../../apps/api/app/services/imports/cst_layouts.py#L669), [`cst_layouts:save_layout L709`](../../apps/api/app/services/imports/cst_layouts.py#L709), [`customer_sell_through:_build_parse_mapping L661`](../../apps/api/app/services/imports/customer_sell_through.py#L661) |
 | Parse and normalise | Dispatch by structure; flat, pivoted, multi-sheet, MTD delta and wide extract. [`customer_sell_through:process_customer_sell_through L2013`](../../apps/api/app/services/imports/customer_sell_through.py#L2013), [`customer_sell_through_flat:parse_flat_report L906`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L906), [`customer_sell_through_pivoted:parse_pivoted_report L211`](../../apps/api/app/services/imports/parsers/customer_sell_through_pivoted.py#L211), [`customer_sell_through_multi_sheet:parse_multi_sheet_report L116`](../../apps/api/app/services/imports/parsers/customer_sell_through_multi_sheet.py#L116), [`customer_sell_through_mtd_delta:parse_mtd_delta_report L105`](../../apps/api/app/services/imports/parsers/customer_sell_through_mtd_delta.py#L105), [`customer_sell_through_wide_extract:parse_wide_extract_report L70`](../../apps/api/app/services/imports/parsers/customer_sell_through_wide_extract.py#L70) |
@@ -40,8 +40,8 @@ Entry route `/admin/imports`. [`CstBulkUploadDialog:CstBulkUploadDialog L320`](.
 | Stage | Implementation and source |
 |---|---|
 | Entry page | Group feed selector and file upload. [`CstBulkUploadDialog:CstBulkUploadDialog L320`](../../apps/web/src/app/%28app%29/admin/imports/CstBulkUploadDialog.tsx#L320), [`page:AdminImportsPageContent L565`](../../apps/web/src/app/%28app%29/admin/imports/page.tsx#L565) |
-| Upload and storage | Workbook per job. Archived file can be retried. [`imports:cst_batch_create_jobs L1549`](../../apps/api/app/api/v1/endpoints/imports.py#L1549), [`cst_layouts:create_customer_upload_jobs L1021`](../../apps/api/app/services/imports/cst_layouts.py#L1021), [`imports:cst_retry_archived_workbook L1651`](../../apps/api/app/api/v1/endpoints/imports.py#L1651) |
-| Workbook reader and mode | Preview in child process. Flat parser uses pandas CSV or ExcelFile with per-extension engine, object-valued sheets, bounded rows in sniff mode. [`cst_file_preview:read_in_child L129`](../../apps/api/app/services/imports/cst_file_preview.py#L129), [`customer_sell_through_flat:_read_workbook_sheets L369`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L369), [`customer_sell_through_flat:_excel_engine_for_filename L359`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L359) |
+| Upload and storage | Workbook per job. Archived file can be retried. [`cst_batch:create_cst_batch_job_sync L267`](../../apps/api/app/services/imports/cst_batch.py#L267), [`imports:cst_batch_create_jobs L1549`](../../apps/api/app/api/v1/endpoints/imports.py#L1549), [`cst_layouts:create_customer_upload_jobs L1021`](../../apps/api/app/services/imports/cst_layouts.py#L1021), [`imports:cst_retry_archived_workbook L1651`](../../apps/api/app/api/v1/endpoints/imports.py#L1651) |
+| Workbook reader and mode | Preview in child process. Flat parser uses pandas CSV or ExcelFile with openpyxl for XLSX/XLSM and xlrd for XLS, object-valued sheets, bounded rows in sniff mode. [`cst_file_preview:read_in_child L129`](../../apps/api/app/services/imports/cst_file_preview.py#L129), [`customer_sell_through_flat:_read_workbook_sheets L369`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L369), [`customer_sell_through_flat:_excel_engine_for_filename L359`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L359) |
 | Sheet and header selection | Preview and full parser score header rows and select sheets. [`cst_layouts:sniff_preview L395`](../../apps/api/app/services/imports/cst_layouts.py#L395), [`customer_sell_through_flat:_select_sheet_with_header L521`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L521), [`customer_sell_through_flat:_detect_header_row L344`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L344) |
 | Column mapping and layout memory | Feed-owned signature and persisted field decisions. [`cst_layouts:find_matching_layout L669`](../../apps/api/app/services/imports/cst_layouts.py#L669), [`cst_layouts:save_layout L709`](../../apps/api/app/services/imports/cst_layouts.py#L709), [`customer_sell_through:_build_parse_mapping L661`](../../apps/api/app/services/imports/customer_sell_through.py#L661) |
 | Parse and normalise | Flat group workbook, one job per file. [`customer_sell_through:_handle_flat L1333`](../../apps/api/app/services/imports/customer_sell_through.py#L1333), [`customer_sell_through_flat:parse_flat_report L906`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L906) |
@@ -68,7 +68,7 @@ Entry route `/admin/imports`. [`page:AdminImportsPageContent L565`](../../apps/w
 |---|---|
 | Entry page | Import centre. [`page:AdminImportsPageContent L565`](../../apps/web/src/app/%28app%29/admin/imports/page.tsx#L565) |
 | Upload and storage | Single or batch file-backed jobs. [`imports:create_job L701`](../../apps/api/app/api/v1/endpoints/imports.py#L701), [`dsi_batch:create_dsi_batch_job_sync L138`](../../apps/api/app/services/imports/dsi_batch.py#L138) |
-| Workbook reader and mode | Pandas ExcelFile per extension or CSV; sheet frames and optional row override. [`dsi_workbook:load_dsi_workbook_sheet_frames L427`](../../apps/api/app/services/imports/dsi_workbook.py#L427), [`dsi_workbook:_excel_engine_for_filename L417`](../../apps/api/app/services/imports/dsi_workbook.py#L417) |
+| Workbook reader and mode | Pandas ExcelFile with openpyxl for XLSX/XLSM and xlrd for XLS or CSV; sheet frames and optional row override. [`dsi_workbook:load_dsi_workbook_sheet_frames L427`](../../apps/api/app/services/imports/dsi_workbook.py#L427), [`dsi_workbook:_excel_engine_for_filename L417`](../../apps/api/app/services/imports/dsi_workbook.py#L417) |
 | Sheet and header selection | Scored header and per-sheet override. [`dsi_workbook:_detect_header_row L218`](../../apps/api/app/services/imports/dsi_workbook.py#L218), [`dsi_workbook:_framed_sheet_read_excel L371`](../../apps/api/app/services/imports/dsi_workbook.py#L371) |
 | Column mapping and layout memory | Template aliases, identifier samples and saved mapping. [`dsi_mapping_workflow:build_initial_dsi_field_mapping L670`](../../apps/api/app/services/imports/dsi_mapping_workflow.py#L670), [`dsi_mapping_workflow:merge_dsi_mapping_memory L784`](../../apps/api/app/services/imports/dsi_mapping_workflow.py#L784) |
 | Parse and normalise | Canonical row projection. [`distributor_sales_inventory:_build_mapped_canonical_at_index L1665`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L1665) |
@@ -77,8 +77,8 @@ Entry route `/admin/imports`. [`page:AdminImportsPageContent L565`](../../apps/w
 | Customer resolution | Cached names and aliases. [`distributor_sales_inventory:_resolve_customer_from_cache L1474`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L1474) |
 | Location resolution | Region/channel evidence (geography). [`dsi_geo_resolution_cache:resolve_source_geo_from_ctx_cached L175`](../../apps/api/app/services/imports/dsi_geo_resolution_cache.py#L175) |
 | Distributor resolution | Strict and cached distributor lookup. [`distributor_sales_inventory:_resolve_distributor_strict_from_cache L1245`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L1245) |
-| Candidates and suggestions | Grouped candidate list and plan inputs. [`dsi_mapping_candidates_list:list_dsi_mapping_candidates_sync L104`](../../apps/api/app/services/imports/dsi_mapping_candidates_list.py#L104), [`dsi_resolution_plan_compute_sync:run_dsi_resolution_plan_compute_sync L14`](../../apps/api/app/services/imports/dsi_resolution_plan_compute_sync.py#L14) |
-| Compute resolution plan | Worker compute. [`dsi_resolution_plan_compute_sync:run_dsi_resolution_plan_compute_sync L14`](../../apps/api/app/services/imports/dsi_resolution_plan_compute_sync.py#L14) |
+| Candidates and suggestions | Grouped candidate list, running-change evidence and candidate plan. [`distributor_sales_inventory:process_distributor_sales_inventory L3240`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L3240), [`dsi_resolution_plan:plan_dsi_candidate_sync L491`](../../apps/api/app/services/imports/dsi_resolution_plan.py#L491), [`dsi_mapping_candidates_list:list_dsi_mapping_candidates_sync L104`](../../apps/api/app/services/imports/dsi_mapping_candidates_list.py#L104), [`dsi_resolution_plan_compute_sync:run_dsi_resolution_plan_compute_sync L14`](../../apps/api/app/services/imports/dsi_resolution_plan_compute_sync.py#L14) |
+| Compute resolution plan | Worker and effective plan builder. [`dsi_resolution_plan_compute_sync:run_dsi_resolution_plan_compute_sync L14`](../../apps/api/app/services/imports/dsi_resolution_plan_compute_sync.py#L14), [`dsi_resolution_plan:build_dsi_resolution_plan_effective_sync L1581`](../../apps/api/app/services/imports/dsi_resolution_plan.py#L1581) |
 | Apply resolution plan | Bulk plan orchestration. [`dsi_resolution_plan_apply_sync:run_dsi_resolution_plan_apply_orchestrator L229`](../../apps/api/app/services/imports/dsi_resolution_plan_apply_sync.py#L229) |
 | Enqueue resolution plan | Separate compute and apply calls. [`dsi_resolution_plan_enqueue:enqueue_dsi_resolution_plan_compute L152`](../../apps/api/app/services/imports/dsi_resolution_plan_enqueue.py#L152), [`dsi_resolution_plan_enqueue:enqueue_dsi_resolution_plan_apply L77`](../../apps/api/app/services/imports/dsi_resolution_plan_enqueue.py#L77) |
 | Steward UI | Import-centre resolution section. [`DsiImportJobResolutionSection:DsiImportJobResolutionSection L80`](../../apps/web/src/app/%28app%29/admin/imports/DsiImportJobResolutionSection.tsx#L80) |
@@ -110,6 +110,33 @@ Entry route `/admin/imports`. [`page:AdminImportsPageContent L565`](../../apps/w
 | Apply and fact write | Open order and shipped facts. [`shipment_apply_sync:run_shipment_apply_sync L154`](../../apps/api/app/services/imports/shipment_apply_sync.py#L154), [`shipment_inbound_facts:upsert_inbound_shipment_facts_for_job L463`](../../apps/api/app/services/imports/shipment_inbound_facts.py#L463) |
 | Supersession or replacement | Conflict updates and orphaned source-line cleanup. [`shipment_evidence_import:_purge_orphan_shipment_evidence_lines L984`](../../apps/api/app/services/imports/shipment_evidence_import.py#L984), [`shipment_inbound_facts:_upsert_shipped_chunk L319`](../../apps/api/app/services/imports/shipment_inbound_facts.py#L319) |
 | Progress and background work | Apply task and phases. [`tasks:shipment_apply_task L127`](../../apps/api/app/worker/tasks.py#L127), [`shipment_apply_sync:run_shipment_apply_sync L154`](../../apps/api/app/services/imports/shipment_apply_sync.py#L154) |
+
+ASSERTED — no separate implementation located for Location resolution.
+
+### Shipment evidence by mailbox
+
+Entry route `Mailbox poller, then /admin/imports for review`. [`mailbox_ingest_runner:_default_fetch L51`](../../apps/api/app/services/mailbox_ingest_runner.py#L51), [`mailbox_ingest_runner:run_mailbox_ingest_once L82`](../../apps/api/app/services/mailbox_ingest_runner.py#L82), [`page:AdminImportsPageContent L565`](../../apps/web/src/app/%28app%29/admin/imports/page.tsx#L565)
+
+| Stage | Implementation and source |
+|---|---|
+| Entry page | Graph or IMAP attachment intake, manual review via import centre. [`mailbox_ingest_runner:_default_fetch L51`](../../apps/api/app/services/mailbox_ingest_runner.py#L51), [`mailbox_ingest_runner:run_mailbox_ingest_once L82`](../../apps/api/app/services/mailbox_ingest_runner.py#L82), [`page:AdminImportsPageContent L565`](../../apps/web/src/app/%28app%29/admin/imports/page.tsx#L565) |
+| Upload and storage | Message ID and checksum duplicate gate, raw attachment, job and mail metadata. [`shipment_intake:ingest_mailbox_attachment L179`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L179), [`shipment_intake:create_shipment_job_from_attachment L68`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L68) |
+| Workbook reader and mode | CSV dataframe or openpyxl streaming cached values to dataframe. [`shipment_evidence_import:_load_frames_for_job L1197`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1197), [`shipment_evidence_import:_load_frames_for_job L1215`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1215) |
+| Sheet and header selection | Remembered sheets and per-sheet header interpretation. [`shipment_evidence_import:_openpyxl_sheet_to_dataframe L1134`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1134), [`shipment_evidence_import:selected_sheets_for_job L1188`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1188) |
+| Column mapping and layout memory | Infer after job commit and stop for incomplete mappings. [`shipment_intake:create_shipment_job_from_attachment L121`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L121), [`shipment_intake:ingest_mailbox_attachment L200`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L200), [`shipment_field_mapping:infer_shipment_import_job_sync L584`](../../apps/api/app/services/imports/shipment_field_mapping.py#L584) |
+| Parse and normalise | Report type and common fields. [`shipment_evidence_report_detect:detect_report_type L28`](../../apps/api/app/services/imports/shipment_evidence_report_detect.py#L28), [`shipment_evidence_import:_extract_common L174`](../../apps/api/app/services/imports/shipment_evidence_import.py#L174) |
+| Staging write | Buffered conflict-aware upsert and error fallback. [`shipment_evidence_import:_flush_shipment_line_batch L1001`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1001) |
+| Product resolution | Evidence identifiers and date. [`shipment_evidence_import:resolve_product_for_evidence L389`](../../apps/api/app/services/imports/shipment_evidence_import.py#L389) |
+| Customer resolution | Token and approved aliases. [`shipment_resolved_entities:resolve_shipment_customer_id_from_token L41`](../../apps/api/app/services/imports/shipment_resolved_entities.py#L41) |
+| Distributor resolution | Evidence and line resolver. [`shipment_evidence_import:resolve_distributor_for_evidence L434`](../../apps/api/app/services/imports/shipment_evidence_import.py#L434), [`shipment_resolved_entities:resolve_shipment_distributor_id_from_line L65`](../../apps/api/app/services/imports/shipment_resolved_entities.py#L65) |
+| Candidates and suggestions | Rebuild grouped customer and distributor candidates. [`shipment_evidence_import:_rebuild_shipment_customer_candidates L725`](../../apps/api/app/services/imports/shipment_evidence_import.py#L725), [`shipment_evidence_import:_rebuild_shipment_distributor_candidates L507`](../../apps/api/app/services/imports/shipment_evidence_import.py#L507), [`shipment_mapping_candidates_list:list_shipment_mapping_candidates_sync L128`](../../apps/api/app/services/imports/shipment_mapping_candidates_list.py#L128) |
+| Compute resolution plan | Build effective plan for review candidates only. [`shipment_intake:apply_unattended_provisionals L145`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L145), [`shipment_resolution_plan:build_shipment_resolution_plan_effective_sync L476`](../../apps/api/app/services/imports/shipment_resolution_plan.py#L476) |
+| Apply resolution plan | Restrict unattended decisions to ready provisional actions. [`shipment_intake:apply_unattended_provisionals L140`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L140), [`shipment_intake:apply_unattended_provisionals L155`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L155) |
+| Enqueue resolution plan | Inline plan call within the poller. [`shipment_intake:run_known_layout_pipeline L174`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L174) |
+| Steward UI | Shipment resolution section. [`ShipmentImportJobResolutionSection:ShipmentImportJobResolutionSection L108`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/ShipmentImportJobResolutionSection.tsx#L108) |
+| Apply and fact write | Require validated job then apply synchronously. [`shipment_intake:run_known_layout_pipeline L175`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L175), [`shipment_apply_sync:run_shipment_apply_sync L154`](../../apps/api/app/services/imports/shipment_apply_sync.py#L154), [`shipment_inbound_facts:upsert_inbound_shipment_facts_for_job L463`](../../apps/api/app/services/imports/shipment_inbound_facts.py#L463) |
+| Supersession or replacement | Conflict updates and orphaned source-line cleanup. [`shipment_evidence_import:_purge_orphan_shipment_evidence_lines L984`](../../apps/api/app/services/imports/shipment_evidence_import.py#L984), [`shipment_inbound_facts:_upsert_shipped_chunk L319`](../../apps/api/app/services/imports/shipment_inbound_facts.py#L319) |
+| Progress and background work | Poll and persist flagged failures. [`mailbox_ingest_runner:spawn_mailbox_ingest_poller L157`](../../apps/api/app/services/mailbox_ingest_runner.py#L157), [`shipment_intake:ingest_mailbox_attachment L216`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L216) |
 
 ASSERTED — no separate implementation located for Location resolution.
 
@@ -146,7 +173,7 @@ Entry route `/commercial-planner`. [`page:CommercialPlannerPageInner L2265`](../
 | Sheet and header selection | Score header in selected frame. [`lineup_case_parser:_find_header_row L134`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L134) |
 | Column mapping and layout memory | Header to row fields. [`lineup_case_parser:_parse_file_to_row_dicts L256`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L256) |
 | Parse and normalise | Extract, price and validate case lines. [`lineup_case_parser:_parse_file_to_row_dicts L256`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L256) |
-| Staging write | Per-line case staging ORM. [`lineup_case_parser:parse_current_lineup_file L736`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L736) |
+| Staging write | Replace case lines then add ORM objects individually. [`lineup_case_parser:parse_current_lineup_file L676`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L676), [`lineup_case_parser:parse_current_lineup_file L736`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L736) |
 | Product resolution | Prebuilt product lookup. [`lineup_case_parser:_parse_file_to_row_dicts L322`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L322) |
 | Customer resolution | Token and alias resolution. [`lineup_case_parser:_parse_file_to_row_dicts L334`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L334) |
 | Distributor resolution | Prebuilt distributor map. [`lineup_case_parser:_build_distributor_map L180`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L180) |
@@ -171,7 +198,7 @@ Entry route `/admin/imports`. [`page:AdminImportsPageContent L3079`](../../apps/
 | Sheet and header selection | Score header in selected frame. [`lineup_case_parser:_find_header_row L134`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L134) |
 | Column mapping and layout memory | Header to row fields. [`lineup_case_parser:_parse_file_to_row_dicts L256`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L256) |
 | Parse and normalise | Extract, price and validate case lines. [`lineup_case_parser:_parse_file_to_row_dicts L256`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L256) |
-| Staging write | Per-line case staging ORM. [`lineup_case_parser:parse_current_lineup_file L736`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L736) |
+| Staging write | Replace case lines then add ORM objects individually. [`lineup_case_parser:parse_current_lineup_file L676`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L676), [`lineup_case_parser:parse_current_lineup_file L736`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L736) |
 | Product resolution | Prebuilt product lookup. [`lineup_case_parser:_parse_file_to_row_dicts L322`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L322) |
 | Customer resolution | Token and alias resolution. [`lineup_case_parser:_parse_file_to_row_dicts L334`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L334) |
 | Distributor resolution | Prebuilt distributor map. [`lineup_case_parser:_build_distributor_map L180`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L180) |
@@ -196,7 +223,7 @@ Entry route `/admin/imports`. [`page:AdminImportsPageContent L3122`](../../apps/
 | Sheet and header selection | Score header in selected frame. [`lineup_case_parser:_find_header_row L134`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L134) |
 | Column mapping and layout memory | Header to row fields. [`lineup_case_parser:_parse_file_to_row_dicts L256`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L256) |
 | Parse and normalise | Extract, price and validate case lines. [`lineup_case_parser:_parse_file_to_row_dicts L256`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L256) |
-| Staging write | Per-line case staging ORM. [`lineup_case_parser:parse_current_lineup_file L736`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L736) |
+| Staging write | Replace case lines then add ORM objects individually. [`lineup_case_parser:parse_current_lineup_file L676`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L676), [`lineup_case_parser:parse_current_lineup_file L736`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L736) |
 | Product resolution | Resolve products for preview slices and case parse. [`lineup_bulk_backfill_preview:_resolve_rows_products L176`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_preview.py#L176), [`lineup_case_parser:_parse_file_to_row_dicts L322`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L322) |
 | Customer resolution | Token and alias resolution. [`lineup_case_parser:_parse_file_to_row_dicts L334`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L334) |
 | Distributor resolution | Prebuilt distributor map. [`lineup_case_parser:_build_distributor_map L180`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L180) |
@@ -205,7 +232,7 @@ Entry route `/admin/imports`. [`page:AdminImportsPageContent L3122`](../../apps/
 | Steward UI | Planner workbench. [`CurrentLineupSection:CurrentLineupSection L2928`](../../apps/web/src/features/commercial-planner/CurrentLineupSection.tsx#L2928), [`commercial_planner:post_lineup_entity_resolutions_apply L2650`](../../apps/api/app/api/v1/endpoints/commercial_planner.py#L2650) |
 | Apply and fact write | Create cases and optionally parse selected winners. [`lineup_bulk_backfill_apply:apply_bulk_lineup_batch_sync L322`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_apply.py#L322) |
 | Supersession or replacement | Detect and resolve collisions. [`lineup_bulk_backfill_preview:detect_supersession_collisions L592`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_preview.py#L592), [`lineup_bulk_backfill_apply:_resolve_existing_case_collisions L167`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_apply.py#L167) |
-| Progress and background work | Worker parse and slot. [`lineup_parse_dispatch:enqueue_lineup_parse_sync L97`](../../apps/api/app/services/commercial_planner/lineup_parse_dispatch.py#L97), [`tasks:commercial_planner_lineup_parse_task L768`](../../apps/api/app/worker/tasks.py#L768) |
+| Progress and background work | In-process batch apply with task ledger and job slot. Individual cases have separate parse work. [`lineup_bulk_backfill_api:execute_bulk_lineup_apply L70`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_api.py#L70), [`lineup_bulk_backfill_api:execute_bulk_lineup_apply L119`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_api.py#L119), [`lineup_bulk_backfill_apply:_create_case_and_maybe_parse L236`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_apply.py#L236) |
 
 ASSERTED — no separate implementation located for Location resolution, Compute resolution plan, Enqueue resolution plan.
 
@@ -346,7 +373,7 @@ Entry route `/costs`. [`page:CostsPage L14`](../../apps/web/src/app/%28app%29/co
 | Column mapping and layout memory | Normalized header aliases. [`sku_economics_import:_norm_header L86`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L86) |
 | Parse and normalise | Currency, rates and amounts. [`sku_economics_import:preview_sku_economics_import L245`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L245) |
 | Product resolution | In-memory product index. [`sku_economics_import:build_product_index L200`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L200), [`sku_economics_import:resolve_product_id L215`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L215) |
-| Apply and fact write | Preview again then apply assumptions. [`sku_economics_import:apply_sku_economics_import L403`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L403) |
+| Apply and fact write | Preview again, write ORM assumptions per row and commit. [`sku_economics_import:apply_sku_economics_import L432`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L432), [`sku_economics_import:apply_sku_economics_import L446`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L446), [`sku_economics_import:apply_sku_economics_import L403`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L403) |
 | Progress and background work | Request-scoped apply. [`commercial_planner:sku_economics_import_apply L1710`](../../apps/api/app/api/v1/endpoints/commercial_planner.py#L1710) |
 
 ASSERTED — no separate implementation located for Staging write, Customer resolution, Location resolution, Distributor resolution, Candidates and suggestions, Compute resolution plan, Apply resolution plan, Enqueue resolution plan, Steward UI, Supersession or replacement.
@@ -531,37 +558,35 @@ ASSERTED — no separate implementation located for Sheet and header selection, 
 
 ## 2. Duplicate implementations by stage
 
-ASSERTED — the first table in each stage inverts the matrix. A row is a source implementation or a call site when a larger function owns several stages. Call sites in one function may therefore appear more than once. Counts below are distinct mapped comparison groups assigned to a primary stage. Same-name, structural, endpoint and table matches are leads with different meanings. A score of 1 after normalization permits changed identifiers and literals.
+ASSERTED — the first table in each stage inverts the matrix. A row is a source implementation or a call site when a larger function owns several stages. Call sites in one function may therefore appear more than once. Counts below are distinct mapped comparison groups assigned to a primary stage. Counts include repeated evidence for the same members under different graph rules. Forwarding functions and same-name matches merit review even when they implement different semantics. Group numbers refer to the refreshed JSON dups array. Both endpoint groups concern query/report reads outside the import path. Group 291 compares the three profile schemas. A score of 1 after normalization permits changed identifiers and literals.
 
 | Primary stage | Mapped comparison groups |
 |---|---:|
-| Steward UI | 25 |
-| Enqueue resolution plan | 9 |
-| Parse and normalise | 9 |
-| Column mapping and layout memory | 8 |
+| Steward UI | 23 |
+| Parse and normalise | 10 |
+| Column mapping and layout memory | 10 |
+| Progress and background work | 9 |
 | Compute resolution plan | 7 |
+| Candidates and suggestions | 7 |
 | Apply resolution plan | 6 |
-| Customer resolution | 6 |
+| Enqueue resolution plan | 5 |
 | Location resolution | 5 |
+| Customer resolution | 5 |
 | Upload and storage | 4 |
-| Entry page | 4 |
-| Candidates and suggestions | 4 |
-| Progress and background work | 3 |
-| Supersession or replacement | 2 |
-| Staging write | 2 |
 | Workbook reader and mode | 2 |
-| Product resolution | 2 |
 | Sheet and header selection | 2 |
-| Apply and fact write | 2 |
-| Distributor resolution | 1 |
+| Entry page | 2 |
+| Supersession or replacement | 1 |
 
 ### Entry page
 
 | Implementation | Importers on this path |
 |---|---|
+| [`mailbox_ingest_runner.py · _default_fetch @51`](../../apps/api/app/services/mailbox_ingest_runner.py#L51) | Shipment evidence by mailbox |
+| [`mailbox_ingest_runner.py · run_mailbox_ingest_once @82`](../../apps/api/app/services/mailbox_ingest_runner.py#L82) | Shipment evidence by mailbox |
 | [`page.tsx · CstStewardPage @283`](../../apps/web/src/app/%28app%29/admin/cst-steward/page.tsx#L283) | CST article aliases |
 | [`CstBulkUploadDialog.tsx · CstBulkUploadDialog @320`](../../apps/web/src/app/%28app%29/admin/imports/CstBulkUploadDialog.tsx#L320) | Sell-through, group or ad hoc |
-| [`page.tsx · AdminImportsPageContent @565`](../../apps/web/src/app/%28app%29/admin/imports/page.tsx#L565) | Customer master, Distributor master, Distributor sales and inventory, Historical line-up, Legacy inventory SKU gate, Product Master, Sell-through, group or ad hoc, Sell-through, single customer, Shipment evidence, customer_channel_mapping (scaffold), customer_inventory_sales (scaffold), lineup_plan (scaffold), pricing_support (scaffold), promotion_plan (scaffold) |
+| [`page.tsx · AdminImportsPageContent @565`](../../apps/web/src/app/%28app%29/admin/imports/page.tsx#L565) | Customer master, Distributor master, Distributor sales and inventory, Historical line-up, Legacy inventory SKU gate, Product Master, Sell-through, group or ad hoc, Sell-through, single customer, Shipment evidence, Shipment evidence by mailbox, customer_channel_mapping (scaffold), customer_inventory_sales (scaffold), lineup_plan (scaffold), pricing_support (scaffold), promotion_plan (scaffold) |
 | [`page.tsx · AdminImportsPageContent @3079`](../../apps/web/src/app/%28app%29/admin/imports/page.tsx#L3079) | Unified line-up |
 | [`page.tsx · AdminImportsPageContent @3122`](../../apps/web/src/app/%28app%29/admin/imports/page.tsx#L3122) | Bulk line-up backfill |
 | [`page.tsx · CporCaseDetailPage @16`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/[id]/page.tsx#L16) | CPOR claim evidence |
@@ -580,10 +605,8 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
-| 4 | copy-paste, similarity 1.0 | DSI | [`DsiFileReviewStrip.tsx · stampReason @67`](../../apps/web/src/app/%28app%29/admin/imports/DsiFileReviewStrip.tsx#L67), [`DsiFileReviewStrip.tsx · periodReason @85`](../../apps/web/src/app/%28app%29/admin/imports/DsiFileReviewStrip.tsx#L85) |
-| 20 | copy-paste, similarity 0.98 | DSI | [`DsiDuplicateSameEntityDialog.tsx · fileChannelLabel @43`](../../apps/web/src/app/%28app%29/admin/imports/dsi/DsiDuplicateSameEntityDialog.tsx#L43), [`dsiPlanFileGeoDisplay.ts · formatDsiPlanFileChannelLabel @14`](../../apps/web/src/app/%28app%29/admin/imports/dsi/dsiPlanFileGeoDisplay.ts#L14) |
 | 60 | same-job, similarity 0.78 | DSI, Shipment | [`dsiImportWizardRouting.ts · dsiWizardActiveStepFromServer @19`](../../apps/web/src/app/%28app%29/admin/imports/dsi/dsiImportWizardRouting.ts#L19), [`shipmentImportWizardRouting.ts · shipmentWizardActiveStepFromServer @29`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/shipmentImportWizardRouting.ts#L29) |
-| 137 | same-job, same name | CPOR historical, Line-up | [`StockHealthPanel.tsx · num @54`](../../apps/web/src/features/overview/StockHealthPanel.tsx#L54), [`parser.py · _num @57`](../../apps/api/app/services/cpor/historical_import/parser.py#L57), [`apply_sync.py · _num @42`](../../apps/api/app/services/cpor/historical_import/apply_sync.py#L42), [`lineup_customer_export.py · _num @51`](../../apps/api/app/services/commercial_planner/lineup_customer_export.py#L51) |
+| 170 | same-job, same name | DSI, Sell-through | [`CstStockGapSection.tsx · periodLabel @100`](../../apps/web/src/app/%28app%29/admin/cst-steward/CstStockGapSection.tsx#L100), [`DsiFileReviewStrip.tsx · periodLabel @77`](../../apps/web/src/app/%28app%29/admin/imports/DsiFileReviewStrip.tsx#L77) |
 
 ### Upload and storage
 
@@ -604,8 +627,11 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`lineup_parse_api.py · execute_lineup_parse_upload @24`](../../apps/api/app/services/commercial_planner/lineup_parse_api.py#L24) | Current line-up |
 | [`lineup_parse_dispatch.py · prepare_lineup_parse_import_job_sync @60`](../../apps/api/app/services/commercial_planner/lineup_parse_dispatch.py#L60) | Current line-up |
 | [`unified_lineup_import.py · dispatch_unified_lineup_import @32`](../../apps/api/app/services/commercial_planner/unified_lineup_import.py#L32) | Unified line-up |
+| [`cst_batch.py · create_cst_batch_job_sync @267`](../../apps/api/app/services/imports/cst_batch.py#L267) | Sell-through, group or ad hoc, Sell-through, single customer |
 | [`cst_layouts.py · create_customer_upload_jobs @1021`](../../apps/api/app/services/imports/cst_layouts.py#L1021) | Sell-through, group or ad hoc, Sell-through, single customer |
 | [`dsi_batch.py · create_dsi_batch_job_sync @138`](../../apps/api/app/services/imports/dsi_batch.py#L138) | Distributor sales and inventory |
+| [`shipment_intake.py · create_shipment_job_from_attachment @68`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L68) | Shipment evidence by mailbox |
+| [`shipment_intake.py · ingest_mailbox_attachment @179`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L179) | Shipment evidence by mailbox |
 | [`local.py · save @13`](../../apps/api/app/storage/local.py#L13) | CPOR historical cases, CPOR payment evidence, Customer master, Distributor master, Historical line-up, Legacy inventory SKU gate, Shipment evidence, customer_channel_mapping (scaffold), customer_inventory_sales (scaffold), lineup_plan (scaffold), pricing_support (scaffold), promotion_plan (scaffold) |
 | [`MarketSurface.tsx · MarketSurface @637`](../../apps/web/src/features/market-listings/MarketSurface.tsx#L637) | Competitor prices (JSON) |
 
@@ -635,8 +661,8 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`historical_lineup.py · parse_historical_workbook @273`](../../apps/api/app/services/imports/historical_lineup.py#L273) | Historical line-up |
 | [`customer_sell_through_flat.py · _excel_engine_for_filename @359`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L359) | Sell-through, group or ad hoc, Sell-through, single customer |
 | [`customer_sell_through_flat.py · _read_workbook_sheets @369`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L369) | Sell-through, group or ad hoc, Sell-through, single customer |
-| [`shipment_evidence_import.py · _load_frames_for_job @1197`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1197) | Shipment evidence |
-| [`shipment_evidence_import.py · _load_frames_for_job @1215`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1215) | Shipment evidence |
+| [`shipment_evidence_import.py · _load_frames_for_job @1197`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1197) | Shipment evidence, Shipment evidence by mailbox |
+| [`shipment_evidence_import.py · _load_frames_for_job @1215`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1215) | Shipment evidence, Shipment evidence by mailbox |
 | [`registry.py · import_listings_csv @126`](../../apps/api/app/services/listing_capture/registry.py#L126) | Listing registry CSV |
 | [`MarketSurface.tsx · MarketSurface @629`](../../apps/web/src/features/market-listings/MarketSurface.tsx#L629) | Competitor prices (JSON) |
 
@@ -663,8 +689,8 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`historical_lineup.py · _detect_header_row @247`](../../apps/api/app/services/imports/historical_lineup.py#L247) | Historical line-up |
 | [`customer_sell_through_flat.py · _detect_header_row @344`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L344) | Sell-through, group or ad hoc, Sell-through, single customer |
 | [`customer_sell_through_flat.py · _select_sheet_with_header @521`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L521) | Sell-through, group or ad hoc, Sell-through, single customer |
-| [`shipment_evidence_import.py · _openpyxl_sheet_to_dataframe @1134`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1134) | Shipment evidence |
-| [`shipment_evidence_import.py · selected_sheets_for_job @1188`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1188) | Shipment evidence |
+| [`shipment_evidence_import.py · _openpyxl_sheet_to_dataframe @1134`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1134) | Shipment evidence, Shipment evidence by mailbox |
+| [`shipment_evidence_import.py · selected_sheets_for_job @1188`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1188) | Shipment evidence, Shipment evidence by mailbox |
 | [`registry.py · import_listings_csv @126`](../../apps/api/app/services/listing_capture/registry.py#L126) | Listing registry CSV |
 
 | Graph group (zero-based) | Evidence | Family | Members |
@@ -696,19 +722,24 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`product_master_workflow.py · save_mapping_sync @554`](../../apps/api/app/services/imports/product_master_workflow.py#L554) | Product Master |
 | [`product_master_workflow.py · suggest_mapping_decisions @428`](../../apps/api/app/services/imports/product_master_workflow.py#L428) | Product Master |
 | [`shipment_field_mapping.py · build_initial_shipment_field_mapping @332`](../../apps/api/app/services/imports/shipment_field_mapping.py#L332) | Shipment evidence |
+| [`shipment_field_mapping.py · infer_shipment_import_job_sync @584`](../../apps/api/app/services/imports/shipment_field_mapping.py#L584) | Shipment evidence by mailbox |
 | [`shipment_field_mapping.py · merge_shipment_mapping_memory @186`](../../apps/api/app/services/imports/shipment_field_mapping.py#L186) | Shipment evidence |
 | [`registry.py · import_listings_csv @126`](../../apps/api/app/services/listing_capture/registry.py#L126) | Listing registry CSV |
+| [`shipment_intake.py · create_shipment_job_from_attachment @121`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L121) | Shipment evidence by mailbox |
+| [`shipment_intake.py · ingest_mailbox_attachment @200`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L200) | Shipment evidence by mailbox |
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
+| 4 | copy-paste, similarity 1.0 | DSI | [`DsiFileReviewStrip.tsx · stampReason @67`](../../apps/web/src/app/%28app%29/admin/imports/DsiFileReviewStrip.tsx#L67), [`DsiFileReviewStrip.tsx · periodReason @85`](../../apps/web/src/app/%28app%29/admin/imports/DsiFileReviewStrip.tsx#L85) |
 | 104 | same-job, similarity 0.59 | CPOR historical, CPOR payment | [`pipeline.py · ensure_default_mapping_profile @59`](../../apps/api/app/services/cpor/historical_import/pipeline.py#L59), [`pipeline.py · ensure_default_payment_profile @85`](../../apps/api/app/services/cpor/payment_evidence/pipeline.py#L85) |
 | 108 | copy-paste, similarity 0.88 | Shipment | [`shipment_field_mapping.py · _effective_mapping_template @19`](../../apps/api/app/services/imports/shipment_field_mapping.py#L19), [`pipeline.py · effective_mapping_template @38`](../../apps/api/app/ingestion/pipeline.py#L38) |
 | 113 | same-job, similarity 0.56 | DSI, Shipment | [`dsi_mapping_workflow.py · merge_dsi_mapping_memory @784`](../../apps/api/app/services/imports/dsi_mapping_workflow.py#L784), [`shipment_field_mapping.py · merge_shipment_mapping_memory @186`](../../apps/api/app/services/imports/shipment_field_mapping.py#L186) |
+| 122 | same-job, similarity 0.52 | DSI | [`dsi_file_snapshot.py · apply_file_snapshot_stamps_to_dataframe @226`](../../apps/api/app/services/imports/dsi_file_snapshot.py#L226), [`dsi_file_distributor.py · apply_file_distributor_stamps_to_dataframe @178`](../../apps/api/app/services/imports/dsi_file_distributor.py#L178) |
 | 129 | same-job, similarity 0.5 | CPOR historical, CPOR payment | [`pipeline.py · _profile_for_job @26`](../../apps/api/app/services/cpor/historical_import/pipeline.py#L26), [`pipeline.py · _profile_for_job @123`](../../apps/api/app/services/cpor/payment_evidence/pipeline.py#L123) |
 | 157 | same-job, same name | CPOR historical, CPOR payment, Calendar | [`parser.py · _build_index @113`](../../apps/api/app/services/cpor/historical_import/parser.py#L113), [`parser.py · _build_index @62`](../../apps/api/app/services/cpor/payment_evidence/parser.py#L62), [`parser.py · _build_index @27`](../../apps/api/app/services/cpor/customer_calendar/parser.py#L27) |
 | 234 | same-job, same name | CPOR historical, CPOR payment | [`pipeline.py · _profile_for_job @26`](../../apps/api/app/services/cpor/historical_import/pipeline.py#L26), [`pipeline.py · _profile_for_job @123`](../../apps/api/app/services/cpor/payment_evidence/pipeline.py#L123) |
-| 258 | same-job, same name | Sell-through | [`cst_layout_migration.py · _job_columns @71`](../../apps/api/app/services/imports/cst_layout_migration.py#L71), [`cip_test_leak_census.py · job_columns @83`](../../apps/api/scripts/ops/cip_test_leak_census.py#L83) |
 | 259 | same-job, same name | Shipment | [`shipment_field_mapping.py · _effective_mapping_template @19`](../../apps/api/app/services/imports/shipment_field_mapping.py#L19), [`pipeline.py · effective_mapping_template @38`](../../apps/api/app/ingestion/pipeline.py#L38) |
+| 291 | table, similarity 1.0 | CPOR, Calendar | [`cpor_historical.py · CporHistoricalMappingProfile @26`](../../apps/api/app/models/cpor_historical.py#L26), [`cpor_payment.py · CporPaymentMappingProfile @29`](../../apps/api/app/models/cpor_payment.py#L29), [`customer_calendar.py · CustomerCalendarMappingProfile @30`](../../apps/api/app/models/customer_calendar.py#L30) |
 
 ### Parse and normalise
 
@@ -736,8 +767,8 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`customer_sell_through_pivoted.py · parse_pivoted_report @211`](../../apps/api/app/services/imports/parsers/customer_sell_through_pivoted.py#L211) | Sell-through, single customer |
 | [`customer_sell_through_wide_extract.py · parse_wide_extract_report @70`](../../apps/api/app/services/imports/parsers/customer_sell_through_wide_extract.py#L70) | Sell-through, single customer |
 | [`product_master_workflow.py · validate_product_master_sync @652`](../../apps/api/app/services/imports/product_master_workflow.py#L652) | Product Master |
-| [`shipment_evidence_import.py · _extract_common @174`](../../apps/api/app/services/imports/shipment_evidence_import.py#L174) | Shipment evidence |
-| [`shipment_evidence_report_detect.py · detect_report_type @28`](../../apps/api/app/services/imports/shipment_evidence_report_detect.py#L28) | Shipment evidence |
+| [`shipment_evidence_import.py · _extract_common @174`](../../apps/api/app/services/imports/shipment_evidence_import.py#L174) | Shipment evidence, Shipment evidence by mailbox |
+| [`shipment_evidence_report_detect.py · detect_report_type @28`](../../apps/api/app/services/imports/shipment_evidence_report_detect.py#L28) | Shipment evidence, Shipment evidence by mailbox |
 | [`template_definitions.py · <module> @404`](../../apps/api/app/services/imports/template_definitions.py#L404) | customer_channel_mapping (scaffold) |
 | [`template_definitions.py · <module> @421`](../../apps/api/app/services/imports/template_definitions.py#L421) | customer_inventory_sales (scaffold) |
 | [`template_definitions.py · <module> @746`](../../apps/api/app/services/imports/template_definitions.py#L746) | pricing_support (scaffold) |
@@ -748,6 +779,7 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
 | 28 | copy-paste, similarity 0.9 | Shipment | [`shipment_evidence_text_normalize.py · unwrap_excel_double_quoted_literal @21`](../../apps/api/app/services/imports/shipment_evidence_text_normalize.py#L21), [`shipment_evidence_text_normalize.py · unwrap_excel_single_quoted_literal @36`](../../apps/api/app/services/imports/shipment_evidence_text_normalize.py#L36) |
+| 137 | same-job, same name | CPOR historical, Line-up | [`StockHealthPanel.tsx · num @54`](../../apps/web/src/features/overview/StockHealthPanel.tsx#L54), [`parser.py · _num @57`](../../apps/api/app/services/cpor/historical_import/parser.py#L57), [`apply_sync.py · _num @42`](../../apps/api/app/services/cpor/historical_import/apply_sync.py#L42), [`lineup_customer_export.py · _num @51`](../../apps/api/app/services/commercial_planner/lineup_customer_export.py#L51) |
 | 142 | same-job, same name | CPOR payment, Sell-through, Shipment | [`parser.py · _as_date @28`](../../apps/api/app/services/cpor/payment_evidence/parser.py#L28), [`shipment_open_book.py · _as_date @473`](../../apps/api/app/services/imports/shipment_open_book.py#L473), [`customer_sell_through_grain.py · _as_date @277`](../../apps/api/app/services/imports/parsers/customer_sell_through_grain.py#L277), [`calendar_grain.py · as_date @150`](../../apps/api/app/query/calendar_grain.py#L150) |
 | 155 | same-job, same name | CPOR claim, DSI, Shipment | [`claim_evidence_apply.py · _parse_date @56`](../../apps/api/app/services/cpor/claim_evidence_apply.py#L56), [`shipment_evidence_import.py · _parse_date @106`](../../apps/api/app/services/imports/shipment_evidence_import.py#L106), [`distributor_sales_inventory.py · _parse_date @291`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L291) |
 | 160 | same-job, same name | DSI, Historical line-up, Sell-through | [`historical_lineup.py · _parse_decimal @119`](../../apps/api/app/services/imports/historical_lineup.py#L119), [`distributor_sales_inventory.py · _parse_decimal @361`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L361), [`customer_sell_through_flat.py · _parse_decimal @201`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L201) |
@@ -763,6 +795,7 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 |---|---|
 | [`pipeline.py · _process_customer_master @222`](../../apps/api/app/ingestion/pipeline.py#L222) | Customer master |
 | [`pipeline.py · _process_distributor_master @546`](../../apps/api/app/ingestion/pipeline.py#L546) | Distributor master |
+| [`lineup_case_parser.py · parse_current_lineup_file @676`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L676) | Bulk line-up backfill, Current line-up, Unified line-up |
 | [`lineup_case_parser.py · parse_current_lineup_file @736`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L736) | Bulk line-up backfill, Current line-up, Unified line-up |
 | [`staging.py · upsert_historical_staging_lines @106`](../../apps/api/app/services/cpor/historical_import/staging.py#L106) | CPOR historical cases |
 | [`staging.py · upsert_payment_staging_lines @40`](../../apps/api/app/services/cpor/payment_evidence/staging.py#L40) | CPOR payment evidence |
@@ -774,12 +807,9 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`historical_lineup.py · process_historical_lineup_import @806`](../../apps/api/app/services/imports/historical_lineup.py#L806) | Historical line-up |
 | [`pm_staging.py · persist_pm_staged_row_count @76`](../../apps/api/app/services/imports/pm_staging.py#L76) | Product Master |
 | [`product_master_workflow.py · _bulk_insert_row_results @638`](../../apps/api/app/services/imports/product_master_workflow.py#L638) | Product Master |
-| [`shipment_evidence_import.py · _flush_shipment_line_batch @1001`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1001) | Shipment evidence |
+| [`shipment_evidence_import.py · _flush_shipment_line_batch @1001`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1001) | Shipment evidence, Shipment evidence by mailbox |
 
-| Graph group (zero-based) | Evidence | Family | Members |
-|---|---|---|---|
-| 244 | same-job, same name | Shipment | [`shipment_evidence_import.py · _log_shipment_stage @1257`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1257), [`shipment_apply_sync.py · _log_shipment_stage @83`](../../apps/api/app/services/imports/shipment_apply_sync.py#L83) |
-| 291 | table, similarity 1.0 | CPOR, Calendar | [`cpor_historical.py · CporHistoricalMappingProfile @26`](../../apps/api/app/models/cpor_historical.py#L26), [`cpor_payment.py · CporPaymentMappingProfile @29`](../../apps/api/app/models/cpor_payment.py#L29), [`customer_calendar.py · CustomerCalendarMappingProfile @30`](../../apps/api/app/models/customer_calendar.py#L30) |
+ASSERTED — the scoped graph filter returned no duplicate group for this stage.
 
 ### Product resolution
 
@@ -803,12 +833,9 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`pm_staging.py · batch_load_dim_products_by_sku @88`](../../apps/api/app/services/imports/pm_staging.py#L88) | Product Master |
 | [`product_resolution_standard.py · apply_customer_memory @674`](../../apps/api/app/services/imports/product_resolution_standard.py#L674) | Sell-through, group or ad hoc, Sell-through, single customer |
 | [`product_resolution_standard.py · resolve_product_by_identifiers @482`](../../apps/api/app/services/imports/product_resolution_standard.py#L482) | Sell-through, group or ad hoc, Sell-through, single customer |
-| [`shipment_evidence_import.py · resolve_product_for_evidence @389`](../../apps/api/app/services/imports/shipment_evidence_import.py#L389) | Shipment evidence |
+| [`shipment_evidence_import.py · resolve_product_for_evidence @389`](../../apps/api/app/services/imports/shipment_evidence_import.py#L389) | Shipment evidence, Shipment evidence by mailbox |
 
-| Graph group (zero-based) | Evidence | Family | Members |
-|---|---|---|---|
-| 30 | copy-paste, similarity 1.0 | CPOR historical, Sell-through | [`resolve.py · _product_label @88`](../../apps/api/app/services/cpor/historical_import/resolve.py#L88), [`cst_candidate_suggestions.py · _product_label @172`](../../apps/api/app/services/imports/cst_candidate_suggestions.py#L172) |
-| 231 | same-job, same name | CPOR historical, Sell-through | [`resolve.py · _product_label @88`](../../apps/api/app/services/cpor/historical_import/resolve.py#L88), [`cst_candidate_suggestions.py · _product_label @172`](../../apps/api/app/services/imports/cst_candidate_suggestions.py#L172) |
+ASSERTED — the scoped graph filter returned no duplicate group for this stage.
 
 ### Customer resolution
 
@@ -826,7 +853,7 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`customer_sell_through.py · resolve_customer_id_for_job @216`](../../apps/api/app/services/imports/customer_sell_through.py#L216) | Sell-through, single customer |
 | [`distributor_sales_inventory.py · _resolve_customer_from_cache @1474`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L1474) | Distributor sales and inventory |
 | [`historical_lineup.py · process_historical_lineup_import @582`](../../apps/api/app/services/imports/historical_lineup.py#L582) | Historical line-up |
-| [`shipment_resolved_entities.py · resolve_shipment_customer_id_from_token @41`](../../apps/api/app/services/imports/shipment_resolved_entities.py#L41) | Shipment evidence |
+| [`shipment_resolved_entities.py · resolve_shipment_customer_id_from_token @41`](../../apps/api/app/services/imports/shipment_resolved_entities.py#L41) | Shipment evidence, Shipment evidence by mailbox |
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
@@ -835,7 +862,6 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | 221 | same-job, same name | Line-up, Sell-through | [`new_customer_proposal.py · list_reporting_customers @271`](../../apps/api/app/services/lineup/new_customer_proposal.py#L271), [`cst_layouts.py · list_reporting_customers @534`](../../apps/api/app/services/imports/cst_layouts.py#L534) |
 | 240 | same-job, same name | Shipment | [`shipment_customer_alias_scope.py · _source_tokens_from_context @23`](../../apps/api/app/services/imports/shipment_customer_alias_scope.py#L23), [`shipment_evidence_steward_ops.py · _source_tokens_from_context @76`](../../apps/api/app/services/imports/shipment_evidence_steward_ops.py#L76) |
 | 257 | same-job, same name | DSI | [`dsi_steward_candidate_ops.py · generate_tmp_customer_code @576`](../../apps/api/app/services/imports/dsi_steward_candidate_ops.py#L576), [`customers.py · _generate_tmp_customer_code @227`](../../apps/api/app/api/v1/endpoints/customers.py#L227) |
-| 297 | same-job, same-job | Sell-through | [`forecasts.py · _resolve_customer_id @74`](../../apps/api/app/api/v1/endpoints/forecasts.py#L74), [`cst_article_alias_import.py · _resolve_customer_id @130`](../../apps/api/app/services/imports/cst_article_alias_import.py#L130) |
 
 ### Location resolution
 
@@ -863,12 +889,10 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`resolve.py · resolve_payment_staging @20`](../../apps/api/app/services/cpor/payment_evidence/resolve.py#L20) | CPOR payment evidence |
 | [`distributor_sales_inventory.py · _resolve_distributor_strict_from_cache @1245`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L1245) | Distributor sales and inventory |
 | [`historical_lineup.py · process_historical_lineup_import @631`](../../apps/api/app/services/imports/historical_lineup.py#L631) | Historical line-up |
-| [`shipment_evidence_import.py · resolve_distributor_for_evidence @434`](../../apps/api/app/services/imports/shipment_evidence_import.py#L434) | Shipment evidence |
-| [`shipment_resolved_entities.py · resolve_shipment_distributor_id_from_line @65`](../../apps/api/app/services/imports/shipment_resolved_entities.py#L65) | Shipment evidence |
+| [`shipment_evidence_import.py · resolve_distributor_for_evidence @434`](../../apps/api/app/services/imports/shipment_evidence_import.py#L434) | Shipment evidence, Shipment evidence by mailbox |
+| [`shipment_resolved_entities.py · resolve_shipment_distributor_id_from_line @65`](../../apps/api/app/services/imports/shipment_resolved_entities.py#L65) | Shipment evidence, Shipment evidence by mailbox |
 
-| Graph group (zero-based) | Evidence | Family | Members |
-|---|---|---|---|
-| 122 | same-job, similarity 0.52 | DSI | [`dsi_file_snapshot.py · apply_file_snapshot_stamps_to_dataframe @226`](../../apps/api/app/services/imports/dsi_file_snapshot.py#L226), [`dsi_file_distributor.py · apply_file_distributor_stamps_to_dataframe @178`](../../apps/api/app/services/imports/dsi_file_distributor.py#L178) |
+ASSERTED — the scoped graph filter returned no duplicate group for this stage.
 
 ### Candidates and suggestions
 
@@ -881,18 +905,23 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`cst_article_alias_import.py · import_article_alias_rows @197`](../../apps/api/app/services/imports/cst_article_alias_import.py#L197) | CST article aliases |
 | [`cst_candidate_suggestions.py · build_cst_suggestions_for_candidate @401`](../../apps/api/app/services/imports/cst_candidate_suggestions.py#L401) | Sell-through, group or ad hoc, Sell-through, single customer |
 | [`cst_mapping_candidates.py · upsert_cst_mapping_candidates @308`](../../apps/api/app/services/imports/cst_mapping_candidates.py#L308) | Sell-through, group or ad hoc, Sell-through, single customer |
+| [`distributor_sales_inventory.py · process_distributor_sales_inventory @3240`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L3240) | Distributor sales and inventory |
 | [`dsi_mapping_candidates_list.py · list_dsi_mapping_candidates_sync @104`](../../apps/api/app/services/imports/dsi_mapping_candidates_list.py#L104) | Distributor sales and inventory |
+| [`dsi_resolution_plan.py · plan_dsi_candidate_sync @491`](../../apps/api/app/services/imports/dsi_resolution_plan.py#L491) | Distributor sales and inventory |
 | [`dsi_resolution_plan_compute_sync.py · run_dsi_resolution_plan_compute_sync @14`](../../apps/api/app/services/imports/dsi_resolution_plan_compute_sync.py#L14) | Distributor sales and inventory |
-| [`shipment_evidence_import.py · _rebuild_shipment_customer_candidates @725`](../../apps/api/app/services/imports/shipment_evidence_import.py#L725) | Shipment evidence |
-| [`shipment_evidence_import.py · _rebuild_shipment_distributor_candidates @507`](../../apps/api/app/services/imports/shipment_evidence_import.py#L507) | Shipment evidence |
-| [`shipment_mapping_candidates_list.py · list_shipment_mapping_candidates_sync @128`](../../apps/api/app/services/imports/shipment_mapping_candidates_list.py#L128) | Shipment evidence |
+| [`shipment_evidence_import.py · _rebuild_shipment_customer_candidates @725`](../../apps/api/app/services/imports/shipment_evidence_import.py#L725) | Shipment evidence, Shipment evidence by mailbox |
+| [`shipment_evidence_import.py · _rebuild_shipment_distributor_candidates @507`](../../apps/api/app/services/imports/shipment_evidence_import.py#L507) | Shipment evidence, Shipment evidence by mailbox |
+| [`shipment_mapping_candidates_list.py · list_shipment_mapping_candidates_sync @128`](../../apps/api/app/services/imports/shipment_mapping_candidates_list.py#L128) | Shipment evidence, Shipment evidence by mailbox |
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
+| 30 | copy-paste, similarity 1.0 | CPOR historical, Sell-through | [`resolve.py · _product_label @88`](../../apps/api/app/services/cpor/historical_import/resolve.py#L88), [`cst_candidate_suggestions.py · _product_label @172`](../../apps/api/app/services/imports/cst_candidate_suggestions.py#L172) |
 | 159 | same-job, same name | DSI, Shipment | [`shipment_customer_alias_scope.py · _first_sample_raw @34`](../../apps/api/app/services/imports/shipment_customer_alias_scope.py#L34), [`shipment_evidence_steward_ops.py · _first_sample_raw @65`](../../apps/api/app/services/imports/shipment_evidence_steward_ops.py#L65), [`dsi_steward_candidate_ops.py · _first_sample_raw @70`](../../apps/api/app/services/imports/dsi_steward_candidate_ops.py#L70) |
+| 231 | same-job, same name | CPOR historical, Sell-through | [`resolve.py · _product_label @88`](../../apps/api/app/services/cpor/historical_import/resolve.py#L88), [`cst_candidate_suggestions.py · _product_label @172`](../../apps/api/app/services/imports/cst_candidate_suggestions.py#L172) |
 | 232 | same-job, same name | CPOR historical, Sell-through | [`resolve.py · _suggestion @100`](../../apps/api/app/services/cpor/historical_import/resolve.py#L100), [`cst_candidate_suggestions.py · _suggestion @61`](../../apps/api/app/services/imports/cst_candidate_suggestions.py#L61) |
 | 233 | same-job, same name | CPOR historical, Sell-through | [`resolution_plan.py · _plan_row_from_candidate @32`](../../apps/api/app/services/cpor/historical_import/resolution_plan.py#L32), [`cst_resolution_plan.py · _plan_row_from_candidate @49`](../../apps/api/app/services/imports/cst_resolution_plan.py#L49) |
 | 238 | same-job, same name | DSI, Shipment | [`shipment_mapping_candidates_list.py · _serialize_candidate @46`](../../apps/api/app/services/imports/shipment_mapping_candidates_list.py#L46), [`dsi_mapping_candidates_list.py · _serialize_candidate @27`](../../apps/api/app/services/imports/dsi_mapping_candidates_list.py#L27) |
+| 239 | same-job, same name | DSI, Shipment | [`shipment_mapping_candidates_list.py · _apply_list_filters @82`](../../apps/api/app/services/imports/shipment_mapping_candidates_list.py#L82), [`dsi_mapping_candidates_list.py · _apply_list_filters @49`](../../apps/api/app/services/imports/dsi_mapping_candidates_list.py#L49) |
 
 ### Compute resolution plan
 
@@ -901,9 +930,11 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`resolution_plan_compute_sync.py · run_cpor_historical_resolution_plan_compute_sync @14`](../../apps/api/app/services/cpor/historical_import/resolution_plan_compute_sync.py#L14) | CPOR historical cases |
 | [`cst_resolution_plan.py · build_cst_resolution_plan_sync @74`](../../apps/api/app/services/imports/cst_resolution_plan.py#L74) | Sell-through, group or ad hoc, Sell-through, single customer |
 | [`cst_resolution_plan_compute_sync.py · run_cst_resolution_plan_compute_sync @14`](../../apps/api/app/services/imports/cst_resolution_plan_compute_sync.py#L14) | Sell-through, group or ad hoc, Sell-through, single customer |
+| [`dsi_resolution_plan.py · build_dsi_resolution_plan_effective_sync @1581`](../../apps/api/app/services/imports/dsi_resolution_plan.py#L1581) | Distributor sales and inventory |
 | [`dsi_resolution_plan_compute_sync.py · run_dsi_resolution_plan_compute_sync @14`](../../apps/api/app/services/imports/dsi_resolution_plan_compute_sync.py#L14) | Distributor sales and inventory |
-| [`shipment_resolution_plan.py · build_shipment_resolution_plan_effective_sync @476`](../../apps/api/app/services/imports/shipment_resolution_plan.py#L476) | Shipment evidence |
+| [`shipment_resolution_plan.py · build_shipment_resolution_plan_effective_sync @476`](../../apps/api/app/services/imports/shipment_resolution_plan.py#L476) | Shipment evidence, Shipment evidence by mailbox |
 | [`shipment_resolution_plan_compute_sync.py · run_shipment_resolution_plan_compute_sync @14`](../../apps/api/app/services/imports/shipment_resolution_plan_compute_sync.py#L14) | Shipment evidence |
+| [`shipment_intake.py · apply_unattended_provisionals @145`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L145) | Shipment evidence by mailbox |
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
@@ -924,6 +955,8 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`cst_resolution_plan_apply_sync.py · run_cst_resolution_plan_apply_orchestrator @46`](../../apps/api/app/services/imports/cst_resolution_plan_apply_sync.py#L46) | Sell-through, group or ad hoc, Sell-through, single customer |
 | [`dsi_resolution_plan_apply_sync.py · run_dsi_resolution_plan_apply_orchestrator @229`](../../apps/api/app/services/imports/dsi_resolution_plan_apply_sync.py#L229) | Distributor sales and inventory |
 | [`shipment_resolution_plan_apply_sync.py · run_shipment_resolution_plan_apply_orchestrator @44`](../../apps/api/app/services/imports/shipment_resolution_plan_apply_sync.py#L44) | Shipment evidence |
+| [`shipment_intake.py · apply_unattended_provisionals @140`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L140) | Shipment evidence by mailbox |
+| [`shipment_intake.py · apply_unattended_provisionals @155`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L155) | Shipment evidence by mailbox |
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
@@ -943,18 +976,15 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`dsi_resolution_plan_enqueue.py · enqueue_dsi_resolution_plan_apply @77`](../../apps/api/app/services/imports/dsi_resolution_plan_enqueue.py#L77) | Distributor sales and inventory |
 | [`dsi_resolution_plan_enqueue.py · enqueue_dsi_resolution_plan_compute @152`](../../apps/api/app/services/imports/dsi_resolution_plan_enqueue.py#L152) | Distributor sales and inventory |
 | [`shipment_bulk_steward_enqueue.py · enqueue_shipment_bulk_task @165`](../../apps/api/app/services/imports/shipment_bulk_steward_enqueue.py#L165) | Shipment evidence |
+| [`shipment_intake.py · run_known_layout_pipeline @174`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L174) | Shipment evidence by mailbox |
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
-| 34 | copy-paste, similarity 0.87 | DSI | [`dsi_forecasting_enqueue.py · enqueue_dsi_forecasting @39`](../../apps/api/app/services/imports/dsi_forecasting_enqueue.py#L39), [`dsi_velocity_enqueue.py · enqueue_dsi_velocity_compute @38`](../../apps/api/app/services/imports/dsi_velocity_enqueue.py#L38) |
 | 48 | copy-paste, similarity 0.8 | CPOR historical, Sell-through | [`resolution_plan_enqueue.py · enqueue_cpor_resolution_plan_task @67`](../../apps/api/app/services/cpor/historical_import/resolution_plan_enqueue.py#L67), [`cst_resolution_plan_enqueue.py · enqueue_cst_resolution_plan_task @62`](../../apps/api/app/services/imports/cst_resolution_plan_enqueue.py#L62) |
 | 49 | copy-paste, similarity 0.829 | CPOR historical | [`imports.py · _assert_cst_resolution_plan_dispatch_allowed @3022`](../../apps/api/app/api/v1/endpoints/imports.py#L3022), [`cpor_historical_import.py · _assert_cpor_resolution_plan_dispatch_allowed @119`](../../apps/api/app/api/v1/endpoints/cpor_historical_import.py#L119) |
-| 52 | same-job, similarity 0.82 | DSI | [`dsi_forecasting_enqueue.py · enqueue_dsi_forecasting @39`](../../apps/api/app/services/imports/dsi_forecasting_enqueue.py#L39), [`dsi_soh_reconciliation_enqueue.py · enqueue_dsi_soh_reconciliation @39`](../../apps/api/app/services/imports/dsi_soh_reconciliation_enqueue.py#L39), [`dsi_velocity_enqueue.py · enqueue_dsi_velocity_compute @38`](../../apps/api/app/services/imports/dsi_velocity_enqueue.py#L38) |
 | 70 | same-job, similarity 0.73 | CPOR historical, Sell-through, Shipment | [`resolution_plan_enqueue.py · enqueue_cpor_resolution_plan_task @67`](../../apps/api/app/services/cpor/historical_import/resolution_plan_enqueue.py#L67), [`cst_resolution_plan_enqueue.py · enqueue_cst_resolution_plan_task @62`](../../apps/api/app/services/imports/cst_resolution_plan_enqueue.py#L62), [`shipment_bulk_steward_enqueue.py · enqueue_shipment_bulk_task @165`](../../apps/api/app/services/imports/shipment_bulk_steward_enqueue.py#L165), [`cst_steward_bulk_enqueue.py · enqueue_cst_bulk_task @49`](../../apps/api/app/services/imports/cst_steward_bulk_enqueue.py#L49) |
-| 117 | same-job, similarity 0.706 | CPOR historical | [`imports.py · _dispatch_dsi_apply @193`](../../apps/api/app/api/v1/endpoints/imports.py#L193), [`cpor_historical_import.py · _dispatch_cpor_historical_apply @172`](../../apps/api/app/api/v1/endpoints/cpor_historical_import.py#L172) |
 | 250 | same-job, same name | DSI | [`dsi_resolution_plan_enqueue.py · enqueue_dsi_resolution_plan_apply @77`](../../apps/api/app/services/imports/dsi_resolution_plan_enqueue.py#L77), [`mappings.py · _enqueue_dsi_resolution_plan_apply @1442`](../../apps/api/app/api/v1/endpoints/mappings.py#L1442) |
 | 251 | same-job, same name | DSI | [`dsi_resolution_plan_enqueue.py · enqueue_dsi_resolution_plan_compute @152`](../../apps/api/app/services/imports/dsi_resolution_plan_enqueue.py#L152), [`mappings.py · _enqueue_dsi_resolution_plan_compute @1316`](../../apps/api/app/api/v1/endpoints/mappings.py#L1316) |
-| 254 | same-job, same name | Shared | [`import_dispatch.py · enqueue_import_worker_task @19`](../../apps/api/app/services/imports/import_dispatch.py#L19), [`imports.py · _enqueue_import_worker_task @131`](../../apps/api/app/api/v1/endpoints/imports.py#L131) |
 
 ### Steward UI
 
@@ -964,7 +994,7 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`CstArticleAliasesSection.tsx · CstArticleAliasesSection @176`](../../apps/web/src/app/%28app%29/admin/cst-steward/CstArticleAliasesSection.tsx#L176) | CST article aliases |
 | [`CstImportJobResolutionSection.tsx · CstImportJobResolutionSection @202`](../../apps/web/src/app/%28app%29/admin/imports/CstImportJobResolutionSection.tsx#L202) | Sell-through, group or ad hoc, Sell-through, single customer |
 | [`DsiImportJobResolutionSection.tsx · DsiImportJobResolutionSection @80`](../../apps/web/src/app/%28app%29/admin/imports/DsiImportJobResolutionSection.tsx#L80) | Distributor sales and inventory |
-| [`ShipmentImportJobResolutionSection.tsx · ShipmentImportJobResolutionSection @108`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/ShipmentImportJobResolutionSection.tsx#L108) | Shipment evidence |
+| [`ShipmentImportJobResolutionSection.tsx · ShipmentImportJobResolutionSection @108`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/ShipmentImportJobResolutionSection.tsx#L108) | Shipment evidence, Shipment evidence by mailbox |
 | [`CporHistoricalImportJobResolutionSection.tsx · CporHistoricalImportJobResolutionSection @191`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/historical-import/CporHistoricalImportJobResolutionSection.tsx#L191) | CPOR historical cases |
 | [`page.tsx · CporPaymentEvidenceImportPage @431`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/payment-evidence-import/page.tsx#L431) | CPOR payment evidence |
 | [`CurrentLineupSection.tsx · CurrentLineupSection @2928`](../../apps/web/src/features/commercial-planner/CurrentLineupSection.tsx#L2928) | Bulk line-up backfill, Current line-up, Unified line-up |
@@ -974,6 +1004,7 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | 2 | copy-paste, similarity 0.884 | CPOR historical, Sell-through, Shipment | [`CstImportJobResolutionSection.tsx · cstPlanSummaryChips @121`](../../apps/web/src/app/%28app%29/admin/imports/CstImportJobResolutionSection.tsx#L121), [`ShipmentImportJobResolutionSection.tsx · shipmentSummaryChips @87`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/ShipmentImportJobResolutionSection.tsx#L87), [`CporHistoricalImportJobResolutionSection.tsx · cporPlanSummaryChips @141`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/historical-import/CporHistoricalImportJobResolutionSection.tsx#L141) |
 | 5 | copy-paste, similarity 1.0 | CPOR historical, Sell-through | [`cstImportSteward.config.ts · formatCstEntityTabLabel @109`](../../apps/web/src/app/%28app%29/admin/imports/cstImportSteward.config.ts#L109), [`cporHistoricalSteward.config.ts · formatCporEntityTabLabel @17`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/historical-import/cporHistoricalSteward.config.ts#L17) |
 | 18 | copy-paste, similarity 1.0 | CPOR historical, Sell-through, Shipment | [`CstImportJobResolutionSection.tsx · formatCstPlanApplySummary @102`](../../apps/web/src/app/%28app%29/admin/imports/CstImportJobResolutionSection.tsx#L102), [`ShipmentImportJobResolutionSection.tsx · formatShipmentPlanApplySummary @68`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/ShipmentImportJobResolutionSection.tsx#L68), [`CporHistoricalImportJobResolutionSection.tsx · formatCporPlanApplySummary @122`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/historical-import/CporHistoricalImportJobResolutionSection.tsx#L122) |
+| 20 | copy-paste, similarity 0.98 | DSI | [`DsiDuplicateSameEntityDialog.tsx · fileChannelLabel @43`](../../apps/web/src/app/%28app%29/admin/imports/dsi/DsiDuplicateSameEntityDialog.tsx#L43), [`dsiPlanFileGeoDisplay.ts · formatDsiPlanFileChannelLabel @14`](../../apps/web/src/app/%28app%29/admin/imports/dsi/dsiPlanFileGeoDisplay.ts#L14) |
 | 23 | copy-paste, similarity 0.94 | DSI, Shipment | [`dsiEntityTabs.ts · dsiStewardFiltersMatchTabDefault @66`](../../apps/web/src/app/%28app%29/admin/imports/dsi/dsiEntityTabs.ts#L66), [`shipmentEntityTabs.ts · shipmentStewardFiltersMatchTabDefault @39`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/shipmentEntityTabs.ts#L39) |
 | 25 | copy-paste, similarity 0.92 | CPOR historical, Sell-through | [`cstBulkStewardTaskPoll.ts · pollCstBulkStewardTask @36`](../../apps/web/src/app/%28app%29/admin/imports/cstBulkStewardTaskPoll.ts#L36), [`cstResolutionPlanTaskPoll.ts · pollCstResolutionPlanTask @34`](../../apps/web/src/app/%28app%29/admin/imports/cstResolutionPlanTaskPoll.ts#L34), [`cporResolutionPlanTaskPoll.ts · pollCporResolutionPlanTask @38`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/historical-import/cporResolutionPlanTaskPoll.ts#L38) |
 | 39 | copy-paste, similarity 0.85 | Line-up, Shared steward UI | [`CurrentLineupSection.tsx · lineupCaseStatusLabel @738`](../../apps/web/src/features/commercial-planner/CurrentLineupSection.tsx#L738), [`plannerPageFormatters.ts · fmtFlag @46`](../../apps/web/src/features/commercial-planner/plannerPageFormatters.ts#L46), [`stewardResolutionPlanDisplay.tsx · formatPlanActionLabel @124`](../../apps/web/src/features/import-steward/stewardResolutionPlanDisplay.tsx#L124) |
@@ -986,16 +1017,13 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | 119 | same-job, similarity 0.53 | Shared steward UI, Shipment | [`shipmentEntityStewardFilters.ts · matchesQueue @83`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/shipmentEntityStewardFilters.ts#L83), [`PoAutoLinkProposalsSection.tsx · matchesBucket @147`](../../apps/web/src/features/commercial-planner/PoAutoLinkProposalsSection.tsx#L147), [`stewardCandidateFilterLogic.ts · matchesQueue @136`](../../apps/web/src/features/import-steward/stewardCandidateFilterLogic.ts#L136) |
 | 121 | same-job, similarity 0.52 | DSI, Shipment | [`useDsiEntityTabCounts.ts · useDsiEntityTabCounts @32`](../../apps/web/src/app/%28app%29/admin/imports/dsi/useDsiEntityTabCounts.ts#L32), [`useShipmentEntityTabCounts.ts · useShipmentEntityTabCounts @18`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/useShipmentEntityTabCounts.ts#L18) |
 | 149 | same-job, same name | CPOR historical, DSI, Sell-through | [`CstImportJobResolutionSection.tsx · emptyCounts @77`](../../apps/web/src/app/%28app%29/admin/imports/CstImportJobResolutionSection.tsx#L77), [`useDsiEntityTabCounts.ts · emptyCounts @25`](../../apps/web/src/app/%28app%29/admin/imports/dsi/useDsiEntityTabCounts.ts#L25), [`CporHistoricalImportJobResolutionSection.tsx · emptyCounts @75`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/historical-import/CporHistoricalImportJobResolutionSection.tsx#L75) |
-| 170 | same-job, same name | DSI, Sell-through | [`CstStockGapSection.tsx · periodLabel @100`](../../apps/web/src/app/%28app%29/admin/cst-steward/CstStockGapSection.tsx#L100), [`DsiFileReviewStrip.tsx · periodLabel @77`](../../apps/web/src/app/%28app%29/admin/imports/DsiFileReviewStrip.tsx#L77) |
 | 172 | same-job, same name | CPOR historical, Sell-through | [`CstImportJobResolutionSection.tsx · ConfidenceBandCell @177`](../../apps/web/src/app/%28app%29/admin/imports/CstImportJobResolutionSection.tsx#L177), [`CporHistoricalImportJobResolutionSection.tsx · ConfidenceBandCell @161`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/historical-import/CporHistoricalImportJobResolutionSection.tsx#L161) |
-| 173 | same-job, same name | Shared steward UI | [`PmImportProgressPanel.tsx · formatElapsed @62`](../../apps/web/src/app/%28app%29/admin/imports/PmImportProgressPanel.tsx#L62), [`ImportJobValidateProgressPanel.tsx · formatElapsed @51`](../../apps/web/src/features/import-steward/ImportJobValidateProgressPanel.tsx#L51) |
 | 174 | same-job, same name | DSI, Shipment | [`dsiStewardCandidateFilterLogic.ts · contextPossibleDuplicateOf @120`](../../apps/web/src/app/%28app%29/admin/imports/dsi/dsiStewardCandidateFilterLogic.ts#L120), [`shipmentEntityStewardFilters.ts · contextPossibleDuplicateOf @46`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/shipmentEntityStewardFilters.ts#L46) |
 | 175 | same-job, same name | Shared steward UI, Shipment | [`shipmentEntityStewardFilters.ts · defaultStewardCandidateFilterState @27`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/shipmentEntityStewardFilters.ts#L27), [`stewardCandidateFilterLogic.ts · defaultStewardCandidateFilterState @32`](../../apps/web/src/features/import-steward/stewardCandidateFilterLogic.ts#L32) |
 | 176 | same-job, same name | Shared steward UI, Shipment | [`shipmentEntityStewardFilters.ts · matchesQueue @83`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/shipmentEntityStewardFilters.ts#L83), [`stewardCandidateFilterLogic.ts · matchesQueue @136`](../../apps/web/src/features/import-steward/stewardCandidateFilterLogic.ts#L136) |
 | 177 | same-job, same name | Shared steward UI, Shipment | [`shipmentEntityStewardFilters.ts · matchesEntity @92`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/shipmentEntityStewardFilters.ts#L92), [`stewardCandidateFilterLogic.ts · matchesEntity @150`](../../apps/web/src/features/import-steward/stewardCandidateFilterLogic.ts#L150) |
 | 178 | same-job, same name | Shared steward UI, Shipment | [`shipmentEntityStewardFilters.ts · matchesParty @100`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/shipmentEntityStewardFilters.ts#L100), [`stewardCandidateFilterLogic.ts · matchesParty @162`](../../apps/web/src/features/import-steward/stewardCandidateFilterLogic.ts#L162) |
 | 179 | same-job, same name | Shared steward UI, Shipment | [`shipmentEntityStewardFilters.ts · matchesToggles @109`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/shipmentEntityStewardFilters.ts#L109), [`stewardCandidateFilterLogic.ts · matchesToggles @179`](../../apps/web/src/features/import-steward/stewardCandidateFilterLogic.ts#L179) |
-| 191 | same-job, same name | Shared steward UI | [`confidenceBand.ts · confidenceBand @13`](../../apps/web/src/features/import-steward/confidenceBand.ts#L13), [`pinProposals.ts · confidenceBand @27`](../../apps/web/src/features/store-dc/pins/pinProposals.ts#L27) |
 
 ### Apply and fact write
 
@@ -1012,6 +1040,8 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`lineup_bulk_backfill_apply.py · apply_bulk_lineup_batch_sync @322`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_apply.py#L322) | Bulk line-up backfill |
 | [`lineup_case_parser.py · parse_current_lineup_file @504`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L504) | Current line-up, Unified line-up |
 | [`sku_economics_import.py · apply_sku_economics_import @403`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L403) | SKU economics / cost |
+| [`sku_economics_import.py · apply_sku_economics_import @432`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L432) | SKU economics / cost |
+| [`sku_economics_import.py · apply_sku_economics_import @446`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L446) | SKU economics / cost |
 | [`claim_evidence_apply.py · apply_claim_evidence_to_case @230`](../../apps/api/app/services/cpor/claim_evidence_apply.py#L230) | CPOR claim evidence |
 | [`pipeline.py · apply_upload @409`](../../apps/api/app/services/cpor/customer_calendar/pipeline.py#L409) | Customer calendar |
 | [`apply_sync.py · run_cpor_historical_apply_sync @51`](../../apps/api/app/services/cpor/historical_import/apply_sync.py#L51) | CPOR historical cases |
@@ -1024,14 +1054,12 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`dsi_apply_sync.py · run_dsi_apply_sync @36`](../../apps/api/app/services/imports/dsi_apply_sync.py#L36) | Distributor sales and inventory |
 | [`historical_lineup.py · process_historical_lineup_import @453`](../../apps/api/app/services/imports/historical_lineup.py#L453) | Historical line-up |
 | [`product_master_workflow.py · commit_product_master_sync @1370`](../../apps/api/app/services/imports/product_master_workflow.py#L1370) | Product Master |
-| [`shipment_apply_sync.py · run_shipment_apply_sync @154`](../../apps/api/app/services/imports/shipment_apply_sync.py#L154) | Shipment evidence |
-| [`shipment_inbound_facts.py · upsert_inbound_shipment_facts_for_job @463`](../../apps/api/app/services/imports/shipment_inbound_facts.py#L463) | Shipment evidence |
+| [`shipment_apply_sync.py · run_shipment_apply_sync @154`](../../apps/api/app/services/imports/shipment_apply_sync.py#L154) | Shipment evidence, Shipment evidence by mailbox |
+| [`shipment_inbound_facts.py · upsert_inbound_shipment_facts_for_job @463`](../../apps/api/app/services/imports/shipment_inbound_facts.py#L463) | Shipment evidence, Shipment evidence by mailbox |
 | [`registry.py · create_listing @66`](../../apps/api/app/services/listing_capture/registry.py#L66) | Listing registry CSV |
+| [`shipment_intake.py · run_known_layout_pipeline @175`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L175) | Shipment evidence by mailbox |
 
-| Graph group (zero-based) | Evidence | Family | Members |
-|---|---|---|---|
-| 130 | same-job, similarity 0.5 | Shipment | [`shipment_null_distributor_sibling_po_merge.py · _assert_zero_loser_refs @125`](../../apps/api/app/services/imports/shipment_null_distributor_sibling_po_merge.py#L125), [`shipment_shipped_fact_identity_twin_merge.py · _assert_zero_loser_fact_refs @306`](../../apps/api/app/services/imports/shipment_shipped_fact_identity_twin_merge.py#L306) |
-| 239 | same-job, same name | DSI, Shipment | [`shipment_mapping_candidates_list.py · _apply_list_filters @82`](../../apps/api/app/services/imports/shipment_mapping_candidates_list.py#L82), [`dsi_mapping_candidates_list.py · _apply_list_filters @49`](../../apps/api/app/services/imports/dsi_mapping_candidates_list.py#L49) |
+ASSERTED — the scoped graph filter returned no duplicate group for this stage.
 
 ### Supersession or replacement
 
@@ -1046,12 +1074,11 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`customer_sell_through_supersede.py · record_same_key_replacements @220`](../../apps/api/app/services/imports/customer_sell_through_supersede.py#L220) | Sell-through, group or ad hoc, Sell-through, single customer |
 | [`customer_sell_through_supersede.py · supersede_restated_rows @357`](../../apps/api/app/services/imports/customer_sell_through_supersede.py#L357) | Sell-through, group or ad hoc, Sell-through, single customer |
 | [`dsi_line_supersede.py · before_write @83`](../../apps/api/app/services/imports/dsi_line_supersede.py#L83) | Distributor sales and inventory |
-| [`shipment_evidence_import.py · _purge_orphan_shipment_evidence_lines @984`](../../apps/api/app/services/imports/shipment_evidence_import.py#L984) | Shipment evidence |
-| [`shipment_inbound_facts.py · _upsert_shipped_chunk @319`](../../apps/api/app/services/imports/shipment_inbound_facts.py#L319) | Shipment evidence |
+| [`shipment_evidence_import.py · _purge_orphan_shipment_evidence_lines @984`](../../apps/api/app/services/imports/shipment_evidence_import.py#L984) | Shipment evidence, Shipment evidence by mailbox |
+| [`shipment_inbound_facts.py · _upsert_shipped_chunk @319`](../../apps/api/app/services/imports/shipment_inbound_facts.py#L319) | Shipment evidence, Shipment evidence by mailbox |
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
-| 255 | same-job, same name | DSI | [`dsi_line_supersede.py · _same @47`](../../apps/api/app/services/imports/dsi_line_supersede.py#L47), [`restore_listing_site_readers.py · _same @92`](../../apps/api/scripts/ops/restore_listing_site_readers.py#L92) |
 | 256 | same-job, same name | DSI, Sell-through | [`dsi_line_supersede.py · source_identity @178`](../../apps/api/app/services/imports/dsi_line_supersede.py#L178), [`customer_sell_through_apply.py · _source_identity @111`](../../apps/api/app/services/imports/customer_sell_through_apply.py#L111) |
 
 ### Progress and background work
@@ -1069,12 +1096,17 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 | [`imports.py · get_dsi_job_progress @1979`](../../apps/api/app/api/v1/endpoints/imports.py#L1979) | Distributor sales and inventory |
 | [`listing_capture.py · post_import_csv @518`](../../apps/api/app/api/v1/endpoints/listing_capture.py#L518) | Listing registry CSV |
 | [`pipeline.py · process_import_job_sync @700`](../../apps/api/app/ingestion/pipeline.py#L700) | CPOR payment evidence, Customer master, Distributor master, Historical line-up, Legacy inventory SKU gate, customer_channel_mapping (scaffold), customer_inventory_sales (scaffold), lineup_plan (scaffold), pricing_support (scaffold), promotion_plan (scaffold) |
-| [`lineup_parse_dispatch.py · enqueue_lineup_parse_sync @97`](../../apps/api/app/services/commercial_planner/lineup_parse_dispatch.py#L97) | Bulk line-up backfill, Current line-up, Unified line-up |
+| [`lineup_bulk_backfill_api.py · execute_bulk_lineup_apply @70`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_api.py#L70) | Bulk line-up backfill |
+| [`lineup_bulk_backfill_api.py · execute_bulk_lineup_apply @119`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_api.py#L119) | Bulk line-up backfill |
+| [`lineup_bulk_backfill_apply.py · _create_case_and_maybe_parse @236`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_apply.py#L236) | Bulk line-up backfill |
+| [`lineup_parse_dispatch.py · enqueue_lineup_parse_sync @97`](../../apps/api/app/services/commercial_planner/lineup_parse_dispatch.py#L97) | Current line-up, Unified line-up |
 | [`distributor_sales_inventory.py · _commit_dsi_validate_heartbeat @1800`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L1800) | Distributor sales and inventory |
 | [`product_master_workflow.py · try_enqueue_pm_commit_sync @220`](../../apps/api/app/services/imports/product_master_workflow.py#L220) | Product Master |
 | [`product_master_workflow.py · try_enqueue_pm_validate_sync @1074`](../../apps/api/app/services/imports/product_master_workflow.py#L1074) | Product Master |
 | [`shipment_apply_sync.py · run_shipment_apply_sync @154`](../../apps/api/app/services/imports/shipment_apply_sync.py#L154) | Shipment evidence |
-| [`tasks.py · commercial_planner_lineup_parse_task @768`](../../apps/api/app/worker/tasks.py#L768) | Bulk line-up backfill, Current line-up, Unified line-up |
+| [`shipment_intake.py · ingest_mailbox_attachment @216`](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L216) | Shipment evidence by mailbox |
+| [`mailbox_ingest_runner.py · spawn_mailbox_ingest_poller @157`](../../apps/api/app/services/mailbox_ingest_runner.py#L157) | Shipment evidence by mailbox |
+| [`tasks.py · commercial_planner_lineup_parse_task @768`](../../apps/api/app/worker/tasks.py#L768) | Current line-up, Unified line-up |
 | [`tasks.py · cst_apply_task @170`](../../apps/api/app/worker/tasks.py#L170) | Sell-through, group or ad hoc, Sell-through, single customer |
 | [`tasks.py · dsi_apply_task @446`](../../apps/api/app/worker/tasks.py#L446) | Distributor sales and inventory |
 | [`tasks.py · process_import_job_task @94`](../../apps/api/app/worker/tasks.py#L94) | CPOR historical cases, Customer master, Distributor master, Historical line-up, Legacy inventory SKU gate, Sell-through, group or ad hoc, Sell-through, single customer, customer_channel_mapping (scaffold), customer_inventory_sales (scaffold), lineup_plan (scaffold), pricing_support (scaffold), promotion_plan (scaffold) |
@@ -1082,55 +1114,132 @@ ASSERTED — the first table in each stage inverts the matrix. A row is a source
 
 | Graph group (zero-based) | Evidence | Family | Members |
 |---|---|---|---|
+| 34 | copy-paste, similarity 0.87 | DSI | [`dsi_forecasting_enqueue.py · enqueue_dsi_forecasting @39`](../../apps/api/app/services/imports/dsi_forecasting_enqueue.py#L39), [`dsi_velocity_enqueue.py · enqueue_dsi_velocity_compute @38`](../../apps/api/app/services/imports/dsi_velocity_enqueue.py#L38) |
+| 52 | same-job, similarity 0.82 | DSI | [`dsi_forecasting_enqueue.py · enqueue_dsi_forecasting @39`](../../apps/api/app/services/imports/dsi_forecasting_enqueue.py#L39), [`dsi_soh_reconciliation_enqueue.py · enqueue_dsi_soh_reconciliation @39`](../../apps/api/app/services/imports/dsi_soh_reconciliation_enqueue.py#L39), [`dsi_velocity_enqueue.py · enqueue_dsi_velocity_compute @38`](../../apps/api/app/services/imports/dsi_velocity_enqueue.py#L38) |
 | 90 | copy-paste, similarity 0.907 | CPOR historical | [`imports.py · cst_resolution_plan_task_status @3159`](../../apps/api/app/api/v1/endpoints/imports.py#L3159), [`cpor_historical_import.py · historical_resolution_plan_task_status @667`](../../apps/api/app/api/v1/endpoints/cpor_historical_import.py#L667) |
 | 110 | same-job, similarity 0.57 | DSI | [`dsi_steward_task_dispatch.py · read_dsi_bulk_celery_state @26`](../../apps/api/app/services/imports/dsi_steward_task_dispatch.py#L26), [`import_job_background_metadata.py · read_main_celery_state @42`](../../apps/api/app/services/imports/import_job_background_metadata.py#L42) |
+| 117 | same-job, similarity 0.706 | CPOR historical | [`imports.py · _dispatch_dsi_apply @193`](../../apps/api/app/api/v1/endpoints/imports.py#L193), [`cpor_historical_import.py · _dispatch_cpor_historical_apply @172`](../../apps/api/app/api/v1/endpoints/cpor_historical_import.py#L172) |
+| 173 | same-job, same name | Shared steward UI | [`PmImportProgressPanel.tsx · formatElapsed @62`](../../apps/web/src/app/%28app%29/admin/imports/PmImportProgressPanel.tsx#L62), [`ImportJobValidateProgressPanel.tsx · formatElapsed @51`](../../apps/web/src/features/import-steward/ImportJobValidateProgressPanel.tsx#L51) |
+| 244 | same-job, same name | Shipment | [`shipment_evidence_import.py · _log_shipment_stage @1257`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1257), [`shipment_apply_sync.py · _log_shipment_stage @83`](../../apps/api/app/services/imports/shipment_apply_sync.py#L83) |
+| 254 | same-job, same name | Shared | [`import_dispatch.py · enqueue_import_worker_task @19`](../../apps/api/app/services/imports/import_dispatch.py#L19), [`imports.py · _enqueue_import_worker_task @131`](../../apps/api/app/api/v1/endpoints/imports.py#L131) |
 | 298 | same-job, same-job | Shared | [`imports.py · _in_process @239`](../../apps/api/app/api/v1/endpoints/imports.py#L239), [`import_dispatch.py · _in_process @80`](../../apps/api/app/services/imports/import_dispatch.py#L80) |
 
-The shipment and CST compute wrappers are identical after normalization (group 15). The CST, shipment and CPOR apply-summary helpers also score 1 (group 18). Their summary chips and confidence cells have high, lower-than-one scores (groups 2 and 78). The three header detectors are grouped by name without a similarity score (group 161). Their search bounds and scoring policies must be compared before a swap. See the linked group members above.
+ASSERTED — baseline group 2 marked the three summary-chip helpers as identical after normalization. Its group 18 scored the three apply-summary helpers at 0.99. The delta pass uses a different token comparator, so a score change alone cannot establish a code change. Baseline group 163 is the header trio, renumbered 161 in the refreshed map. The shipment and CST compute wrappers are identical after normalization (group 15). In the refreshed map the CST, shipment and CPOR apply-summary helpers also score 1 (group 18). Their summary chips and confidence cells have high, lower-than-one scores (groups 2 and 78). The three header detectors are grouped by name without a similarity score (group 161). Their search bounds and scoring policies must be compared before a swap. See the linked group members above.
 
 
 ## 3. Speed from saved jobs
 
-ASSERTED — read-only observation from local `cip` on 2026-12-11. The identity query returned `cip` and the session reported `transaction_read_only = on`. The sample takes the three highest job IDs per importer, including failures. Population counts include all saved statuses. A variable customer mapping or the older group-intake metadata identifies the group flow. [Job timestamps](../../apps/api/app/models/ingestion.py#L84), [group discriminator](../../apps/api/app/services/imports/customer_sell_through.py#L1345).
+ASSERTED — read-only observation from local `cip` on 2026-12-11. The identity query returned `cip` and the session reported `transaction_read_only = on`. The sample takes up to three highest job IDs per path, including failures. A read-only follow-up on 12 December split shipment by the mail marker. All three latest mail records failed before a start time was recorded, so the table also shows all three completed mail jobs. Of the 56 shipment records, 42 have the marker. [Mail metadata](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L97). Population counts include all saved statuses. A variable customer mapping or the older group-intake metadata identifies the group flow. [Job timestamps](../../apps/api/app/models/ingestion.py#L84), [group discriminator](../../apps/api/app/services/imports/customer_sell_through.py#L1345).
 
 ASSERTED — seconds are completed_at minus started_at. Rates divide the specified row counter by that interval. It can span review, queuing or a retry. Stage timestamps outside that interval are retained as landmarks only. Current case-line counts can change on reparse. [Case ownership](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L878), [case lines](../../apps/api/app/models/commercial_lineup.py#L63), [PM timestamp begins during inference](../../apps/api/app/services/imports/product_master_workflow.py#L542).
 
 | Importer (population) | Job | Status | Rows and counter | Start (local SAST) | Seconds | Rows/s | Recorded stage landmarks or durations |
 |---|---:|---|---|---|---:|---:|---|
-| bulk_lineup_backfill (61) | 794 | completed | 120 · `lineup_parse_options.bu_report.per_tier.product.total_rows` | 2026-08-05 12:54:57 | 5.10 | 23.54 | No stage interval recorded |
-| bulk_lineup_backfill (61) | 792 | completed | 185 · `lineup_parse_options.bu_report.per_tier.product.total_rows` | 2026-08-04 16:55:46 | 5.42 | 34.13 | No stage interval recorded |
-| bulk_lineup_backfill (61) | 790 | completed | 289 · `lineup_parse_options.bu_report.per_tier.product.total_rows` | 2026-08-03 17:07:17 | 3.48 | 82.96 | No stage interval recorded |
+| bulk_lineup_backfill (61) | 794 | completed | 120 · `lineup_parse_options.bu_report.per_tier.product.total_rows` | 2026-08-05 12:54:57 | 5.10 | 23.54 | No interval in job metadata |
+| bulk_lineup_backfill (61) | 792 | completed | 185 · `lineup_parse_options.bu_report.per_tier.product.total_rows` | 2026-08-04 16:55:46 | 5.42 | 34.13 | No interval in job metadata |
+| bulk_lineup_backfill (61) | 790 | completed | 289 · `lineup_parse_options.bu_report.per_tier.product.total_rows` | 2026-08-03 17:07:17 | 3.48 | 82.96 | No interval in job metadata |
 | cpor_historical_cases (5) | 978 | completed_with_errors | 18,302 · `cpor_historical.row_count` | 2026-08-13 10:26:31 | 651.24 | 28.10 | cpor_historical.apply.completed_at 2026-08-13 08:37:22+0000 |
 | cpor_historical_cases (5) | 560 | completed_with_errors | 17,256 · `cpor_historical.row_count` | 2026-07-23 14:07:26 | 722,454.71 | 0.02 | cpor_historical.apply.completed_at 2026-07-31 20:48:21+0000 |
-| cpor_historical_cases (5) | 559 | completed | 17,256 · `cpor_historical.row_count` | 2026-07-22 16:48:32 | 102.89 | 167.72 | No stage interval recorded |
+| cpor_historical_cases (5) | 559 | completed | 17,256 · `cpor_historical.row_count` | 2026-07-22 16:48:32 | 102.89 | 167.72 | No interval in job metadata |
 | cpor_payment_evidence (2) | 977 | completed | 3,375 · `cpor_payment_evidence.staged_rows` | 2026-08-12 12:28:25 | 239.99 | 14.06 | pipeline_started_at 2026-08-12 10:28:25+0000 |
-| cpor_payment_evidence (2) | 976 | failed | unrecorded | unrecorded | unrecorded | — | No stage interval recorded |
-| CST group (4) | 1713 | completed | 385,589 · `customer_sellthrough_flat.total_rows` | 2026-12-10 16:53:20 | 546.85 | 705.11 | No stage interval recorded |
-| CST group (4) | 1712 | completed | 385,589 · `customer_sellthrough_flat.total_rows` | 2026-12-10 17:10:53 | 557.24 | 691.97 | No stage interval recorded |
-| CST group (4) | 1711 | failed | unrecorded | 2026-12-09 19:20:12 | 1,070.03 | — | No stage interval recorded |
-| CST single (132) | 1709 | completed | 10,807 · `customer_sellthrough_flat.total_rows` | 2026-12-09 11:08:51 | 198.63 | 54.41 | No stage interval recorded |
-| CST single (132) | 1708 | completed_with_errors | 8 · `inferred_schema.row_count` | 2026-12-09 10:55:39 | 4.24 | 1.89 | No stage interval recorded |
-| CST single (132) | 1707 | completed_with_errors | 8 · `inferred_schema.row_count` | 2026-12-09 10:55:08 | 5.82 | 1.38 | No stage interval recorded |
-| current_lineup (10) | 789 | completed | 2 · `linked case lines (current)` | 2026-08-03 14:42:23 | 3.14 | 0.64 | No stage interval recorded |
-| current_lineup (10) | 788 | completed | 63 · `linked case lines (current)` | 2026-08-03 14:42:20 | 3.09 | 20.41 | No stage interval recorded |
-| current_lineup (10) | 787 | completed | 63 · `linked case lines (current)` | 2026-08-03 14:39:56 | 2.91 | 21.67 | No stage interval recorded |
+| cpor_payment_evidence (2) | 976 | failed | unrecorded | unrecorded | unrecorded | — | No interval in job metadata |
+| CST group (4) | 1713 | completed | 385,589 · `customer_sellthrough_flat.total_rows` | 2026-12-10 16:53:20 | 546.85 | 705.11 | No interval in job metadata |
+| CST group (4) | 1712 | completed | 385,589 · `customer_sellthrough_flat.total_rows` | 2026-12-10 17:10:53 | 557.24 | 691.97 | No interval in job metadata |
+| CST group (4) | 1711 | failed | unrecorded | 2026-12-09 19:20:12 | 1,070.03 | — | No interval in job metadata |
+| CST single (132) | 1709 | completed | 10,807 · `customer_sellthrough_flat.total_rows` | 2026-12-09 11:08:51 | 198.63 | 54.41 | No interval in job metadata |
+| CST single (132) | 1708 | completed_with_errors | 8 · `inferred_schema.row_count` | 2026-12-09 10:55:39 | 4.24 | 1.89 | No interval in job metadata |
+| CST single (132) | 1707 | completed_with_errors | 8 · `inferred_schema.row_count` | 2026-12-09 10:55:08 | 5.82 | 1.38 | No interval in job metadata |
+| current_lineup (10) | 789 | completed | 2 · `linked case lines (current)` | 2026-08-03 14:42:23 | 3.14 | 0.64 | No interval in job metadata |
+| current_lineup (10) | 788 | completed | 63 · `linked case lines (current)` | 2026-08-03 14:42:20 | 3.09 | 20.41 | No interval in job metadata |
+| current_lineup (10) | 787 | completed | 63 · `linked case lines (current)` | 2026-08-03 14:39:56 | 2.91 | 21.67 | No interval in job metadata |
 | distributor_inventory (71) | 1670 | completed | 36,275 · `dsi_validate_rows_committed` | 2026-10-18 21:08:04 | 251.43 | 144.28 | distributor_si.applied_at 2026-10-18 19:15:01+0000<br>dsi_validate_checkpoint_at 2026-10-18 19:12:15+0000<br>dsi_post_validate_auto_apply.queued_at 2026-10-18 11:51:42+0000 |
-| distributor_inventory (71) | 1668 | completed_with_errors | 36,276 · `inferred_schema.row_count` | 2026-10-16 16:59:32 | 11.67 | 3,107.96 | No stage interval recorded |
+| distributor_inventory (71) | 1668 | completed_with_errors | 36,276 · `inferred_schema.row_count` | 2026-10-16 16:59:32 | 11.67 | 3,107.96 | No interval in job metadata |
 | distributor_inventory (71) | 604 | completed_with_errors | 513 · `dsi_validate_rows_committed` | 2026-07-30 17:52:28 | 9.46 | 54.24 | dsi_validate_checkpoint_at 2026-07-30 15:52:37+0000 |
-| inbound_shipments (56) | 1697 | completed | 8,071 · `shipment_evidence.total_lines_written_estimate` | 2026-10-29 14:06:51 | 8,499.53 | 0.95 | shipment_evidence.processed_at 2026-11-02 07:19:14+0000 |
-| inbound_shipments (56) | 1696 | completed | 8,068 · `shipment_evidence.total_lines_written_estimate` | 2026-10-29 13:09:30 | 2,292.18 | 3.52 | shipment_evidence.processed_at 2026-10-29 11:15:06+0000 |
-| inbound_shipments (56) | 1695 | completed | 7,935 · `shipment_evidence.total_lines_written_estimate` | 2026-10-29 12:05:21 | 3,088.30 | 2.57 | shipment_evidence.processed_at 2026-10-29 10:18:39+0000 |
-| product_master (6) | 95 | completed | 978 · `pm_staged_row_count` | 2026-06-18 21:58:57 | 533.34 | 1.83 | No stage interval recorded |
-| product_master (6) | 88 | completed | 17,591 · `pm_staged_row_count` | 2026-06-15 18:02:59 | 997.66 | 17.63 | No stage interval recorded |
-| product_master (6) | 31 | completed | 17,136 · `pm_staged_row_count` | 2026-05-31 21:52:59 | 39,975.82 | 0.43 | No stage interval recorded |
-| unified_lineup (9) | 299 | completed | 104 · `lineup_bu_resolution.per_tier.product.total_rows` | 2026-07-03 15:46:19 | 14.34 | 7.25 | No stage interval recorded |
-| unified_lineup (9) | 298 | completed | 104 · `lineup_bu_resolution.per_tier.product.total_rows` | 2026-07-03 10:44:40 | 14.50 | 7.17 | No stage interval recorded |
-| unified_lineup (9) | 222 | completed | 159 · `linked case lines (current)` | 2026-06-28 21:20:34 | 3.34 | 47.68 | No stage interval recorded |
+| Shipment without mail marker (14) | 1697 | completed | 8,071 · `shipment_evidence.total_lines_written_estimate` | 2026-10-29 14:06:51 | 8,499.53 | 0.95 | shipment_evidence.processed_at 2026-11-02 07:19:14+0000 |
+| Shipment without mail marker (14) | 1696 | completed | 8,068 · `shipment_evidence.total_lines_written_estimate` | 2026-10-29 13:09:30 | 2,292.18 | 3.52 | shipment_evidence.processed_at 2026-10-29 11:15:06+0000 |
+| Shipment without mail marker (14) | 1695 | completed | 7,935 · `shipment_evidence.total_lines_written_estimate` | 2026-10-29 12:05:21 | 3,088.30 | 2.57 | shipment_evidence.processed_at 2026-10-29 10:18:39+0000 |
+| Shipment mailbox (42) | 1345 | failed | unrecorded | unrecorded | unrecorded | — | No start time or row count |
+| Shipment mailbox (42) | 1344 | failed | unrecorded | unrecorded | unrecorded | — | No start time or row count |
+| Shipment mailbox (42) | 1343 | failed | unrecorded | unrecorded | unrecorded | — | No start time or row count |
+| Shipment mailbox (42) | 1339 | completed | 7,800 · `shipment_evidence.total_lines_written_estimate` | 2026-09-14 09:38:58 | 348.18 | 22.40 | processed_at 2026-09-14 07:44:06 UTC |
+| Shipment mailbox (42) | 1326 | completed | 7,702 · `shipment_evidence.total_lines_written_estimate` | 2026-09-02 17:12:46 | 560.32 | 13.75 | processed_at 2026-09-02 15:21:09 UTC |
+| Shipment mailbox (42) | 1159 | completed | 7,480 · `shipment_evidence.total_lines_written_estimate` | 2026-08-18 11:54:06 | 131.47 | 56.90 | processed_at 2026-08-18 09:55:57 UTC |
+| product_master (6) | 95 | completed | 978 · `pm_staged_row_count` | 2026-06-18 21:58:57 | 533.34 | 1.83 | No interval in job metadata |
+| product_master (6) | 88 | completed | 17,591 · `pm_staged_row_count` | 2026-06-15 18:02:59 | 997.66 | 17.63 | No interval in job metadata |
+| product_master (6) | 31 | completed | 17,136 · `pm_staged_row_count` | 2026-05-31 21:52:59 | 39,975.82 | 0.43 | No interval in job metadata |
+| unified_lineup (9) | 299 | completed | 104 · `lineup_bu_resolution.per_tier.product.total_rows` | 2026-07-03 15:46:19 | 14.34 | 7.25 | No interval in job metadata |
+| unified_lineup (9) | 298 | completed | 104 · `lineup_bu_resolution.per_tier.product.total_rows` | 2026-07-03 10:44:40 | 14.50 | 7.17 | No interval in job metadata |
+| unified_lineup (9) | 222 | completed | 159 · `linked case lines (current)` | 2026-06-28 21:20:34 | 3.34 | 47.68 | No interval in job metadata |
 
 ASSERTED — the query returned no job population for historical line-up, customer master, distributor master, CPOR claim evidence, SKU economics, customer calendar, CST article aliases, listing CSV, competitor prices, the five scaffold slugs or the legacy fallback. Direct-request flows in §1 have no comparable job-clock measurement in this sample. Missing counters stay blank even when a file exists.
 
 ASSERTED — the displayed landmarks do not supply paired parser, resolver, steward and writer times. Shipment emits stage durations to logs, and DSI can profile its row loop and insert time in-process. Neither establishes a timing series on these sampled job records. [Shipment logger](../../apps/api/app/services/imports/shipment_evidence_import.py#L1259), [DSI insert timer](../../apps/api/app/services/imports/distributor_sales_inventory.py#L1881), [DSI loop timer](../../apps/api/app/services/imports/distributor_sales_inventory.py#L3100).
 
+
+### Task timings for the same jobs
+
+ASSERTED — on 12 December, a read-only query to `cip` matched `task_run.entity_type = import_job` and `entity_id = import_job.id`. Times are seconds from started_at to finished_at, grouped by task, state and job across all attempts. The paired column excludes missing or reversed intervals. Multiple runs can overlap or occur after the saved job end. A successful task can return a failed import result. Never sum these rows as a job duration. [Task ledger](../../apps/api/app/models/task_run.py#L13), [job clock](../../apps/api/app/models/ingestion.py#L84).
+
+| Job | Task | State | Paired / attempts | Min s | Median s | Max s |
+|---:|---|---|---:|---:|---:|---:|
+| 1713 | `imports.cst_resolution_plan_compute` | succeeded | 2 / 2 | 0.006 | 0.031 | 0.056 |
+| 1713 | `imports.flush_deferred_dsi_post_validate_auto_apply` | succeeded | 1 / 1 | 0.005 | 0.005 | 0.005 |
+| 1713 | `imports.process_job` | succeeded | 1 / 1 | 547.222 | 547.222 | 547.222 |
+| 1712 | `imports.cst_bulk_ignore` | succeeded | 5 / 5 | 0.096 | 0.366 | 0.975 |
+| 1712 | `imports.cst_resolution_plan_compute` | succeeded | 24 / 24 | 0.009 | 0.016 | 0.159 |
+| 1712 | `imports.process_job` | succeeded | 2 / 2 | 504.101 | 530.820 | 557.539 |
+| 1711 | `imports.process_job` | succeeded | 2 / 2 | 1.370 | 217.198 | 433.025 |
+| 1709 | `imports.cst_apply` | succeeded | 1 / 1 | 4.551 | 4.551 | 4.551 |
+| 1709 | `imports.cst_bulk_ignore` | succeeded | 1 / 1 | 0.224 | 0.224 | 0.224 |
+| 1709 | `imports.cst_resolution_plan_apply` | succeeded | 1 / 1 | 38.003 | 38.003 | 38.003 |
+| 1709 | `imports.cst_resolution_plan_compute` | succeeded | 4 / 4 | 0.009 | 0.015 | 0.016 |
+| 1709 | `imports.flush_deferred_dsi_post_validate_auto_apply` | succeeded | 1 / 1 | 0.012 | 0.012 | 0.012 |
+| 1709 | `imports.process_job` | succeeded | 1 / 1 | 45.721 | 45.721 | 45.721 |
+| 1708 | `imports.process_job` | succeeded | 1 / 1 | 4.265 | 4.265 | 4.265 |
+| 1707 | `imports.process_job` | succeeded | 1 / 1 | 5.834 | 5.834 | 5.834 |
+| 1697 | `imports.process_job` | succeeded | 1 / 1 | 452.952 | 452.952 | 452.952 |
+| 1697 | `imports.shipment_apply` | succeeded | 1 / 1 | 262.668 | 262.668 | 262.668 |
+| 1697 | `imports.shipment_resolution_plan_apply` | succeeded | 2 / 2 | 5.527 | 112.840 | 220.154 |
+| 1697 | `imports.shipment_resolution_plan_compute` | succeeded | 52 / 52 | 0.285 | 0.822 | 10.538 |
+| 1696 | `imports.process_job` | succeeded | 1 / 1 | 336.069 | 336.069 | 336.069 |
+| 1696 | `imports.shipment_apply` | succeeded | 1 / 1 | 215.305 | 215.305 | 215.305 |
+| 1696 | `imports.shipment_bulk_ignore` | succeeded | 1 / 1 | 0.162 | 0.162 | 0.162 |
+| 1696 | `imports.shipment_resolution_plan_apply` | succeeded | 3 / 3 | 2.685 | 30.130 | 225.031 |
+| 1696 | `imports.shipment_resolution_plan_compute` | succeeded | 64 / 64 | 0.225 | 0.522 | 6.206 |
+| 1695 | `imports.flush_deferred_dsi_post_validate_auto_apply` | succeeded | 1 / 1 | 0.014 | 0.014 | 0.014 |
+| 1695 | `imports.process_job` | succeeded | 1 / 1 | 798.846 | 798.846 | 798.846 |
+| 1695 | `imports.shipment_apply` | succeeded | 1 / 1 | 212.088 | 212.088 | 212.088 |
+| 1695 | `imports.shipment_bulk_ignore` | succeeded | 1 / 1 | 0.103 | 0.103 | 0.103 |
+| 1695 | `imports.shipment_resolution_plan_apply` | succeeded | 5 / 5 | 0.923 | 1.821 | 187.988 |
+| 1695 | `imports.shipment_resolution_plan_compute` | succeeded | 55 / 55 | 0.216 | 0.515 | 4.456 |
+| 1670 | `imports.dsi_apply` | running | 0 / 2 | — | — | — |
+| 1670 | `imports.dsi_apply` | succeeded | 4 / 4 | 0.070 | 54.158 | 217.428 |
+| 1670 | `imports.dsi_bulk_ignore` | succeeded | 4 / 4 | 0.078 | 0.589 | 3.631 |
+| 1670 | `imports.dsi_forecasting` | succeeded | 1 / 1 | 172.269 | 172.269 | 172.269 |
+| 1670 | `imports.dsi_resolution_plan_apply` | succeeded | 6 / 6 | 6.352 | 8.860 | 32.102 |
+| 1670 | `imports.dsi_resolution_plan_compute` | succeeded | 32 / 32 | 5.197 | 7.245 | 20.111 |
+| 1670 | `imports.dsi_soh_reconciliation` | succeeded | 1 / 1 | 43.781 | 43.781 | 43.781 |
+| 1670 | `imports.dsi_velocity_compute` | succeeded | 1 / 1 | 38.153 | 38.153 | 38.153 |
+| 1670 | `imports.flush_deferred_dsi_post_validate_auto_apply` | succeeded | 1 / 1 | 0.031 | 0.031 | 0.031 |
+| 1670 | `imports.process_job` | succeeded | 10 / 10 | 249.311 | 271.702 | 647.883 |
+| 1668 | `imports.process_job` | succeeded | 1 / 1 | 11.967 | 11.967 | 11.967 |
+| 1159 | `imports.shipment_resolution_plan_compute` | succeeded | 1 / 1 | 1.063 | 1.063 | 1.063 |
+| 978 | `imports.flush_deferred_dsi_post_validate_auto_apply` | succeeded | 1 / 1 | 0.017 | 0.017 | 0.017 |
+| 794 | `commercial_planner.parse_lineup_case` | succeeded | 1 / 1 | 5.423 | 5.423 | 5.423 |
+| 792 | `commercial_planner.parse_lineup_case` | succeeded | 1 / 1 | 5.744 | 5.744 | 5.744 |
+| 790 | `commercial_planner.parse_lineup_case` | succeeded | 1 / 1 | 6.292 | 6.292 | 6.292 |
+| 604 | `imports.dsi_resolution_plan_compute` | succeeded | 2 / 2 | 2.588 | 2.808 | 3.029 |
+| 604 | `imports.process_job` | succeeded | 1 / 1 | 10.059 | 10.059 | 10.059 |
+| 560 | `imports.process_job` | succeeded | 0 / 1 | — | — | — |
+| 559 | `imports.process_job` | succeeded | 1 / 1 | 103.353 | 103.353 | 103.353 |
+| 299 | `commercial_planner.parse_lineup_case` | succeeded | 1 / 1 | 15.153 | 15.153 | 15.153 |
+| 299 | `imports.flush_deferred_dsi_post_validate_auto_apply` | succeeded | 1 / 1 | 0.006 | 0.006 | 0.006 |
+| 298 | `commercial_planner.parse_lineup_case` | succeeded | 1 / 1 | 15.560 | 15.560 | 15.560 |
+| 222 | `commercial_planner.parse_lineup_case` | succeeded | 1 / 1 | 3.547 | 3.547 | 3.547 |
+
+ASSERTED — no linked task rows for jobs 31, 88, 95, 787–789, 976–977, 1326, 1339 or 1343–1345. Job 560 has no paired process timestamps. Job 978 has only a deferred-work flush. The ledger measures whole task executions. It gives no independent time for opening the workbook, header inference, staging SQL or product matching inside a process task.
+
+ASSERTED — on CST job 1709 the process task took 45.721 s, resolution-plan apply took 38.003 s and fact apply took 4.551 s. On shipment job 1697 the corresponding process and fact-apply tasks took 452.952 s and 262.668 s. The median plan computation was 0.015 s on job 1709, 0.822 s on 1697 and 7.245 s on DSI 1670. Their candidate counts and policies differ, so these observations cannot establish a faster algorithm.
 
 ## 4. Quality and trade-offs
 
@@ -1140,6 +1249,7 @@ ASSERTED — the displayed landmarks do not supply paired parser, resolver, stew
 | CST workbook and staging | Snapshots job options and commits before expensive workbook parsing. The group path reuses approved customers, aliases and locations within a run. | The staging loops add ORM objects individually. Fact write already groups source keys and upserts in chunks. Swapping staging requires preserving candidate evidence and scope. | [`customer_sell_through.py:1310`](../../apps/api/app/services/imports/customer_sell_through.py#L1310), [`customer_sell_through.py:1408`](../../apps/api/app/services/imports/customer_sell_through.py#L1408), [`customer_sell_through.py:1427`](../../apps/api/app/services/imports/customer_sell_through.py#L1427), [`customer_sell_through.py:1626`](../../apps/api/app/services/imports/customer_sell_through.py#L1626), [`customer_sell_through.py:1734`](../../apps/api/app/services/imports/customer_sell_through.py#L1734), [`customer_sell_through_apply.py:653`](../../apps/api/app/services/imports/customer_sell_through_apply.py#L653) |
 | DSI matcher | Preloads party and product resolution caches. Product eligibility can depend on evidence date and historical mode. Distributor/month shipment evidence can distinguish otherwise eligible twins. | The adapter must retain provenance, ambiguity and historical eligibility. A previously approved alias can currently decide before automatic SKU tiers. | [`distributor_sales_inventory.py:749`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L749), [`distributor_sales_inventory.py:951`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L951), [`distributor_sales_inventory.py:902`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L902), [`dsi_product_shipment_tiebreak.py:183`](../../apps/api/app/services/imports/dsi_product_shipment_tiebreak.py#L183) |
 | DSI staging and apply | Buffers staging dictionaries, commits progress/checkpoints and records figure changes around fact writes. Plan apply can use bulk target groups and checkpoints. | Each commit boundary is observable to resume/progress code. A shared writer must preserve checkpoint meaning. | [`distributor_sales_inventory.py:1836`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L1836), [`dsi_line_supersede.py:83`](../../apps/api/app/services/imports/dsi_line_supersede.py#L83), [`dsi_resolution_plan_apply_sync.py:229`](../../apps/api/app/services/imports/dsi_resolution_plan_apply_sync.py#L229) |
+| Shipment mailbox | Detects duplicate attachments and stops unknown mappings for review. | Only ready provisional decisions can run unattended. Preserve that restriction when consolidating dispatch. | [shipment_intake.py:179](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L179), [shipment_intake.py:140](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L140) |
 | Shipment | Streams cached workbook cells, distinguishes report types, resolves against evidence dates and selects conflict sets for open versus shipped facts. | Reading a worksheet into a dataframe still materializes rows. Open orders and shipped events use different identities. | [`shipment_evidence_import.py:1215`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1215), [`shipment_evidence_import.py:1134`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1134), [`shipment_evidence_report_detect.py:28`](../../apps/api/app/services/imports/shipment_evidence_report_detect.py#L28), [`shipment_evidence_import.py:389`](../../apps/api/app/services/imports/shipment_evidence_import.py#L389), [`shipment_inbound_facts.py:240`](../../apps/api/app/services/imports/shipment_inbound_facts.py#L240), [`shipment_inbound_facts.py:319`](../../apps/api/app/services/imports/shipment_inbound_facts.py#L319) |
 | Historical line-up | Scores sheets and indexes SKU, part number and models plus customer/distributor tokens before iterating. | Historical row facts and row refusal results belong to this importer. Product tiers are embedded inside its transaction. | [`historical_lineup.py:247`](../../apps/api/app/services/imports/historical_lineup.py#L247), [`historical_lineup.py:490`](../../apps/api/app/services/imports/historical_lineup.py#L490), [`historical_lineup.py:677`](../../apps/api/app/services/imports/historical_lineup.py#L677), [`historical_lineup.py:806`](../../apps/api/app/services/imports/historical_lineup.py#L806) |
 | Current, unified and bulk line-up | Share case parsing and per-case lines. Bulk preview slices by business unit and checks both same-batch and existing-case collisions. | A bulk preview can independently resolve product identity before the actual parse. Both paths must agree about eligibility before a case can supersede another. | [`lineup_case_parser.py:322`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L322), [`lineup_case_parser.py:736`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L736), [`lineup_bulk_backfill_preview.py:415`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_preview.py#L415), [`lineup_bulk_backfill_preview.py:649`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_preview.py#L649), [`lineup_case_supersession.py:117`](../../apps/api/app/services/commercial_planner/lineup_case_supersession.py#L117) |
@@ -1158,12 +1268,12 @@ ASSERTED — the displayed landmarks do not supply paired parser, resolver, stew
 
 ## 5. Decisions and consolidation order
 
-**PROPOSAL — Warren decides each stage below.** “Users” means importer paths using the cited implementation today. The two CST feed modes count separately. The population and throughput evidence is in §3. Its rates measure whole job intervals. No sampled job provides a controlled, per-stage comparison of these alternatives. The recommendations use observable behavior and caller coverage where a stage rate is unavailable.
+**PROPOSAL — Warren decides each stage below.** “Users” means importer paths using the cited implementation today. The two CST feed modes count separately. The population and throughput evidence is in §3. Its rates measure whole job intervals. The task timing table reports process, plan and apply durations where recorded. No sampled job provides a controlled comparison of alternatives. The recommendations use observable behavior and caller coverage where a stage rate is unavailable.
 
 | Stage | Proposed canonical implementation and scope | Evidence for the choice |
 |---|---|---|
 | Entry page | PROPOSAL — use the import centre as the catalogue. Deep-link to case-, customer- and permission-scoped screens with their existing context. | Already hosts DSI, shipment, PM, both masters, CST and bulk/unified line-up. [`page.tsx:565`](../../apps/web/src/app/%28app%29/admin/imports/page.tsx#L565), [`page.tsx:2265`](../../apps/web/src/app/%28app%29/commercial-planner/page.tsx#L2265), [`page.tsx:16`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/[id]/page.tsx#L16) |
-| Upload and storage | PROPOSAL — one persisted-upload function built around the storage backend and raw-file metadata. Direct preview can remain in memory. | Four independently wired job-storage call sites already use the same backend. [`local.py:13`](../../apps/api/app/storage/local.py#L13), [`imports.py:762`](../../apps/api/app/api/v1/endpoints/imports.py#L762), [`imports_product_master.py:118`](../../apps/api/app/api/v1/endpoints/imports_product_master.py#L118), [`cst_batch.py:267`](../../apps/api/app/services/imports/cst_batch.py#L267), [`dsi_batch.py:187`](../../apps/api/app/services/imports/dsi_batch.py#L187) |
+| Upload and storage | PROPOSAL — one persisted-upload function built around the storage backend and raw-file metadata. Direct preview can remain in memory. | Five independently wired job-storage call sites already use the same backend. [`local.py:13`](../../apps/api/app/storage/local.py#L13), [`imports.py:762`](../../apps/api/app/api/v1/endpoints/imports.py#L762), [`imports_product_master.py:118`](../../apps/api/app/api/v1/endpoints/imports_product_master.py#L118), [`cst_batch.py:267`](../../apps/api/app/services/imports/cst_batch.py#L267), [`dsi_batch.py:187`](../../apps/api/app/services/imports/dsi_batch.py#L187), [shipment_intake.py:85](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L85) |
 | Workbook read | PROPOSAL — use historical CPOR’s streaming opener as the XLSX core of one tabular reader. Preserve CSV/xlrd engines and a dataframe adapter. | One current user of the opener; payment, calendar and shipment each implement compatible cached-value streaming. CST has two consumers of its transaction-free parse boundary and the 692–705 rows/s group examples. [`parser.py:16`](../../apps/api/app/services/cpor/historical_import/parser.py#L16), [`parser.py:114`](../../apps/api/app/services/cpor/payment_evidence/parser.py#L114), [`parser.py:218`](../../apps/api/app/services/cpor/customer_calendar/parser.py#L218), [`shipment_evidence_import.py:1215`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1215), [`customer_sell_through.py:1414`](../../apps/api/app/services/imports/customer_sell_through.py#L1414) |
 | Sheet and header detection | PROPOSAL — extract the DSI framed-sheet selection loop. Inject scoring, max sniff depth, dual header merge and explicit profile-row overrides. | One DSI owner, three same-name detectors and a separate planner detector. DSI already honors a steward header override. [`dsi_workbook.py:371`](../../apps/api/app/services/imports/dsi_workbook.py#L371), [`customer_sell_through_flat.py:413`](../../apps/api/app/services/imports/parsers/customer_sell_through_flat.py#L413), [`historical_lineup.py:247`](../../apps/api/app/services/imports/historical_lineup.py#L247), [`lineup_case_parser.py:134`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L134) |
 | Column mapping and memory | PROPOSAL — use CST’s signature/owner lookup as the memory interface. Supply importer-specific keys and allow explicit profile selection. | Two CST paths use it. DSI remembers source mappings, shipment remembers sheet sets, and PM remembers dispositions. A matching header list alone cannot identify all four. [`cst_layouts.py:669`](../../apps/api/app/services/imports/cst_layouts.py#L669), [`dsi_mapping_workflow.py:784`](../../apps/api/app/services/imports/dsi_mapping_workflow.py#L784), [`shipment_field_mapping.py:275`](../../apps/api/app/services/imports/shipment_field_mapping.py#L275), [`pm_mapping_memory.py:77`](../../apps/api/app/services/imports/pm_mapping_memory.py#L77) |
@@ -1177,10 +1287,10 @@ ASSERTED — the displayed landmarks do not supply paired parser, resolver, stew
 | Plan compute | PROPOSAL — extract the CST synchronous compute wrapper and inject the domain plan builder. | Two normalized-identical file implementations (CST and shipment); historical CPOR has the same worker role. Preserve DSI’s extra progress work. [`cst_resolution_plan_compute_sync.py:14`](../../apps/api/app/services/imports/cst_resolution_plan_compute_sync.py#L14), [`shipment_resolution_plan_compute_sync.py:14`](../../apps/api/app/services/imports/shipment_resolution_plan_compute_sync.py#L14), [`resolution_plan_compute_sync.py:14`](../../apps/api/app/services/cpor/historical_import/resolution_plan_compute_sync.py#L14), [`dsi_resolution_plan_compute_sync.py:14`](../../apps/api/app/services/imports/dsi_resolution_plan_compute_sync.py#L14) |
 | Plan apply | PROPOSAL — use DSI’s checkpointed apply orchestrator with importer-owned action executors. | One DSI owner. Four importer families implement their own orchestration; DSI persists progress and has a fallback for actions that cannot be combined. [`dsi_resolution_plan_apply_sync.py:229`](../../apps/api/app/services/imports/dsi_resolution_plan_apply_sync.py#L229), [`dsi_resolution_plan_apply_sync.py:345`](../../apps/api/app/services/imports/dsi_resolution_plan_apply_sync.py#L345), [`cst_resolution_plan_apply_sync.py:46`](../../apps/api/app/services/imports/cst_resolution_plan_apply_sync.py#L46), [`shipment_resolution_plan_apply_sync.py:44`](../../apps/api/app/services/imports/shipment_resolution_plan_apply_sync.py#L44), [`resolution_plan_apply_sync.py:34`](../../apps/api/app/services/cpor/historical_import/resolution_plan_apply_sync.py#L34) |
 | Plan enqueue | PROPOSAL — factor the CST compute/apply dispatcher into the shared task-slot registry. Keep existing task names and response payloads. | CST dispatches both actions; CPOR duplicates the pattern. Shipment multiplexes additional bulk actions. [`cst_resolution_plan_enqueue.py:62`](../../apps/api/app/services/imports/cst_resolution_plan_enqueue.py#L62), [`resolution_plan_enqueue.py:67`](../../apps/api/app/services/cpor/historical_import/resolution_plan_enqueue.py#L67), [`shipment_bulk_steward_enqueue.py:165`](../../apps/api/app/services/imports/shipment_bulk_steward_enqueue.py#L165) |
-| Steward UI | PROPOSAL — keep ImportStewardCandidateWorkspace canonical and move summary formatting, classification labels and confidence cells beside it. | Four actual mounts, and 25 scoped UI comparison groups in §2. [`CstImportJobResolutionSection.tsx:545`](../../apps/web/src/app/%28app%29/admin/imports/CstImportJobResolutionSection.tsx#L545), [`DsiImportJobResolutionSection.tsx:578`](../../apps/web/src/app/%28app%29/admin/imports/DsiImportJobResolutionSection.tsx#L578), [`ShipmentImportJobResolutionSection.tsx:501`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/ShipmentImportJobResolutionSection.tsx#L501), [`CporHistoricalImportJobResolutionSection.tsx:519`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/historical-import/CporHistoricalImportJobResolutionSection.tsx#L519) |
+| Steward UI | PROPOSAL — keep ImportStewardCandidateWorkspace canonical and move summary formatting, classification labels and confidence cells beside it. | Four actual mounts, and 23 scoped UI comparison groups in §2. [`CstImportJobResolutionSection.tsx:545`](../../apps/web/src/app/%28app%29/admin/imports/CstImportJobResolutionSection.tsx#L545), [`DsiImportJobResolutionSection.tsx:578`](../../apps/web/src/app/%28app%29/admin/imports/DsiImportJobResolutionSection.tsx#L578), [`ShipmentImportJobResolutionSection.tsx:501`](../../apps/web/src/app/%28app%29/admin/shipment-evidence/ShipmentImportJobResolutionSection.tsx#L501), [`CporHistoricalImportJobResolutionSection.tsx:519`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/historical-import/CporHistoricalImportJobResolutionSection.tsx#L519) |
 | Apply and fact write | PROPOSAL — share the chunked conflict-write primitive exemplified by CPOR claim evidence. Keep the existing domain writer as the sole owner of its table, conflict columns and transaction. | One claim writer. CST, shipment and payment also have bulk upserts with different identities. PM creates catalogue rows and calendar performs locked replacement. [`claim_evidence_apply.py:230`](../../apps/api/app/services/cpor/claim_evidence_apply.py#L230), [`customer_sell_through_apply.py:653`](../../apps/api/app/services/imports/customer_sell_through_apply.py#L653), [`shipment_inbound_facts.py:319`](../../apps/api/app/services/imports/shipment_inbound_facts.py#L319), [`apply_sync.py:193`](../../apps/api/app/services/cpor/payment_evidence/apply_sync.py#L193), [`product_import_sync.py:323`](../../apps/api/app/services/catalog/product_import_sync.py#L323), [`pipeline.py:445`](../../apps/api/app/services/cpor/customer_calendar/pipeline.py#L445) |
 | Supersession | PROPOSAL — use DSI’s prefetch/before/after sequence as a shared hook. Require independently selected replacement policies for figures, cases and upload-scoped rows. | One DSI owner. CST carries individual figures forward; lineup can carry PO links; calendar deletes only the affected upload slice. [`dsi_line_supersede.py:83`](../../apps/api/app/services/imports/dsi_line_supersede.py#L83), [`dsi_line_supersede.py:136`](../../apps/api/app/services/imports/dsi_line_supersede.py#L136), [`customer_sell_through_supersede.py:111`](../../apps/api/app/services/imports/customer_sell_through_supersede.py#L111), [`lineup_case_supersession.py:33`](../../apps/api/app/services/commercial_planner/lineup_case_supersession.py#L33), [`pipeline.py:457`](../../apps/api/app/services/cpor/customer_calendar/pipeline.py#L457) |
-| Progress and background tasks | PROPOSAL — use the existing slot registry for registration, discovery and clearing. Keep worker units and phases in each adapter. | One shared registry with discoverable slots. PM and lineup persist their own job-specific metadata. Job history currently cannot compare stage durations. [`import_background_slots.py:404`](../../apps/api/app/services/imports/import_background_slots.py#L404), [`import_background_slots.py:358`](../../apps/api/app/services/imports/import_background_slots.py#L358), [`product_master_workflow.py:1054`](../../apps/api/app/services/imports/product_master_workflow.py#L1054), [`lineup_parse_dispatch.py:43`](../../apps/api/app/services/commercial_planner/lineup_parse_dispatch.py#L43) |
+| Progress and background tasks | PROPOSAL — use the existing slot registry for registration, discovery and clearing. Keep worker units and phases in each adapter. | One shared registry with discoverable slots. PM and lineup persist their own job-specific metadata. The task ledger provides worker intervals. Job 1709 records 45.721 seconds for processing versus 4.551 for fact apply, with no internal parse timer. [`import_background_slots.py:404`](../../apps/api/app/services/imports/import_background_slots.py#L404), [`import_background_slots.py:358`](../../apps/api/app/services/imports/import_background_slots.py#L358), [`product_master_workflow.py:1054`](../../apps/api/app/services/imports/product_master_workflow.py#L1054), [`lineup_parse_dispatch.py:43`](../../apps/api/app/services/commercial_planner/lineup_parse_dispatch.py#L43) |
 
 ### Ordered call-site swaps
 
@@ -1194,7 +1304,7 @@ ASSERTED — the displayed landmarks do not supply paired parser, resolver, stew
 #### 2. Upload entry and storage
 
 - PROPOSAL — Use one catalogue of launch targets; keep the current dialog and case-context destinations. [`page.tsx:3079`](../../apps/web/src/app/%28app%29/admin/imports/page.tsx#L3079), [`page.tsx:3122`](../../apps/web/src/app/%28app%29/admin/imports/page.tsx#L3122), [`page.tsx:2265`](../../apps/web/src/app/%28app%29/commercial-planner/page.tsx#L2265), [`page.tsx:16`](../../apps/web/src/app/%28app%29/commercial-planner/cpor-cases/[id]/page.tsx#L16)
-- PROPOSAL — Swap four raw-file writes to the shared persistence function, retaining each job’s storage keys and ownership. [`imports.py:762`](../../apps/api/app/api/v1/endpoints/imports.py#L762), [`imports_product_master.py:118`](../../apps/api/app/api/v1/endpoints/imports_product_master.py#L118), [`cst_batch.py:267`](../../apps/api/app/services/imports/cst_batch.py#L267), [`dsi_batch.py:187`](../../apps/api/app/services/imports/dsi_batch.py#L187)
+- PROPOSAL — Swap five raw-file writes to the shared persistence function, retaining each job’s storage keys and ownership. [`imports.py:762`](../../apps/api/app/api/v1/endpoints/imports.py#L762), [`imports_product_master.py:118`](../../apps/api/app/api/v1/endpoints/imports_product_master.py#L118), [`cst_batch.py:267`](../../apps/api/app/services/imports/cst_batch.py#L267), [`dsi_batch.py:187`](../../apps/api/app/services/imports/dsi_batch.py#L187), [shipment_intake.py:85](../../apps/api/app/services/mailbox_ingest/shipment_intake.py#L85)
 
 #### 3. Pure reads and mapping
 
@@ -1213,24 +1323,4 @@ ASSERTED — the displayed landmarks do not supply paired parser, resolver, stew
 - PROPOSAL — Swap comparable party lookups to the scoped cache. Keep region/channel keys separate from per-customer stores. [`resolve.py:371`](../../apps/api/app/services/cpor/historical_import/resolve.py#L371), [`pipeline.py:294`](../../apps/api/app/services/cpor/customer_calendar/pipeline.py#L294), [`shipment_resolved_entities.py:65`](../../apps/api/app/services/imports/shipment_resolved_entities.py#L65), [`customer_sell_through.py:850`](../../apps/api/app/services/imports/customer_sell_through.py#L850), [`customer_sell_through.py:1686`](../../apps/api/app/services/imports/customer_sell_through.py#L1686)
 - PROPOSAL — Perform the D-068 swaps below after reconciling the named shadow differences. [`distributor_sales_inventory.py:2494`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L2494), [`shipment_evidence_import.py:413`](../../apps/api/app/services/imports/shipment_evidence_import.py#L413)
 
-#### 6. Staging and resumable steward writes
-
-- PROPOSAL — Replace CST ORM adds with buffered inserts carrying identical refusal/candidate evidence. Move the two CPOR staging callers only after conflict-target parity. [`customer_sell_through.py:1155`](../../apps/api/app/services/imports/customer_sell_through.py#L1155), [`customer_sell_through.py:1734`](../../apps/api/app/services/imports/customer_sell_through.py#L1734), [`pipeline.py:107`](../../apps/api/app/services/cpor/historical_import/pipeline.py#L107), [`pipeline.py:177`](../../apps/api/app/services/cpor/payment_evidence/pipeline.py#L177)
-- PROPOSAL — Use checkpointed plan apply at the worker boundary; keep each domain’s row selection, action executors and idempotency. [`tasks.py:325`](../../apps/api/app/worker/tasks.py#L325), [`tasks.py:361`](../../apps/api/app/worker/tasks.py#L361), [`tasks.py:393`](../../apps/api/app/worker/tasks.py#L393), [`tasks.py:594`](../../apps/api/app/worker/tasks.py#L594)
-
-#### 7. Fact identity and supersession last
-
-- PROPOSAL — Route existing chunked writes through the common statement primitive with the original keys and update columns. [`customer_sell_through_apply.py:653`](../../apps/api/app/services/imports/customer_sell_through_apply.py#L653), [`apply_sync.py:193`](../../apps/api/app/services/cpor/payment_evidence/apply_sync.py#L193), [`shipment_inbound_facts.py:319`](../../apps/api/app/services/imports/shipment_inbound_facts.py#L319)
-- PROPOSAL — Place explicit pre/post hooks around figure retirement and case replacement only when comparison includes ownership, audit history and linked POs. Preserve calendar’s lock and scoped delete. [`customer_sell_through_supersede.py:357`](../../apps/api/app/services/imports/customer_sell_through_supersede.py#L357), [`lineup_case_supersession.py:134`](../../apps/api/app/services/commercial_planner/lineup_case_supersession.py#L134), [`pipeline.py:445`](../../apps/api/app/services/cpor/customer_calendar/pipeline.py#L445)
-
-### D-068 remaining product call sites
-
-**DECIDED — use the named multi-identifier matcher. PROPOSAL — the following swaps preserve importer policy where the shared matcher returns ambiguity.** The decision log records clone-only comparisons: DSI had 16 changed products and 2,816 newly held rows; shipment had 228 changed products and 111 newly held. These gates concern which product receives a fact. Prior approval covers the matcher, while each migration needs its discrepancy disposition. [Recorded shadow results](../../docs/memory/CURRENT.md#L20), [D-068 addendum](../../docs/STEWARD_ENGINE_DECISIONS.md#L873).
-
-- **PROPOSAL — Article aliases and alias-era derivation.** Pass model in its named slot, preserve proposals and customer-specific twin evidence. [`cst_article_alias_import.py:271`](../../apps/api/app/services/imports/cst_article_alias_import.py#L271), [`cst_alias_era_derive.py:148`](../../apps/api/app/services/imports/cst_alias_era_derive.py#L148)
-- **PROPOSAL — Historical/current/unified/bulk line-ups.** Replace the historical tier chain and current parser’s first-hit map. Update the BU resolver and bulk preview at the same time so partitioning and persistence see one decision. [`historical_lineup.py:677`](../../apps/api/app/services/imports/historical_lineup.py#L677), [`historical_lineup.py:699`](../../apps/api/app/services/imports/historical_lineup.py#L699), [`lineup_case_parser.py:322`](../../apps/api/app/services/commercial_planner/lineup_case_parser.py#L322), [`lineup_business_unit_resolution.py:141`](../../apps/api/app/services/commercial_planner/lineup_business_unit_resolution.py#L141), [`lineup_bulk_backfill_preview.py:191`](../../apps/api/app/services/commercial_planner/lineup_bulk_backfill_preview.py#L191)
-- **PROPOSAL — SKU economics.** Translate SKU, part, sales model and model into explicit slots; preserve the exact-pair requirement and refusal on a missing explicit identifier. [`sku_economics_import.py:263`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L263), [`sku_economics_import.py:215`](../../apps/api/app/services/commercial_planner/sku_economics_import.py#L215)
-- **PROPOSAL — CPOR claims and historical cases.** Change item-before-EAN at claim apply. Replace exact-tier probe and both historical callers; preserve shortlist, parity and case blockers. [`claim_evidence_apply.py:183`](../../apps/api/app/services/cpor/claim_evidence_apply.py#L183), [`claim_evidence.py:28`](../../apps/api/app/services/cpor/claim_evidence.py#L28), [`resolve.py:224`](../../apps/api/app/services/cpor/historical_import/resolve.py#L224), [`resolve.py:240`](../../apps/api/app/services/cpor/historical_import/resolve.py#L240), [`resolve.py:377`](../../apps/api/app/services/cpor/historical_import/resolve.py#L377)
-- **PROPOSAL — Shipment.** Route the multi-column evidence adapter through D-068 for both initial ingest and re-resolution. Preserve date and order/report source evidence. [`shipment_evidence_import.py:413`](../../apps/api/app/services/imports/shipment_evidence_import.py#L413), [`shipment_evidence_import.py:1060`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1060), [`shipment_evidence_import.py:1386`](../../apps/api/app/services/imports/shipment_evidence_import.py#L1386)
-- **PROPOSAL — DSI.** Change initial validate and refresh together. Adapt plan reconstruction and receipt disambiguation too; keep distributor/date and the shipment evidence intersection on ambiguous candidates. [`distributor_sales_inventory.py:2494`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L2494), [`distributor_sales_inventory.py:3603`](../../apps/api/app/services/imports/distributor_sales_inventory.py#L3603), [`dsi_resolution_plan.py:712`](../../apps/api/app/services/imports/dsi_resolution_plan.py#L712), [`dsi_resolution_plan.py:750`](../../apps/api/app/services/imports/dsi_resolution_plan.py#L750), [`dsi_resolution_plan.py:780`](../../apps/api/app/services/imports/dsi_resolution_plan.py#L780), [`dsi_distributor_receipt_disambiguation.py:396`](../../apps/api/app/services/imports/dsi_distributor_receipt_disambiguation.py#L396), [`dsi_distributor_receipt_disambiguation.py:473`](../../apps/api/app/services/imports/dsi_distributor_receipt_disambiguation.py#L473)
-- **PROPOSAL — Catalogue-gap follow-up.** Swap the remaining single-token lookup in the worklist after identifier-slot/evidence compatibility. Product Master remains the SKU-keyed catalogue writer. [`product_master_gap_resolve.py:82`](../../apps/api/app/services/imports/product_master_gap_resolve.py#L82), [`product_master_workflow.py:1370`](../../apps/api/app/services/imports/product_master_workflow.py#L1370)
+##
