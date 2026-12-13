@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
+from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any, Literal
 
@@ -12,7 +13,11 @@ from sqlalchemy.orm import Session
 from app.models.cpor_historical import ImportCporHistoricalStagingLine
 from app.models.dimensions import DimCustomer, DimDistributor
 from app.services.cpor.claim_evidence import load_product_resolution_index, resolve_claim_product_id
-from app.services.cpor.historical_import.token_surrogate import get_or_create_token_surrogate
+from app.services.cpor.historical_import.token_surrogate import (
+    get_or_create_token_surrogate,
+    load_token_surrogate_ids,
+    surrogate_key,
+)
 from app.services.imports.distributor_sales_inventory import (
     ProductResolutionIndex,
     ProductResolutionProductRow,
@@ -122,15 +127,85 @@ def _score_fuzzy_key(token_key: str, index_key: str) -> tuple[float, str] | None
     return None
 
 
+class _FuzzyTable:
+    """An index's keys, once, in the index's order, with what the exact pruning needs: a
+    character-count matrix (for difflib's ``quick_ratio`` bound) and sorted keys (for prefixes)."""
+
+    __slots__ = ("keys", "ids", "_lengths", "_counts", "_column", "_sorted", "_positions")
+
+    def __init__(self, key_to_ids: dict[str, list[int]] | dict[str, tuple[int, ...]]) -> None:
+        import numpy as np
+
+        self.keys = [str(k) for k in key_to_ids]
+        self.ids = [tuple(v) for v in key_to_ids.values()]
+        self._column: dict[str, int] = {}
+        for key in self.keys:
+            for ch in key:
+                self._column.setdefault(ch, len(self._column))
+        counts = np.zeros((len(self.keys), max(1, len(self._column))), dtype=np.int32)
+        for row, key in enumerate(self.keys):
+            for ch, n in Counter(key).items():
+                counts[row, self._column[ch]] = n
+        self._counts = counts
+        self._lengths = np.fromiter((len(k) for k in self.keys), dtype=np.int64, count=len(self.keys))
+        self._sorted = sorted((k, i) for i, k in enumerate(self.keys))
+        self._positions: dict[str, list[int]] = defaultdict(list)
+        for i, k in enumerate(self.keys):
+            self._positions[k].append(i)
+
+    def _prefix_positions(self, token_key: str) -> set[int]:
+        """Keys that start with the token, or that the token starts with."""
+        from bisect import bisect_left
+
+        out: set[int] = set()
+        i = bisect_left(self._sorted, (token_key, -1))
+        while i < len(self._sorted) and self._sorted[i][0].startswith(token_key):
+            out.add(self._sorted[i][1])
+            i += 1
+        for n in range(1, len(token_key) + 1):
+            out.update(self._positions.get(token_key[:n], ()))
+        return out
+
+    def positions(self, token_key: str) -> list[int]:
+        """Positions, in index order, of the keys :func:`_score_fuzzy_key` may score for this
+        token. A key is left out only when its ``SequenceMatcher(None, token, key).ratio()`` is
+        provably below ``_MEDIUM_SCORE``: difflib's ``quick_ratio`` (shared characters) is an
+        upper bound on ``ratio`` with the same denominator. Prefix matches are always kept."""
+        import numpy as np
+
+        if not token_key or not self.keys:
+            return []
+        matches = np.zeros(len(self.keys), dtype=np.int64)
+        for ch, n in Counter(token_key).items():
+            col = self._column.get(ch)
+            if col is not None:
+                matches += np.minimum(self._counts[:, col], n)
+        total = self._lengths + len(token_key)
+        keep = set(np.flatnonzero((2.0 * matches) / total >= _MEDIUM_SCORE).tolist())
+        if len(token_key) >= _MIN_PREFIX_LEN:
+            keep |= self._prefix_positions(token_key)
+        return sorted(keep)
+
+
+def _fuzzy_table(key_to_ids: dict[str, list[int]] | dict[str, tuple[int, ...]]) -> _FuzzyTable:
+    return _FuzzyTable(key_to_ids)
+
+
 def _fuzzy_suggestions_from_index(
     *,
     token_key: str,
-    key_to_ids: dict[str, list[int]] | dict[str, tuple[int, ...]],
+    key_to_ids: dict[str, list[int]] | dict[str, tuple[int, ...]] | None = None,
     labels: dict[int, str],
+    table: _FuzzyTable | None = None,
 ) -> list[dict[str, Any]]:
+    """``table`` (from :func:`_fuzzy_table`) replaces ``key_to_ids`` when a caller scores many
+    tokens against one index; the result is the same."""
+    if table is None:
+        table = _fuzzy_table(key_to_ids or {})
     best: dict[int, dict[str, Any]] = {}
-    for index_key, raw_ids in key_to_ids.items():
-        scored = _score_fuzzy_key(token_key, str(index_key))
+    for pos in table.positions(token_key):
+        index_key, raw_ids = table.keys[pos], table.ids[pos]
+        scored = _score_fuzzy_key(token_key, index_key)
         if scored is None:
             continue
         score, reason = scored
@@ -171,6 +246,7 @@ def suggest_party_token(
     *,
     index: dict[str, list[int]],
     labels: dict[int, str],
+    fuzzy_table: _FuzzyTable | None = None,
 ) -> dict[str, Any]:
     """Ranked suggestions + plan_class for a customer/distributor token (never creates dims)."""
     key = _norm(token)
@@ -191,7 +267,7 @@ def suggest_party_token(
         )
     else:
         suggestions = _fuzzy_suggestions_from_index(
-            token_key=key, key_to_ids=index, labels=labels
+            token_key=key, key_to_ids=index, labels=labels, table=fuzzy_table
         )
         plan_class, confidence, match_reason = _classify_from_suggestions(suggestions)
     return {
@@ -232,11 +308,44 @@ def _product_exact_ids(
     return [], "none"
 
 
-def suggest_product_token(token: str, *, product_index: ProductResolutionIndex) -> dict[str, Any]:
-    """Ranked suggestions + plan_class for a sales-model token (never creates dims)."""
+@dataclass(frozen=True, slots=True)
+class ProductSuggestionTables:
+    """What :func:`suggest_product_token` derives from the index, built once for many tokens."""
+
+    labels: dict[int, str]
+    fuzzy: _FuzzyTable
+
+
+def product_suggestion_tables(product_index: ProductResolutionIndex) -> ProductSuggestionTables:
     labels = {
         pid: _product_label(row, pid) for pid, row in product_index.products_by_id.items()
     }
+    # Bounded fuzzy over sales-model / model / marketing identity maps only.
+    merged: dict[str, list[int]] = defaultdict(list)
+    for mmap in (
+        product_index.sales_model_name_to_ids,
+        product_index.model_name_to_ids,
+        product_index.marketing_name_to_ids,
+    ):
+        for k, ids in mmap.items():
+            for did in ids:
+                if int(did) not in merged[str(k)]:
+                    merged[str(k)].append(int(did))
+    return ProductSuggestionTables(labels=labels, fuzzy=_fuzzy_table(merged))
+
+
+def suggest_product_token(
+    token: str,
+    *,
+    product_index: ProductResolutionIndex,
+    tables: ProductSuggestionTables | None = None,
+) -> dict[str, Any]:
+    """Ranked suggestions + plan_class for a sales-model token (never creates dims).
+    ``tables`` (from :func:`product_suggestion_tables` on the same index) saves rebuilding them
+    per token."""
+    if tables is None:
+        tables = product_suggestion_tables(product_index)
+    labels = tables.labels
     exact_ids, tier = _product_exact_ids(product_index, token)
     if len(exact_ids) > 1:
         suggestions = [
@@ -253,21 +362,10 @@ def suggest_product_token(token: str, *, product_index: ProductResolutionIndex) 
             suggestions, forced_class="ready_to_map"
         )
     else:
-        # Bounded fuzzy over sales-model / model / marketing identity maps only.
-        merged: dict[str, list[int]] = defaultdict(list)
-        for mmap in (
-            product_index.sales_model_name_to_ids,
-            product_index.model_name_to_ids,
-            product_index.marketing_name_to_ids,
-        ):
-            for k, ids in mmap.items():
-                for did in ids:
-                    if int(did) not in merged[str(k)]:
-                        merged[str(k)].append(int(did))
         suggestions = _fuzzy_suggestions_from_index(
             token_key=_product_token_key(token),
-            key_to_ids=merged,
             labels=labels,
+            table=tables.fuzzy,
         )
         plan_class, confidence, match_reason = _classify_from_suggestions(suggestions)
     return {
@@ -293,6 +391,9 @@ def enrich_unresolved_candidate(
     case_codes: list[str] | None = None,
     total_units: float | None = None,
     total_reported_value: float | None = None,
+    product_tables: ProductSuggestionTables | None = None,
+    customer_fuzzy: _FuzzyTable | None = None,
+    distributor_fuzzy: _FuzzyTable | None = None,
 ) -> dict[str, Any]:
     """Build one steward candidate dict with suggestions / plan_class (no DB writes).
 
@@ -306,18 +407,20 @@ def enrich_unresolved_candidate(
     if entity_l == "product":
         if product_index is None:
             raise ValueError("product_index required")
-        intel = suggest_product_token(token, product_index=product_index)
+        intel = suggest_product_token(token, product_index=product_index, tables=product_tables)
     elif entity_l == "customer":
         intel = suggest_party_token(
             token,
             index=customer_index or {},
             labels=customer_labels or {},
+            fuzzy_table=customer_fuzzy,
         )
     elif entity_l == "distributor":
         intel = suggest_party_token(
             token,
             index=distributor_index or {},
             labels=distributor_labels or {},
+            fuzzy_table=distributor_fuzzy,
         )
     else:
         raise ValueError(f"unsupported entity: {entity}")
@@ -526,10 +629,19 @@ def list_unresolved_candidates(db: Session, *, job_id: int) -> dict[str, list[di
         _load_party_token_index(db, model=DimDistributor) if distributors else ({}, {})
     )
 
+    # Built once for every token (not per candidate); one query for the job's surrogate ids.
+    product_tables = product_suggestion_tables(product_index) if product_index is not None else None
+    customer_fuzzy = _fuzzy_table(customer_index) if customers else None
+    distributor_fuzzy = _fuzzy_table(distributor_index) if distributors else None
+    surrogate_ids = load_token_surrogate_ids(db, job_id=job_id)
+
     def _pack(d: dict[str, dict[str, Any]], entity: str) -> list[dict[str, Any]]:
         packed: list[dict[str, Any]] = []
         for tok, agg in sorted(d.items(), key=lambda x: (-x[1]["row_count"], x[0].lower())):
-            candidate_id = get_or_create_token_surrogate(db, job_id=job_id, entity=entity, token=tok)
+            candidate_id = surrogate_ids.get(surrogate_key(entity, tok))
+            if candidate_id is None:
+                candidate_id = get_or_create_token_surrogate(db, job_id=job_id, entity=entity, token=tok)
+                surrogate_ids[surrogate_key(entity, tok)] = candidate_id
             packed.append(
                 enrich_unresolved_candidate(
                     entity=entity,
@@ -547,6 +659,9 @@ def list_unresolved_candidates(db: Session, *, job_id: int) -> dict[str, list[di
                     total_reported_value=(
                         round(agg["total_reported_value"], 4) if agg["has_reported_value"] else None
                     ),
+                    product_tables=product_tables,
+                    customer_fuzzy=customer_fuzzy,
+                    distributor_fuzzy=distributor_fuzzy,
                 )
             )
         return packed

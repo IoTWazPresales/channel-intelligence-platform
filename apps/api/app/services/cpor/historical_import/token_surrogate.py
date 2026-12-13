@@ -27,6 +27,23 @@ def _normalize(entity: str, token: str) -> tuple[str, str]:
     return entity_norm, token_val
 
 
+def surrogate_key(entity: str, token: str) -> tuple[str, str]:
+    """The ``(entity, token)`` a surrogate row is stored under for these inputs."""
+    return _normalize(entity, token)
+
+
+def load_token_surrogate_ids(db: Session, *, job_id: int) -> dict[tuple[str, str], int]:
+    """Every surrogate id of the job in one query, keyed by :func:`surrogate_key`."""
+    rows = db.execute(
+        select(
+            ImportCporHistoricalTokenSurrogate.entity,
+            ImportCporHistoricalTokenSurrogate.token,
+            ImportCporHistoricalTokenSurrogate.id,
+        ).where(ImportCporHistoricalTokenSurrogate.import_job_id == job_id)
+    ).all()
+    return {(str(entity), str(token)): int(sid) for entity, token, sid in rows}
+
+
 def _select_surrogate_id(db: Session, *, job_id: int, entity: str, token: str) -> int | None:
     return db.scalar(
         select(ImportCporHistoricalTokenSurrogate.id).where(
