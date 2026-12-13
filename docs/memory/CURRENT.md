@@ -1,7 +1,51 @@
 # CURRENT state
 
-**Last updated:** 2026-12-11 (CPOR historical and payment imports moved into the Import Centre).
-**Branch:** `feat/cpor-import-centre-20261211`.
+**Last updated:** 2026-12-13 (import consolidation step 1: speed).
+**Branch:** `feat/cpor-import-centre-20261211` (fast-forwarded from `perf/import-speed-step1-20261213`).
+
+## Import consolidation step 1: speed (13 Dec 2026, D-069)
+
+D-069 in `docs/STEWARD_ENGINE_DECISIONS.md` (approved by Warren on 13 Dec) records the canonical implementation per import stage (IMPORT_SYSTEM_MAP.md §5 with amendments a–c). Its consolidation order is: 1 speed, 2 steward screens, 3 matcher, 4 plan engine, 5 entity resolution. Step 1 is done:
+- **Shared workbook reader** `app/services/imports/workbook_reader.py`. Full reads and the sheet list use python-calamine with openpyxl's cell conversion. Sniffs and previews use openpyxl read-only, because calamine parses the whole sheet first (1712 sniff: 11.1 s vs 0.2 s).
+  - On 1712, calamine read the whole workbook in 25.1 s, against 105.7 s for openpyxl and 78.4 s for the CPOR streaming opener (which returns dates as serials).
+  - Identity: 21.0 M cells over 1703 and 1712, 0 value and 0 type differences.
+  - Sell-through single and group feeds, the layout preview and the worksheet list use it. `python-calamine` 0.10 is in `requirements.txt` and must be in the venv (`cip-deploy.ps1` does not pip install).
+  - Not switched yet, for the §5 swaps:
+    - `dsi_workbook.py:384–451`, `dsi_file_stamp.py:39/50`;
+    - `cpor/historical_import/parser.py:16/142/196`, `cpor/payment_evidence/parser.py:105/176`, `cpor/customer_calendar/parser.py:218`, `cpor/claim_evidence_apply.py:130`;
+    - `shipment_evidence_import.py:1179/1208/1215`, `cst_article_alias_import.py:98`, `historical_lineup.py:280–283`;
+    - `commercial_planner/lineup_case_parser.py:147/160`, `lineup_bulk_backfill_preview.py:240`, `ingestion/infer.py:15–19`.
+- **Shared staging write** `app/services/imports/row_batch_writer.py`, DSI's flush extracted.
+  - Sell-through stages through it with COPY in 2,000-row batches, in the job's one transaction.
+  - DSI calls it with its old multi-row INSERT. The SQL and parameters are byte-identical, so it is a pure move.
+  - Candidates now read staged lines in id (insertion) order, because their sample lists keep the first rows seen.
+- **CPOR plan compute.** Lookup tables are built once per plan and surrogates load in one query. Fuzzy keys are scored only when difflib's quick_ratio bound reaches the 0.70 bar, so the result is exact.
+  - On 1714, the plan computed in 66.4 s before and 4.6 s after. 226 plan rows, 0 differences. Surrogate queries went from 226 to 1.
+- **Guard** `tests/test_import_boundary.py`, AST only. It fails on a new import of a retired D-068 product matcher. The 11 existing sites across 10 callers are allowed exceptions; delete each as its swap lands.
+- **Timings on cip_test, same workbook, old vs new code.**
+  - 1712: 685.1 s → 368.7 s.
+    - read 92.1 → 24.6 s;
+    - parse 71.2 → 74.6 s;
+    - resolve 47.8 → 49.6 s;
+    - staging write 323.1 → 59.6 s;
+    - candidates 96.9 → 108.4 s.
+  - Makro 1703: 96.4 s → 43.9 s.
+  - The 1712 ledger on cip had a median of 530.8 s.
+- **Parity.** Staged-row hashes over all business columns were identical: 385,589 rows for 1712, 47,633 for Makro.
+  - Candidates of the old runs, recomputed from their own staged rows in insertion order, equal the new runs: 1,257 and 187 candidates, 0 differences.
+  - Before that recompute, 121 and 1 candidates differed only in sample-list order. The old code took samples in the table's physical order, which on the bloated cip_test table is not source order.
+- **Finding for steps 2–3 (D-069 (b)).** On 1714, all 47 ready party rows are fuzzy: 40 customer and 7 distributor, by prefix or fuzzy_high. Amendment (b) allows fuzzy party suggestions to be shown only, never ready. Step 1 kept the plan output unchanged, so this is not fixed yet. 4 ready product rows are also fuzzy.
+- **Remaining time on 1712:** candidates (108 s) and parse (75 s). That is the next speed work, not done here.
+- **Review.** A fresh-context reviewer on a different model (Sonnet; the builder was Opus) was given only the diff and the goal. It found no must-fix issues. Fixed in `cc126e75`:
+  - COPY now rounds a float on a NUMERIC column as the ORM does (`%.15g`; 1.0000499999999999 stores 1.0001).
+  - A size cap on the fuzzy count matrix.
+  - The guard now catches package aliases and star imports.
+  - A number-format parity test, including a 1904 workbook.
+  - Its report reached us only as a file (`apps/api/.tmp/import_speed/review_report.md`); three earlier runs delivered nothing.
+- **Commits:**
+  - Step 0: `6b584b49` (audit docs merge), `5b1267aa` (D-069).
+  - Reader `a46cab58`, staging write `033cafa3`, CPOR `fe6fe846`, guard `cdf25a66`.
+  - Tooling `d6bbe1e9` (`apps/api/scripts/ops/import_speed/`), review fixes `cc126e75`.
 
 ## CPOR imports in the Import Centre (11 Dec 2026, branch `feat/cpor-import-centre-20261211`)
 
