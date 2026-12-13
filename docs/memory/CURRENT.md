@@ -42,6 +42,13 @@ D-069 in `docs/STEWARD_ENGINE_DECISIONS.md` (approved by Warren on 13 Dec) recor
   - The guard now catches package aliases and star imports.
   - A number-format parity test, including a 1904 workbook.
   - Its report reached us only as a file (`apps/api/.tmp/import_speed/review_report.md`); three earlier runs delivered nothing.
+- **Deployed 13 Dec 19:05–19:11** at `21fd8971` through the supervisor (record `deploy-20261213-191120.json`).
+  - Before the deploy:
+    - `python-calamine` 0.10.0 was installed into the live venv;
+    - cip showed no import job or import task working;
+    - the broker was empty after a listings poll finished.
+  - The deploy: build ok (BUILD_ID `gqSJrHEdTXAfCQy91wWfJ`); api, worker and web restarted healthy; /health/ready 200; worker heartbeat fresh; web 200 twice, 60 s apart.
+  - After the deploy: the live code reads through calamine, and the broker has 0 queued and 0 unacked.
 - **Commits:**
   - Step 0: `6b584b49` (audit docs merge), `5b1267aa` (D-069).
   - Reader `a46cab58`, staging write `033cafa3`, CPOR `fe6fe846`, guard `cdf25a66`.
