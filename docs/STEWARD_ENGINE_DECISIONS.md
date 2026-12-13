@@ -916,3 +916,41 @@ Warren's decisions of 11 Dec 2026:
   - In total 5 units and 104 SOH. They stay as loaded.
 
 
+
+## D-069 · 2026-12-13 · Import canonical implementations
+
+Approved by Warren on 13 Dec 2026. The canonical implementation of each import stage is the §5 table of [`docs/architecture/IMPORT_SYSTEM_MAP.md`](architecture/IMPORT_SYSTEM_MAP.md#5-decisions-and-consolidation-order) (audit at source HEAD `b5a5db5c`), with the amendments below. Each §5 row's PROPOSAL is now the decision for that stage, and each "Ordered call-site swaps" item stays a separate review unit.
+
+| Stage | Canonical implementation |
+|---|---|
+| Entry page | The Import Centre is the catalogue. Case-, customer- and permission-scoped screens are deep links with their existing context. |
+| Upload and storage | One persisted-upload function around the storage backend and raw-file metadata. Direct preview can stay in memory. |
+| Workbook read | **Amended (a).** One shared reader module (sheet list, header sniff, streamed rows, full read). |
+| Sheet and header detection | The DSI framed-sheet selection loop, extracted, with injected scoring, sniff depth, dual-header merge and profile-row overrides. |
+| Column mapping and memory | CST's signature/owner lookup as the memory interface, with importer-specific keys and explicit profile selection. |
+| Parse and normalize | The pipeline handler registry dispatches normalized rows. Measure, date, currency and PO parsers stay with their handlers. |
+| Staging write | DSI's buffered staging flush, extracted as a row-batch primitive. The caller supplies table, keys, checkpoint policy and row diagnostics. |
+| Product resolution | D-068: `product_resolution_standard.resolve_product_by_identifiers`, with the §5 policy adapters. |
+| Customer resolution | DSI's preloaded customer resolver behind a scope-aware adapter (tenant, feed/party scope, approved aliases). |
+| Location resolution | CST's customer-scoped store resolver for store identity. DSI geography stays a separate typed input. |
+| Distributor resolution | DSI's strict cached resolver, fed importer-specific evidence and merge redirects. |
+| Candidates and suggestions | CST's candidate evidence/serialization boundary with typed suggestion providers per entity. **Amended (b).** |
+| Plan compute | The CST synchronous compute wrapper with an injected domain plan builder. DSI keeps its extra progress work. |
+| Plan apply | DSI's checkpointed apply orchestrator with importer-owned action executors. |
+| Plan enqueue | The CST compute/apply dispatcher, factored into the shared task-slot registry. Task names and response payloads are kept. |
+| Steward UI | `ImportStewardCandidateWorkspace`, with summary formatting, classification labels and confidence cells moved beside it. |
+| Apply and fact write | The chunked conflict-write primitive of CPOR claim evidence. Each domain writer stays the sole owner of its table, conflict columns and transaction. |
+| Supersession | DSI's prefetch/before/after sequence as a shared hook, with replacement policies chosen per figure, case and upload-scoped rows. |
+| Progress and background tasks | The existing slot registry for registration, discovery and clearing. Worker units and phases stay in each adapter. |
+
+**Amendments.**
+- **(a) Workbook read.** There is ONE shared reader module. Its Excel engine is chosen by timing, python-calamine against the CPOR historical streaming openpyxl opener, on the same workbook, not assumed. The faster engine must give identical cell values.
+- **(b) CPOR fuzzy party suggestions** may only be SHOWN to the steward. They are never ready and never auto-applied.
+- **(c) Import-boundary guard (§6) approved.** It starts with the D-068 matcher rule. One rule is added per stage as that stage's swap lands.
+
+**Consolidation order.**
+1. Speed: shared reader, shared staging write, CPOR plan compute.
+2. Steward screens.
+3. Matcher: CPOR to D-068, plus the shipment/date tie-break.
+4. Plan engine.
+5. Entity resolution.
