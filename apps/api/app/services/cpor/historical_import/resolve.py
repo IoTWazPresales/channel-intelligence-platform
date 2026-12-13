@@ -133,6 +133,10 @@ class _FuzzyTable:
 
     __slots__ = ("keys", "ids", "_lengths", "_counts", "_column", "_sorted", "_positions")
 
+    # Past this many matrix cells (keys x distinct characters) no matrix is built and every key is
+    # scored, as before D-069: the pruning is an optimisation, never a change of result.
+    MAX_CELLS = 25_000_000
+
     def __init__(self, key_to_ids: dict[str, list[int]] | dict[str, tuple[int, ...]]) -> None:
         import numpy as np
 
@@ -142,11 +146,13 @@ class _FuzzyTable:
         for key in self.keys:
             for ch in key:
                 self._column.setdefault(ch, len(self._column))
-        counts = np.zeros((len(self.keys), max(1, len(self._column))), dtype=np.int32)
-        for row, key in enumerate(self.keys):
-            for ch, n in Counter(key).items():
-                counts[row, self._column[ch]] = n
-        self._counts = counts
+        self._counts = None
+        if len(self.keys) * max(1, len(self._column)) <= self.MAX_CELLS:
+            counts = np.zeros((len(self.keys), max(1, len(self._column))), dtype=np.int32)
+            for row, key in enumerate(self.keys):
+                for ch, n in Counter(key).items():
+                    counts[row, self._column[ch]] = n
+            self._counts = counts
         self._lengths = np.fromiter((len(k) for k in self.keys), dtype=np.int64, count=len(self.keys))
         self._sorted = sorted((k, i) for i, k in enumerate(self.keys))
         self._positions: dict[str, list[int]] = defaultdict(list)
@@ -175,6 +181,8 @@ class _FuzzyTable:
 
         if not token_key or not self.keys:
             return []
+        if self._counts is None:
+            return list(range(len(self.keys)))
         matches = np.zeros(len(self.keys), dtype=np.int64)
         for ch, n in Counter(token_key).items():
             col = self._column.get(ch)

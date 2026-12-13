@@ -39,6 +39,48 @@ def _edge_workbook() -> bytes:
     return bio.getvalue()
 
 
+_FORMATS = [
+    "[$-409]d-mmm-yy", "m/d/yyyy;@", "[h]:mm", "[mm]:ss", "0.00E+00", '#,##0 "d"', "dd/mm/yyyy hh:mm",
+    "mmm-yy", "General", "0%", "@", "d", "yyyy", "h:mm AM/PM", '[$R-1C09] #,##0.00', "[Red]0.00",
+]
+
+
+def _formats_workbook(epoch_1904: bool) -> bytes:
+    """Number formats whose date-or-number reading the two engines decide separately."""
+    wb = openpyxl.Workbook()
+    if epoch_1904:
+        wb.epoch = openpyxl.utils.datetime.CALENDAR_MAC_1904
+    ws = wb.active
+    ws.title = "Formats"
+    ws.append(["fmt", "serial", "small", "near midnight", "early"])
+    for i, fmt in enumerate(_FORMATS, start=2):
+        ws.cell(i, 1, fmt)
+        for col, value in ((2, 45678.25), (3, 0.75), (4, 45678.99999999), (5, 12.5 if not epoch_1904 else 2.5)):
+            c = ws.cell(i, col, value)
+            c.number_format = fmt
+    ws.cell(len(_FORMATS) + 2, 1, "datetime")
+    ws.cell(len(_FORMATS) + 2, 2, datetime(1900, 2, 27, 23, 59, 59, 999000) if not epoch_1904 else datetime(1904, 1, 2))
+    ws.cell(len(_FORMATS) + 2, 3, datetime(2025, 12, 31, 23, 59, 59, 999500))
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
+@pytest.mark.parametrize("epoch_1904", [False, True])
+def test_number_formats_read_the_same_in_both_engines(epoch_1904: bool) -> None:
+    data = _formats_workbook(epoch_1904)
+    (_, da), = R.read_sheets(data, "f.xlsx", xlsx_engine=R.OPENPYXL)
+    (_, dbf), = R.read_sheets(data, "f.xlsx", xlsx_engine=R.CALAMINE)
+    assert da.shape == dbf.shape
+    diffs = [
+        (da.iat[i, 0], j, repr(da.iat[i, j]), repr(dbf.iat[i, j]))
+        for i in range(da.shape[0])
+        for j in range(da.shape[1])
+        if not _same(da.iat[i, j], dbf.iat[i, j])
+    ]
+    assert diffs == []
+
+
 def _same(x: object, y: object) -> bool:
     if type(x) is not type(y):
         return False

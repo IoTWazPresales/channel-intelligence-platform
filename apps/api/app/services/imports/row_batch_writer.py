@@ -34,7 +34,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from sqlalchemy import Table, delete, insert
+from sqlalchemy import Float, Numeric, Table, delete, insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -78,6 +78,13 @@ def _db_fills(col: Any) -> bool:
     return col.server_default is not None or (col.primary_key and col.autoincrement in (True, "auto"))
 
 
+def _numeric_text(value: Any) -> Any:
+    """A float bound for a NUMERIC column, as the text Postgres's float8 -> numeric cast reads it
+    (``%.15g``, DBL_DIG digits). Core and the ORM send such a float as a float8 parameter that the
+    server casts, so ``1.0000499999999999`` stores 1.0001 there; its repr text would store 1.0000."""
+    return format(value, ".15g") if isinstance(value, float) else value
+
+
 def _copy_plan(table: Table, dialect: Any, present: frozenset[str]) -> list[tuple[str, Any, bool, Any]]:
     """``(column, bind processor, has Python default, default)`` for every column COPY sends.
 
@@ -92,9 +99,10 @@ def _copy_plan(table: Table, dialect: Any, present: frozenset[str]) -> list[tupl
         default = col.default
         if default is not None and not getattr(default, "is_scalar", False):
             raise NotImplementedError(f"copy: column {col.name} has a non-scalar Python default")
-        plan.append(
-            (col.name, col.type.bind_processor(dialect), default is not None, default.arg if default is not None else None)
-        )
+        proc = col.type.bind_processor(dialect)
+        if isinstance(col.type, Numeric) and not isinstance(col.type, Float):
+            proc = (lambda p: (lambda v: _numeric_text(p(v) if p is not None else v)))(proc)
+        plan.append((col.name, proc, default is not None, default.arg if default is not None else None))
     return plan
 
 

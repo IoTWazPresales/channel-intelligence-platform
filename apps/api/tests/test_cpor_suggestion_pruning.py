@@ -69,3 +69,16 @@ def test_prefix_matches_are_never_pruned() -> None:
         token_key="ABC", labels={5: "five"}, table=r._fuzzy_table(key_to_ids)
     )
     assert got == [r._suggestion(5, "five", 0.92, "prefix_match")]
+
+
+def test_past_the_size_cap_every_key_is_scored(monkeypatch) -> None:  # noqa: ANN001
+    monkeypatch.setattr(r._FuzzyTable, "MAX_CELLS", 0)
+    rng = random.Random(3)
+    key_to_ids = _keys(rng, 400)
+    table = r._fuzzy_table(key_to_ids)
+    assert table.positions("ABC") == list(range(len(table.keys)))
+    labels = {i: str(i) for i in range(37)}
+    for tok in list(key_to_ids)[:40] + ["ABCD", "12"]:
+        assert r._fuzzy_suggestions_from_index(token_key=tok, labels=labels, table=table) == _full_scan(
+            tok, key_to_ids, labels
+        )

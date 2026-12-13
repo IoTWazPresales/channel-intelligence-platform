@@ -141,3 +141,26 @@ def test_empty_flush_writes_nothing(db_job) -> None:
     writer = RowBatchWriter(db, Line.__table__)
     assert writer.flush() == 0
     assert writer.stats.batches == 0
+
+
+@pytest.mark.parametrize("method", ["copy", "values", "executemany"])
+def test_floats_on_numeric_columns_round_as_the_orm_rounds(db_job, method) -> None:
+    """The ORM sends a float as float8 and the server casts it to NUMERIC through 15 digits, so
+    1.0000499999999999 stores 1.0001; every write method must store the same."""
+    db, job_id = db_job
+    values = [1.0000499999999999, 2.00005, 0.30000000000000004, 123456.78905000001, 1e-05, Decimal("7.12345")]
+    for i, v in enumerate(values):
+        db.add(Line(import_job_id=job_id, source_row_number=BASE + 400 + i, raw_row_payload={}, units_sold=v))
+    db.flush()
+    rows = [
+        staging_insert_row(Line(import_job_id=job_id, source_row_number=BASE + 500 + i, raw_row_payload={}, units_sold=v))
+        for i, v in enumerate(values)
+    ]
+    write_row_batch(db, Line.__table__, rows, method=method)
+    got = dict(db.execute(text(
+        "select source_row_number, units_sold::text from import_customer_sellthrough_staging_line"
+        " where import_job_id = :j and source_row_number between :lo and :hi"),
+        {"j": job_id, "lo": BASE + 400, "hi": BASE + 599}).all())
+    orm = [got[BASE + 400 + i] for i in range(len(values))]
+    assert orm[0] == "1.0001"
+    assert [got[BASE + 500 + i] for i in range(len(values))] == orm

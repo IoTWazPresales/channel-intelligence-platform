@@ -98,12 +98,20 @@ def retired_imports(source: str, module: str, *, is_package: bool = False) -> li
             for a in node.names:
                 if (src, a.name) in retired:
                     found.append((retired[(src, a.name)], src, a.name, node.lineno))
+                if a.name == "*":
+                    # A star import binds the module's public names, retired ones included.
+                    found.extend(
+                        (rule, m, s, node.lineno)
+                        for (m, s), rule in sorted(retired.items())
+                        if m == src and not s.startswith("_")
+                    )
+                    continue
                 full = f"{src}.{a.name}" if src else a.name
-                if full in retired_modules:
+                if any(m == full or m.startswith(full + ".") for m in retired_modules):
                     aliases[a.asname or a.name] = full
         elif isinstance(node, ast.Import):
             for a in node.names:
-                if a.asname and a.name in retired_modules:
+                if a.asname and any(m == a.name or m.startswith(a.name + ".") for m in retired_modules):
                     aliases[a.asname] = a.name
                 elif a.asname is None and any(m == a.name or m.startswith(a.name + ".") for m in retired_modules):
                     aliases.setdefault(a.name.split(".")[0], "")  # binds the top package only
@@ -186,6 +194,18 @@ def test_guard_catches_every_import_form() -> None:
     ]
     assert _hits("from .claim_evidence import resolve_claim_product_id", "app.services.cpor.something") == [
         ("app.services.cpor.claim_evidence", "resolve_claim_product_id")
+    ]
+
+
+def test_guard_catches_package_aliases_and_star_imports() -> None:
+    assert _hits("import app.services.imports as i\ni.distributor_sales_inventory._resolve_product()") == [
+        (DSI, "_resolve_product")
+    ]
+    assert _hits("from app.services import imports\nimports.distributor_sales_inventory._resolve_product") == [
+        (DSI, "_resolve_product")
+    ]
+    assert _hits("from app.services.imports.product_resolution_standard import *") == [
+        ("app.services.imports.product_resolution_standard", "resolve_product_id_single_match")
     ]
 
 
