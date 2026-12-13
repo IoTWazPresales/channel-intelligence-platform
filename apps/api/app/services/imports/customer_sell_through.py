@@ -72,6 +72,7 @@ from app.services.imports.parsers.customer_sell_through_pivoted import (
 from app.services.imports.parsers.customer_sell_through_wide_extract import (
     parse_wide_extract_report,
 )
+from app.services.imports.row_batch_writer import RowBatchWriter
 from app.storage.local import get_storage_backend
 from app.utils.json_safe import to_jsonable
 
@@ -185,6 +186,37 @@ def new_customer_sellthrough_staging_line(
         raw_row_payload=raw_row_payload or {},
         resolution_status="pending",
     )
+
+
+_STAGING_TABLE = ImportCustomerSellthroughStagingLine.__table__
+# (column, None is a value): JSON columns store an explicit None as JSON null, as the ORM does.
+_STAGING_COLUMNS = tuple(
+    (c.name, bool(getattr(c.type, "should_evaluate_none", False))) for c in _STAGING_TABLE.columns
+)
+STAGING_BATCH_ROWS = 2000
+
+
+def staging_insert_row(line: ImportCustomerSellthroughStagingLine) -> dict[str, Any]:
+    """The values an ORM flush of the transient ``line`` would insert (SQLAlchemy 2.0
+    ``persistence._collect_insert_commands``): the columns set on it, minus an explicit None on a
+    column whose type does not store None as a value (that column then takes its default)."""
+    state = line.__dict__
+    out: dict[str, Any] = {}
+    for name, none_is_value in _STAGING_COLUMNS:
+        if name in state:
+            value = state[name]
+            if value is None and not none_is_value:
+                continue
+            if hasattr(value, "__clause_element__"):
+                raise ValueError(f"staging column {name} holds a SQL expression")
+            out[name] = value
+    return out
+
+
+def staging_writer(db: Session) -> RowBatchWriter:
+    """The shared staging write (D-069) for sell-through staging lines: COPY in 2,000-row batches
+    inside the job's one transaction (no checkpoint commits)."""
+    return RowBatchWriter(db, _STAGING_TABLE, batch_size=STAGING_BATCH_ROWS, method="copy")
 
 
 def customer_report_config_defaults(*, customer_id: int) -> CustomerReportConfig:
@@ -1048,6 +1080,7 @@ def _ingest_parse_result(
     article_aliases = load_customer_article_aliases(db, customer_id=customer_id)
     alias_cache: dict[Any, Any] = {}
     product_flags: dict[tuple, dict[str, Any]] = {}
+    writer = staging_writer(db)
     for idx, row in enumerate(result.rows):
         if isinstance(row, dict):
             apply_listing_seed_fields(row, feed_profile, session=db, customer_id=customer_id)
@@ -1152,10 +1185,11 @@ def _ingest_parse_result(
             raw=line.raw_row_payload if isinstance(line.raw_row_payload, dict) else None,
         )
 
-        db.add(line)
+        writer.add(staging_insert_row(line))
         if on_progress is not None and total_rows and ((idx + 1) % 50 == 0 or (idx + 1) == total_rows):
             on_progress("resolving_tokens", "Resolving CST tokens", idx + 1, total_rows)
 
+    writer.flush()
     db.flush()
     if on_progress is not None:
         on_progress("building_candidates", "Building CST mapping candidates", total_rows or 1, total_rows or 1)
@@ -1465,6 +1499,8 @@ def _handle_flat(
     # N-0111 repair: what the parser could not stage, so the job reports every row it read.
     load_parse: dict[str, Any] = {"rows_not_staged": {}, "file_rows_refused": {}, "files_not_read": [], "files_excluded": 0}
 
+    writer = staging_writer(db)
+
     def _refuse(reason: str, rows: int) -> None:
         refused = load_parse["file_rows_refused"]
         refused[reason] = int(refused.get(reason, 0)) + int(rows)
@@ -1731,7 +1767,7 @@ def _handle_flat(
                 if line.period_start_date is not None:
                     periods_by_customer.setdefault(customer_id, set()).add(monday_of_week(line.period_start_date))
 
-            db.add(line)
+            writer.add(staging_insert_row(line))
             total_rows += 1
             if on_progress is not None and total_rows % 50 == 0:
                 on_progress("resolving_tokens", "Resolving CST tokens", total_rows, max(total_rows, 1))
@@ -1741,6 +1777,7 @@ def _handle_flat(
         elif effective_period is not None:
             periods_marked.add(monday_of_week(effective_period))
 
+    writer.flush()
     if year_required:
         _mark_year_required(job, year_required)
     _store_load_parse(job, load_parse)

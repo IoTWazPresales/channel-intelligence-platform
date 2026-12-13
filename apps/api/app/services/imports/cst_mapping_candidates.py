@@ -312,10 +312,12 @@ def upsert_cst_mapping_candidates(db: Session, job_id: int) -> None:
     survive pipeline re-runs.  Updates aggregate counts for open candidates.
     Cleans up stale needs_review candidates for tokens now resolved deterministically.
     """
+    # Insertion (source) order: the context's sample lists keep the first rows seen, and physical
+    # order is not insertion order once staging is written by COPY (D-069 staging write).
     lines = db.scalars(
-        select(ImportCustomerSellthroughStagingLine).where(
-            ImportCustomerSellthroughStagingLine.import_job_id == job_id
-        )
+        select(ImportCustomerSellthroughStagingLine)
+        .where(ImportCustomerSellthroughStagingLine.import_job_id == job_id)
+        .order_by(ImportCustomerSellthroughStagingLine.id)
     ).all()
 
     job = db.get(ImportJob, job_id)

@@ -1757,18 +1757,17 @@ def _staging_line_row_dict(
 
 def _flush_dsi_staging_batch(db: Session, rows: list[dict[str, Any]]) -> None:
     """Bulk insert staging lines; delete same source_row_numbers first for commit-retry idempotency."""
-    if not rows:
-        return
-    job_id = int(rows[0]["import_job_id"])
-    row_nums = [int(r["source_row_number"]) for r in rows]
-    db.execute(
-        delete(ImportDistributorSiStagingLine).where(
-            ImportDistributorSiStagingLine.import_job_id == job_id,
-            ImportDistributorSiStagingLine.source_row_number.in_(row_nums),
-        )
+    # The shared staging write (D-069): the same delete and multi-row INSERT as before.
+    from app.services.imports.row_batch_writer import write_row_batch
+
+    write_row_batch(
+        db,
+        ImportDistributorSiStagingLine.__table__,
+        rows,
+        method="values",
+        replace_on=(ImportDistributorSiStagingLine.import_job_id, ImportDistributorSiStagingLine.source_row_number),
+        replace_coerce=int,
     )
-    t = ImportDistributorSiStagingLine.__table__
-    db.execute(pg_insert(t).values(rows))
 
 
 def _update_dsi_validate_checkpoint_metadata(
