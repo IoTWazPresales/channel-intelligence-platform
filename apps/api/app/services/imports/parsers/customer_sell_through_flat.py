@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import io
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -356,40 +355,17 @@ def _detect_header_row(df_raw: pd.DataFrame, alias_index: dict[str, set[str]]) -
     return best_row
 
 
-def _excel_engine_for_filename(filename: str) -> str | None:
-    """Pandas Excel engine for CST workbooks — same contract as DSI (openpyxl / xlrd)."""
-    lower = (filename or "").lower()
-    if lower.endswith((".xlsx", ".xlsm")):
-        return "openpyxl"
-    if lower.endswith(".xls"):
-        return "xlrd"
-    return None
-
-
 def _read_workbook_sheets(
     file_bytes: bytes, filename: str, *, max_rows: int | None = None, sheet_name: str | None = None
 ) -> list[tuple[str, pd.DataFrame]]:
-    """Every sheet as a raw grid (no header). ``max_rows`` reads only the top of each sheet.
+    """Every sheet as a raw grid (no header), through the shared workbook reader (D-069).
 
     The parse reads whole sheets (``max_rows=None``). Header sniffing passes ``max_rows``: header
-    detection looks at the first ten rows only, and a whole read of an 11 MB workbook takes ~35 s.
+    detection looks at the first ten rows only.
     """
-    lower = (filename or "").lower()
-    bio = io.BytesIO(file_bytes)
-    if lower.endswith(".csv"):
-        if sheet_name and sheet_name != "Sheet1":
-            raise ValueError(f"Worksheet {sheet_name!r} does not exist.")
-        return [("Sheet1", pd.read_csv(bio, header=None, dtype=object, nrows=max_rows))]
-    engine = _excel_engine_for_filename(filename)
-    if engine is not None:
-        with pd.ExcelFile(bio, engine=engine) as book:
-            if sheet_name and sheet_name not in book.sheet_names:
-                raise ValueError(f"Worksheet {sheet_name!r} does not exist.")
-            return [
-                (name, pd.read_excel(book, sheet_name=name, header=None, dtype=object, nrows=max_rows))
-                for name in ([sheet_name] if sheet_name else book.sheet_names)
-            ]
-    raise ValueError("Unsupported file type; use .csv, .xlsx, .xlsm, or .xls")
+    from app.services.imports.workbook_reader import read_sheets
+
+    return read_sheets(file_bytes, filename, max_rows=max_rows, sheet_name=sheet_name)
 
 
 # Currency / UOM stubs that sit under measure labels in SAP dual-header exports.

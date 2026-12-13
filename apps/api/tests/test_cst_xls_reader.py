@@ -4,16 +4,16 @@ from pathlib import Path
 
 import pytest
 
-from app.services.imports.parsers.customer_sell_through_flat import (
-    _excel_engine_for_filename,
-    _read_workbook_sheets,
-)
+from app.services.imports.parsers.customer_sell_through_flat import _read_workbook_sheets
+from app.services.imports.workbook_reader import CALAMINE, OPENPYXL, _engine
 
 
 def test_excel_engine_selects_xlrd_for_xls():
-    assert _excel_engine_for_filename("report.XLS") == "xlrd"
-    assert _excel_engine_for_filename("report.xlsx") == "openpyxl"
-    assert _excel_engine_for_filename("report.csv") is None
+    assert _engine("report.XLS", whole=True, xlsx_engine=None) == "xlrd"
+    assert _engine("report.xlsx", whole=True, xlsx_engine=None) == CALAMINE
+    assert _engine("report.xlsx", whole=False, xlsx_engine=None) == OPENPYXL
+    with pytest.raises(ValueError):
+        _engine("report.csv", whole=True, xlsx_engine=None)
 
 
 def test_read_workbook_sheets_native_xls_if_fixture_present():

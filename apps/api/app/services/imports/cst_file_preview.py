@@ -34,16 +34,14 @@ _pool_lock = threading.Lock()
 
 
 def worksheet_names(path: str, filename: str, _expected: dict[str, Any]) -> dict[str, list[str]]:
-    import pandas as pd
-    from app.services.imports.parsers.customer_sell_through_flat import _excel_engine_for_filename
+    from app.services.imports.workbook_reader import UNSUPPORTED_MESSAGE, sheet_names
 
-    if filename.lower().endswith(".csv"):
-        return {"sheets": ["Sheet1"]}
-    engine = _excel_engine_for_filename(filename)
-    if engine is None:
-        raise ValueError("Choose a CSV or Excel workbook.")
-    with pd.ExcelFile(path, engine=engine) as book:
-        return {"sheets": list(book.sheet_names)}
+    try:
+        return {"sheets": sheet_names(path, filename)}
+    except ValueError as exc:
+        if str(exc) == UNSUPPORTED_MESSAGE:
+            raise ValueError("Choose a CSV or Excel workbook.") from exc
+        raise
 
 
 def preview_file(path: str, filename: str, expected_columns: dict[str, Any], sheet_name: str | None = None) -> dict[str, Any]:

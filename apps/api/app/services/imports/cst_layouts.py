@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import re
 from collections.abc import Callable, Iterator, Sequence
 from datetime import date
@@ -33,7 +32,6 @@ from app.services.imports.parsers.customer_sell_through_flat import (
     IDENTIFIER_SLOT_FIELDS,
     PRODUCT_IDENTIFIER_FIELDS,
     _build_alias_index,
-    _excel_engine_for_filename,
     _normalize_text,
     _read_workbook_sheets,
     _resolve_source_columns,
@@ -316,80 +314,12 @@ def _open_for_preview(filename: str, raw_bytes: bytes, head_rows: int, sheet_nam
     list[tuple[str, pd.DataFrame]], Callable[[str], Iterator[Sequence[Any]]], Callable[[], None]
 ]:
     """Open a file once: the top ``head_rows`` of every sheet as ``_read_workbook_sheets`` reads
-    them, and the rows below that of one sheet, one by one, from the same open file.
-
-    Returns ``(heads, rest, close)``. ``rest(sheet)`` yields each further row of the sheet as a
-    tuple (position ``i`` = column ``i``), from row ``head_rows + 1`` on, until the sheet ends.
+    them, and the rows below that of one sheet, one by one, from the same open file (the shared
+    workbook reader, D-069: :func:`app.services.imports.workbook_reader.open_head_and_rows`).
     """
-    lower = (filename or "").lower()
-    bio = io.BytesIO(raw_bytes)
-    if lower.endswith(".csv"):
-        if sheet_name and sheet_name != "Sheet1":
-            raise ValueError("Choose Sheet1 for a CSV file.")
-        reader = pd.read_csv(bio, header=None, dtype=object, iterator=True)
-        try:
-            head = reader.get_chunk(head_rows)
-        except StopIteration:
-            head = pd.DataFrame()
+    from app.services.imports.workbook_reader import open_head_and_rows
 
-        def rest_csv(_sheet: str) -> Iterator[Sequence[Any]]:
-            while True:
-                try:
-                    chunk = reader.get_chunk(5_000)
-                except StopIteration:
-                    return
-                yield from chunk.itertuples(index=False, name=None)
-
-        return [("Sheet1", head)], rest_csv, reader.close
-    engine = _excel_engine_for_filename(filename)
-    if engine == "openpyxl":
-        from openpyxl import load_workbook
-
-        # The options pandas itself opens a workbook with: read only, cached values.
-        wb = load_workbook(bio, read_only=True, data_only=True, keep_links=False)
-        book = pd.ExcelFile(wb, engine="openpyxl")
-        heads = [
-            (n, pd.read_excel(book, sheet_name=n, header=None, dtype=object, nrows=head_rows))
-            for n in book.sheet_names if sheet_name is None or n == sheet_name
-        ]
-
-        def rest_xlsx(sheet: str) -> Iterator[Sequence[Any]]:
-            ws = wb[sheet]
-            ws.reset_dimensions()  # no padding rows past the sheet's real end
-            yield from ws.iter_rows(min_row=head_rows + 1, values_only=True)
-
-        return heads, rest_xlsx, wb.close
-    if engine == "xlrd":
-        import xlrd
-
-        xbook = xlrd.open_workbook(file_contents=raw_bytes)
-        book = pd.ExcelFile(xbook, engine="xlrd")
-        heads = [
-            (n, pd.read_excel(book, sheet_name=n, header=None, dtype=object, nrows=head_rows))
-            for n in book.sheet_names if sheet_name is None or n == sheet_name
-        ]
-
-        def rest_xls(sheet: str) -> Iterator[Sequence[Any]]:
-            sh = xbook.sheet_by_name(sheet)
-            for r in range(head_rows, sh.nrows):
-                yield tuple(_xls_value(c, xbook.datemode) for c in sh.row(r))
-
-        return heads, rest_xls, xbook.release_resources
-    raise ValueError("Unsupported file type; use .csv, .xlsx, .xlsm, or .xls")
-
-
-def _xls_value(cell: Any, datemode: int) -> Any:
-    """An .xls cell as pandas reads it: dates as datetimes, errors as no value."""
-    import xlrd
-
-    if cell.ctype == xlrd.XL_CELL_DATE:
-        try:
-            return xlrd.xldate.xldate_as_datetime(cell.value, datemode)
-        except Exception:  # noqa: BLE001 - an odd date is still shown as its number
-            return cell.value
-    if cell.ctype == xlrd.XL_CELL_ERROR:
-        return None
-    return cell.value
+    return open_head_and_rows(raw_bytes, filename, head_rows, sheet_name=sheet_name)
 
 
 def sniff_preview(
