@@ -64,6 +64,7 @@ _CPOR_WRITE_MATRIX: dict[tuple[str, str], frozenset[Role]] = {
     # was ADMIN-only under N-0038)
     ("PUT", f"{_P}/historical-import/jobs/{{job_id}}/field-mapping"): _STEWARD_PLANNER,
     ("POST", f"{_P}/historical-import/jobs/{{job_id}}/map-token"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/provisional-customers"): frozenset({Role.ADMIN, Role.STEWARD}),
     ("POST", f"{_P}/historical-import/jobs/{{job_id}}/bulk-map-token"): _STEWARD_PLANNER,
     ("POST", f"{_P}/historical-import/jobs/{{job_id}}/validate"): _STEWARD_PLANNER,
     ("POST", f"{_P}/historical-import/jobs/{{job_id}}/apply"): _STEWARD_PLANNER,
@@ -229,6 +230,8 @@ def as_role():
 
 # (method, url with an invalid int path param or body, allowed role, denied roles)
 _BEHAVIOUR_CASES = [
+    ("POST", f"{_P}/historical-import/jobs/not-an-int/provisional-customers",
+     {"confirm": True, "tokens": ["New customer"]}, Role.STEWARD, [Role.PLANNER, Role.VIEWER]),
     ("POST", f"{_P}/cases/not-an-int/transition", {"action": "approve"}, Role.PLANNER, [Role.VIEWER, Role.STEWARD]),
     ("PATCH", f"{_P}/cases/not-an-int", {}, Role.PLANNER, [Role.VIEWER]),
     ("POST", f"{_P}/cases/not-an-int/export", None, Role.PLANNER, [Role.VIEWER, Role.STEWARD]),

@@ -1,0 +1,170 @@
+"""CPOR steward safety. Database examples are transaction-local on cip_test."""
+
+from uuid import uuid4
+
+import pytest
+from app.db.session_sync import SessionLocal
+from app.models.cpor_historical import ImportCporHistoricalStagingLine as Line
+from app.models.dimensions import DimCustomer
+from app.models.ingestion import ImportJob, ImportTemplate, SourceDefinition
+from app.services.cpor.historical_import import resolution_plan_apply_sync as apply
+from app.services.cpor.historical_import.provisional_customers import create_for_tokens
+from app.services.cpor.historical_import.resolve import map_staging_tokens
+from app.services.imports.dsi_steward_candidate_ops import StewardOpError
+from sqlalchemy import select, text
+
+
+def test_preview_target_changed_missing_and_duplicate(monkeypatch):
+    plan = {
+        "rows": [
+            {
+                "candidate_id": i,
+                "entity": "product",
+                "token": str(i),
+                "ready": True,
+                "suggested_target_id": 10,
+            }
+            for i in range(1, 5)
+        ]
+    }
+    monkeypatch.setattr(apply, "build_cpor_historical_resolution_plan_sync", lambda *a, **kw: plan)
+    called = []
+
+    def write(session, **kw):
+        called.append(kw["token"])
+        return 0 if kw["token"] == "4" else 1
+
+    monkeypatch.setattr(apply, "map_staging_token", write)
+    session = type("Stub", (), {"commit": lambda self: None})()
+    result = apply.run_cpor_historical_resolution_plan_apply_orchestrator(
+        session,
+        1,
+        {"candidate_ids": [1, 2, 2, 3, 4], "expected_targets": {"1": 11, "2": 10, "4": 10}},
+    )
+    assert called == ["2", "4"]
+    assert result["applied"] == 1 and result["failed"] == 3 and result["partial_success"]
+
+
+@pytest.fixture
+def cpor_job():
+    with SessionLocal() as db:
+        if db.get_bind().url.database != "cip_test":
+            pytest.skip("Requires cip_test")
+        assert db.scalar(text("select current_database()")) == "cip_test"
+        source = db.scalar(
+            select(SourceDefinition)
+            .join(ImportTemplate)
+            .where(ImportTemplate.slug == "cpor_historical_cases")
+        )
+        if not source:
+            pytest.skip("Missing CPOR source")
+        job = ImportJob(
+            source_id=source.id,
+            tenant_id=source.tenant_id,
+            template_slug="cpor_historical_cases",
+            stage="validated",
+            status="completed",
+            file_name="transaction-only.xlsx",
+        )
+        db.add(job)
+        db.flush()
+        name = "Test dealer " + uuid4().hex
+        for i, token in enumerate([name, name, name.lower(), name, name + " branch"]):
+            db.add(
+                Line(
+                    import_job_id=job.id,
+                    source_key=uuid4().hex,
+                    source_row_number=i + 1,
+                    sheet_name="Data",
+                    channel="Retail",
+                    case_code="Test",
+                    customer_token=token,
+                    raw_source_row={},
+                    skip_apply=i == 3,
+                )
+            )
+        db.flush()
+        yield db, job, name, {"tenant_id": source.tenant_id, "email": "test@example.invalid"}
+        db.rollback()
+
+
+def test_explicit_creation_and_existing_mapping_protection(cpor_job):
+    db, job, name, user = cpor_job
+    result = create_for_tokens(db, job, [name, name + " branch"], user)
+    assert result == {"created": 2, "updated": 3}
+    ids = list(
+        db.scalars(
+            select(Line.resolved_customer_id)
+            .where(Line.import_job_id == job.id)
+            .order_by(Line.source_row_number)
+        )
+    )
+    assert ids[0] == ids[1] and ids[0] and ids[2:4] == [None, None] and ids[4] != ids[0]
+    assert db.get(DimCustomer, ids[0]).customer_status == "unverified"
+    assert not map_staging_tokens(
+        db, job_id=job.id, entity="customer", tokens=[name], dim_id=ids[4]
+    )
+    with pytest.raises(StewardOpError, match="existing customer"):
+        create_for_tokens(db, job, [name.lower()], user)
+
+
+def test_reject_duplicate_or_stale_batch(cpor_job):
+    db, job, name, user = cpor_job
+    with pytest.raises(StewardOpError, match="Duplicate"):
+        create_for_tokens(db, job, [name, name.upper()], user)
+    with pytest.raises(StewardOpError, match="Selection changed"), db.begin_nested():
+        create_for_tokens(db, job, [name, name + " stale"], user)
+    assert db.scalar(select(DimCustomer.id).where(DimCustomer.name == name)) is None
+    assert not any(
+        db.scalars(select(Line.resolved_customer_id).where(Line.import_job_id == job.id))
+    )
+
+
+def test_manual_memory_is_source_specific_and_never_replaces_an_alias(cpor_job):
+    from app.services.cpor.historical_import.provisional_customers import approve_source_name
+    from app.services.cpor.historical_import.resolve import _customer_aliases
+    from app.services.imports.provisional_entity_identity import customer_source_token_alias_key
+
+    db, job, name, user = cpor_job
+    create_for_tokens(db, job, [name + " branch"], user)
+    target = db.scalar(select(DimCustomer.id).where(DimCustomer.name == name + " branch"))
+    assert target
+    assert _customer_aliases(db, job, {name}, {target: name}) == {}
+    assert approve_source_name(db, job, name, target)
+    assert _customer_aliases(db, job, {name}, {target: name}) == {
+        customer_source_token_alias_key(name): target
+    }
+    with pytest.raises(StewardOpError, match="alias changed"):
+        approve_source_name(db, job, name, target)
+    job.source_id = -1
+    assert _customer_aliases(db, job, {name}, {target: name}) == {}
+
+
+@pytest.mark.parametrize("operation", ["compute", "apply"])
+def test_worker_keeps_restricted_scope_and_resets_it_on_failure(monkeypatch, operation):
+    import json
+    from contextvars import Context
+
+    from app.services.cpor.historical_import import resolution_plan_enqueue as queue
+
+    def enqueue():
+        queue.request_tenant_id.set("tenant")
+        queue.request_product_lines.set(frozenset({"one"}))
+        queue.request_editable_product_lines.set(frozenset())
+        queue.request_role.set("planner")
+        return json.loads(json.dumps(queue.capture_plan_scope()))
+
+    scope = Context().run(enqueue)
+
+    def work(*args, **kwargs):
+        assert queue.capture_plan_scope() == scope
+        assert queue.request_editable_product_lines.get() == frozenset()
+        raise RuntimeError("worker failed")
+
+    worker = Context()
+    before = worker.run(queue.capture_plan_scope)
+    monkeypatch.setattr(queue, f"_{operation}_sync", work)
+    run = getattr(queue, f"run_cpor_historical_resolution_plan_{operation}_sync")
+    with pytest.raises(RuntimeError, match="worker failed"):
+        worker.run(run, 1, {"request_scope": scope})
+    assert worker.run(queue.capture_plan_scope) == before

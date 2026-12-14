@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import secrets
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from sqlalchemy import select
@@ -28,6 +26,7 @@ from app.services.imports.dsi_steward_candidate_ops import (
     _resolved_provisional_display_name,
     _source_customer_alias_raw_for_dsi_candidate,
 )
+from app.services.imports.provisional_customer import insert_provisional_customer
 from app.services.imports.provisional_entity_identity import (
     find_existing_provisional_customer_by_canonical_name,
     is_non_entity_customer_provisional_token,
@@ -39,19 +38,6 @@ def _living_customer(session: Session, customer_id: int) -> DimCustomer | None:
 
     lid = follow_customer_merge_redirect_sync(session, int(customer_id))
     return session.get(DimCustomer, int(lid or customer_id))
-
-
-def _generate_tmp_customer_code_sync(session: Session) -> str:
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-    for _ in range(8):
-        code_candidate = f"TMP-CUST-{stamp}-{secrets.token_hex(2).upper()}"
-        exists = session.scalar(select(DimCustomer.id).where(DimCustomer.code == code_candidate))
-        if exists is None:
-            return code_candidate
-    raise StewardOpError(
-        "Unable to generate a temporary customer code; retry.",
-        status_code=503,
-    )
 
 
 def _effective_geo_for_bulk(
@@ -223,19 +209,11 @@ def _apply_one_provisional_customer_sync(
         row = existing_cust
         created_new_customer = False
     else:
-        code = _generate_tmp_customer_code_sync(session)
-        row = DimCustomer(
-            code=code,
-            name=proposal.strip()[:256],
-            customer_status="unverified",
-            partner_tier=tier,
-            notes_summary=merged_notes[:512],
-            region_id=region_id,
-            channel_id=channel_id,
+        row = insert_provisional_customer(
+            session, name=proposal, notes=merged_notes, tier=tier,
+            region_id=region_id, channel_id=channel_id,
             preferred_distributor_id=preferred_distributor_id,
         )
-        session.add(row)
-        session.flush()
         created_new_customer = True
 
     raw = raw_evidence

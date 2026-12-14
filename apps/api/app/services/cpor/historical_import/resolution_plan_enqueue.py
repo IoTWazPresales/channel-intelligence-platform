@@ -11,9 +11,17 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any, Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
 
 from app.core.config import get_settings
+from app.core.product_line_scope import (
+    request_editable_product_lines,
+    request_product_lines,
+    request_role,
+)
+from app.core.tenant_scope import request_tenant_id
 from app.core.dev_celery_logging import DEV_CELERY_LOGGER
 from app.services.cpor.historical_import.resolution_plan_apply_sync import (
     run_cpor_historical_resolution_plan_apply_sync as _apply_sync,
@@ -46,13 +54,50 @@ def dev_cpor_resolution_plan_task_results() -> dict[str, dict[str, Any]]:
     return _dev_cpor_resolution_plan_task_results
 
 
+def capture_plan_scope() -> dict[str, Any]:
+    """Serialize only the authenticated router context, never values from the request body."""
+    read = request_product_lines.get()
+    edit = request_editable_product_lines.get()
+    return {
+        "tenant": request_tenant_id.get(),
+        "role": request_role.get(),
+        "read": sorted(read) if read is not None else None,
+        "edit": sorted(edit) if edit is not None else None,
+    }
+
+
+@contextmanager
+def _plan_scope(payload: dict[str, Any]) -> Iterator[None]:
+    scope = payload.get("request_scope")
+    if scope is None:  # jobs queued before the upgrade
+        yield
+        return
+    tokens = []
+    try:
+        for var, value in (
+            (request_tenant_id, scope["tenant"]),
+            (request_role, scope["role"]),
+            (request_product_lines, None if scope["read"] is None else frozenset(scope["read"])),
+            (
+                request_editable_product_lines,
+                None if scope["edit"] is None else frozenset(scope["edit"]),
+            ),
+        ):
+            tokens.append((var, var.set(value)))
+        yield
+    finally:
+        for var, token in reversed(tokens):
+            var.reset(token)
+
+
 def run_cpor_historical_resolution_plan_compute_sync(
     job_id: int,
     payload: dict[str, Any],
     *,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
-    return _compute_sync(job_id, payload, on_progress=on_progress)
+    with _plan_scope(payload):
+        return _compute_sync(job_id, payload, on_progress=on_progress)
 
 
 def run_cpor_historical_resolution_plan_apply_sync(
@@ -61,7 +106,8 @@ def run_cpor_historical_resolution_plan_apply_sync(
     *,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
-    return _apply_sync(job_id, payload, on_progress=on_progress)
+    with _plan_scope(payload):
+        return _apply_sync(job_id, payload, on_progress=on_progress)
 
 
 def enqueue_cpor_resolution_plan_task(

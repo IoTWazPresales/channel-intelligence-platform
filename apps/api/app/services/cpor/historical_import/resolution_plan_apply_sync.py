@@ -38,7 +38,8 @@ def run_cpor_historical_resolution_plan_apply_orchestrator(
     *,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
-    candidate_ids: list[int] = [int(x) for x in payload.get("candidate_ids") or []]
+    candidate_ids = list(dict.fromkeys(int(x) for x in payload.get("candidate_ids") or []))
+    expected = payload.get("expected_targets")
     total = len(candidate_ids)
     combined = _empty_combined(job_id)
 
@@ -61,6 +62,11 @@ def run_cpor_historical_resolution_plan_apply_orchestrator(
                     "detail": str(row.get("plan_class") or "not_ready"),
                 }
             )
+        elif expected is not None and expected.get(str(cid)) != row["suggested_target_id"]:
+            combined["failed"] += 1
+            combined["results"].append(
+                {"candidate_id": cid, "status": "failed", "detail": "target_changed_refresh_plan"}
+            )
         else:
             try:
                 updated = map_staging_token(
@@ -70,10 +76,16 @@ def run_cpor_historical_resolution_plan_apply_orchestrator(
                     token=str(row["token"]),
                     dim_id=int(row["suggested_target_id"]),
                 )
-                combined["applied"] += 1
-                combined["results"].append(
-                    {"candidate_id": cid, "status": "applied", "updated_rows": updated}
-                )
+                if updated:
+                    combined["applied"] += 1
+                    combined["results"].append(
+                        {"candidate_id": cid, "status": "applied", "updated_rows": updated}
+                    )
+                else:
+                    combined["failed"] += 1
+                    combined["results"].append(
+                        {"candidate_id": cid, "status": "failed", "detail": "no_open_rows"}
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.exception(
                     "cpor_historical_resolution_plan_apply failed candidate_id=%s job_id=%s", cid, job_id
@@ -87,7 +99,7 @@ def run_cpor_historical_resolution_plan_apply_orchestrator(
 
     session.commit()
     combined["processed"] = total
-    combined["partial_success"] = False
+    combined["partial_success"] = bool(combined["applied"] and combined["failed"])
     return combined
 
 

@@ -64,6 +64,7 @@ TEMPLATE_SLUG = "cpor_historical_cases"
 
 
 class MapTokenBody(BaseModel):
+    remember_customer: bool = False
     entity: Literal["product", "customer", "distributor"]
     token: str = Field(min_length=1, max_length=256)
     dim_id: int = Field(gt=0)
@@ -83,7 +84,13 @@ class ResolutionPlanGenerateBody(BaseModel):
     candidate_ids: list[int] | None = None
 
 
+class ProvisionalCustomersBody(BaseModel):
+    tokens: list[str] = Field(min_length=1, max_length=100)
+    confirm: bool
+
+
 class ResolutionPlanApplyBody(BaseModel):
+    expected_targets: dict[str, int] | None = None
     candidate_ids: list[int] = Field(min_length=1)
 
 
@@ -438,6 +445,61 @@ def historical_candidates(
         }
 
 
+_provisional_steward = Depends(require_roles(Role.ADMIN, Role.STEWARD))
+
+
+@router.post("/historical-import/jobs/{job_id}/provisional-customers")
+def historical_create_provisional_customers(
+    job_id: int,
+    body: ProvisionalCustomersBody,
+    user: dict = _provisional_steward,
+) -> dict[str, int]:
+    from app.core.tenant_scope import tenant_id_from_user
+    from app.services.cpor.historical_import.provisional_customers import create_for_tokens
+    from app.services.imports.dsi_steward_candidate_ops import StewardOpError
+
+    if not body.confirm:
+        raise HTTPException(status_code=400, detail="Confirm customer creation first.")
+    with SessionLocal.begin() as db:
+        job = db.scalar(
+            select(ImportJob)
+            .where(
+                ImportJob.id == job_id,
+                ImportJob.template_slug == TEMPLATE_SLUG,
+                ImportJob.tenant_id == tenant_id_from_user(user),
+            )
+            .with_for_update()
+        )
+        if job is None:
+            raise HTTPException(status_code=404, detail="Historical import job not found.")
+        _assert_cpor_resolution_plan_dispatch_allowed(job)
+        try:
+            return create_for_tokens(db, job, body.tokens, user)
+        except StewardOpError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+def _check_manual_target(
+    db: Session, job_id: int, body: MapTokenBody | BulkMapTokenBody
+) -> ImportJob:
+    from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
+
+    job = _get_job_sync(db, job_id)
+    if job.stage not in ("validated", "loaded") or job.status == "running":
+        raise HTTPException(
+            status_code=409, detail="Refresh the job and wait for validation to finish."
+        )
+    model = {"customer": DimCustomer, "distributor": DimDistributor, "product": DimProduct}[
+        body.entity
+    ]
+    if (
+        db.scalar(select(model.id).where(model.id == body.dim_id, model.tenant_id == job.tenant_id))
+        is None
+    ):
+        raise HTTPException(status_code=404, detail="Mapping target unavailable.")
+    return job
+
+
 @router.post("/historical-import/jobs/{job_id}/map-token")
 def historical_map_token(
     job_id: int,
@@ -445,22 +507,42 @@ def historical_map_token(
     user: dict = Depends(_require_cpor_historical_writer),
 ) -> dict[str, Any]:
     with SessionLocal() as db:
-        _get_job_sync(db, job_id)
+        job = _check_manual_target(db, job_id, body)
+        if body.remember_customer and (
+            body.entity != "customer" or user.get("role") not in (Role.STEWARD, Role.ADMIN)
+        ):
+            raise HTTPException(
+                status_code=403, detail="Only a steward or admin can approve customer aliases."
+            )
         updated = map_staging_token(
             db, job_id=job_id, entity=body.entity, token=body.token, dim_id=body.dim_id
         )
+        if not updated:
+            raise HTTPException(status_code=409, detail="This selection changed. Refresh the job.")
+        alias_id = None
+        if body.remember_customer:
+            from app.services.cpor.historical_import.provisional_customers import (
+                approve_source_name,
+            )
+            from app.services.imports.dsi_steward_candidate_ops import StewardOpError
+
+            try:
+                alias_id = approve_source_name(db, job, body.token, body.dim_id)
+            except StewardOpError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        record_steward_audit_sync(
+            user,
+            db=db,
+            action="map",
+            importer="cpor",
+            entity_type=body.entity,
+            entity_token=body.token,
+            import_job_id=job_id,
+            target_dim=body.entity,
+            target_id=body.dim_id,
+            payload={"updated": updated, "alias_id": alias_id},
+        )
         db.commit()
-    record_steward_audit_sync(
-        user,
-        action="map",
-        importer="cpor",
-        entity_type=body.entity,
-        entity_token=body.token,
-        import_job_id=job_id,
-        target_dim=body.entity,
-        target_id=body.dim_id,
-        payload={"updated": updated},
-    )
     return {"updated": updated, "entity": body.entity, "token": body.token, "dim_id": body.dim_id}
 
 
@@ -474,10 +556,12 @@ def historical_bulk_map_token(
     if not tokens:
         raise HTTPException(status_code=400, detail={"error": "tokens_required"})
     with SessionLocal() as db:
-        _get_job_sync(db, job_id)
+        _check_manual_target(db, job_id, body)
         updated = map_staging_tokens(
             db, job_id=job_id, entity=body.entity, tokens=tokens, dim_id=body.dim_id
         )
+        if not updated:
+            raise HTTPException(status_code=409, detail="This selection changed. Refresh the job.")
         db.commit()
     record_steward_audit_sync(
         user,
@@ -707,10 +791,12 @@ def historical_resolution_plan_compute_async(
     payload = {"candidate_ids": list(body.candidate_ids) if body.candidate_ids else None}
     from app.services.cpor.historical_import.resolution_plan_enqueue import (
         TASK_CPOR_RESOLUTION_PLAN_COMPUTE,
+        capture_plan_scope,
         enqueue_cpor_resolution_plan_task,
         run_cpor_historical_resolution_plan_compute_sync,
     )
 
+    payload["request_scope"] = capture_plan_scope()
     task_id, async_poll = enqueue_cpor_resolution_plan_task(
         task_name=TASK_CPOR_RESOLUTION_PLAN_COMPUTE,
         job_id=job_id,
@@ -735,13 +821,15 @@ def historical_resolution_plan_apply_async(
         job = _get_job_sync(s, job_id)
         _assert_cpor_resolution_plan_dispatch_allowed(job)
 
-    payload = {"candidate_ids": [int(x) for x in body.candidate_ids]}
+    payload = body.model_dump(exclude_none=True)
     from app.services.cpor.historical_import.resolution_plan_enqueue import (
         TASK_CPOR_RESOLUTION_PLAN_APPLY,
+        capture_plan_scope,
         enqueue_cpor_resolution_plan_task,
         run_cpor_historical_resolution_plan_apply_sync,
     )
 
+    payload["request_scope"] = capture_plan_scope()
     task_id, async_poll = enqueue_cpor_resolution_plan_task(
         task_name=TASK_CPOR_RESOLUTION_PLAN_APPLY,
         job_id=job_id,
