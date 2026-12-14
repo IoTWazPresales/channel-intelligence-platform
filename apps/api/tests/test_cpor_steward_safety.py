@@ -225,3 +225,61 @@ def test_payment_suggestions_are_review_only_and_mapping_preserves_existing_targ
     assert rows[0].resolved_customer_id == first.id
     assert rows[1].resolved_customer_id == other.id
     assert not any(row.create_shell_case for row in rows)
+
+
+def test_other_source_alias_for_review_only(cpor_job):
+    from app.models.import_distributor_si import CustomerSourceTokenAlias as Alias
+    from app.services.cpor.historical_import.provisional_customers import approve_source_name
+    from app.services.cpor.historical_import.resolve import (
+        _review_party_evidence,
+        add_party_suggestions_for_review,
+        list_unresolved_candidates,
+    )
+
+    db, job, name, user = cpor_job
+    create_for_tokens(db, job, [name + " branch"], user)
+    target = db.scalar(select(DimCustomer.id).where(DimCustomer.name == name + " branch"))
+    assert target and approve_source_name(db, job, name, target)
+    alias = db.scalar(select(Alias).where(Alias.raw_token == name))
+    alias.source_definition_id = db.scalar(
+        select(SourceDefinition.id).where(
+            SourceDefinition.id != job.source_id, SourceDefinition.tenant_id == job.tenant_id
+        )
+    )
+    assert alias.source_definition_id
+    db.flush()
+    candidate = list_unresolved_candidates(db, job_id=job.id)["customer"][0]
+    assert candidate["plan_class"] == "needs_review" and candidate["confidence"] is None
+    assert "another source" in candidate["match_reason"]
+    assert candidate["suggestions"][0]["dim_id"] == target
+    items = [{"token": name}]
+    add_party_suggestions_for_review(db, job, "customer", items)
+    assert items[0]["suggestions"] == candidate["suggestions"]
+    exact = dict(candidate, plan_class="ready_to_map", suggestions=[{"reason": "exact_key"}])
+    _review_party_evidence(db, job, "customer", [exact], {target: name})
+    assert exact["plan_class"] == "ready_to_map"
+    assert exact["suggestions"] == [{"reason": "exact_key"}]
+    other_job = ImportJob(tenant_id="other", source_id=job.source_id)
+    row = {"token": name, "suggestions": []}
+    _review_party_evidence(db, other_job, "customer", [row], {target: name})
+    assert not row["suggestions"]
+    for field, value in (("status", "pending"), ("dealer_group_token", "G")):
+        old = getattr(alias, field)
+        setattr(alias, field, value)
+        db.flush()
+        row = {"token": name, "suggestions": []}
+        _review_party_evidence(db, job, "customer", [row], {target: name})
+        assert not row["suggestions"]
+        setattr(alias, field, old)
+
+
+def test_normalized_name_is_explained_but_still_review_only():
+    from app.services.cpor.historical_import.resolve import _review_party_evidence
+
+    row = {
+        "token": "DG Store", "plan_class": "needs_review",
+        "suggestions": [{"dim_id": 7, "label": "Dgstore", "reason": "fuzzy_high"}],
+    }
+    _review_party_evidence(None, None, "distributor", [row], {7: "Dgstore"})
+    assert "DSI normalization" in row["match_reason"]
+    assert row["plan_class"] == "needs_review"

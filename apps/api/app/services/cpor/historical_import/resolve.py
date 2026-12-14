@@ -326,6 +326,63 @@ def suggest_party_token(
     }
 
 
+def _review_party_evidence(
+    db: Session, job: ImportJob, entity: str, items: list[dict[str, Any]], labels: dict[int, str]
+) -> None:
+    """Rank evidence outside the job's binding scope without giving it apply authority."""
+    from app.models.import_distributor_si import CustomerSourceTokenAlias as Alias
+    from app.services.imports.dsi_customer_name_normalization import (
+        normalize_customer_name_for_similarity,
+    )
+    from app.services.imports.shipment_evidence_resolution_plan import (
+        build_unique_approved_customer_alias_id_by_token,
+    )
+
+    def comparable(name: str) -> str:
+        return normalize_customer_name_for_similarity(name).replace(" ", "")
+
+    aliases: dict[str, int] = {}
+    if entity == "customer" and items:
+        keys = {customer_source_token_alias_key(row["token"]) for row in items} - {""}
+        if keys:
+            rows = db.execute(
+                select(Alias.normalized_token, Alias.customer_id).where(
+                    tenant_scope_predicate(Alias, job.tenant_id),
+                    Alias.status == "approved",
+                    Alias.normalized_token.in_(keys),
+                    Alias.source_definition_id != job.source_id,
+                    Alias.distributor_id.is_(None),
+                    Alias.dealer_group_token.is_(None),
+                )
+            ).tuples().all()
+            aliases = build_unique_approved_customer_alias_id_by_token(list(rows))
+
+    for row in items:
+        choices = row["suggestions"]
+        if choices and choices[0]["reason"].startswith(("exact_key", "approved_source_alias")):
+            continue
+        token = row["token"]
+        other = aliases.get(customer_source_token_alias_key(token))
+        if other is not None and other in labels:
+            reason = "Approved alias in another source. Confirm for this job"
+            choices[:] = [
+                _suggestion(other, labels[other], 1.0, reason),
+                *(s for s in choices if s["dim_id"] != other),
+            ][:_MAX_SUGGESTIONS]
+        elif choices:
+            # Explain existing suggestions only. Never bind on removal of legal suffixes.
+            key = comparable(token)
+            if not key or comparable(choices[0]["label"].split(" \u00b7 ", 1)[0]) != key:
+                continue
+            choices[0]["reason"] = "Same name after DSI normalization. Confirm identity"
+        else:
+            continue
+        if "plan_class" in row:
+            row["plan_class"] = "needs_review"
+            row["confidence"] = None
+            row["match_reason"] = choices[0]["reason"]
+
+
 def add_party_suggestions_for_review(
     db: Session, job: ImportJob, entity: str, items: list[dict[str, Any]]
 ) -> None:
@@ -340,6 +397,7 @@ def add_party_suggestions_for_review(
         item["suggestions"] = suggest_party_token(
             item["token"], index=index, labels=labels, fuzzy_table=fuzzy
         )["suggestions"]
+    _review_party_evidence(db, job, entity, items, labels)
 
 
 def _product_exact_ids(product_index: ProductResolutionIndex, token: str) -> tuple[list[int], str]:
@@ -771,6 +829,10 @@ def list_unresolved_candidates(db: Session, *, job_id: int) -> dict[str, list[di
                     customer_fuzzy=customer_fuzzy,
                     distributor_fuzzy=distributor_fuzzy,
                 )
+            )
+        if entity in {"customer", "distributor"}:
+            _review_party_evidence(
+                db, job, entity, packed, customer_labels if entity == "customer" else distributor_labels
             )
         return packed
 
