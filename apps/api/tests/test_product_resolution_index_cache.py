@@ -34,3 +34,22 @@ def test_invalidate_forces_reload() -> None:
     assert first is not second
     assert first.sku_to_id == {"a": 1}
     assert second.sku_to_id == {"b": 2}
+
+
+
+def test_restricted_request_cannot_read_or_replace_full_catalogue() -> None:
+    from app.core.product_line_scope import request_product_lines
+
+    cache_mod.invalidate_product_resolution_index_cache()
+    db = MagicMock()
+    full, limited = object(), object()
+    with patch.object(cache_mod, "_load_product_resolution_index_narrow", side_effect=[full, limited, limited]):
+        assert cache_mod.get_product_resolution_index(db) is full
+        token = request_product_lines.set(frozenset({"restricted"}))
+        try:
+            assert cache_mod.get_product_resolution_index(db) is limited
+            assert cache_mod.get_product_resolution_index(db, force_refresh=True) is limited
+        finally:
+            request_product_lines.reset(token)
+        assert cache_mod.get_product_resolution_index(db) is full
+    cache_mod.invalidate_product_resolution_index_cache()

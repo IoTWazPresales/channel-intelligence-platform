@@ -307,6 +307,8 @@ def _match_code(
     slot: str,
     token: str,
     customer_memory: Callable[[str], int | None] | None = None,
+    *,
+    use_steward_alias: bool = True,
 ) -> IdentifierOutcome:
     """A part number, sales model or older single-column value.
 
@@ -318,7 +320,7 @@ def _match_code(
         if as_barcode.product_ids:
             return as_barcode
     raw = _product_token_key(token)
-    steward = idx.steward_alias_by_key.get(raw)
+    steward = idx.steward_alias_by_key.get(raw) if use_steward_alias else None
     if steward is not None and customer_memory is not None and customer_memory(token) is not None:
         steward = None
     if steward is not None:
@@ -485,12 +487,14 @@ def resolve_product_by_identifiers(
     *,
     customer_code_alias: Callable[[str], int | None] | None = None,
     as_of: date | None = None,
+    use_steward_alias: bool = True,
 ) -> ProductIdentifierMatch:
     """Decide a row's product from every identifier it carries (module docstring, steps 1 to 8).
 
     ``identifiers`` maps slot to token, or is a sequence of ``(slot, token)`` pairs when a slot has
     several values. ``customer_code_alias`` resolves the customer's own code through that customer's
     dated aliases (in memory). ``as_of`` is the row date used for lifecycle eligibility.
+    Historical imports can ignore undated global aliases while sharing the cached catalogue.
     """
     maps = _exact_maps(idx)
     outcomes: list[IdentifierOutcome] = []
@@ -523,7 +527,11 @@ def resolve_product_by_identifiers(
         elif slot == SLOT_BARCODE:
             outcomes.append(_match_barcode(maps, slot, token))
         else:
-            outcomes.append(_match_code(idx, maps, slot, token, customer_code_alias))
+            outcomes.append(
+                _match_code(
+                    idx, maps, slot, token, customer_code_alias, use_steward_alias=use_steward_alias
+                )
+            )
     all_outcomes = tuple(outcomes)
     barcodes = _deciding_barcodes(all_outcomes)
     others = [o for o in all_outcomes if not o.is_barcode]

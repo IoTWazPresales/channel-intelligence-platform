@@ -48,7 +48,6 @@ ALLOWED: dict[tuple[str, str, str], int] = {
     ("services/commercial_planner/lineup_business_unit_resolution.py",
      "app.services.imports.product_resolution_standard", "resolve_product_id_single_match"): 1,
     ("services/cpor/claim_evidence_apply.py", "app.services.cpor.claim_evidence", "resolve_claim_product_id"): 1,
-    ("services/cpor/historical_import/resolve.py", "app.services.cpor.claim_evidence", "resolve_claim_product_id"): 1,
     ("services/imports/cst_alias_era_derive.py",
      "app.services.imports.product_resolution_standard", "resolve_product_id_single_match"): 1,
     ("services/imports/cst_article_alias_import.py",

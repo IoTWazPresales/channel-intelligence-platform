@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import date
+from types import SimpleNamespace
+
+from app.services.cpor.historical_import.product_evidence import _support
 from app.services.cpor.historical_import.resolve import (
     enrich_unresolved_candidate,
+    map_staging_tokens,
     plan_class_counts,
     suggest_party_token,
     suggest_product_token,
@@ -12,9 +18,13 @@ from app.services.imports.distributor_sales_inventory import (
     ProductResolutionIndex,
     ProductResolutionProductRow,
 )
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
 
 
-def _product_row(pid: int, *, sales_model: str, sku: str | None = None) -> ProductResolutionProductRow:
+def _product_row(
+    pid: int, *, sales_model: str, sku: str | None = None
+) -> ProductResolutionProductRow:
     return ProductResolutionProductRow(
         id=pid,
         sku=sku or f"SKU-{pid}",
@@ -60,14 +70,14 @@ def test_party_ambiguous_exact_collision():
     assert all(s["score"] == 1.0 for s in out["suggestions"])
 
 
-def test_party_ready_to_map_one_strong_prefix():
+def test_party_one_strong_prefix_review_only():
     index = {
         "COMPUTER MANIA JOHANNESBURG": [7],
         "OTHER STORE": [8],
     }
     labels = {7: "Computer Mania Johannesburg", 8: "Other Store"}
     out = suggest_party_token("Computer Mania", index=index, labels=labels)
-    assert out["plan_class"] == "ready_to_map"
+    assert out["plan_class"] == "needs_review"
     assert out["confidence"] is not None and out["confidence"] >= 0.90
     assert len(out["suggestions"]) == 1
     assert out["suggestions"][0]["dim_id"] == 7
@@ -100,14 +110,14 @@ def test_product_ambiguous_sales_model_collision():
     assert str(out["match_reason"]).startswith("exact_key_collision")
 
 
-def test_product_ready_to_map_prefix_fuzzy():
+def test_product_prefix_fuzzy_review_only():
     rows = {3: _product_row(3, sales_model="Vivobook 15 X1504")}
     index = _empty_product_index(
         sales_model_name_to_ids={"vivobook 15 x1504": (3,)},
         products_by_id=rows,
     )
     out = suggest_product_token("Vivobook 15", product_index=index)
-    assert out["plan_class"] == "ready_to_map"
+    assert out["plan_class"] == "needs_review"
     assert out["suggestions"][0]["dim_id"] == 3
     assert out["confidence"] is not None and out["confidence"] >= 0.90
 
@@ -229,8 +239,6 @@ def test_suggest_helpers_do_not_mutate_index():
 
 
 def test_demote_cpor_line_ignore_no_catalogue_unblocks_product():
-    from types import SimpleNamespace
-
     from app.services.cpor.historical_import.resolve import (
         case_apply_blockers,
         demote_cpor_staging_line_for_product_ignore,
@@ -251,7 +259,144 @@ def test_demote_cpor_line_ignore_no_catalogue_unblocks_product():
     demote_cpor_staging_line_for_product_ignore(row, IGNORE_REASON_NO_CATALOGUE)  # type: ignore[arg-type]
     assert row.skip_apply is True
     assert row.flags_json["steward_ignore_reason_code"] == IGNORE_REASON_NO_CATALOGUE
-    assert any(
-        str(d).startswith("steward_ignored_line:") for d in row.flags_json["diagnostics"]
-    )
+    assert any(str(d).startswith("steward_ignored_line:") for d in row.flags_json["diagnostics"])
     assert "unresolved_product" not in case_apply_blockers(row)  # type: ignore[arg-type]
+
+
+def test_party_high_similarity_is_never_ready():
+    out = suggest_party_token(
+        "Computer Mania Johannesburg",
+        index={"COMPUTER MANIA JOHANESBURG": [7]},
+        labels={7: "Computer Mania Johanesburg"},
+    )
+    assert out["match_reason"] == "fuzzy_high"
+    assert out["plan_class"] == "needs_review"
+
+
+def test_approved_alias_conflicting_with_exact_key_must_be_reviewed():
+    labels = {1: "A", 2: "B"}
+    alias = suggest_party_token("A", index={}, labels=labels, approved_alias_id=2)
+    assert alias["plan_class"] == "ready_to_map"
+    assert alias["match_reason"] == "approved_source_alias"
+    conflict = suggest_party_token("A", index={"A": [1]}, labels=labels, approved_alias_id=2)
+    assert conflict["plan_class"] == "ambiguous_eligible"
+
+
+def test_product_standard_combines_sales_model_and_part_matches():
+    index = _empty_product_index(
+        sales_model_name_to_ids={"ab-123": (1,)},
+        part_number_to_ids={"ab123": (2,)},
+        products_by_id={
+            1: _product_row(1, sales_model="AB-123"),
+            2: replace(_product_row(2, sales_model="AB-123"), part_number="AB123", ean="1234"),
+        },
+    )
+    out = suggest_product_token("AB_123", product_index=index)
+    assert out["plan_class"] == "ambiguous_eligible"
+    first, second = out["suggestions"]
+    assert "SKU-1" in first["label"]
+    assert "EAN 1234" in second["label"]
+    assert "Part AB123" in second["label"]
+
+
+def test_twin_decision_needs_consistent_support_across_every_window():
+    index = _empty_product_index(
+        sales_model_name_to_ids={"ab-123": (1, 2)},
+        products_by_id={i: _product_row(i, sales_model="AB-123") for i in (1, 2)},
+    )
+    day = date(2026, 1, 1)
+    next_day = date(2026, 1, 2)
+    scope = (12, 20, day, day)
+    shipments = {(12, 2): {(0, day)}, (12, 1): {(0, next_day)}}
+    sales = {(12, 2): {(20, day)}, (12, 1): {(20, next_day)}}
+    out = suggest_product_token("AB-123", product_index=index)
+    out["token"] = "AB-123"
+    _support(out, {scope}, index, shipments, sales)
+    assert out["plan_class"] == "ready_to_map"
+    assert out["suggestions"][0]["dim_id"] == 2
+
+    for additional in (
+        (12, 20, next_day, next_day),  # different product in the next window
+        (12, 20, day, next_day),  # both variants sold
+        (12, 21, day, day),  # other customer
+        (11, 20, day, day),  # other distributor
+        (12, 20, None, None),  # no dates
+    ):
+        out = suggest_product_token("AB-123", product_index=index)
+        out["token"] = "AB-123"
+        _support(out, {scope, additional}, index, shipments, sales)
+        assert out["plan_class"] == "ambiguous_eligible"
+
+    peeled = suggest_product_token("AB-123-CM", product_index=index)
+    peeled["token"] = "AB-123-CM"
+    _support(peeled, {scope}, index, shipments, sales)
+    assert peeled["plan_class"] == "ambiguous_eligible"
+
+    index.products_by_id[2] = replace(index.products_by_id[2], launch_date=next_day)
+    out = suggest_product_token("AB-123", product_index=index)
+    out["token"] = "AB-123"
+    _support(out, {scope}, index, shipments, sales)
+    assert out["plan_class"] == "ambiguous_eligible"
+
+
+def test_mapping_is_scoped_to_the_selected_trimmed_unresolved_tokens():
+    # Only the columns used by this set-based writer, isolated from the configured database.
+    with Session(create_engine("sqlite://")) as db:
+        db.execute(
+            text("""
+            CREATE TABLE import_cpor_historical_staging_line (
+                id integer primary key, import_job_id integer, skip_apply boolean,
+                customer_token text, resolved_customer_id integer, updated_at timestamp
+            )
+        """)
+        )
+        db.execute(
+            text("""
+            INSERT INTO import_cpor_historical_staging_line VALUES
+                (1,1,false,'A B',null,null),
+                (2,1,false,' A B ',null,null),
+                (3,1,false,'a b',null,null),
+                (4,1,false,'A  B',null,null),
+                (5,1,true,'A B',null,null),
+                (6,1,false,'A B',41,null),
+                (7,2,false,'A B',null,null),
+                (8,1,false,'C',null,null)
+        """)
+        )
+        for expected in (3, 0):
+            changed = map_staging_tokens(
+                db,
+                job_id=1,
+                entity="customer",
+                tokens=["A B", " C "],
+                dim_id=10,
+            )
+            assert changed == expected
+        assert db.scalars(
+            text("SELECT resolved_customer_id FROM import_cpor_historical_staging_line ORDER BY id")
+        ).all() == [10, 10, None, None, None, 41, None, 10]
+
+
+def test_global_alias_cannot_hide_a_historical_collision():
+    index = _empty_product_index(
+        sales_model_name_to_ids={"ab-123": (1, 2)},
+        products_by_id={i: _product_row(i, sales_model="AB-123") for i in (1, 2)},
+        steward_alias_by_key={"ab-123": 1},
+    )
+    out = suggest_product_token("AB-123", product_index=index)
+    assert out["plan_class"] == "ambiguous_eligible"
+    assert index.steward_alias_by_key == {"ab-123": 1}
+    out["token"] = "AB-123"
+    day = date(2026, 1, 1)
+    _support(out, {(12, 20, day, day)}, index, {}, {})
+    assert out["plan_class"] == "ambiguous_eligible"
+    assert "global alias" in out["suggestions"][0]["reason"]
+
+
+def test_new_peeled_sku_hit_is_review_only():
+    index = _empty_product_index(
+        products_by_id={1: _product_row(1, sales_model="Model", sku="AB-123")},
+    )
+    out = suggest_product_token("AB-123-DG", product_index=index)
+    assert out["plan_class"] == "needs_review"
+    assert out["match_reason"] == "inferred_base"

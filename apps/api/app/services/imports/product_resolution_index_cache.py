@@ -68,7 +68,14 @@ def get_product_resolution_index(
     force_refresh: bool = False,
 ) -> "ProductResolutionIndex":
     """Return a cached ProductResolutionIndex or load a fresh narrow index from the DB."""
+    from app.core.product_line_scope import ALL_PRODUCT_LINES, request_product_lines
+
     tid = effective_tenant_id(tenant_id)
+    # A restricted request has a different visible catalogue. It must neither see
+    # the tenant-wide cache nor replace it with a partial set of product twins.
+    visible = request_product_lines.get()
+    if visible is not None and visible != ALL_PRODUCT_LINES:
+        return _load_product_resolution_index_narrow(db, tenant_id=tid)
     now = time.monotonic()
     if not force_refresh:
         with _lock:

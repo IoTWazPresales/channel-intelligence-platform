@@ -7,12 +7,13 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.cpor_historical import ImportCporHistoricalStagingLine
 from app.models.dimensions import DimCustomer, DimDistributor
-from app.services.cpor.claim_evidence import load_product_resolution_index, resolve_claim_product_id
+from app.models.ingestion import ImportJob
+from app.services.cpor.historical_import.product_evidence import corroborate_product_twins
 from app.services.cpor.historical_import.token_surrogate import (
     get_or_create_token_surrogate,
     load_token_surrogate_ids,
@@ -23,12 +24,26 @@ from app.services.imports.distributor_sales_inventory import (
     ProductResolutionProductRow,
     _product_token_key,
 )
+from app.services.imports.dsi_customer_alias_scope import (
+    customer_alias_scope_key,
+    load_approved_customer_aliases_for_scopes,
+)
 from app.services.imports.dsi_product_running_change import (
     IGNORE_REASON_NO_CATALOGUE,
     STEWARD_IGNORED_LINE_DIAG_PREFIX,
     steward_ignored_line_diagnostic,
 )
-from app.services.imports.dsi_product_token_identity import product_identity_lookup_keys
+from app.services.imports.dsi_product_token_identity import trailing_separator_bases
+from app.services.imports.product_identifier_keys import peeled_key
+from app.services.imports.product_resolution_index_cache import get_product_resolution_index
+from app.services.imports.product_resolution_standard import (
+    MATCH_EXACT,
+    MATCH_PEELED,
+    SLOT_SALES_MODEL,
+    resolve_product_by_identifiers,
+)
+from app.services.imports.provisional_entity_identity import customer_source_token_alias_key
+from app.services.imports.tenant_mapping_scope import tenant_scope_predicate
 
 PlanClass = Literal["ready_to_map", "ambiguous_eligible", "no_match", "needs_review"]
 
@@ -51,7 +66,7 @@ def _norm(token: str | None) -> str:
 
 
 def _load_party_token_index(
-    db: Session, *, model: type[DimCustomer] | type[DimDistributor]
+    db: Session, *, model: type[DimCustomer] | type[DimDistributor], tenant_id: str
 ) -> tuple[dict[str, list[int]], dict[int, str]]:
     from app.services.merge_redirect import build_redirect_map
 
@@ -60,46 +75,67 @@ def _load_party_token_index(
         if model is DimCustomer
         else DimDistributor.merged_into_distributor_id
     )
-    rows = list(db.execute(select(model.id, model.code, model.name, merged_col)).all())
+    rows = db.execute(
+        select(model.id, model.code, model.name, merged_col).where(
+            tenant_scope_predicate(model, tenant_id)
+        )
+    ).all()
     redirect = build_redirect_map((int(did), mid) for did, _code, _name, mid in rows)
     idx: dict[str, list[int]] = defaultdict(list)
     labels: dict[int, str] = {}
     raw_labels: dict[int, str] = {}
     for did, code, name, _mid in rows:
         dim_id = int(did)
-        raw_labels[dim_id] = str(name or "").strip() or str(code or "").strip() or str(dim_id)
-    for dim_id, label in raw_labels.items():
+        raw_labels[dim_id] = " · ".join(
+            dict.fromkeys(x.strip() for x in (name, code) if x and x.strip())
+        ) or str(dim_id)
+    for dim_id in raw_labels:
         tid = int(redirect.get(dim_id, dim_id))
-        labels.setdefault(tid, raw_labels.get(tid, label))
+        if tid in raw_labels:
+            labels.setdefault(tid, raw_labels[tid])
     for did, code, name, _mid in rows:
         tid = int(redirect.get(int(did), int(did)))
         for raw in (code, name):
             key = _norm(raw)
-            if key and tid not in idx[key]:
+            if key and tid in labels and tid not in idx[key]:
                 idx[key].append(tid)
     return idx, labels
 
 
-def _load_customer_token_index(db: Session) -> dict[str, list[int]]:
-    idx, _labels = _load_party_token_index(db, model=DimCustomer)
-    return idx
-
-
-def _load_distributor_token_index(db: Session) -> dict[str, list[int]]:
-    idx, _labels = _load_party_token_index(db, model=DimDistributor)
-    return idx
+def _customer_aliases(
+    db: Session, job: ImportJob, tokens: set[str], labels: dict[int, str]
+) -> dict[str, int]:
+    """Reuse only approved source-wide bindings in this job's tenant and source."""
+    keys = {
+        customer_alias_scope_key(customer_source_token_alias_key(tok), job.source_id, None)
+        for tok in tokens
+    }
+    rows = load_approved_customer_aliases_for_scopes(
+        db, {k for k in keys if k[0]}, tenant_id=job.tenant_id
+    )
+    return {k[0]: int(v.customer_id) for k, v in rows.items() if v.customer_id in labels}
 
 
 def _product_label(row: ProductResolutionProductRow | None, dim_id: int) -> str:
     if row is None:
         return str(dim_id)
-    return (
-        (row.sales_model_name or "").strip()
-        or (row.marketing_name or "").strip()
-        or (row.model_name or "").strip()
-        or (row.sku or "").strip()
-        or str(dim_id)
+    parts = list(
+        dict.fromkeys(
+            value.strip()
+            for value in (row.sales_model_name, row.marketing_name, row.model_name)
+            if value and value.strip()
+        )
     )
+    for label, value in (
+        ("SKU", row.sku),
+        ("Part", row.part_number),
+        ("EAN", row.ean),
+        ("UPC", row.upc),
+    ):
+        if value and value.strip():
+            parts.append(f"{label} {value.strip()}")
+    parts.append(f"#{dim_id}")
+    return " · ".join(parts)
 
 
 def _suggestion(dim_id: int, label: str, score: float, reason: str) -> dict[str, Any]:
@@ -153,7 +189,9 @@ class _FuzzyTable:
                 for ch, n in Counter(key).items():
                     counts[row, self._column[ch]] = n
             self._counts = counts
-        self._lengths = np.fromiter((len(k) for k in self.keys), dtype=np.int64, count=len(self.keys))
+        self._lengths = np.fromiter(
+            (len(k) for k in self.keys), dtype=np.int64, count=len(self.keys)
+        )
         self._sorted = sorted((k, i) for i, k in enumerate(self.keys))
         self._positions: dict[str, list[int]] = defaultdict(list)
         for i, k in enumerate(self.keys):
@@ -243,9 +281,7 @@ def _classify_from_suggestions(
     top = suggestions[0]
     confidence = float(top["score"])
     match_reason = str(top["reason"])
-    high = [s for s in suggestions if float(s["score"]) >= _HIGH_SCORE]
-    if len(high) == 1:
-        return "ready_to_map", confidence, match_reason
+    # D-069(b) and D-068: a text similarity score alone never establishes identity.
     return "needs_review", confidence, match_reason
 
 
@@ -255,10 +291,13 @@ def suggest_party_token(
     index: dict[str, list[int]],
     labels: dict[int, str],
     fuzzy_table: _FuzzyTable | None = None,
+    approved_alias_id: int | None = None,
 ) -> dict[str, Any]:
     """Ranked suggestions + plan_class for a customer/distributor token (never creates dims)."""
     key = _norm(token)
     exact_ids = list(index.get(key) or [])
+    if approved_alias_id is not None and approved_alias_id not in exact_ids:
+        exact_ids.append(approved_alias_id)
     if len(exact_ids) > 1:
         suggestions = [
             _suggestion(did, labels.get(did, str(did)), 1.0, "exact_key_collision")
@@ -269,7 +308,8 @@ def suggest_party_token(
         )
     elif len(exact_ids) == 1:
         did = exact_ids[0]
-        suggestions = [_suggestion(did, labels.get(did, str(did)), 1.0, "exact_key")]
+        reason = "approved_source_alias" if approved_alias_id is not None else "exact_key"
+        suggestions = [_suggestion(did, labels.get(did, str(did)), 1.0, reason)]
         plan_class, confidence, match_reason = _classify_from_suggestions(
             suggestions, forced_class="ready_to_map"
         )
@@ -286,33 +326,36 @@ def suggest_party_token(
     }
 
 
-def _product_exact_ids(
-    product_index: ProductResolutionIndex, token: str
-) -> tuple[list[int], str]:
-    """Return (ids, tier_reason) for exact identity hits used by claim resolve.
+def _product_exact_ids(product_index: ProductResolutionIndex, token: str) -> tuple[list[int], str]:
+    """Use D-068 identities before date narrowing. One CPOR token can span many windows."""
+    result = resolve_product_by_identifiers(
+        product_index, {SLOT_SALES_MODEL: token}, use_steward_alias=False
+    )
+    if not result.outcomes:
+        return [], "none"
+    outcome = result.outcomes[0]
+    if outcome.product_ids:
+        reason = outcome.tier
+        if outcome.match == MATCH_PEELED:
+            # Preserve previously supported sales-model bases. A new inferred hit on a
+            # part number, SKU, or separator variant requires an explicit choice.
+            bases = trailing_separator_bases(_product_token_key(token))
+            prior = product_index.sales_model_name_to_ids.get(bases[0], ()) if bases else ()
+            reason = "trailer_stripped" if prior == outcome.product_ids else "inferred_base"
+        return list(outcome.product_ids), reason or "sales_model_name"
 
-    Uses the shared ``product_identity_lookup_keys`` path (full token → channel-suffix
-    strip → one-level ``-``/``_`` trailer base → derived codes) so CPOR steward matches
-    DSI identity (P1-D001 / trailer strip). Full-key hits short-circuit before trailer
-    bases are needed — OEM hyphens are not blindly peeled.
-    """
-    keys = product_identity_lookup_keys(token)
-    full = keys[0] if keys else ""
-    for key in keys:
-        sm_ids = [int(x) for x in (product_index.sales_model_name_to_ids.get(key) or ())]
-        if len(sm_ids) >= 1:
-            if key == full:
-                return sm_ids, "sales_model_name"
-            return sm_ids, "trailer_stripped"
-
-    _pid, _tok, status = resolve_claim_product_id(product_index, item_code=token)
-    if status == "ambiguous":
-        sku_key = _product_token_key(token)
-        part_ids = [int(x) for x in (product_index.part_number_to_ids.get(sku_key) or ())]
-        if part_ids:
-            return part_ids, "part_number"
-    if status == "resolved" and _pid is not None:
-        return [int(_pid)], "item_code"
+    # D-068 refuses ambiguous peels. Preserve those exact alternatives for manual review.
+    peeled = peeled_key(token)
+    if peeled:
+        base = resolve_product_by_identifiers(
+            product_index, {SLOT_SALES_MODEL: peeled[0]}, use_steward_alias=False
+        )
+        if (
+            base.outcomes
+            and base.outcomes[0].match == MATCH_EXACT
+            and len(base.outcomes[0].product_ids) > 1
+        ):
+            return list(base.outcomes[0].product_ids), "trailer_stripped"
     return [], "none"
 
 
@@ -325,9 +368,7 @@ class ProductSuggestionTables:
 
 
 def product_suggestion_tables(product_index: ProductResolutionIndex) -> ProductSuggestionTables:
-    labels = {
-        pid: _product_label(row, pid) for pid, row in product_index.products_by_id.items()
-    }
+    labels = {pid: _product_label(row, pid) for pid, row in product_index.products_by_id.items()}
     # Bounded fuzzy over sales-model / model / marketing identity maps only.
     merged: dict[str, list[int]] = defaultdict(list)
     for mmap in (
@@ -365,9 +406,10 @@ def suggest_product_token(
         )
     elif len(exact_ids) == 1:
         did = exact_ids[0]
-        suggestions = [_suggestion(did, labels.get(did, str(did)), 1.0, f"exact_key:{tier}")]
+        reason = "inferred_base" if tier == "inferred_base" else f"exact_key:{tier}"
+        suggestions = [_suggestion(did, labels.get(did, str(did)), 1.0, reason)]
         plan_class, confidence, match_reason = _classify_from_suggestions(
-            suggestions, forced_class="ready_to_map"
+            suggestions, forced_class="needs_review" if tier == "inferred_base" else "ready_to_map"
         )
     else:
         suggestions = _fuzzy_suggestions_from_index(
@@ -400,6 +442,7 @@ def enrich_unresolved_candidate(
     total_units: float | None = None,
     total_reported_value: float | None = None,
     product_tables: ProductSuggestionTables | None = None,
+    customer_alias_id: int | None = None,
     customer_fuzzy: _FuzzyTable | None = None,
     distributor_fuzzy: _FuzzyTable | None = None,
 ) -> dict[str, Any]:
@@ -422,6 +465,7 @@ def enrich_unresolved_candidate(
             index=customer_index or {},
             labels=customer_labels or {},
             fuzzy_table=customer_fuzzy,
+            approved_alias_id=customer_alias_id,
         )
     elif entity_l == "distributor":
         intel = suggest_party_token(
@@ -476,24 +520,44 @@ def resolve_staging_entities(db: Session, *, job_id: int) -> dict[str, Any]:
         ).all()
     )
     if not rows:
-        return {"rows": 0, "products_resolved": 0, "customers_resolved": 0, "distributors_resolved": 0}
+        return {
+            "rows": 0,
+            "products_resolved": 0,
+            "customers_resolved": 0,
+            "distributors_resolved": 0,
+        }
 
-    product_index = load_product_resolution_index(db)
-    customers = _load_customer_token_index(db)
-    distributors = _load_distributor_token_index(db)
+    job = db.get(ImportJob, job_id)
+    if job is None:
+        raise ValueError("Import job not found")
+    product_index = get_product_resolution_index(db, tenant_id=job.tenant_id)
+    customers, customer_labels = _load_party_token_index(
+        db, model=DimCustomer, tenant_id=job.tenant_id
+    )
+    distributors, _ = _load_party_token_index(db, model=DimDistributor, tenant_id=job.tenant_id)
+    aliases = _customer_aliases(
+        db, job, {r.customer_token for r in rows if r.customer_token}, customer_labels
+    )
+    products = {
+        token: _product_exact_ids(product_index, token)
+        for token in {r.sales_model_token for r in rows if r.sales_model_token}
+    }
 
     p_n = c_n = d_n = 0
     for row in rows:
         if row.resolved_product_id is None and row.sales_model_token:
-            exact_ids, _tier = _product_exact_ids(product_index, row.sales_model_token)
-            if len(exact_ids) == 1:
+            exact_ids, tier = products[row.sales_model_token]
+            if len(exact_ids) == 1 and tier != "inferred_base":
                 row.resolved_product_id = exact_ids[0]
                 p_n += 1
 
         if row.resolved_customer_id is None and row.customer_token:
-            ids = customers.get(_norm(row.customer_token)) or []
-            if len(ids) == 1:
-                row.resolved_customer_id = ids[0]
+            choices = set(customers.get(_norm(row.customer_token), []))
+            alias_id = aliases.get(customer_source_token_alias_key(row.customer_token))
+            if alias_id is not None:
+                choices.add(alias_id)
+            if len(choices) == 1:
+                row.resolved_customer_id = choices.pop()
                 c_n += 1
 
         if row.resolved_distributor_id is None and row.distributor_token:
@@ -532,28 +596,32 @@ def map_staging_tokens(
     dim_id: int,
 ) -> int:
     """Bulk steward map: one dim_id applied to many tokens of the same entity."""
-    entity_l = entity.strip().lower()
-    wanted = {_norm(t) for t in tokens if (t or "").strip()}
+    line = ImportCporHistoricalStagingLine
+    fields = {
+        "product": (line.sales_model_token, line.resolved_product_id),
+        "customer": (line.customer_token, line.resolved_customer_id),
+        "distributor": (line.distributor_token, line.resolved_distributor_id),
+    }
+    selected = fields.get(entity.strip().lower())
+    if selected is None:
+        raise ValueError(f"unsupported entity: {entity}")
+    token_col, target = selected
+    wanted = {t.strip() for t in tokens if t and t.strip()}
     if not wanted:
         return 0
-
-    q = select(ImportCporHistoricalStagingLine).where(
-        ImportCporHistoricalStagingLine.import_job_id == job_id
+    # Same trimmed, case-sensitive identity as the surrogate. A concurrent assignment wins.
+    result = db.execute(
+        update(line)
+        .where(
+            line.import_job_id == job_id,
+            line.skip_apply.is_(False),
+            target.is_(None),
+            func.trim(token_col, " \t\n\r\f\v").in_(wanted),
+        )
+        .values({target: dim_id})
+        .execution_options(synchronize_session="fetch")
     )
-    rows = list(db.scalars(q).all())
-    updated = 0
-    for row in rows:
-        if entity_l == "product" and _norm(row.sales_model_token) in wanted:
-            row.resolved_product_id = dim_id
-            updated += 1
-        elif entity_l == "customer" and _norm(row.customer_token) in wanted:
-            row.resolved_customer_id = dim_id
-            updated += 1
-        elif entity_l == "distributor" and _norm(row.distributor_token) in wanted:
-            row.resolved_distributor_id = dim_id
-            updated += 1
-    db.flush()
-    return updated
+    return result.rowcount
 
 
 def _new_token_aggregate() -> dict[str, Any]:
@@ -581,7 +649,9 @@ def _raw_sample_for_token(row: ImportCporHistoricalStagingLine, token: str) -> s
     return token
 
 
-def _accumulate_token(agg: dict[str, Any], row: ImportCporHistoricalStagingLine, token: str) -> None:
+def _accumulate_token(
+    agg: dict[str, Any], row: ImportCporHistoricalStagingLine, token: str
+) -> None:
     agg["row_count"] += 1
     if len(agg["samples"]) < 3:
         sample = _raw_sample_for_token(row, token)
@@ -629,13 +699,22 @@ def list_unresolved_candidates(db: Session, *, job_id: int) -> dict[str, list[di
             tok = str(row.distributor_token).strip()
             _accumulate_token(distributors[tok], row, tok)
 
-    product_index = load_product_resolution_index(db) if products else None
+    job = db.get(ImportJob, job_id)
+    if job is None:
+        raise ValueError("Import job not found")
+    product_index = get_product_resolution_index(db, tenant_id=job.tenant_id) if products else None
     customer_index, customer_labels = (
-        _load_party_token_index(db, model=DimCustomer) if customers else ({}, {})
+        _load_party_token_index(db, model=DimCustomer, tenant_id=job.tenant_id)
+        if customers
+        else ({}, {})
     )
     distributor_index, distributor_labels = (
-        _load_party_token_index(db, model=DimDistributor) if distributors else ({}, {})
+        _load_party_token_index(db, model=DimDistributor, tenant_id=job.tenant_id)
+        if distributors
+        else ({}, {})
     )
+
+    aliases = _customer_aliases(db, job, set(customers), customer_labels)
 
     # Built once for every token (not per candidate); one query for the job's surrogate ids.
     product_tables = product_suggestion_tables(product_index) if product_index is not None else None
@@ -648,7 +727,9 @@ def list_unresolved_candidates(db: Session, *, job_id: int) -> dict[str, list[di
         for tok, agg in sorted(d.items(), key=lambda x: (-x[1]["row_count"], x[0].lower())):
             candidate_id = surrogate_ids.get(surrogate_key(entity, tok))
             if candidate_id is None:
-                candidate_id = get_or_create_token_surrogate(db, job_id=job_id, entity=entity, token=tok)
+                candidate_id = get_or_create_token_surrogate(
+                    db, job_id=job_id, entity=entity, token=tok
+                )
                 surrogate_ids[surrogate_key(entity, tok)] = candidate_id
             packed.append(
                 enrich_unresolved_candidate(
@@ -668,14 +749,20 @@ def list_unresolved_candidates(db: Session, *, job_id: int) -> dict[str, list[di
                         round(agg["total_reported_value"], 4) if agg["has_reported_value"] else None
                     ),
                     product_tables=product_tables,
+                    customer_alias_id=aliases.get(customer_source_token_alias_key(tok))
+                    if entity == "customer"
+                    else None,
                     customer_fuzzy=customer_fuzzy,
                     distributor_fuzzy=distributor_fuzzy,
                 )
             )
         return packed
 
+    product_candidates = _pack(products, "product")
+    if product_index is not None:
+        corroborate_product_twins(db, job.tenant_id, product_index, product_candidates, rows)
     return {
-        "product": _pack(products, "product"),
+        "product": product_candidates,
         "customer": _pack(customers, "customer"),
         "distributor": _pack(distributors, "distributor"),
     }
