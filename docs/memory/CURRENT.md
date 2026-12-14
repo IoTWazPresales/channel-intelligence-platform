@@ -1,7 +1,14 @@
 # CURRENT state
 
-**Last updated:** 2026-12-13 (import consolidation step 1: speed).
-**Branch:** `feat/cpor-import-centre-20261211` (fast-forwarded from `perf/import-speed-step1-20261213`).
+**Last updated:** 2026-12-14 (CPOR steward branch, isolated verification).
+**Branch:** `feat/cpor-steward-finish-20261213` from `b3c9fa99`. No deploy. Last recorded live release remains `21fd8971`.
+
+## CPOR stewardship (14 Dec, through f57accc0)
+
+- Step 1 covered speed. This follow-up changes CPOR historical matching and review. D-068 uses the shared identifier resolver. D-069(b) keeps fuzzy names for review. A unique exact name or approved source alias can be ready. Conflicts stay open. Inferred bases and unscoped product aliases alone are insufficient. For exact product collisions, see `historical_import/product_evidence.py` for lifecycle and DSI plus shipment evidence across promotion windows.
+- Read-only shadow of 1714 on cip, no apply. Of 226 remaining tokens (146 products, 72 customers, 8 distributors), the old 51 ready were 47 fuzzy parties and 4 fuzzy products. New plan had 0 ready. Products split into 120 collisions, 18 other review, 8 unmatched. Cold/warm builds took about 10.4/7.3 s under load, slower than step 1. A separate comparison reproduced 15,892 existing non-skipped product assignments by ID. Another 25 were unexplained by either exact rule. No rewrite or claim that these are wrong.
+- Historical job-wide recompute refreshes tab counts and previews targets. Apply rechecks readiness and preview IDs. Admin/steward can explicitly create unverified customers individually or in a confirmed batch of up to 100 using the shared DSI insert. Remembering an existing customer mapping is opt-in and scoped to tenant and source. Both CPOR screens share the DSI loading component. Payment suggestions require explicit selection (BACKLOG-307 W3).
+- Isolated Playwright against cip_test jobs 29259 and 29273. Historical apply changed 2 open / 1 ready to 1 open / 0 ready without reload. Provisional creation cancelled. Payment selection cleared the customer count and left the unlinked case alone. Listing discovery returned 503 with Redis isolated. No live browser verification. Before using the changed rules on existing jobs, recompute to refresh old previews.
 
 ## Import consolidation step 1: speed (13 Dec 2026, D-069)
 
