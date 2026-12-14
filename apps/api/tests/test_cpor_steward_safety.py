@@ -168,3 +168,60 @@ def test_worker_keeps_restricted_scope_and_resets_it_on_failure(monkeypatch, ope
     with pytest.raises(RuntimeError, match="worker failed"):
         worker.run(run, 1, {"request_scope": scope})
     assert worker.run(queue.capture_plan_scope) == before
+
+
+def test_payment_suggestions_are_review_only_and_mapping_preserves_existing_targets(cpor_job):
+    from app.models.cpor_payment import ImportCporPaymentStagingLine as Payment
+    from app.services.cpor.historical_import.resolve import add_party_suggestions_for_review
+    from app.services.cpor.payment_evidence.resolve import map_payment_token
+
+    db, historical, name, _ = cpor_job
+    source = db.scalar(
+        select(SourceDefinition)
+        .join(ImportTemplate)
+        .where(
+            ImportTemplate.slug == "cpor_payment_evidence",
+            SourceDefinition.tenant_id == historical.tenant_id,
+        )
+    )
+    assert source
+    job = ImportJob(
+        source_id=source.id,
+        tenant_id=source.tenant_id,
+        template_slug="cpor_payment_evidence",
+        stage="validated",
+        status="completed",
+        file_name="payment-fixture.xlsx",
+    )
+    db.add(job)
+    first = DimCustomer(tenant_id=job.tenant_id, name=name + " South", code=uuid4().hex)
+    other = DimCustomer(tenant_id=job.tenant_id, name="Independent", code=uuid4().hex)
+    db.add_all([first, other])
+    db.flush()
+    rows = [
+        Payment(
+            import_job_id=job.id,
+            source_key=uuid4().hex,
+            source_row_number=i + 1,
+            sheet_name="Payments",
+            external_case_code="Test",
+            customer_token=name,
+            resolved_customer_id=cid,
+            raw_source_row={},
+        )
+        for i, cid in enumerate([None, other.id])
+    ]
+    db.add_all(rows)
+    db.flush()
+    items = [{"token": name}]
+    add_party_suggestions_for_review(db, job, "customer", items)
+    assert items[0]["suggestions"][0]["dim_id"] == first.id
+    assert not items[0].get("ready")
+    assert rows[0].resolved_customer_id is None
+    out = map_payment_token(
+        db, import_job_id=job.id, entity="customer", token=name, entity_id=first.id
+    )
+    assert out["matched_rows"] == 1
+    assert rows[0].resolved_customer_id == first.id
+    assert rows[1].resolved_customer_id == other.id
+    assert not any(row.create_shell_case for row in rows)

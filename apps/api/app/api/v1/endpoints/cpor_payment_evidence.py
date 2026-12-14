@@ -229,8 +229,11 @@ def candidates(
     _user: Annotated[dict, Depends(get_current_user)] = None,
     db: Session = Depends(_sync_db),
 ) -> dict[str, Any]:
-    _job_or_404(db, job_id)
+    from app.services.cpor.historical_import.resolve import add_party_suggestions_for_review
+
+    job = _job_or_404(db, job_id)
     items = list_unresolved_payment_tokens(db, import_job_id=job_id, entity=entity)
+    add_party_suggestions_for_review(db, job, entity, items)
     return {"entity": entity, "items": items, "total": len(items)}
 
 
@@ -241,7 +244,13 @@ def map_token(
     _user: Annotated[dict, Depends(_require_cpor_steward)] = None,
     db: Session = Depends(_sync_db),
 ) -> dict[str, Any]:
-    _job_or_404(db, job_id)
+    from app.models.dimensions import DimCustomer, DimDistributor
+
+    job = _job_or_404(db, job_id)
+    model = DimCustomer if body.entity == "customer" else DimDistributor
+    target = db.scalar(select(model.id).where(model.id == body.dim_id, model.tenant_id == job.tenant_id))
+    if target is None:
+        raise HTTPException(status_code=404, detail="Mapping target unavailable.")
     out = map_payment_token(
         db,
         import_job_id=job_id,
@@ -250,6 +259,8 @@ def map_token(
         entity_id=body.dim_id,
         create_shell_case=body.create_shell_case,
     )
+    if not out["matched_rows"]:
+        raise HTTPException(status_code=409, detail="Refresh the job before mapping this name.")
     record_steward_audit_sync(
         _user,
         action="cpor_payment_map_token",

@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactElement } from 'react';
 
 import { CporPaymentImportJobResolutionSection } from './CporPaymentImportJobResolutionSection';
-import { markCporPaymentShellCase } from './cporPaymentImportApi';
+import { fetchCporPaymentCandidates, mapCporPaymentToken, markCporPaymentShellCase } from './cporPaymentImportApi';
 
 vi.mock('./cporPaymentImportApi', async () => {
   const actual = await vi.importActual<typeof import('./cporPaymentImportApi')>('./cporPaymentImportApi');
@@ -66,6 +66,34 @@ describe('CporPaymentImportJobResolutionSection', () => {
     const drawer = await screen.findByTestId('cpor-payment-candidate-steward-drawer');
     expect(within(drawer).getByTestId('cpor-payment-drawer-override-search')).toBeInTheDocument();
     expect(within(drawer).getByText(/no ranked suggestions/i)).toBeInTheDocument();
+  });
+
+  it('shows ranked name evidence and only maps the chosen suggestion on request', async () => {
+    vi.clearAllMocks();
+    const original = vi.mocked(fetchCporPaymentCandidates).getMockImplementation()!;
+    vi.mocked(fetchCporPaymentCandidates).mockImplementation(async (...args) => {
+      const rows = await original(...args);
+      if (args[1] !== 'customer') return rows;
+      return rows.map((row) => ({
+        ...row,
+        suggestions: [{ dim_id: 15, label: 'Acme Retail South', reason: 'prefix_match', score: 0.92 }],
+      }));
+    });
+    try {
+      renderWithClient(<CporPaymentImportJobResolutionSection importJobId={7} />);
+      const open = await screen.findByTestId('cpor-payment-row-open-1', {}, { timeout: 5000 });
+      expect(screen.getByText(/Suggested: Acme Retail South/)).toHaveTextContent('Shared prefix only');
+      await userEvent.click(open);
+      const button = await screen.findByTestId('cpor-payment-suggestion-map-15');
+      expect(mapCporPaymentToken).not.toHaveBeenCalled();
+      await userEvent.click(button);
+      await waitFor(() => expect(mapCporPaymentToken).toHaveBeenCalledWith({
+        jobId: 7, token: 'ACME RETAIL', entity: 'customer', dimId: 15, createShellCase: false,
+      }));
+      expect(markCporPaymentShellCase).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(fetchCporPaymentCandidates).mockImplementation(original);
+    }
   });
 
   it('opens on the unlinked-cases tab filtered to ?code= and marks a shell case only on request', async () => {

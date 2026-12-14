@@ -140,9 +140,19 @@ def map_payment_token(
 
         entity_id = int(follow_distributor_merge_redirect_sync(db, int(entity_id)) or entity_id)
 
-    q = select(ImportCporPaymentStagingLine).where(
-        ImportCporPaymentStagingLine.import_job_id == import_job_id
+    line = ImportCporPaymentStagingLine
+    token_col, resolved_col = (
+        (line.customer_token, line.resolved_customer_id)
+        if entity == "customer"
+        else (line.distributor_token, line.resolved_distributor_id)
     )
+    if not token_n:
+        raise ValueError("A payment name is required")
+    q = select(line).where(
+        line.import_job_id == import_job_id,
+        resolved_col.is_(None),
+        func.trim(func.regexp_replace(func.lower(token_col), r"\s+", " ", "g")) == token_n,
+    ).with_for_update()
     lines = list(db.scalars(q).all())
     matched = 0
     for ln in lines:

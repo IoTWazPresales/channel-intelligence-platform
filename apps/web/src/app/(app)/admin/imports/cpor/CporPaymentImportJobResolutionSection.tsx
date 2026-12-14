@@ -6,11 +6,12 @@
  * Composes the shared steward engine (contract S1–S8, S11–S13): viewport shell, entity tabs with
  * counts, chip filters + 300 ms search, the candidate workspace, shared drawer chrome + evidence +
  * suggestion cards with search-any-master override, selection with a preview → apply bulk step.
- * Payment names match exactly or not at all, so there are no ranked suggestions and no resolution
- * plan (difference table W3 / W5, BLOCKED). Rows are keyed by token within the job's list: payment
+ * Payment names resolve exactly. Ranked suggestions require an explicit mapping (W3).
+ * There is no payment resolution plan (W5). Rows are keyed by token within the list: payment
  * tokens have no persisted surrogate (that needs a table, out of this unit).
  */
 
+import { cporMatchReason } from './CporCandidateStewardDrawer';
 import {
   Alert,
   Box,
@@ -108,6 +109,7 @@ function filterRows(rows: CporPaymentStewardRow[], filters: StewardCandidateFilt
   return next.filter(
     (r) =>
       r.token.toLowerCase().includes(needle) ||
+      r.candidate.suggestions?.some((s) => s.label.toLowerCase().includes(needle)) ||
       (r.candidate.sample_case_codes ?? []).some((c) => c.toLowerCase().includes(needle)),
   );
 }
@@ -418,9 +420,16 @@ export function CporPaymentImportJobResolutionSection({
                   id: 'token',
                   header: activeTab === 'case' ? 'Case ID' : 'Name in file',
                   cell: (r) => (
-                    <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-word' }}>
-                      {r.token}
-                    </Typography>
+                    <Stack spacing={0.25}>
+                      <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-word' }}>
+                        {r.token}
+                      </Typography>
+                      {r.candidate.suggestions?.[0] ? (
+                        <Typography variant="caption" color="text.secondary">
+                          Suggested: {r.candidate.suggestions[0].label} ({cporMatchReason(r.candidate.suggestions[0].reason)})
+                        </Typography>
+                      ) : null}
+                    </Stack>
                   ),
                 },
                 { id: 'rows', header: 'Rows', align: 'right', cell: (r) => r.row_count },
@@ -609,6 +618,14 @@ function CporPaymentCandidateDrawer({
     }
   };
 
+  const mapName = (dimId: number, label: string) => {
+    if (entity === 'case') return;
+    void run(
+      () => mapCporPaymentToken({ jobId, entity, token: row.token, dimId, createShellCase: shellAlso }),
+      `${row.token} mapped to ${label}.`,
+    );
+  };
+
   const fetchOptions = useCallback(
     (q: string, signal: AbortSignal) =>
       entity === 'case' ? Promise.resolve([] as CporDimPick[]) : fetchCporDimOptions(entity, q, signal),
@@ -675,9 +692,16 @@ function CporPaymentCandidateDrawer({
           </Stack>
         ) : (
           <StewardSuggestionCards
-            suggestions={[]}
+            suggestions={(c.suggestions ?? []).map((s) => ({
+              label: s.label,
+              targetId: s.dim_id,
+              reason: cporMatchReason(s.reason),
+              score: s.score,
+              mapDisabled: busy || pending,
+              onMap: () => mapName(s.dim_id, s.label),
+            }))}
             testId="cpor-payment-suggestion"
-            emptyMessage="Payment names are matched exactly, so there are no ranked suggestions. Search an existing record below. Nothing is created automatically."
+            emptyMessage="No ranked suggestions for this name. Search an existing record below. Nothing is created automatically."
             overrideSlot={
               <Stack spacing={1} data-testid="cpor-payment-drawer-override-search">
                 <EntitySearchAutocomplete<CporDimPick>
@@ -701,18 +725,7 @@ function CporPaymentCandidateDrawer({
                   disabled={!target || busy}
                   data-testid="cpor-payment-drawer-map"
                   onClick={() => {
-                    if (!target) return;
-                    void run(
-                      () =>
-                        mapCporPaymentToken({
-                          jobId,
-                          entity,
-                          token: row.token,
-                          dimId: target.id,
-                          createShellCase: shellAlso,
-                        }),
-                      `${row.token} mapped to ${cporDimLabel(target)}.`,
-                    );
+                    if (target) mapName(target.id, cporDimLabel(target));
                   }}
                 >
                   Map

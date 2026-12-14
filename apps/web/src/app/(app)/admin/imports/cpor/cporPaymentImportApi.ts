@@ -22,6 +22,7 @@ export type CporPaymentSummary = {
 };
 
 export type CporPaymentCandidate = {
+  suggestions?: import('./cporHistoricalSteward.config').CporCandidateSuggestion[];
   token: string;
   row_count: number;
   amount_total?: number | null;

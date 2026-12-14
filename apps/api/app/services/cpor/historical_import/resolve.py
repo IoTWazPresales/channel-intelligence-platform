@@ -326,6 +326,22 @@ def suggest_party_token(
     }
 
 
+def add_party_suggestions_for_review(
+    db: Session, job: ImportJob, entity: str, items: list[dict[str, Any]]
+) -> None:
+    """Supply the same ranked party choices to review-only screens without granting readiness."""
+    if not items or entity not in {"customer", "distributor"}:
+        return
+    index, labels = _load_party_token_index(
+        db, model=DimCustomer if entity == "customer" else DimDistributor, tenant_id=job.tenant_id
+    )
+    fuzzy = _fuzzy_table(index)
+    for item in items:
+        item["suggestions"] = suggest_party_token(
+            item["token"], index=index, labels=labels, fuzzy_table=fuzzy
+        )["suggestions"]
+
+
 def _product_exact_ids(product_index: ProductResolutionIndex, token: str) -> tuple[list[int], str]:
     """Use D-068 identities before date narrowing. One CPOR token can span many windows."""
     result = resolve_product_by_identifiers(
