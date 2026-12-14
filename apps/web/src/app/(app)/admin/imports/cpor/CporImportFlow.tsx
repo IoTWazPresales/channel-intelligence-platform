@@ -29,6 +29,7 @@ import {
   type CanonicalRequiredGroup,
 } from '@/features/import-mapping/CanonicalColumnMappingPanel';
 import { ImportJobValidateProgressPanel } from '@/features/import-steward/ImportJobValidateProgressPanel';
+import { StewardLoadingCallout } from '@/features/import-steward/StewardLoadingCallout';
 import { StewardPendingButton } from '@/features/import-steward/StewardPendingButton';
 import { invalidateAfterCaseWrite } from '@/features/promotions-funding/calendarClashKeys';
 import { apiGet, apiPost, apiPostFormData, safeDisplayError } from '@/lib/api';
@@ -114,7 +115,7 @@ const COPY: Record<CporImportSlug, { what: string; noun: string }> = {
       'then validate: rows are staged and names matched to products, customers and distributors. Resolve the names ' +
       'that did not match, then apply. A case ID that already belongs to a case created in CIP is never ' +
       'overwritten: that case is reported as blocked and its rows stay staged. Products, customers and ' +
-      'distributors are never created from the file.',
+      'distributors are never created automatically.',
   },
   cpor_payment_evidence: {
     noun: 'payment evidence',
@@ -245,7 +246,6 @@ export function CporImportFlow({
     setAwaiting(null);
     if (historical) {
       invalidateCporHistoricalStewardQueries(qc, jobId);
-      void qc.invalidateQueries({ queryKey: CPOR_HISTORICAL_STEWARD_CONFIG.summaryQueryKey(jobId) });
     } else {
       void qc.invalidateQueries({ queryKey: cporPaymentQueryKeys.root(jobId) });
     }
@@ -428,7 +428,7 @@ export function CporImportFlow({
               if (f) upload.mutate(f);
             }}
             title={`Drop the ${COPY[slug].noun} workbook here`}
-            subtitle={`Accepted: ${fileTypes.join(', ')}. Nothing is written until you apply.`}
+            subtitle={`Accepted: ${fileTypes.join(', ')}. Validation stages rows for review before apply.`}
             testIdPrefix="cpor-import-upload"
             accept={accept}
           />
@@ -443,7 +443,9 @@ export function CporImportFlow({
 
       {activeStep === 3 && jobId != null ? (
         <Stack spacing={2} data-testid="cpor-import-mapping-step">
-          {mappingQuery.isLoading ? <Alert severity="info">Reading the file&apos;s columns…</Alert> : null}
+          {mappingQuery.isLoading ? (
+            <StewardLoadingCallout message="Reading the workbook columns…" testId="cpor-import-mapping-loading" />
+          ) : null}
           {mappingQuery.isError ? (
             <Alert severity="error">The columns could not be read: {safeDisplayError(mappingQuery.error)}</Alert>
           ) : null}
@@ -534,7 +536,6 @@ export function CporImportFlow({
               <CporHistoricalImportJobResolutionSection
                 importJobId={jobId}
                 pipelineRunning={jobRunning}
-                onInvalidate={() => void historicalSummary.refetch()}
                 onAsyncPipelineStarted={({ importJobId, taskId }) => {
                   if (taskId) {
                     registerClientBackgroundTask({
@@ -550,9 +551,9 @@ export function CporImportFlow({
               />
             ) : (
               <CporPaymentImportJobResolutionSection
+                key={jobId}
                 importJobId={jobId}
                 focusCode={focusCode}
-                onChanged={() => void paymentSummary.refetch()}
               />
             )
           ) : null}

@@ -56,6 +56,7 @@ export async function fetchCporHistoricalCandidates(
 }
 
 export async function mapCporHistoricalToken(args: {
+  rememberCustomer?: boolean;
   jobId: number;
   entity: CporEntityTabId;
   token: string;
@@ -63,50 +64,24 @@ export async function mapCporHistoricalToken(args: {
 }): Promise<{ updated: number }> {
   return apiPost<{ updated: number }>(
     `/api/v1/cpor/historical-import/jobs/${args.jobId}/map-token`,
-    { entity: args.entity, token: args.token, dim_id: args.dimId }
+    { entity: args.entity, token: args.token, dim_id: args.dimId, ...(args.rememberCustomer ? { remember_customer: true } : {}) }
   );
 }
 
-/**
- * Prefer bulk-map-token; if the endpoint is missing (404), fall back to sequential map-token.
- */
 export async function bulkMapCporHistoricalTokens(args: {
   jobId: number;
   entity: CporEntityTabId;
   tokens: string[];
   dimId: number;
-}): Promise<{ updated: number; fallback?: boolean }> {
+}): Promise<{ updated: number }> {
   const tokens = args.tokens.map((t) => t.trim()).filter(Boolean);
   if (tokens.length === 0) return { updated: 0 };
 
-  const res = await fetch(apiUrl(`/api/v1/cpor/historical-import/jobs/${args.jobId}/bulk-map-token`), {
-    method: 'POST',
-    headers: authHeaders(),
-    body: JSON.stringify({ entity: args.entity, tokens, dim_id: args.dimId }),
-    cache: 'no-store',
-  });
-
-  if (res.status === 404) {
-    let updated = 0;
-    for (const token of tokens) {
-      const one = await mapCporHistoricalToken({
-        jobId: args.jobId,
-        entity: args.entity,
-        token,
-        dimId: args.dimId,
-      });
-      updated += one.updated ?? 0;
-    }
-    return { updated, fallback: true };
-  }
-
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(parseApiErrorDetailText(text) || `Bulk map failed (${res.status})`);
-  }
-
-  const body = (await res.json()) as { updated?: number };
-  return { updated: body.updated ?? 0 };
+  // Keep one transaction. A missing target must never trigger per-token retries.
+  return apiPost<{ updated: number }>(
+    `/api/v1/cpor/historical-import/jobs/${args.jobId}/bulk-map-token`,
+    { entity: args.entity, tokens, dim_id: args.dimId }
+  );
 }
 
 export async function validateCporHistoricalJob(

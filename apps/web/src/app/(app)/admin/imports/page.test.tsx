@@ -1361,15 +1361,27 @@ describe('AdminImportsPage steward write gating (N-0086)', () => {
     expect(screen.getByTestId('steward-write-area')).toBeEnabled();
   });
 
-  it('a planner gets the reason, steward template cards are off, lineup cards stay on', async () => {
+  it('planners keep both CPOR imports and lineup while steward-only cards stay disabled', async () => {
     mockState.meRole = 'planner';
-    renderPage();
-    const notice = await screen.findByTestId('steward-write-notice');
-    expect(notice).toHaveTextContent('signed in as planner');
-    expect(notice).toHaveTextContent(/lineup import cards/i);
-    expect(screen.getByTestId('import-template-card-distributor_inventory')).toBeDisabled();
-    expect(screen.getByTestId('import-template-card-customer_master')).toBeDisabled();
-    expect(within(screen.getByTestId('unified-lineup-import-card')).getByRole('button')).toBeEnabled();
+    const original = mockState.templates;
+    try {
+      mockState.templates = [
+        ...original,
+        { ...original[0], id: 81, slug: 'cpor_historical_cases', display_name: 'CPOR historical cases' },
+        { ...original[0], id: 82, slug: 'cpor_payment_evidence', display_name: 'CPOR payment evidence' },
+      ];
+      renderPage();
+      const notice = await screen.findByTestId('steward-write-notice');
+      expect(notice).toHaveTextContent(/planner access/i);
+      expect(notice).toHaveTextContent(/lineup imports and the two CPOR imports/i);
+      expect(screen.getByTestId('import-template-card-distributor_inventory')).toBeDisabled();
+      expect(screen.getByTestId('import-template-card-customer_master')).toBeDisabled();
+      expect(screen.getByTestId('import-template-card-cpor_historical_cases')).toBeEnabled();
+      expect(screen.getByTestId('import-template-card-cpor_payment_evidence')).toBeEnabled();
+      expect(within(screen.getByTestId('unified-lineup-import-card')).getByRole('button')).toBeEnabled();
+    } finally {
+      mockState.templates = original;
+    }
   });
 
   it('a viewer opening a steward template by URL gets a disabled wizard', async () => {

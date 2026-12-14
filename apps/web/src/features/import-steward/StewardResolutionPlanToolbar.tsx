@@ -19,6 +19,7 @@ import { useState } from 'react';
 
 import { safeDisplayError } from '@/lib/api';
 
+import { StewardLoadingCallout } from './StewardLoadingCallout';
 import { StewardPendingButton } from './StewardPendingButton';
 import type { StewardResolutionPlanTestIds } from './stewardEngine.types';
 
@@ -68,6 +69,9 @@ export function StewardResolutionPlanToolbar({
   summaryChipsSlot,
   planOptionsSlot,
   dsiExtras,
+  refreshDisabled,
+  onRefreshed,
+  showProgress,
 }: {
   plan: StewardResolutionPlanToolbarSlice;
   testIds: StewardResolutionPlanTestIds;
@@ -84,6 +88,9 @@ export function StewardResolutionPlanToolbar({
   planOptionsSlot?: ReactNode;
   /** When set (and no planOptionsSlot), render DSI options menu + summary chips + effective errors. */
   dsiExtras?: StewardResolutionPlanToolbarDsiExtras;
+  refreshDisabled?: boolean;
+  onRefreshed?: () => void;
+  showProgress?: boolean;
 }) {
   const { candidatesCount, readyCount, suggestionsQuery } = plan;
 
@@ -195,8 +202,12 @@ export function StewardResolutionPlanToolbar({
           size="small"
           pending={suggestionsQuery.isFetching}
           pendingLabel={refreshPendingLabel}
-          disabled={candidatesCount === 0}
-          onClick={() => void suggestionsQuery.refetch().catch(() => {})}
+          disabled={refreshDisabled ?? (candidatesCount === 0)}
+          onClick={() => {
+            void suggestionsQuery.refetch().then((result) => {
+              if (result.isSuccess) onRefreshed?.();
+            }).catch(() => {});
+          }}
           data-testid={testIds.refresh}
         >
           {refreshLabel}
@@ -217,12 +228,17 @@ export function StewardResolutionPlanToolbar({
         ) : null}
         {defaultOptions}
       </Stack>
-      {planComputing ? (
+      {showProgress && suggestionsQuery.isFetching ? (
+        <StewardLoadingCallout
+          message={planComputing ? computingMessage : refreshingMessage}
+          testId={planComputing ? testIds.panelLoading : testIds.refreshing}
+        />
+      ) : planComputing ? (
         <Alert severity="info" variant="outlined" data-testid={testIds.panelLoading}>
           {computingMessage}
         </Alert>
       ) : null}
-      {suggestionsQuery.isFetching && suggestionsQuery.data ? (
+      {!showProgress && suggestionsQuery.isFetching && suggestionsQuery.data ? (
         <Alert severity="info" variant="outlined" data-testid={testIds.refreshing}>
           {refreshingMessage}
         </Alert>

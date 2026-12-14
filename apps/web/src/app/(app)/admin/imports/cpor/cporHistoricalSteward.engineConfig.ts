@@ -101,7 +101,7 @@ export const CPOR_HISTORICAL_ENGINE_CONFIG: StewardPlanEngineConfig = {
   planToolbarCopy: {
     refreshLabel: 'Refresh plan',
     refreshPendingLabel: 'Computing plan…',
-    computingMessage: 'Computing CPOR resolution plan for the current page of candidates…',
-    refreshingMessage: 'Refreshing CPOR resolution plan…',
+    computingMessage: 'Computing the resolution plan across all tabs and pages…',
+    refreshingMessage: 'Updating mappings across all tabs and pages…',
   },
 };

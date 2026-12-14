@@ -27,7 +27,7 @@ export function formatCporEntityTabLabel(
 const listShellCopy = {
   title: 'CPOR historical unresolved tokens',
   description:
-    'Map each unresolved token to an existing master record. Unresolved tokens block that case only — never auto-create products, customers, or distributors.',
+    'Review suggestions before mapping. Only cases with unresolved names stay blocked.',
   emptyOpenListMessage: 'All tokens resolved for this entity.',
   emptyFilteredMessage: 'No tokens match this search. Clear the filter or pick another entity tab.',
   loadingLabel: 'Loading…',
@@ -132,5 +132,4 @@ export function invalidateCporHistoricalStewardQueries(qc: QueryClient, importJo
   void qc.invalidateQueries({
     queryKey: CPOR_HISTORICAL_STEWARD_CONFIG.resolutionSuggestionsQueryKeyPrefix(importJobId),
   });
-  void qc.invalidateQueries({ queryKey: ['cpor', 'historical'] });
 }

@@ -10,13 +10,14 @@ export type StewardEntityTabDef<TId extends string = string> = {
 
 export type StewardEntityTabCounts<TId extends string = string> = Record<
   TId,
-  { total: number | null; needsWork: number | null }
+  { total: number | null; needsWork: number | null; ready?: number }
 >;
 
 function StewardEntityTabLabel({
   tabId,
   tabLabel,
   total,
+  ready,
   needsWork,
   selected,
   testIdPrefix,
@@ -24,6 +25,7 @@ function StewardEntityTabLabel({
   tabId: string;
   tabLabel: string;
   total: number | null;
+  ready?: number;
   needsWork: number | null;
   selected: boolean;
   testIdPrefix: string;
@@ -56,6 +58,16 @@ function StewardEntityTabLabel({
       >
         ({countText})
       </Typography>
+      {ready != null ? (
+        <Chip
+          size="small"
+          color="success"
+          variant="outlined"
+          label={`${ready} ready`}
+          data-testid={`${testIdPrefix}-tab-ready-${tabId}`}
+          sx={{ height: 22 }}
+        />
+      ) : null}
       {showNeedsWork ? (
         <Chip
           size="small"
@@ -143,19 +155,20 @@ export function StewardEntityTabsBar<TId extends string>({
         }}
       >
         {tabs.map((tab) => {
-          const { total, needsWork } = counts[tab.id];
+          const { total, ready, needsWork } = counts[tab.id];
           const selected = activeTab === tab.id;
           return (
             <Tab
               key={tab.id}
               value={tab.id}
               disabled={busy}
-              aria-label={formatTabAriaLabel(tab, total, needsWork)}
+              aria-label={formatTabAriaLabel(tab, total, needsWork) + (ready == null ? '' : `, ${ready} ready`)}
               label={
                 <StewardEntityTabLabel
                   tabId={tab.id}
                   tabLabel={tab.label}
                   total={total}
+                  ready={ready}
                   needsWork={needsWork}
                   selected={selected}
                   testIdPrefix={testIdPrefix}

@@ -1,7 +1,7 @@
 'use client';
 
-import { Alert, Box, Button, Chip, Stack, Typography } from '@mui/material';
-import { useCallback, useMemo, useState } from 'react';
+import { Alert, Box, Button, Checkbox, Chip, FormControlLabel, Stack, Typography } from '@mui/material';
+import { useCallback, useMemo, useState, type ReactNode } from 'react';
 
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
 import {
@@ -13,6 +13,7 @@ import { StewardDrawerChrome } from '@/features/import-steward/StewardDrawerChro
 import { StewardEvidenceSummary } from '@/features/import-steward/StewardEvidenceSummary';
 import { StewardSuggestionCards } from '@/features/import-steward/StewardSuggestionCards';
 import type { ImportStewardCandidateRowBase } from '@/features/import-steward/importStewardCandidateWorkspace.types';
+import { useStewardWriteAccess } from '@/features/shell/stewardAccess';
 import { safeDisplayError } from '@/lib/api';
 
 import type {
@@ -25,6 +26,13 @@ import {
   fetchCporDimOptions,
   type CporDimPick,
 } from './cporHistoricalImportApi';
+
+export function cporMatchReason(reason: string): string {
+  if (reason.startsWith('exact_key_collision')) return 'Several master records match this identifier';
+  if (reason === 'prefix_match') return 'Shared prefix only';
+  if (reason.startsWith('fuzzy_')) return 'Similar spelling only';
+  return reason.replace(/_/g, ' ').replace(/:/g, ' · ');
+}
 
 export type CporStewardRow = ImportStewardCandidateRowBase & {
   token: string;
@@ -40,13 +48,20 @@ export function CporCandidateStewardDrawer({
   busy,
   onClose,
   onMap,
+  customerAction,
+  planTarget,
 }: {
+  customerAction?: ReactNode;
+  planTarget?: string;
   candidate: CporStewardRow;
   entity: CporEntityTabId;
   busy?: boolean;
   onClose: () => void;
-  onMap: (args: { token: string; dimId: number }) => Promise<void>;
+  onMap: (args: { token: string; dimId: number; rememberCustomer?: boolean }) => Promise<void>;
 }) {
+  const access = useStewardWriteAccess();
+  const [remember, setRemember] = useState(false);
+  const allowAlias = entity === 'customer' && access.known && access.allowed;
   const [target, setTarget] = useState<CporDimPick | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -62,7 +77,7 @@ export function CporCandidateStewardDrawer({
     setPending(true);
     setMappingDimId(dimId);
     try {
-      await onMap({ token: candidate.token, dimId });
+      await onMap({ token: candidate.token, dimId, rememberCustomer: allowAlias && remember });
       setTarget(null);
       onClose();
     } catch (e) {
@@ -82,7 +97,7 @@ export function CporCandidateStewardDrawer({
         targetId: s.dim_id,
         label: s.label,
         score: s.score,
-        reason: s.reason,
+        reason: cporMatchReason(s.reason),
         onMap: (dimId: number) => {
           void runMap(dimId);
         },
@@ -91,7 +106,7 @@ export function CporCandidateStewardDrawer({
       })),
     // runMap closes over latest candidate/busy — recreate when those change
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [suggestions, pending, mappingDimId, busy, candidate.token, entity]
+    [suggestions, pending, mappingDimId, busy, candidate.token, entity, allowAlias, remember]
   );
 
   const caseCodes = (candidate.case_codes ?? []).filter(Boolean);
@@ -113,6 +128,11 @@ export function CporCandidateStewardDrawer({
             {candidate.token}
           </Typography>
         </Box>
+        {planTarget ? (
+          <Typography variant="body2" color="success.main" sx={{ overflowWrap: 'anywhere' }}>
+            → {planTarget}
+          </Typography>
+        ) : null}
         <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
           {candidate.plan_class ? (
             <Chip
@@ -133,7 +153,7 @@ export function CporCandidateStewardDrawer({
         </Stack>
         {candidate.match_reason ? (
           <Typography variant="caption" color="text.secondary" data-testid="cpor-historical-drawer-match-reason">
-            Match reason: {candidate.match_reason}
+            {cporMatchReason(candidate.match_reason)}
           </Typography>
         ) : null}
 
@@ -159,6 +179,13 @@ export function CporCandidateStewardDrawer({
           }
         />
 
+        {allowAlias && (
+          <FormControlLabel
+            control={<Checkbox checked={remember} disabled={busy || pending}
+              onChange={(_, checked) => setRemember(checked)} />}
+            label="When I map this name, remember it for future imports from this source"
+          />
+        )}
         <StewardSuggestionCards
           suggestions={suggestionItems}
           testId="cpor-historical-suggestion"
@@ -184,6 +211,7 @@ export function CporCandidateStewardDrawer({
               >
                 {pending && mappingDimId === target?.id ? 'Mapping…' : 'Map token (override)'}
               </Button>
+              {customerAction}
             </Stack>
           }
         />

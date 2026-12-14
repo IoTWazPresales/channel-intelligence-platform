@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactElement } from 'react';
 
+import { apiPost } from '@/lib/api';
+import { stewardWriteAccess, useStewardWriteAccess } from '@/features/shell/stewardAccess';
+import { CporCandidateStewardDrawer } from './CporCandidateStewardDrawer';
+import { CporProvisionalCustomerAction } from './CporProvisionalCustomerAction';
+import { fetchCporHistoricalCandidates, fetchCporHistoricalSummary } from './cporHistoricalImportApi';
 import { CporHistoricalImportJobResolutionSection } from './CporHistoricalImportJobResolutionSection';
 import type { CporHistoricalCandidate, CporPlanClass } from './cporHistoricalSteward.config';
 import { CPOR_HISTORICAL_ENGINE_CONFIG } from './cporHistoricalSteward.engineConfig';
@@ -15,10 +20,10 @@ const PRODUCT_CANDIDATES: CporHistoricalCandidate[] = [
     token: 'MODEL-A',
     row_count: 4,
     status: 'unresolved',
-    confidence: 0.92,
+    confidence: 1,
     plan_class: 'ready_to_map',
-    match_reason: 'prefix_match',
-    suggestions: [{ dim_id: 11, label: 'Model A Pro', score: 0.92, reason: 'prefix_match' }],
+    match_reason: 'exact_key',
+    suggestions: [{ dim_id: 11, label: 'Model A Pro', score: 1, reason: 'exact_key' }],
     sample_raw_values: ['MODEL-A', 'Model A'],
     case_codes: ['CASE-1'],
     total_units: 12,
@@ -58,6 +63,7 @@ vi.mock('./cporHistoricalImportApi', async () => {
       staging_count: 10,
       unresolved_counts: { product: 2, customer: 1, distributor: 0 },
       plan_class_counts: {
+        customer: { ready_to_map: 1 },
         product: {
           ready_to_map: 1,
           ambiguous_eligible: 1,
@@ -99,26 +105,36 @@ vi.mock('./cporHistoricalImportApi', async () => {
   };
 });
 
-vi.mock('@/features/import-steward/useStewardResolutionPlan', () => ({
-  useStewardResolutionPlan: () => ({
-    resolutionPlan: {
-      summary: { total: 2, ready: 1, not_ready: 1 },
-      rows: [{ candidate_id: 101, ready: true }],
-    },
-    planByCandidateId: new Map([[101, { candidate_id: 101, ready: true }]]),
-    readyPlanCandidateIds: [101],
-    suggestionsQuery: { isFetching: false, isError: false, error: null, refetch: vi.fn() },
-    applyResolutionPlan: { isPending: false, mutate: vi.fn(), mutateAsync: vi.fn() },
-    applyAllConfirmOpen: false,
-    setApplyAllConfirmOpen: vi.fn(),
-    refreshSuggestions: vi.fn(),
-    evictResolvedCandidates: vi.fn(),
-    shrinkPlanScope: vi.fn(),
-    revalidateFromServer: { isPending: false },
-    planOverrideMap: {},
-    planLoadToken: 0,
-    replaceResolutionPlan: vi.fn(),
-  }),
+vi.mock('@/features/shell/stewardAccess', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/shell/stewardAccess')>()),
+  useStewardWriteAccess: vi.fn(),
+}));
+
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
+  apiPost: vi.fn(async (path: string) => ({ task_id: path.endsWith('compute-async') ? 'compute' : 'apply' })),
+}));
+
+vi.mock('@/features/background-tasks/backgroundTaskRegistry', () => ({
+  registerClientBackgroundTask: vi.fn(),
+  finishClientBackgroundTask: vi.fn(),
+}));
+
+vi.mock('./cporResolutionPlanTaskPoll', () => ({
+  pollCporResolutionPlanTask: vi.fn(async (job: number, task: string) => task === 'compute' ? {
+    import_job_id: job,
+    summary: { total: 3, ready: 2, not_ready: 1 },
+    rows: [
+      { candidate_id: 101, ready: true, entity: 'product', token: 'MODEL-A',
+        suggested_target_id: 11, suggested_target_label: 'Model A Pro', row_count: 4, reason: 'exact_key' },
+      { candidate_id: 102, ready: false, entity: 'product', token: 'MODEL-B' },
+      { candidate_id: 201, ready: true, entity: 'customer', token: 'Retail',
+        suggested_target_id: 54, suggested_target_label: 'Retail South', row_count: 2, reason: 'exact_key' },
+    ],
+  } : { applied: 1, skipped_not_ready: 1, results: [
+    { candidate_id: 101, status: 'applied' },
+    { candidate_id: 201, status: 'skipped_not_ready', detail: 'target_changed' },
+  ] }),
 }));
 
 function wrap(ui: ReactElement) {
@@ -181,11 +197,144 @@ describe('CporHistoricalImportJobResolutionSection', () => {
     expect(screen.getByTestId('cpor-historical-row-map-102')).toBeInTheDocument();
   });
 
+  it('refreshes job-wide counts and candidates even when the visible queue is empty', async () => {
+    const user = userEvent.setup();
+    vi.clearAllMocks();
+    wrap(<CporHistoricalImportJobResolutionSection importJobId={42} />);
+    await screen.findByText('MODEL-A');
+    await waitFor(() => expect(screen.getByTestId('cpor-resolution-plan-refresh')).toBeEnabled());
+    expect(screen.getByTestId('cpor-historical-tab-ready-product')).toHaveTextContent('1 ready');
+    expect(screen.getByTestId('cpor-historical-tab-needs-work-product')).toHaveTextContent('1 needs work');
+    expect(screen.getByTestId('cpor-historical-tab-ready-customer')).toHaveTextContent('1 ready');
+    expect(screen.queryByTestId('cpor-historical-tab-needs-work-customer')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('dsi-filter-queue-no_match'));
+    await waitFor(() => expect(screen.queryByText('MODEL-A')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('cpor-resolution-plan-refresh')).toBeEnabled());
+    expect(apiPost).toHaveBeenCalledTimes(1);
+    vi.clearAllMocks();
+    await user.click(screen.getByTestId('cpor-resolution-plan-refresh'));
+    await waitFor(() => expect(fetchCporHistoricalSummary).toHaveBeenCalledTimes(1));
+    expect(fetchCporHistoricalCandidates).toHaveBeenCalledTimes(1);
+    expect(apiPost).toHaveBeenCalledTimes(1);
+    expect(apiPost).toHaveBeenCalledWith(CPOR_HISTORICAL_ENGINE_CONFIG.computePlanAsyncPath(42), {}, expect.anything());
+  });
+
+  it('disables stale targets during recompute and rereads off-page tab counts', async () => {
+    const user = userEvent.setup();
+    wrap(<CporHistoricalImportJobResolutionSection importJobId={42} />);
+    const apply = screen.getByTestId('cpor-resolution-plan-apply-all');
+    await waitFor(() => expect(apply).toBeEnabled());
+    let finish!: () => void;
+    vi.mocked(apiPost).mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve({ task_id: 'compute' });
+    }));
+    vi.mocked(fetchCporHistoricalSummary).mockResolvedValueOnce({
+      id: 42, stage: 'validated', status: 'completed', file_name: 'test.xlsx',
+      staging_count: 10, cases_ready: 2, cases_blocked: 2,
+      unresolved_counts: { product: 2, customer: 2, distributor: 0 },
+      plan_class_counts: {
+        product: { ready_to_map: 1, ambiguous_eligible: 1 },
+        customer: { ready_to_map: 1, needs_review: 1 },
+      },
+    });
+    await user.click(screen.getByTestId('cpor-resolution-plan-refresh'));
+    expect(await screen.findByTestId('cpor-resolution-plan-refreshing')).toBeInTheDocument();
+    expect(apply).toBeDisabled();
+    finish();
+    expect(await screen.findByTestId('cpor-historical-tab-needs-work-customer')).toHaveTextContent('1 needs work');
+    expect(screen.getByTestId('cpor-historical-tab-count-customer')).toHaveTextContent('(2)');
+    await waitFor(() => expect(apply).toBeEnabled());
+  });
+
+  it('previews every ready target across tabs and pins exactly those IDs when confirmed', async () => {
+    const user = userEvent.setup();
+    vi.clearAllMocks();
+    wrap(<CporHistoricalImportJobResolutionSection importJobId={42} />);
+    await waitFor(() => expect(screen.getByTestId('cpor-resolution-plan-apply-all')).toBeEnabled());
+    await user.click(screen.getByTestId('cpor-resolution-plan-apply-all'));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('Model A Pro')).toBeInTheDocument();
+    expect(dialog.getByText('Retail South')).toBeInTheDocument();
+    expect(dialog.queryByText(/MODEL-B/)).not.toBeInTheDocument();
+    expect(apiPost).toHaveBeenCalledTimes(1);
+    await user.click(dialog.getByTestId('cpor-resolution-plan-apply-all-confirm'));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
+      CPOR_HISTORICAL_ENGINE_CONFIG.applyPlanAsyncPath(42),
+      { candidate_ids: [101, 201], expected_targets: { 101: 11, 201: 54 } },
+    ));
+    expect(await screen.findByText(/#201 target changed/)).toBeInTheDocument();
+    expect(apiPost).toHaveBeenCalledTimes(3);
+  });
+
+  it('previews just selected ready rows and cancel does not apply them', async () => {
+    const user = userEvent.setup();
+    vi.clearAllMocks();
+    wrap(<CporHistoricalImportJobResolutionSection importJobId={42} />);
+    await waitFor(() => expect(screen.getByTestId('cpor-plan-select-visible-ready')).toBeEnabled());
+    await user.click(screen.getByTestId('cpor-plan-select-visible-ready'));
+    await user.click(screen.getByTestId('cpor-resolution-plan-apply-selected'));
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(dialog.getByText('Model A Pro')).toBeInTheDocument();
+    expect(dialog.queryByText('Retail South')).not.toBeInTheDocument();
+    await user.click(dialog.getByText('Cancel'));
+    expect(apiPost).toHaveBeenCalledTimes(1);
+  });
+
   it('shows prompt when jobId is null', () => {
     wrap(<CporHistoricalImportJobResolutionSection importJobId={null} />);
     expect(screen.getByTestId('cpor-historical-import-job-resolution-section')).toHaveTextContent(
       /Upload and validate/
     );
+  });
+});
+
+describe('CPOR provisional customer access', () => {
+  it('only remembers customer mappings when explicitly requested', async () => {
+    const user = userEvent.setup();
+    vi.mocked(useStewardWriteAccess).mockReturnValue(stewardWriteAccess('steward'));
+    const onMap = vi.fn(async () => {});
+    wrap(<CporCandidateStewardDrawer
+      entity="customer"
+      candidate={{
+        id: 10, token: 'Partner', row_count: 1, status: 'unresolved', entity_type: 'customer',
+        normalized_key: 'PARTNER', total_units: null, total_reported_value: null, sample_raw_values: null,
+        match_reason: 'prefix_match', confidence_score: 0.92, context: null,
+        suggestions: [{ dim_id: 24, label: 'Partner A', score: 0.92, reason: 'prefix_match' }],
+      }}
+      onClose={vi.fn()} onMap={onMap}
+    />);
+    const remember = screen.getByRole('checkbox', { name: /remember it for future imports/i });
+    expect(remember).not.toBeChecked();
+    await user.click(remember);
+    await user.click(screen.getByTestId('cpor-historical-suggestion-map-24'));
+    expect(onMap).toHaveBeenCalledWith({ token: 'Partner', dimId: 24, rememberCustomer: true });
+  });
+
+  it('hides master creation from planners', () => {
+    vi.mocked(useStewardWriteAccess).mockReturnValue(stewardWriteAccess('planner'));
+    wrap(<CporProvisionalCustomerAction importJobId={42} tokens={['Retail']} disabled={false} onSuccess={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'Add provisional customer' })).not.toBeInTheDocument();
+  });
+
+  it('requires explicit steward confirmation and submits the previewed names only once', async () => {
+    const user = userEvent.setup();
+    vi.clearAllMocks();
+    vi.mocked(useStewardWriteAccess).mockReturnValue(stewardWriteAccess('steward'));
+    const onSuccess = vi.fn();
+    wrap(<CporProvisionalCustomerAction
+      importJobId={42} tokens={['Store A', 'Store B', 'Store A']} disabled={false} onSuccess={onSuccess}
+    />);
+    await user.click(screen.getByRole('button', { name: 'Add 2 provisional customers' }));
+    const preview = within(await screen.findByRole('dialog'));
+    expect(preview.getByText('Store A')).toBeInTheDocument();
+    expect(preview.getByText('Store B')).toBeInTheDocument();
+    expect(apiPost).not.toHaveBeenCalled();
+    await user.click(preview.getByRole('button', { name: 'Create and map' }));
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+    expect(apiPost).toHaveBeenCalledTimes(1);
+    expect(apiPost).toHaveBeenCalledWith('/api/v1/cpor/historical-import/jobs/42/provisional-customers', {
+      tokens: ['Store A', 'Store B'], confirm: true,
+    });
   });
 });
 

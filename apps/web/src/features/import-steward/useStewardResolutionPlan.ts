@@ -24,6 +24,7 @@ const defaultReadyRow = (r: Record<string, unknown>) => r.ready === true;
 export function useStewardResolutionPlan({
   importJobId,
   candidates,
+  jobScoped = false,
   onInvalidate,
   onAsyncPipelineStarted,
   setSelectedIds,
@@ -37,6 +38,8 @@ export function useStewardResolutionPlan({
 }: {
   importJobId: number;
   candidates: StewardEngineCandidateRow[];
+  /** Full-job backends omit candidate_ids even when the current grid page has no rows. */
+  jobScoped?: boolean;
   onInvalidate: () => void;
   onAsyncPipelineStarted?: (args: { importJobId: number; taskId?: string | null }) => void;
   setSelectedIds: (ids: number[] | ((prev: number[]) => number[])) => void;
@@ -67,17 +70,18 @@ export function useStewardResolutionPlan({
 
   const [planScopeCandidateIds, setPlanScopeCandidateIds] = useState<number[]>([]);
   useEffect(() => {
+    if (jobScoped) return;
     const current = pageCandidateIds;
     setPlanScopeCandidateIds((prev) => nextPlanScopeCandidateIds(prev, current));
-  }, [pageCandidateIds]);
+  }, [jobScoped, pageCandidateIds]);
 
   const shrinkPlanScope = useCallback((removedIds: number[]) => {
     setPlanScopeCandidateIds((prev) => shrinkPlanScopeCandidateIds(prev, removedIds));
   }, []);
 
   const candidateIdsKey = useMemo(
-    () => [...planScopeCandidateIds].sort((a, b) => a - b).join(','),
-    [planScopeCandidateIds]
+    () => jobScoped ? 'job' : [...planScopeCandidateIds].sort((a, b) => a - b).join(','),
+    [jobScoped, planScopeCandidateIds]
   );
 
   const resolvedSuggestionsKey = useMemo(
@@ -90,14 +94,14 @@ export function useStewardResolutionPlan({
 
   const suggestionsQuery = useQuery({
     queryKey: resolvedSuggestionsKey,
-    enabled: importJobId > 0 && planScopeCandidateIds.length > 0,
+    enabled: importJobId > 0 && (jobScoped || planScopeCandidateIds.length > 0),
     refetchOnWindowFocus: false,
-    refetchOnMount: false,
+    refetchOnMount: jobScoped ? 'always' : false,
     staleTime: 10 * 60 * 1000,
     queryFn: async ({ signal }) => {
       const body = buildComputeBody
         ? buildComputeBody(planScopeCandidateIds)
-        : { candidate_ids: planScopeCandidateIds };
+        : jobScoped ? {} : { candidate_ids: planScopeCandidateIds };
       const enqueued = await apiPost<{
         import_job_id: number;
         task_id: string;
@@ -240,9 +244,12 @@ export function useStewardResolutionPlan({
         }
       }
       config.invalidateStewardQueries(qc, importJobId, { includeImportJobsList: true });
-      void qc.refetchQueries({
-        queryKey: config.resolutionSuggestionsQueryKeyPrefix(importJobId),
-      });
+      // A job-scoped invalidation already starts one worker for its single active key.
+      if (!jobScoped) {
+        void qc.refetchQueries({
+          queryKey: config.resolutionSuggestionsQueryKeyPrefix(importJobId),
+        });
+      }
       setSelectedIds([]);
       onInvalidate();
     },

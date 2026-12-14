@@ -42,6 +42,7 @@ import { safeDisplayError } from '@/lib/api';
 
 import {
   CporCandidateStewardDrawer,
+  cporMatchReason,
   type CporStewardRow,
 } from './CporCandidateStewardDrawer';
 import {
@@ -61,6 +62,7 @@ import {
   type CporEntityTabId,
   type CporPlanClass,
 } from './cporHistoricalSteward.config';
+import { CporProvisionalCustomerAction } from './CporProvisionalCustomerAction';
 import { useCporCandidatesPage } from './useCporCandidatesPage';
 
 type CporEntityTabCounts = StewardEntityTabCounts<CporEntityTabId>;
@@ -100,7 +102,7 @@ function filterCporStewardRows(
   search: string
 ): CporStewardRow[] {
   let next = rows;
-  // CPOR has no provisional masters — keep empty rather than invent semantics.
+  // Provisional creation maps the name immediately, removing it from the unresolved queue.
   if (filters.queue === 'provisional') {
     next = [];
   }
@@ -123,20 +125,29 @@ function formatCporPlanApplySummary(data: Record<string, unknown>): StewardPlanA
   const applied = Number(data.applied ?? 0);
   const failed = Number(data.failed ?? 0);
   const skipped = Number(data.skipped_not_ready ?? 0);
-  if (applied > 0 && failed === 0) {
-    return { severity: 'success', message: `Applied ${applied} plan row(s).` };
-  }
-  if (applied > 0) {
-    return {
-      severity: 'warning',
-      message: `Partial success: applied ${applied}, failed ${failed}, skipped ${skipped}.`,
-    };
-  }
+  const problems = Array.isArray(data.results)
+    ? data.results
+        .filter((r) => r.status !== 'applied')
+        .map((r) => `#${r.candidate_id} ${String(r.detail ?? r.status).replace(/_/g, ' ')}`)
+    : [];
   return {
-    severity: 'warning',
-    message: `No rows applied (failed ${failed}, skipped ${skipped}).`,
+    severity: applied && !failed && !skipped ? 'success' : 'warning',
+    message: `Applied ${applied} mappings, skipped ${skipped}, failed ${failed}. ${problems.join(' · ')}`,
   };
 }
+
+type MappingPreview = {
+  mode: 'all' | 'selected' | 'bulk';
+  rows: Array<{
+    id: number;
+    entity: string;
+    token: string;
+    rowCount: number;
+    target: string;
+    targetId: number;
+    reason: string;
+  }>;
+};
 
 function cporPlanSummaryChips(summary: Record<string, unknown>) {
   return (
@@ -188,7 +199,13 @@ function formatNullableNumber(n: number | null | undefined): string {
   return String(n);
 }
 
-export function CporHistoricalImportJobResolutionSection({
+export function CporHistoricalImportJobResolutionSection(
+  props: Parameters<typeof HistoricalWorkspace>[0]
+) {
+  return <HistoricalWorkspace key={props.importJobId} {...props} />;
+}
+
+function HistoricalWorkspace({
   importJobId,
   pipelineRunning = false,
   onInvalidate: onInvalidateProp,
@@ -208,6 +225,7 @@ export function CporHistoricalImportJobResolutionSection({
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [bulkMode, setBulkMode] = useState<BulkTableSelectionMode>('normal');
+  const [preview, setPreview] = useState<MappingPreview | null>(null);
   const [bulkTarget, setBulkTarget] = useState<CporDimPick | null>(null);
   const [detailCandidate, setDetailCandidate] = useState<CporStewardRow | null>(null);
   const [planApplySummary, setPlanApplySummary] = useState<StewardPlanApplyFeedback | null>(null);
@@ -273,8 +291,18 @@ export function CporHistoricalImportJobResolutionSection({
 
   const plan = useStewardResolutionPlan({
     importJobId: importJobId ?? 0,
-    candidates: filteredRows,
-    onInvalidate,
+    candidates: stewardRows,
+    jobScoped: true,
+    buildApplyBody: ({ candidateIds }) => {
+      // Pin the targets that were actually displayed, even if the plan changes during apply.
+      if (!preview || preview.mode === 'bulk') throw new Error('Preview the plan first.');
+      return {
+        candidate_ids: candidateIds,
+        expected_targets: Object.fromEntries(preview.rows.map((row) => [row.id, row.targetId])),
+      };
+    },
+    // The hook already invalidates the job's plan, candidates and summary after apply.
+    onInvalidate: () => onInvalidateProp?.(),
     onAsyncPipelineStarted,
     setSelectedIds,
     setPlanApplySummary,
@@ -288,10 +316,12 @@ export function CporHistoricalImportJobResolutionSection({
     const next = emptyCounts();
     for (const id of ['product', 'customer', 'distributor'] as const) {
       const n = unresolved?.[id] ?? fromCandidates?.[id] ?? null;
-      next[id] = { total: n, needsWork: n != null && n > 0 ? n : 0 };
+      const classes = summaryQuery.data?.plan_class_counts?.[id] ?? candidatesPage.planClassCounts?.[id];
+      const ready = classes?.ready_to_map ?? 0;
+      next[id] = { total: n, ready, needsWork: n == null ? null : Math.max(0, n - ready) };
     }
     return next;
-  }, [summaryQuery.data?.unresolved_counts, candidatesPage.counts]);
+  }, [summaryQuery.data, candidatesPage.counts, candidatesPage.planClassCounts]);
 
   const planClassCountsForTab = useMemo(() => {
     const fromSummary = summaryQuery.data?.plan_class_counts?.[activeTab];
@@ -320,7 +350,9 @@ export function CporHistoricalImportJobResolutionSection({
   useEffect(() => {
     setDetailCandidate(null);
     setSelectedIds([]);
-  }, [candidatesPage.page, candidatesPage.pageSize, planClassFilter]);
+    setBulkMode('normal');
+    setBulkTarget(null);
+  }, [candidatesPage.page, candidatesPage.pageSize, planClassFilter, debouncedSearch]);
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const visibleRowIds = useMemo(() => filteredRows.map((r) => r.id), [filteredRows]);
@@ -353,17 +385,27 @@ export function CporHistoricalImportJobResolutionSection({
 
   const effectiveDetailCandidate = useMemo(() => {
     if (detailCandidate == null) return null;
-    return filteredRows.find((c) => c.id === detailCandidate.id) ?? detailCandidate;
+    return filteredRows.find((c) => c.id === detailCandidate.id) ?? null;
   }, [detailCandidate, filteredRows]);
 
+  const mappingSucceeded = () => {
+    setDetailCandidate(null);
+    setActionFeedback(null);
+    setSelectedIds([]);
+    setBulkMode('normal');
+    setBulkTarget(null);
+    onInvalidate();
+  };
+
   const mapMutation = useMutation({
-    mutationFn: async (args: { tokens: string[]; dimId: number }) => {
+    mutationFn: async (args: { tokens: string[]; dimId: number; rememberCustomer?: boolean }) => {
       if (importJobId == null) throw new Error('No import job');
       if (args.tokens.length === 1) {
         return mapCporHistoricalToken({
           jobId: importJobId,
           entity: activeTab,
           token: args.tokens[0]!,
+          ...(args.rememberCustomer ? { rememberCustomer: true } : {}),
           dimId: args.dimId,
         });
       }
@@ -374,14 +416,7 @@ export function CporHistoricalImportJobResolutionSection({
         dimId: args.dimId,
       });
     },
-    onSuccess: () => {
-      setActionFeedback(null);
-      setSelectedIds([]);
-      setBulkMode('normal');
-      setBulkTarget(null);
-      onInvalidate();
-      onAsyncPipelineStarted?.({ importJobId: importJobId!, taskId: null });
-    },
+    onSuccess: mappingSucceeded,
     onError: (e) => {
       setActionFeedback({ message: safeDisplayError(e), severity: 'error' });
     },
@@ -391,7 +426,9 @@ export function CporHistoricalImportJobResolutionSection({
     mapMutation.isPending ||
     pipelineRunning ||
     plan.applyResolutionPlan.isPending ||
-    plan.suggestionsQuery.isFetching;
+    plan.suggestionsQuery.isFetching ||
+    candidatesPage.query.isFetching ||
+    summaryQuery.isFetching;
 
   const candidatesLoading =
     candidatesPage.query.isLoading ||
@@ -403,9 +440,9 @@ export function CporHistoricalImportJobResolutionSection({
   );
 
   const selectedTokens = useMemo(() => {
-    const byId = new Map(stewardRows.map((r) => [r.id, r.token]));
+    const byId = new Map(filteredRows.map((r) => [r.id, r.token]));
     return selectedIds.map((id) => byId.get(id)).filter((t): t is string => Boolean(t));
-  }, [selectedIds, stewardRows]);
+  }, [selectedIds, filteredRows]);
 
   const openBulkMap = useCallback(() => {
     setBulkMode('selecting');
@@ -414,13 +451,63 @@ export function CporHistoricalImportJobResolutionSection({
     }
   }, [filteredRows, selectedIds.length]);
 
-  const selectVisibleReadyInGrid = useCallback(() => {
-    const ready = filteredRows
-      .filter((c) => plan.planByCandidateId.get(c.id)?.ready === true)
-      .map((c) => c.id);
-    setSelectedIds(ready);
-    setBulkMode('selecting');
-  }, [filteredRows, plan.planByCandidateId]);
+  const readyRows = useMemo(() => plan.readyPlanCandidateIds.flatMap((id) => {
+    const row = plan.planByCandidateId.get(id);
+    if (!row || !row.suggested_target_id || !row.suggested_target_label) return [];
+    return [{
+      id,
+      entity: String(row.entity),
+      token: String(row.token),
+      rowCount: Number(row.row_count),
+      target: String(row.suggested_target_label),
+      targetId: Number(row.suggested_target_id),
+      reason: cporMatchReason(String(row.reason ?? '')),
+    }];
+  }), [plan.readyPlanCandidateIds, plan.planByCandidateId]);
+  const selectedReady = readyRows.filter((r) => selectedIdSet.has(r.id) && visibleRowIds.includes(r.id));
+  const planBlocked = stewardOverlayBusy || plan.suggestionsQuery.isError ||
+    summaryQuery.isError || candidatesPage.query.isError ||
+    plan.suggestionsQuery.data !== plan.resolutionPlan;
+  const planTarget = (id: number) => {
+    const target = plan.planByCandidateId.get(id);
+    return !planBlocked && target?.ready && typeof target.suggested_target_label === 'string'
+      ? target.suggested_target_label
+      : undefined;
+  };
+
+  const previewBulk = () => {
+    if (!bulkTarget || !selectedTokens.length) return;
+    setPreview({
+      mode: 'bulk',
+      rows: filteredRows.filter((r) => selectedIdSet.has(r.id)).map((row) => ({
+        id: row.id,
+        entity: activeTab,
+        token: row.token,
+        rowCount: row.row_count,
+        target: cporDimLabel(bulkTarget),
+        targetId: bulkTarget.id,
+        reason: 'Manual mapping',
+      })),
+    });
+  };
+
+  const confirmPreview = async () => {
+    if (!preview || !preview.rows.length) return;
+    try {
+      if (preview.mode === 'bulk') {
+        await mapMutation.mutateAsync({
+          tokens: preview.rows.map((r) => r.token),
+          dimId: preview.rows[0]!.targetId,
+        });
+      } else {
+        await plan.applyResolutionPlan.mutateAsync(preview.rows.map((r) => r.id));
+      }
+    } catch {
+      // Each mutation renders its error in the workspace.
+    } finally {
+      setPreview(null);
+    }
+  };
 
   const planSummary =
     plan.resolutionPlan?.summary && typeof plan.resolutionPlan.summary === 'object'
@@ -438,12 +525,22 @@ export function CporHistoricalImportJobResolutionSection({
   const drawer =
     effectiveDetailCandidate != null ? (
       <CporCandidateStewardDrawer
+        key={effectiveDetailCandidate.id}
         candidate={effectiveDetailCandidate}
+        planTarget={planTarget(effectiveDetailCandidate.id)}
+        customerAction={activeTab === 'customer' ? (
+          <CporProvisionalCustomerAction
+            importJobId={importJobId}
+            tokens={[effectiveDetailCandidate.token]}
+            disabled={stewardOverlayBusy}
+            onSuccess={mappingSucceeded}
+          />
+        ) : null}
         entity={activeTab}
         busy={stewardOverlayBusy}
         onClose={() => setDetailCandidate(null)}
-        onMap={async ({ token, dimId }) => {
-          await mapMutation.mutateAsync({ tokens: [token], dimId });
+        onMap={async ({ token, dimId, rememberCustomer }) => {
+          await mapMutation.mutateAsync({ tokens: [token], dimId, rememberCustomer });
         }}
       />
     ) : null;
@@ -463,50 +560,68 @@ export function CporHistoricalImportJobResolutionSection({
         </Alert>
       ) : null}
 
+      {summaryQuery.isError || candidatesPage.query.isError ? (
+        <Alert severity="error">
+          {safeDisplayError(summaryQuery.error ?? candidatesPage.query.error)}
+        </Alert>
+      ) : null}
       <StewardResolutionPlanToolbar
         plan={{
-          candidatesCount: filteredRows.length,
-          readyCount: plan.readyPlanCandidateIds.length,
+          candidatesCount: Number(planSummary?.total ?? 0),
+          readyCount: readyRows.length,
           suggestionsQuery: plan.suggestionsQuery,
         }}
         testIds={CPOR_HISTORICAL_ENGINE_CONFIG.planToolbarTestIds}
         copy={CPOR_HISTORICAL_ENGINE_CONFIG.planToolbarCopy}
-        onApplyAllReady={() => plan.setApplyAllConfirmOpen(true)}
+        showProgress
+        refreshDisabled={stewardOverlayBusy}
+        onRefreshed={() => CPOR_HISTORICAL_ENGINE_CONFIG.invalidateTabCounts(qc, importJobId)}
+        onApplyAllReady={() => setPreview({ mode: 'all', rows: readyRows })}
         applyAllPending={plan.applyResolutionPlan.isPending}
-        applyAllDisabled={
-          plan.readyPlanCandidateIds.length === 0 || plan.applyResolutionPlan.isPending
-        }
-        applyAllLabel={`Apply all ready (${plan.readyPlanCandidateIds.length})`}
+        applyAllDisabled={!readyRows.length || planBlocked}
+        applyAllLabel={`Apply all ready across job (${readyRows.length})`}
         applyAllTestId="cpor-resolution-plan-apply-all"
         summaryChipsSlot={planSummary ? cporPlanSummaryChips(planSummary) : undefined}
       />
 
       <Dialog
-        open={plan.applyAllConfirmOpen}
-        onClose={() => plan.setApplyAllConfirmOpen(false)}
+        open={preview != null}
+        onClose={() => !stewardOverlayBusy && setPreview(null)}
+        maxWidth="md"
+        fullWidth
         data-testid="cpor-resolution-plan-apply-all-dialog"
       >
-        <DialogTitle>Apply all ready rows?</DialogTitle>
-        <DialogContent>
+        <DialogTitle>
+          {preview?.mode === 'all' ? 'Review all ready mappings across this job' :
+            preview?.mode === 'bulk' ? 'Review selected mappings to one target' : 'Review selected ready mappings'}
+        </DialogTitle>
+        <DialogContent dividers>
           <Typography variant="body2">
-            You are about to map <strong>{plan.readyPlanCandidateIds.length}</strong> ready
-            token(s) — each to its own top suggestion target. This is steward plan-apply, not
-            case apply.
+            {preview?.rows.length} mappings will update staged rows only. Cases are applied separately.
           </Typography>
+          {preview?.rows.map((row) => (
+            <Box key={row.id} sx={{ borderTop: 1, borderColor: 'divider', py: 1, overflowWrap: 'anywhere' }}>
+              <Typography variant="body2">
+                {row.token} → <strong>{row.target}</strong>
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                {row.entity} · {row.rowCount} rows · Master #{row.targetId} · {row.reason}
+              </Typography>
+            </Box>
+          ))}
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => plan.setApplyAllConfirmOpen(false)}>Cancel</Button>
+          <Button disabled={mapMutation.isPending || plan.applyResolutionPlan.isPending}
+            onClick={() => setPreview(null)}>Cancel</Button>
           <StewardPendingButton
             variant="contained"
-            pending={plan.applyResolutionPlan.isPending}
+            pending={mapMutation.isPending || plan.applyResolutionPlan.isPending}
             pendingLabel="Applying…"
-            onClick={() => {
-              plan.setApplyAllConfirmOpen(false);
-              void plan.applyResolutionPlan.mutateAsync(plan.readyPlanCandidateIds).catch(() => {});
-            }}
+            disabled={preview?.mode === 'bulk' ? stewardOverlayBusy : planBlocked}
+            onClick={() => void confirmPreview()}
             data-testid="cpor-resolution-plan-apply-all-confirm"
           >
-            Apply all ready
+            {preview?.mode === 'all' ? 'Apply all ready' : 'Apply selected'}
           </StewardPendingButton>
         </DialogActions>
       </Dialog>
@@ -522,7 +637,10 @@ export function CporHistoricalImportJobResolutionSection({
               rootTestId="cpor-historical-steward-candidate-workspace"
               listDomainId={CPOR_HISTORICAL_STEWARD_CONFIG.listDomainId}
               importJobId={importJobId}
-              copy={CPOR_HISTORICAL_STEWARD_CONFIG.listShellCopy}
+              copy={planClassFilter ? {
+                ...CPOR_HISTORICAL_STEWARD_CONFIG.listShellCopy,
+                emptyOpenListMessage: 'No names match this queue. Clear filters to see all open names.',
+              } : CPOR_HISTORICAL_STEWARD_CONFIG.listShellCopy}
               openRows={stewardRows}
               filteredRows={filteredRows}
               isLoading={candidatesLoading}
@@ -534,7 +652,7 @@ export function CporHistoricalImportJobResolutionSection({
                     ? 'Applying resolution plan…'
                     : plan.suggestionsQuery.isFetching
                       ? 'Computing resolution plan…'
-                      : 'Pipeline running…',
+                      : pipelineRunning ? 'Pipeline running…' : 'Refreshing candidates…',
               }}
               actionFeedback={
                 actionFeedback
@@ -584,23 +702,19 @@ export function CporHistoricalImportJobResolutionSection({
                 },
                 {
                   id: 'top_suggestion',
-                  header: 'Top suggestion',
+                  header: 'Target or suggestion',
                   cell: (r) => {
                     const top = r.suggestions?.[0];
-                    if (!top) {
-                      return (
-                        <Typography variant="body2" color="text.secondary">
-                          —
-                        </Typography>
-                      );
-                    }
+                    const target = planTarget(r.id);
+                    if (!top && !target) return '—';
                     return (
-                      <Stack spacing={0.25} sx={{ minWidth: 0 }}>
-                        <Typography variant="body2" sx={{ fontWeight: 600, wordBreak: 'break-word' }}>
-                          {top.label}
+                      <Stack spacing={0.25} sx={{ minWidth: 180, overflowWrap: 'anywhere' }}>
+                        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                          {target ? <span aria-hidden>→ </span> : null}
+                          <span>{target ?? top?.label}</span>
                         </Typography>
-                        <Typography variant="caption" color="text.secondary" noWrap>
-                          {r.match_reason ?? top.reason}
+                        <Typography variant="caption" color="text.secondary">
+                          {target ? 'Plan target' : 'Suggestion only'} · {cporMatchReason(r.match_reason ?? top?.reason ?? '')}
                         </Typography>
                       </Stack>
                     );
@@ -675,7 +789,7 @@ export function CporHistoricalImportJobResolutionSection({
                   <TextField
                     size="small"
                     fullWidth
-                    label="Search tokens"
+                    label="Search this page"
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
                     placeholder="Refine by token, status, or row count"
@@ -707,25 +821,17 @@ export function CporHistoricalImportJobResolutionSection({
                       }}
                       onSelectAllVisible={() => setSelectedIds(filteredRows.map((r) => r.id))}
                       onDeselectAll={() => setSelectedIds([])}
-                      busy={mapMutation.isPending}
-                      previewDangerLabel="Map selected"
-                      previewDangerDisabled={
-                        selectedIds.length === 0 || !bulkTarget || mapMutation.isPending
-                      }
-                      onPreviewDangerAction={() => {
-                        if (!bulkTarget || selectedTokens.length === 0) return;
-                        void mapMutation.mutateAsync({
-                          tokens: selectedTokens,
-                          dimId: bulkTarget.id,
-                        });
-                      }}
+                      busy={stewardOverlayBusy}
+                      previewDangerLabel="Preview mapping"
+                      previewDangerDisabled={!selectedTokens.length || !bulkTarget || stewardOverlayBusy}
+                      onPreviewDangerAction={previewBulk}
                     />
                   ) : (
                     <>
                       <Button
                         size="small"
                         variant="outlined"
-                        disabled={filteredRows.length === 0 && selectedIds.length === 0}
+                        disabled={stewardOverlayBusy || filteredRows.length === 0}
                         onClick={openBulkMap}
                         data-testid="cpor-historical-bulk-map-open"
                       >
@@ -735,9 +841,9 @@ export function CporHistoricalImportJobResolutionSection({
                         size="small"
                         variant="outlined"
                         disabled={
-                          !filteredRows.some((c) => plan.planByCandidateId.get(c.id)?.ready === true)
+                          planBlocked || !filteredRows.some((c) => plan.planByCandidateId.get(c.id)?.ready === true)
                         }
-                        onClick={selectVisibleReadyInGrid}
+                        onClick={() => setSelectedIds(visibleRowIds.filter((id) => plan.planByCandidateId.get(id)?.ready))}
                         data-testid="cpor-plan-select-visible-ready"
                       >
                         Select visible ready
@@ -745,14 +851,22 @@ export function CporHistoricalImportJobResolutionSection({
                       <Button
                         size="small"
                         variant="outlined"
-                        disabled={selectedIds.length === 0 || plan.applyResolutionPlan.isPending}
-                        onClick={() => plan.applyResolutionPlan.mutate(selectedIds)}
+                        disabled={!selectedReady.length || planBlocked}
+                        onClick={() => setPreview({ mode: 'selected', rows: selectedReady })}
                         data-testid="cpor-resolution-plan-apply-selected"
                       >
-                        Apply selected ({selectedIds.length})
+                        Apply selected ready ({selectedReady.length})
                       </Button>
+                      {activeTab === 'customer' ? (
+                        <CporProvisionalCustomerAction
+                          importJobId={importJobId}
+                          tokens={selectedTokens}
+                          disabled={stewardOverlayBusy}
+                          onSuccess={mappingSucceeded}
+                        />
+                      ) : null}
                       <Typography variant="caption" color="text.secondary">
-                        {selectedIds.length} selected · Ready {plan.readyPlanCandidateIds.length}
+                        {selectedIds.length} selected · {selectedReady.length} ready in selection
                       </Typography>
                       <Box sx={{ flexGrow: 1 }} />
                     </>

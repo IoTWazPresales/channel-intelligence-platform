@@ -36,6 +36,7 @@ import { StewardCandidateFilters } from '@/features/import-steward/StewardCandid
 import { StewardDrawerChrome } from '@/features/import-steward/StewardDrawerChrome';
 import { StewardEntityTabsBar, type StewardEntityTabCounts } from '@/features/import-steward/StewardEntityTabsBar';
 import { StewardEvidenceSummary } from '@/features/import-steward/StewardEvidenceSummary';
+import { StewardLoadingCallout } from '@/features/import-steward/StewardLoadingCallout';
 import { StewardPendingButton } from '@/features/import-steward/StewardPendingButton';
 import { StewardSuggestionCards } from '@/features/import-steward/StewardSuggestionCards';
 import { StewardWorkspaceViewportShell } from '@/features/import-steward/StewardWorkspaceViewportShell';
@@ -228,7 +229,8 @@ export function CporPaymentImportJobResolutionSection({
     onChanged?.();
   }, [importJobId, onChanged, qc]);
 
-  const busy = busyProp || bulkPending;
+  const refreshing = Boolean(activeQuery?.isFetching || summaryQuery.isFetching);
+  const busy = busyProp || bulkPending || refreshing;
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const visibleRowIds = useMemo(() => filteredRows.map((r) => r.id), [filteredRows]);
   const selectedRows = useMemo(() => openRows.filter((r) => selectedIdSet.has(r.id)), [openRows, selectedIdSet]);
@@ -342,6 +344,15 @@ export function CporPaymentImportJobResolutionSection({
         </Alert>
       ) : null}
 
+      {refreshing || bulkPending ? (
+        <StewardLoadingCallout
+          message={bulkPending ? 'Applying the selected mappings…' : 'Updating payment names and case counts…'}
+          testId="cpor-payment-loading"
+        />
+      ) : null}
+
+      {summaryQuery.isError ? <Alert severity="error">{safeDisplayError(summaryQuery.error)}</Alert> : null}
+
       {loadError ? (
         <Alert severity="error" data-testid="cpor-payment-load-error">
           Could not load the names to resolve: {loadError}
@@ -371,6 +382,7 @@ export function CporPaymentImportJobResolutionSection({
           <StewardPendingButton
             variant="contained"
             pending={bulkPending}
+            disabled={busy || !selectedRows.length}
             pendingLabel="Applying…"
             data-testid="cpor-payment-bulk-confirm"
             onClick={() => {
@@ -517,10 +529,10 @@ export function CporPaymentImportJobResolutionSection({
                       }}
                       onSelectAllVisible={() => setSelectedIds(visibleRowIds)}
                       onDeselectAll={() => setSelectedIds([])}
-                      busy={bulkPending}
+                      busy={busy}
                       previewDangerLabel={activeTab === 'case' ? 'Preview shell cases' : 'Preview mapping'}
                       previewDangerDisabled={
-                        selectedIds.length === 0 || bulkPending || (activeTab !== 'case' && !bulkTarget)
+                        selectedIds.length === 0 || busy || (activeTab !== 'case' && !bulkTarget)
                       }
                       onPreviewDangerAction={() => setBulkPreviewOpen(true)}
                     />
@@ -528,7 +540,7 @@ export function CporPaymentImportJobResolutionSection({
                     <Button
                       size="small"
                       variant="outlined"
-                      disabled={filteredRows.length === 0}
+                      disabled={busy || filteredRows.length === 0}
                       onClick={() => setBulkMode('selecting')}
                       data-testid="cpor-payment-bulk-open"
                     >

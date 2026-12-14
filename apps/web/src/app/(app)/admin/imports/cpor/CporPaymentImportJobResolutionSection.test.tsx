@@ -51,9 +51,11 @@ function renderWithClient(ui: ReactElement) {
 describe('CporPaymentImportJobResolutionSection', () => {
   it('uses the shared steward workspace with tab counts and the summary', async () => {
     renderWithClient(<CporPaymentImportJobResolutionSection importJobId={7} />);
+    expect(screen.getByTestId('cpor-payment-loading')).toHaveTextContent('Updating payment names');
     expect(await screen.findByTestId('cpor-payment-steward-workspace-viewport-shell')).toBeInTheDocument();
     expect(await screen.findByText('ACME RETAIL')).toBeInTheDocument();
     expect(await screen.findByTestId('cpor-payment-summary')).toHaveTextContent('2 unlinked');
+    await waitFor(() => expect(screen.queryByTestId('cpor-payment-loading')).not.toBeInTheDocument());
     expect(screen.getByTestId('dsi-steward-candidate-filters')).toBeInTheDocument();
   });
 

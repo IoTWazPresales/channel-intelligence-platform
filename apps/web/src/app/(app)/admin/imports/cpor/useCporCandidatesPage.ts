@@ -35,7 +35,7 @@ export function useCporCandidatesPage(
 
   useEffect(() => {
     setPage(0);
-  }, [entity, planClass]);
+  }, [importJobId, entity, planClass]);
 
   const queryKey = useMemo(
     () =>
@@ -52,7 +52,7 @@ export function useCporCandidatesPage(
       const prevKey = previousQuery.queryKey as unknown as readonly unknown[];
       // Query key shape: [..., 'page', entity, skip, limit, planClass]. Keep placeholder only
       // when entity/planClass are unchanged — avoids a cross-tab / cross-queue data flash.
-      if (prevKey[5] !== entity || prevKey[8] !== (planClass ?? 'all')) return undefined;
+      if (prevKey[3] !== importJobId || prevKey[5] !== entity || prevKey[8] !== (planClass ?? 'all')) return undefined;
       return previousData;
     },
     queryFn: ({ signal }) =>
