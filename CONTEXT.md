@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-14 — Deployed `e0403e12` CPOR party batch review with optional customer memory, shared summary snapshot, suggestion-first drawer, confidence and barcode display fixes. See CURRENT and BACKLOG-307.
 - 2026-12-14 — CPOR steward deployed at `1448596c`, API follow-up `e277d5e8` adds review-only cross-source aliases and DSI name evidence. See CURRENT for 1714 evidence and live browser limitation.
 - 2026-12-14 — CPOR steward branch through `f57accc0` (undeployed). Historical counts, target review, provisional customers and D-068 cross-checks. Fuzzy matches require review. Payment suggestions W3. See CURRENT for 1714 shadow and isolated checks.
 - 2026-12-13 — Import consolidation step 1 (speed, D-069). Shared workbook reader (calamine full reads, 0 diffs over 21.0 M cells). Shared staging write (sell-through by COPY; DSI moved, identical SQL). CPOR 1714 plan compute 66.4 → 4.6 s with 0 plan differences. D-068 import-boundary guard. 1712 validate on cip_test 685 → 369 s, staged rows and candidates at parity. Open: 47 fuzzy ready party rows on 1714 against D-069 (b).

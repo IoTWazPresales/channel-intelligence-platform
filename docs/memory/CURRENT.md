@@ -1,7 +1,15 @@
 # CURRENT state
 
 **Last updated:** 2026-12-14 (CPOR stewardship deployed).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Feature branch `feat/cpor-steward-finish-20261213`. Runtime code through `e277d5e8`.
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Feature branch `feat/cpor-steward-finish-20261213`. Runtime code through `e0403e12`.
+
+## CPOR batch review (14 Dec 2026, 18:12 SAST)
+
+- Deployed `e0403e12` through the supervisor, record `deploy-20261214-181204.json`. API, worker, web healthy, ready 200, fresh heartbeat, two stable web checks. No live mapping or customer creation.
+- CPOR historical Customers and Distributors have Review suggestions. On the visible filtered page (or selected subset), check each correct pair, then Map confirmed. Up to 100 pairs, one guarded staging update and audit transaction. Only admin/steward may optionally remember confirmed customer aliases for this source (default off). Stale row counts or alias conflicts roll back the batch. D-069(b) unchanged. DSI ready includes actions such as provisional creation and ignore. CPOR ready only covers mappings.
+- Jobs with at most 500 candidates reuse the full summary result for switching tabs, paging and filters. Larger lists retain server pagination. Suggestions precede the case list. CPOR no longer displays text similarity or a shared identifier as automatic confidence on competing choices. EAN/UPC labels use the existing Excel suffix normalizer.
+- 1714 read-only. Of 19,675 named non-skipped customer rows, 16,813 already assigned. Remaining 2,862 across 72 names (58 suggestions, 14 no match). 7 distributor suggestions. A shadow evaluation of the existing product tie-break on individual promotion scopes supported 23 of 3,711 collision rows across 7 tokens, no token had two supported variants. No change to D-014 token-wide mapping.
+- Before this release, Chrome confirmed refresh, counts, alias and product evidence and single/bulk provisional previews (cancelled). This release passed 112 API tests on cip_test, TypeScript and lint (48 warnings). Web run during edits 2,154/2,155. The memory checkbox test failed to find the label, then all 19 affected web tests passed on the committed code. The new production page opened, but two browser captures failed. See BACKLOG-307 for outstanding visual verification.
 
 ## Deployment and remaining review (14 Dec 2026)
 

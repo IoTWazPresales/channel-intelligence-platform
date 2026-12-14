@@ -4682,6 +4682,6 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 **Regression traps** — A case created in CIP must never be overwritten by a report row (`native_collision`; proven on cip_test 11 Dec). Payment case status stays evidence only.
 
-**Live verification remaining** — At the next 1714 review check recompute counts, alias suggestions and the add-customer confirmation without submitting. Verify the job-only deep link versus the combined template and job link. Browser automation lost accessibility on the large screen. No production mappings were applied.
+**Live verification remaining** — On the next signed-in 1714 review verify `e0403e12` with the job-only link. Check fast tab switches, suggestions above case codes, clean barcode labels and no high score on twins. Open Review suggestions, verify the default unchecked memory control and cancel. Browser capture timed out twice after deploy. Previous release's counts, provisional confirmation and alias display were verified. Check combined template/job deep link separately.
 
 **TRIGGER** — Warren names the finance role, or a live CPOR import needs one of these rows.
