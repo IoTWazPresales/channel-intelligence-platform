@@ -27,7 +27,7 @@ export function formatCporEntityTabLabel(
 const listShellCopy = {
   title: 'CPOR historical unresolved tokens',
   description:
-    'Review suggestions before mapping. Only cases with unresolved names stay blocked.',
+    'Each name covers all its open rows. Similar names need confirmation. Use Review suggestions on Customers or Distributors to confirm several matches together.',
   emptyOpenListMessage: 'All tokens resolved for this entity.',
   emptyFilteredMessage: 'No tokens match this search. Clear the filter or pick another entity tab.',
   loadingLabel: 'Loading…',
@@ -79,6 +79,7 @@ export type CporHistoricalSummary = {
   status: string;
   file_name: string | null;
   staging_count: number;
+  candidate_snapshot?: Record<CporEntityTabId, CporHistoricalCandidate[]> | null;
   unresolved_counts: Partial<Record<CporEntityTabId, number>>;
   plan_class_counts?: Partial<
     Record<CporEntityTabId, Partial<Record<CporPlanClass, number>>>

@@ -76,6 +76,19 @@ class BulkMapTokenBody(BaseModel):
     dim_id: int = Field(gt=0)
 
 
+class ReviewedPartyTarget(BaseModel):
+    token: str = Field(min_length=1, max_length=256)
+    dim_id: int = Field(gt=0)
+    row_count: int = Field(gt=0)
+
+
+class ReviewedPartyBatch(BaseModel):
+    remember_customer: bool = False
+    entity: Literal["customer", "distributor"]
+    reviewed: list[ReviewedPartyTarget] = Field(min_length=1, max_length=100)
+    confirm: Literal[True]
+
+
 class ApplyBody(BaseModel):
     confirm: bool = False
 
@@ -394,6 +407,9 @@ def historical_job_summary(
             "status": job.status,
             "file_name": job.file_name,
             "staging_count": staging_count,
+            # Reuse the complete result already computed here for small worklists.
+            # Larger jobs retain server-side pagination and classification filters.
+            "candidate_snapshot": unresolved if sum(map(len, unresolved.values())) <= 500 else None,
             "unresolved_counts": {k: len(v) for k, v in unresolved.items()},
             "plan_class_counts": plan_class_counts(unresolved),
             "cases_ready": ready,
@@ -480,7 +496,7 @@ def historical_create_provisional_customers(
 
 
 def _check_manual_target(
-    db: Session, job_id: int, body: MapTokenBody | BulkMapTokenBody
+    db: Session, job_id: int, body: MapTokenBody | BulkMapTokenBody | ReviewedPartyBatch
 ) -> ImportJob:
     from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
 
@@ -492,12 +508,46 @@ def _check_manual_target(
     model = {"customer": DimCustomer, "distributor": DimDistributor, "product": DimProduct}[
         body.entity
     ]
-    if (
-        db.scalar(select(model.id).where(model.id == body.dim_id, model.tenant_id == job.tenant_id))
-        is None
-    ):
+    ids = {r.dim_id for r in body.reviewed} if isinstance(body, ReviewedPartyBatch) else {body.dim_id}
+    stmt = select(model.id).where(model.id.in_(ids), model.tenant_id == job.tenant_id)
+    if isinstance(body, ReviewedPartyBatch):
+        merged = (DimCustomer.merged_into_customer_id if body.entity == "customer"
+                  else DimDistributor.merged_into_distributor_id)
+        stmt = stmt.where(merged.is_(None)).with_for_update()
+    if set(db.scalars(stmt)) != ids:
         raise HTTPException(status_code=404, detail="Mapping target unavailable.")
     return job
+
+
+def _remember_customer_names(
+    db: Session, job: ImportJob, user: dict, entity: str, targets: dict[str, int]
+) -> list[int]:
+    from app.services.cpor.historical_import.provisional_customers import (
+        _historical_source,
+        approve_source_name,
+    )
+    from app.services.imports.dsi_steward_candidate_ops import StewardOpError
+    from app.services.imports.provisional_entity_identity import customer_source_token_alias_key
+
+    if entity != "customer" or user.get("role") not in (Role.STEWARD, Role.ADMIN):
+        raise HTTPException(
+            status_code=403, detail="Only a steward or admin can approve customer aliases."
+        )
+    # Case and punctuation variants may share one binding, never two different targets.
+    names: dict[str, tuple[str, int]] = {}
+    for token, target in targets.items():
+        key = customer_source_token_alias_key(token)
+        if key in names and names[key][1] != target:
+            raise HTTPException(status_code=409, detail="Conflicting targets for one customer alias.")
+        names.setdefault(key, (token, target))
+    try:
+        source = _historical_source(db, job)
+        return [
+            approve_source_name(db, job, token, target, source=source)
+            for token, target in names.values()
+        ]
+    except StewardOpError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @router.post("/historical-import/jobs/{job_id}/map-token")
@@ -508,28 +558,16 @@ def historical_map_token(
 ) -> dict[str, Any]:
     with SessionLocal() as db:
         job = _check_manual_target(db, job_id, body)
-        if body.remember_customer and (
-            body.entity != "customer" or user.get("role") not in (Role.STEWARD, Role.ADMIN)
-        ):
-            raise HTTPException(
-                status_code=403, detail="Only a steward or admin can approve customer aliases."
-            )
+        alias_id = None
+        if body.remember_customer:
+            alias_id = _remember_customer_names(
+                db, job, user, body.entity, {body.token: body.dim_id}
+            )[0]
         updated = map_staging_token(
             db, job_id=job_id, entity=body.entity, token=body.token, dim_id=body.dim_id
         )
         if not updated:
             raise HTTPException(status_code=409, detail="This selection changed. Refresh the job.")
-        alias_id = None
-        if body.remember_customer:
-            from app.services.cpor.historical_import.provisional_customers import (
-                approve_source_name,
-            )
-            from app.services.imports.dsi_steward_candidate_ops import StewardOpError
-
-            try:
-                alias_id = approve_source_name(db, job, body.token, body.dim_id)
-            except StewardOpError as exc:
-                raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         record_steward_audit_sync(
             user,
             db=db,
@@ -549,35 +587,52 @@ def historical_map_token(
 @router.post("/historical-import/jobs/{job_id}/bulk-map-token")
 def historical_bulk_map_token(
     job_id: int,
-    body: BulkMapTokenBody,
+    body: BulkMapTokenBody | ReviewedPartyBatch,
     user: dict = Depends(_require_cpor_historical_writer),
 ) -> dict[str, Any]:
-    tokens = [t.strip() for t in body.tokens if (t or "").strip()]
+    reviewed = isinstance(body, ReviewedPartyBatch)
+    if reviewed:
+        targets = {r.token.strip(): r.dim_id for r in body.reviewed}
+        if "" in targets or len(targets) != len(body.reviewed):
+            raise HTTPException(status_code=400, detail="Select each nonblank name once.")
+        tokens = list(targets)
+    else:
+        tokens = [t.strip() for t in body.tokens if (t or "").strip()]
     if not tokens:
         raise HTTPException(status_code=400, detail={"error": "tokens_required"})
     with SessionLocal() as db:
-        _check_manual_target(db, job_id, body)
+        job = _check_manual_target(db, job_id, body)
+        aliases = []
+        if reviewed and body.remember_customer:
+            aliases = _remember_customer_names(db, job, user, body.entity, targets)
         updated = map_staging_tokens(
-            db, job_id=job_id, entity=body.entity, tokens=tokens, dim_id=body.dim_id
+            db, job_id=job_id, entity=body.entity, tokens=tokens,
+            dim_id=targets if reviewed else body.dim_id,
+            expected_counts={r.token.strip(): r.row_count for r in body.reviewed} if reviewed else None,
         )
         if not updated:
             raise HTTPException(status_code=409, detail="This selection changed. Refresh the job.")
+        record_steward_audit_sync(
+            user,
+            action="bulk_map",
+            importer="cpor",
+            entity_type=body.entity,
+            import_job_id=job_id,
+            target_dim=body.entity,
+            target_id=None if reviewed else body.dim_id,
+            payload={
+                "updated": updated,
+                "token_count": len(tokens),
+                **({"reviewed_targets": targets, "alias_ids": aliases} if reviewed else {}),
+            },
+            db=db,
+        )
         db.commit()
-    record_steward_audit_sync(
-        user,
-        action="bulk_map",
-        importer="cpor",
-        entity_type=body.entity,
-        import_job_id=job_id,
-        target_dim=body.entity,
-        target_id=body.dim_id,
-        payload={"updated": updated, "token_count": len(tokens)},
-    )
     return {
         "updated": updated,
         "entity": body.entity,
         "token_count": len(tokens),
-        "dim_id": body.dim_id,
+        "dim_id": None if reviewed else body.dim_id,
     }
 
 

@@ -145,6 +145,45 @@ function wrap(ui: ReactElement) {
 }
 
 describe('CporHistoricalImportJobResolutionSection', () => {
+  it('reuses the complete summary across tabs and maps only individually confirmed names', async () => {
+    const user = userEvent.setup();
+    vi.clearAllMocks();
+    vi.mocked(useStewardWriteAccess).mockReturnValue(stewardWriteAccess('steward'));
+    const customers = ['IC', 'ABC', 'Other'].map((token, i) => ({
+      id: i + 301, entity: 'customer', token, status: 'unresolved', row_count: i + 2,
+      confidence: 0.95, plan_class: 'needs_review',
+      suggestions: [{ dim_id: i + 90, label: 'Master ' + i, reason: 'prefix_match', score: 0.95 }],
+    }));
+    vi.mocked(fetchCporHistoricalSummary).mockResolvedValueOnce({
+      id: 42, stage: 'validated', status: 'completed', file_name: 'test.xlsx',
+      staging_count: 12, cases_ready: 0, cases_blocked: 2,
+      unresolved_counts: { product: 2, customer: 3, distributor: 0 },
+      candidate_snapshot: { product: PRODUCT_CANDIDATES, customer: customers, distributor: [] },
+    });
+    wrap(<CporHistoricalImportJobResolutionSection importJobId={42} />);
+    expect(await screen.findByText('Model A Pro')).toBeInTheDocument();
+    expect(screen.getAllByTestId('cpor-historical-confidence-band')).toHaveLength(1);
+    await user.click(screen.getByTestId('cpor-historical-tab-customer'));
+    expect(await screen.findByText('Master 0')).toBeInTheDocument();
+    expect(screen.queryByTestId('cpor-historical-confidence-band')).not.toBeInTheDocument();
+    expect(fetchCporHistoricalCandidates).not.toHaveBeenCalled();
+    await user.click(screen.getByText('Review suggestions (3)'));
+    expect(screen.getByText('Map confirmed (0)')).toBeDisabled();
+    await user.click(screen.getByLabelText('Confirm IC to Master 0'));
+    await user.click(screen.getByLabelText('Confirm ABC to Master 1'));
+    const memory = screen.getByLabelText(/Remember confirmed customers/);
+    expect(memory).not.toBeChecked();
+    await user.click(memory);
+    await user.click(screen.getByText('Map confirmed (2)'));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
+      '/api/v1/cpor/historical-import/jobs/42/bulk-map-token',
+      { entity: 'customer', confirm: true, remember_customer: true, reviewed: [
+        { token: 'IC', dim_id: 90, row_count: 2 },
+        { token: 'ABC', dim_id: 91, row_count: 3 },
+      ] }
+    ));
+  }, 15000);
+
   it('renders entity tabs when jobId is set', async () => {
     wrap(<CporHistoricalImportJobResolutionSection importJobId={42} />);
     expect(await screen.findByTestId('cpor-historical-entity-tabs')).toBeInTheDocument();
@@ -175,7 +214,9 @@ describe('CporHistoricalImportJobResolutionSection', () => {
     const mapButtons = await screen.findAllByRole('button', { name: 'Map…' });
     await user.click(mapButtons[0]!);
     expect(await screen.findByTestId('cpor-historical-drawer-intelligence')).toBeInTheDocument();
-    expect(screen.getByTestId('cpor-historical-drawer-evidence')).toBeInTheDocument();
+    expect(screen.getByTestId('cpor-historical-suggestion').compareDocumentPosition(
+      screen.getByTestId('cpor-historical-drawer-evidence')
+    ) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByTestId('cpor-historical-suggestion')).toBeInTheDocument();
     expect(screen.getByTestId('cpor-historical-suggestion-map-11')).toBeInTheDocument();
     expect(screen.getByTestId('cpor-historical-drawer-override-search')).toBeInTheDocument();

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any, Literal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.cpor_historical import ImportCporHistoricalStagingLine
@@ -129,8 +129,8 @@ def _product_label(row: ProductResolutionProductRow | None, dim_id: int) -> str:
     for label, value in (
         ("SKU", row.sku),
         ("Part", row.part_number),
-        ("EAN", row.ean),
-        ("UPC", row.upc),
+        ("EAN", _product_token_key(row.ean)),
+        ("UPC", _product_token_key(row.upc)),
     ):
         if value and value.strip():
             parts.append(f"{label} {value.strip()}")
@@ -667,9 +667,10 @@ def map_staging_tokens(
     job_id: int,
     entity: str,
     tokens: list[str],
-    dim_id: int,
+    dim_id: int | dict[str, int],
+    expected_counts: dict[str, int] | None = None,
 ) -> int:
-    """Bulk steward map: one dim_id applied to many tokens of the same entity."""
+    """One set-based write to a common master or individually reviewed party targets."""
     line = ImportCporHistoricalStagingLine
     fields = {
         "product": (line.sales_model_token, line.resolved_product_id),
@@ -684,18 +685,26 @@ def map_staging_tokens(
     if not wanted:
         return 0
     # Same trimmed, case-sensitive identity as the surrogate. A concurrent assignment wins.
-    result = db.execute(
-        update(line)
-        .where(
-            line.import_job_id == job_id,
-            line.skip_apply.is_(False),
-            target.is_(None),
-            func.trim(token_col, " \t\n\r\f\v").in_(wanted),
-        )
-        .values({target: dim_id})
-        .execution_options(synchronize_session="fetch")
-    )
-    return result.rowcount
+    key = func.trim(token_col, " \t\n\r\f\v")
+    stmt = update(line).where(
+        line.import_job_id == job_id,
+        line.skip_apply.is_(False),
+        target.is_(None),
+        key.in_(wanted),
+    ).execution_options(synchronize_session="fetch")
+    if isinstance(dim_id, dict):
+        if entity not in {"customer", "distributor"} or set(dim_id) != wanted or not expected_counts:
+            raise ValueError("Invalid reviewed party selection")
+        # Roll back the whole set if another steward resolved any of these rows.
+        with db.begin_nested() as savepoint:
+            changed = Counter(db.scalars(
+                stmt.values({target: case(dim_id, value=key)}).returning(key)
+            ))
+            if dict(changed) != expected_counts:
+                savepoint.rollback()
+                return 0
+            return sum(changed.values())
+    return db.execute(stmt.values({target: dim_id})).rowcount
 
 
 def _new_token_aggregate() -> dict[str, Any]:

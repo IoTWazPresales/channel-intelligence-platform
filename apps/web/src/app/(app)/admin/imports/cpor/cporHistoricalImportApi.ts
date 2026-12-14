@@ -68,12 +68,26 @@ export async function mapCporHistoricalToken(args: {
   );
 }
 
+export type ReviewedPartyMapping = { token: string; dim_id: number; row_count: number };
+
 export async function bulkMapCporHistoricalTokens(args: {
+  jobId: number;
+  entity: 'customer' | 'distributor';
+  reviewed: ReviewedPartyMapping[];
+  rememberCustomer?: boolean;
+} | {
   jobId: number;
   entity: CporEntityTabId;
   tokens: string[];
   dimId: number;
 }): Promise<{ updated: number }> {
+  if ('reviewed' in args) {
+    return apiPost<{ updated: number }>(
+      `/api/v1/cpor/historical-import/jobs/${args.jobId}/bulk-map-token`,
+      { entity: args.entity, reviewed: args.reviewed, confirm: true,
+        ...(args.rememberCustomer ? { remember_customer: true } : {}) }
+    );
+  }
   const tokens = args.tokens.map((t) => t.trim()).filter(Boolean);
   if (tokens.length === 0) return { updated: 0 };
 

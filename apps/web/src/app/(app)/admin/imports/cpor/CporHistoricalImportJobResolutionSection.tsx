@@ -5,14 +5,17 @@ import {
   Box,
   Button,
   Chip,
+  Checkbox,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   Stack,
   TextField,
   Typography,
 } from '@mui/material';
+import { useStewardWriteAccess } from '@/features/shell/stewardAccess';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -137,7 +140,10 @@ function formatCporPlanApplySummary(data: Record<string, unknown>): StewardPlanA
 }
 
 type MappingPreview = {
-  mode: 'all' | 'selected' | 'bulk';
+  mode: 'all' | 'selected' | 'bulk' | 'review';
+  jobId?: number;
+  checked?: number[];
+  rememberCustomer?: boolean;
   rows: Array<{
     id: number;
     entity: string;
@@ -217,6 +223,7 @@ function HistoricalWorkspace({
   onAsyncPipelineStarted?: (args: { importJobId: number; taskId?: string | null }) => void;
 }) {
   const qc = useQueryClient();
+  const access = useStewardWriteAccess();
   const [activeTab, setActiveTab] = useState<CporEntityTabId>('product');
   const [activeFilters, setActiveFilters] = useState<StewardCandidateFilterState>(() =>
     defaultCporFiltersForTab('product')
@@ -259,7 +266,7 @@ function HistoricalWorkspace({
     importJobId ?? 0,
     activeTab,
     planClassFilter,
-    { enabled: tabbedMode }
+    { enabled: tabbedMode, summary: summaryQuery.data, waiting: summaryQuery.isLoading }
   );
 
   const stewardRows: CporStewardRow[] = useMemo(
@@ -276,7 +283,9 @@ function HistoricalWorkspace({
         case_codes: c.case_codes ?? [],
         status: c.status,
         match_reason: c.match_reason ?? null,
-        confidence_score: c.confidence ?? null,
+        // Identifier equality is not confidence that one of several variants is correct.
+        confidence_score: c.plan_class === 'ready_to_map' && c.suggestions?.length === 1
+          ? c.confidence ?? null : null,
         context: null,
         plan_class: (c.plan_class as CporPlanClass | null | undefined) ?? null,
         suggestions: c.suggestions ?? [],
@@ -338,6 +347,7 @@ function HistoricalWorkspace({
   );
 
   useEffect(() => {
+    setPreview(null);
     setDetailCandidate(null);
     setSelectedIds([]);
     setBulkMode('normal');
@@ -422,7 +432,21 @@ function HistoricalWorkspace({
     },
   });
 
+  const reviewMutation = useMutation({
+    mutationFn: (rows: MappingPreview['rows']) => {
+      if (!importJobId || activeTab === 'product' || preview?.jobId !== importJobId ||
+          rows.some((r) => r.entity !== activeTab)) throw new Error('Reopen this review on its original job.');
+      return bulkMapCporHistoricalTokens({
+        jobId: importJobId, entity: activeTab, rememberCustomer: preview.rememberCustomer,
+        reviewed: rows.map((r) => ({ token: r.token, dim_id: r.targetId, row_count: r.rowCount })),
+      });
+    },
+    onSuccess: mappingSucceeded,
+    onError: (e) => setActionFeedback({ message: safeDisplayError(e), severity: 'error' }),
+  });
+
   const stewardOverlayBusy =
+    reviewMutation.isPending ||
     mapMutation.isPending ||
     pipelineRunning ||
     plan.applyResolutionPlan.isPending ||
@@ -432,7 +456,7 @@ function HistoricalWorkspace({
 
   const candidatesLoading =
     candidatesPage.query.isLoading ||
-    (candidatesPage.query.isFetching && stewardRows.length === 0);
+    ((summaryQuery.isLoading || candidatesPage.query.isFetching) && stewardRows.length === 0);
 
   const fetchBulkOptions = useCallback(
     (q: string, signal: AbortSignal) => fetchCporDimOptions(activeTab, q, signal),
@@ -475,6 +499,17 @@ function HistoricalWorkspace({
       : undefined;
   };
 
+  const reviewRows = filteredRows.flatMap((row) => {
+    const top = row.suggestions?.[0];
+    if (!top || !row.token.trim() || row.token.length > 256 || row.plan_class !== 'needs_review' || activeTab === 'product' ||
+        (selectedIds.length && !selectedIdSet.has(row.id))) return [];
+    return [{
+      id: row.id, entity: activeTab, token: row.token, rowCount: row.row_count,
+      target: top.label, targetId: top.dim_id, reason: cporMatchReason(top.reason),
+    }];
+  });
+  const checkedRows = preview?.rows.filter((r) => preview.checked?.includes(r.id)) ?? [];
+
   const previewBulk = () => {
     if (!bulkTarget || !selectedTokens.length) return;
     setPreview({
@@ -494,7 +529,10 @@ function HistoricalWorkspace({
   const confirmPreview = async () => {
     if (!preview || !preview.rows.length) return;
     try {
-      if (preview.mode === 'bulk') {
+      if (preview.mode === 'review') {
+        if (!checkedRows.length || checkedRows.length > 100) return;
+        await reviewMutation.mutateAsync(checkedRows);
+      } else if (preview.mode === 'bulk') {
         await mapMutation.mutateAsync({
           tokens: preview.rows.map((r) => r.token),
           dimId: preview.rows[0]!.targetId,
@@ -592,16 +630,37 @@ function HistoricalWorkspace({
         data-testid="cpor-resolution-plan-apply-all-dialog"
       >
         <DialogTitle>
-          {preview?.mode === 'all' ? 'Review all ready mappings across this job' :
+          {preview?.mode === 'review' ? 'Review suggested mappings' :
+            preview?.mode === 'all' ? 'Review all ready mappings across this job' :
             preview?.mode === 'bulk' ? 'Review selected mappings to one target' : 'Review selected ready mappings'}
         </DialogTitle>
         <DialogContent dividers>
           <Typography variant="body2">
-            {preview?.rows.length} mappings will update staged rows only. Cases are applied separately.
+            {preview?.mode === 'review'
+              ? 'Tick only the pairs you confirm. Each name maps to its own master in this job. Leave uncertain names unchecked. Up to 100 at a time.'
+              : `${preview?.rows.length} mappings will update staged rows only. Cases are applied separately.`}
           </Typography>
+          {preview?.mode === 'review' && activeTab === 'customer' && access.known && access.allowed && (
+            <FormControlLabel
+              control={<Checkbox checked={preview.rememberCustomer ?? false} disabled={stewardOverlayBusy}
+                onChange={(_, rememberCustomer) => setPreview({ ...preview, rememberCustomer })} />}
+              label="Remember confirmed customers for future imports from this source"
+            />
+          )}
           {preview?.rows.map((row) => (
             <Box key={row.id} sx={{ borderTop: 1, borderColor: 'divider', py: 1, overflowWrap: 'anywhere' }}>
               <Typography variant="body2">
+                {preview.mode === 'review' && (
+                  <Checkbox
+                    checked={preview.checked?.includes(row.id) ?? false}
+                    disabled={stewardOverlayBusy || (checkedRows.length >= 100 && !preview.checked?.includes(row.id))}
+                    inputProps={{ 'aria-label': `Confirm ${row.token} to ${row.target}` }}
+                    onChange={(_, checked) => setPreview((prev) => prev && ({
+                      ...prev, checked: checked ? [...(prev.checked ?? []), row.id] :
+                        prev.checked?.filter((id) => id !== row.id),
+                    }))}
+                  />
+                )}
                 {row.token} → <strong>{row.target}</strong>
               </Typography>
               <Typography variant="caption" color="text.secondary">
@@ -611,17 +670,20 @@ function HistoricalWorkspace({
           ))}
         </DialogContent>
         <DialogActions>
-          <Button disabled={mapMutation.isPending || plan.applyResolutionPlan.isPending}
+          <Button disabled={reviewMutation.isPending || mapMutation.isPending || plan.applyResolutionPlan.isPending}
             onClick={() => setPreview(null)}>Cancel</Button>
           <StewardPendingButton
             variant="contained"
-            pending={mapMutation.isPending || plan.applyResolutionPlan.isPending}
+            pending={reviewMutation.isPending || mapMutation.isPending || plan.applyResolutionPlan.isPending}
             pendingLabel="Applying…"
-            disabled={preview?.mode === 'bulk' ? stewardOverlayBusy : planBlocked}
+            disabled={preview?.mode === 'review' ? stewardOverlayBusy || !checkedRows.length ||
+              preview.jobId !== importJobId || summaryQuery.isError || candidatesPage.query.isError :
+              preview?.mode === 'bulk' ? stewardOverlayBusy : planBlocked}
             onClick={() => void confirmPreview()}
             data-testid="cpor-resolution-plan-apply-all-confirm"
           >
-            {preview?.mode === 'all' ? 'Apply all ready' : 'Apply selected'}
+            {preview?.mode === 'review' ? `Map confirmed (${checkedRows.length})` :
+              preview?.mode === 'all' ? 'Apply all ready' : 'Apply selected'}
           </StewardPendingButton>
         </DialogActions>
       </Dialog>
@@ -837,6 +899,13 @@ function HistoricalWorkspace({
                       >
                         Map selected to…
                       </Button>
+                      {activeTab !== 'product' && (
+                        <Button size="small" variant="outlined"
+                          disabled={stewardOverlayBusy || !reviewRows.length || summaryQuery.isError || candidatesPage.query.isError}
+                          onClick={() => setPreview({ mode: 'review', jobId: importJobId, rows: reviewRows, checked: [] })}>
+                          Review suggestions ({reviewRows.length})
+                        </Button>
+                      )}
                       <Button
                         size="small"
                         variant="outlined"

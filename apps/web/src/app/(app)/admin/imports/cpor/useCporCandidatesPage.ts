@@ -9,6 +9,7 @@ import { fetchCporHistoricalCandidates } from './cporHistoricalImportApi';
 import {
   CPOR_HISTORICAL_STEWARD_CONFIG,
   type CporCandidatesPageResponse,
+  type CporHistoricalSummary,
   type CporEntityTabId,
   type CporPlanClass,
 } from './cporHistoricalSteward.config';
@@ -26,7 +27,7 @@ export function useCporCandidatesPage(
   importJobId: number,
   entity: CporEntityTabId,
   planClass: CporPlanClass | null,
-  options?: { enabled?: boolean }
+  options?: { enabled?: boolean; summary?: CporHistoricalSummary; waiting?: boolean }
 ) {
   const queryEnabled = options?.enabled !== false && importJobId > 0;
   const [page, setPage] = useState(0);
@@ -43,9 +44,16 @@ export function useCporCandidatesPage(
     [importJobId, entity, skip, pageSize, planClass]
   );
 
+  // Only use complete, job-scoped data. Never filter a partial server page locally.
+  const snapshot = options?.summary?.id === importJobId ? options.summary.candidate_snapshot?.[entity] : undefined;
+  const local = useMemo(
+    () => planClass ? snapshot?.filter((row) => row.plan_class === planClass) : snapshot,
+    [snapshot, planClass]
+  );
   const query = useQuery<CporCandidatesPageResponse>({
     queryKey,
-    enabled: queryEnabled,
+    enabled: queryEnabled && !snapshot && !options?.waiting,
+    staleTime: 60_000,
     refetchOnWindowFocus: false,
     placeholderData: (previousData, previousQuery) => {
       if (!previousData || !previousQuery) return undefined;
@@ -59,7 +67,8 @@ export function useCporCandidatesPage(
       fetchCporHistoricalCandidates(importJobId, entity, { skip, limit: pageSize, planClass }, signal),
   });
 
-  const total = query.data?.total ?? 0;
+  const total = local?.length ?? query.data?.total ?? 0;
+  const pageItems = useMemo(() => local?.slice(skip, skip + pageSize), [local, skip, pageSize]);
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
 
   useEffect(() => {
@@ -75,8 +84,8 @@ export function useCporCandidatesPage(
   }, []);
 
   return {
-    query,
-    candidates: query.data?.items ?? [],
+    query: snapshot ? { ...query, isError: false, isLoading: false, isFetching: false } : query,
+    candidates: pageItems ?? query.data?.items ?? [],
     total,
     page,
     setPage,
@@ -84,7 +93,7 @@ export function useCporCandidatesPage(
     setPageSize: setPageSizeAndReset,
     pageCount,
     skip,
-    counts: query.data?.counts,
-    planClassCounts: query.data?.plan_class_counts,
+    counts: snapshot ? options?.summary?.unresolved_counts : query.data?.counts,
+    planClassCounts: snapshot ? options?.summary?.plan_class_counts : query.data?.plan_class_counts,
   };
 }

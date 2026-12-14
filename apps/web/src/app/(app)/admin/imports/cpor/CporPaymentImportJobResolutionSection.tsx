@@ -696,7 +696,7 @@ function CporPaymentCandidateDrawer({
               label: s.label,
               targetId: s.dim_id,
               reason: cporMatchReason(s.reason),
-              score: s.score,
+              score: null,
               mapDisabled: busy || pending,
               onMap: () => mapName(s.dim_id, s.label),
             }))}

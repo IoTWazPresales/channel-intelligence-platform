@@ -283,3 +283,81 @@ def test_normalized_name_is_explained_but_still_review_only():
     _review_party_evidence(None, None, "distributor", [row], {7: "Dgstore"})
     assert "DSI normalization" in row["match_reason"]
     assert row["plan_class"] == "needs_review"
+
+
+
+def test_reviewed_targets_are_atomic_and_preserve_skipped_lines(cpor_job):
+    db, job, name, _ = cpor_job
+    ids = list(db.scalars(select(DimCustomer.id).where(
+        DimCustomer.tenant_id == job.tenant_id,
+        DimCustomer.merged_into_customer_id.is_(None)
+    ).limit(2)))
+    assert len(ids) == 2
+    targets = {name: ids[0], name.lower(): ids[1]}
+    args = dict(job_id=job.id, entity="customer", tokens=list(targets), dim_id=targets)
+    stmt = select(Line.resolved_customer_id).where(
+        Line.import_job_id == job.id
+    ).order_by(Line.source_row_number)
+    assert map_staging_tokens(db, **args, expected_counts={name: 1, name.lower(): 1}) == 0
+    assert list(db.scalars(stmt)) == [None] * 5
+    counts = {name: 2, name.lower(): 1}
+    assert map_staging_tokens(db, **args, expected_counts=counts) == 3
+    assert list(db.scalars(stmt)) == [ids[0], ids[0], ids[1], None, None]
+    assert map_staging_tokens(db, **args, expected_counts=counts) == 0
+
+
+def test_product_display_strips_only_numeric_excel_suffixes():
+    from types import SimpleNamespace
+    from app.services.cpor.historical_import.resolve import _product_label
+
+    product = SimpleNamespace(sales_model_name="X", marketing_name=None, model_name=None,
+                              sku="SKU.0", part_number="Part.0", ean="0012345678901.0",
+                              upc="012345678901.0")
+    label = _product_label(product, 1)
+    assert "EAN 0012345678901 " in label and "UPC 012345678901 " in label
+    assert "SKU.0" in label and "Part.0" in label
+
+
+
+def test_review_batch_endpoint_rejects_unavailable_targets_and_updates_summary(cpor_job, monkeypatch):
+    from app.api.v1.endpoints import cpor_historical_import as api
+    from fastapi import HTTPException
+    from sqlalchemy.orm import Session
+
+    db, job, name, user = cpor_job
+    connection = db.connection()
+    monkeypatch.setattr(api, "SessionLocal", lambda: Session(
+        bind=connection, join_transaction_mode="create_savepoint"
+    ))
+    ids = list(db.scalars(select(DimCustomer.id).where(
+        DimCustomer.tenant_id == job.tenant_id, DimCustomer.merged_into_customer_id.is_(None)
+    ).limit(2)))
+    batch = api.ReviewedPartyBatch(entity="customer", confirm=True, reviewed=[
+        api.ReviewedPartyTarget(token=name, dim_id=ids[0], row_count=2),
+        api.ReviewedPartyTarget(token=name.lower(), dim_id=2147483647, row_count=1),
+    ])
+    with pytest.raises(HTTPException) as err:
+        api.historical_bulk_map_token(job.id, batch, user)
+    assert err.value.status_code == 404
+    batch.reviewed[1].dim_id = ids[1]
+    batch.remember_customer = True
+    with pytest.raises(HTTPException) as denied:
+        api.historical_bulk_map_token(job.id, batch, {**user, "role": api.Role.PLANNER})
+    assert denied.value.status_code == 403
+    user = {**user, "role": api.Role.STEWARD}
+    with pytest.raises(HTTPException) as conflict:
+        api.historical_bulk_map_token(job.id, batch, user)
+    assert conflict.value.status_code == 409
+    batch.reviewed[1].dim_id = ids[0]
+    batch.reviewed[0].row_count = 3
+    with pytest.raises(HTTPException) as stale:
+        api.historical_bulk_map_token(job.id, batch, user)
+    assert stale.value.status_code == 409
+    batch.reviewed[0].row_count = 2
+    assert api.historical_bulk_map_token(job.id, batch, user)["updated"] == 3
+    from app.services.cpor.historical_import.resolve import _customer_aliases
+
+    assert list(_customer_aliases(db, job, {name}, {ids[0]: name}).values()) == [ids[0]]
+    result = api.historical_job_summary(job.id, user)
+    assert result["unresolved_counts"]["customer"] == 1
+    assert result["candidate_snapshot"]["customer"][0]["token"] == name + " branch"

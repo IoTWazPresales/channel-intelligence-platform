@@ -89,14 +89,15 @@ export function CporCandidateStewardDrawer({
   };
 
   const suggestions = candidate.suggestions ?? [];
-  const band = confidenceBand(candidate.confidence_score);
+  const uniqueReady = candidate.plan_class === 'ready_to_map' && suggestions.length === 1;
+  const band = uniqueReady ? confidenceBand(candidate.confidence_score) : null;
 
   const suggestionItems = useMemo(
     () =>
       suggestions.map((s) => ({
         targetId: s.dim_id,
         label: s.label,
-        score: s.score,
+        score: uniqueReady ? s.score : null,
         reason: cporMatchReason(s.reason),
         onMap: (dimId: number) => {
           void runMap(dimId);
@@ -106,7 +107,7 @@ export function CporCandidateStewardDrawer({
       })),
     // runMap closes over latest candidate/busy — recreate when those change
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [suggestions, pending, mappingDimId, busy, candidate.token, entity, allowAlias, remember]
+    [suggestions, uniqueReady, pending, mappingDimId, busy, candidate.token, entity, allowAlias, remember]
   );
 
   const caseCodes = (candidate.case_codes ?? []).filter(Boolean);
@@ -157,28 +158,6 @@ export function CporCandidateStewardDrawer({
           </Typography>
         ) : null}
 
-        <StewardEvidenceSummary
-          sampleRawValues={candidate.sample_raw_values}
-          affectedRowCount={candidate.row_count}
-          totalUnits={candidate.total_units}
-          totalReportedValue={candidate.total_reported_value}
-          testId="cpor-historical-drawer-evidence"
-          extras={
-            caseCodes.length > 0 ? (
-              <Stack spacing={0.5}>
-                <Typography variant="caption" color="text.secondary">
-                  Affected cases
-                </Typography>
-                <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
-                  {caseCodes.map((c) => (
-                    <Chip key={c} size="small" label={c} data-testid={`cpor-historical-drawer-case-${c}`} />
-                  ))}
-                </Stack>
-              </Stack>
-            ) : null
-          }
-        />
-
         {allowAlias && (
           <FormControlLabel
             control={<Checkbox checked={remember} disabled={busy || pending}
@@ -213,6 +192,28 @@ export function CporCandidateStewardDrawer({
               </Button>
               {customerAction}
             </Stack>
+          }
+        />
+
+        <StewardEvidenceSummary
+          sampleRawValues={candidate.sample_raw_values}
+          affectedRowCount={candidate.row_count}
+          totalUnits={candidate.total_units}
+          totalReportedValue={candidate.total_reported_value}
+          testId="cpor-historical-drawer-evidence"
+          extras={
+            caseCodes.length > 0 ? (
+              <Stack spacing={0.5}>
+                <Typography variant="caption" color="text.secondary">
+                  Affected cases
+                </Typography>
+                <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                  {caseCodes.map((c) => (
+                    <Chip key={c} size="small" label={c} data-testid={`cpor-historical-drawer-case-${c}`} />
+                  ))}
+                </Stack>
+              </Stack>
+            ) : null
           }
         />
 
