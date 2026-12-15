@@ -11,7 +11,7 @@
  * tokens have no persisted surrogate (that needs a table, out of this unit).
  */
 
-import { cporMatchReason } from './CporCandidateStewardDrawer';
+import { cporSuggestionReason } from './CporCandidateStewardDrawer';
 import {
   Alert,
   Box,
@@ -426,7 +426,7 @@ export function CporPaymentImportJobResolutionSection({
                       </Typography>
                       {r.candidate.suggestions?.[0] ? (
                         <Typography variant="caption" color="text.secondary">
-                          Suggested: {r.candidate.suggestions[0].label} ({cporMatchReason(r.candidate.suggestions[0].reason)})
+                          Suggested: {r.candidate.suggestions[0].label} ({cporSuggestionReason(r.candidate.suggestions[0])})
                         </Typography>
                       ) : null}
                     </Stack>
@@ -695,7 +695,7 @@ function CporPaymentCandidateDrawer({
             suggestions={(c.suggestions ?? []).map((s) => ({
               label: s.label,
               targetId: s.dim_id,
-              reason: cporMatchReason(s.reason),
+              reason: cporSuggestionReason(s),
               score: null,
               mapDisabled: busy || pending,
               onMap: () => mapName(s.dim_id, s.label),

@@ -46,6 +46,7 @@ import { safeDisplayError } from '@/lib/api';
 import {
   CporCandidateStewardDrawer,
   cporMatchReason,
+  cporSuggestionReason,
   type CporStewardRow,
 } from './CporCandidateStewardDrawer';
 import {
@@ -175,12 +176,13 @@ function cporPlanSummaryChips(summary: Record<string, unknown>) {
   );
 }
 
-function ConfidenceBandCell({ score }: { score: number | null }) {
-  const band = confidenceBand(score);
+function ConfidenceBandCell({ row }: { row: CporStewardRow }) {
+  const score = row.confidence_score;
+  const band = row.confidence_band ?? confidenceBand(score);
   if (band == null) {
     return (
       <Typography variant="body2" color="text.secondary" data-testid="cpor-historical-confidence-empty">
-        —
+        No assessment
       </Typography>
     );
   }
@@ -193,9 +195,9 @@ function ConfidenceBandCell({ score }: { score: number | null }) {
         label={confidenceBandLabel(band)}
         data-testid="cpor-historical-confidence-band"
       />
-      <Typography variant="caption" color="text.secondary">
-        {Number(score).toFixed(2)}
-      </Typography>
+      {score != null ? (
+        <Typography variant="caption" color="text.secondary">{score.toFixed(2)}</Typography>
+      ) : null}
     </Stack>
   );
 }
@@ -283,6 +285,7 @@ function HistoricalWorkspace({
         case_codes: c.case_codes ?? [],
         status: c.status,
         match_reason: c.match_reason ?? null,
+        confidence_band: c.confidence_band,
         // Identifier equality is not confidence that one of several variants is correct.
         confidence_score: c.plan_class === 'ready_to_map' && c.suggestions?.length === 1
           ? c.confidence ?? null : null,
@@ -395,8 +398,14 @@ function HistoricalWorkspace({
 
   const effectiveDetailCandidate = useMemo(() => {
     if (detailCandidate == null) return null;
+    if (detailCandidate.previous) {
+      return activeTab === 'product' && summaryQuery.data?.id === importJobId &&
+        summaryQuery.data.previous_products?.some((p) => p.id === detailCandidate.id &&
+          p.product_id === detailCandidate.previous?.product_id && p.row_count === detailCandidate.row_count)
+        ? detailCandidate : null;
+    }
     return filteredRows.find((c) => c.id === detailCandidate.id) ?? null;
-  }, [detailCandidate, filteredRows]);
+  }, [detailCandidate, filteredRows, activeTab, summaryQuery.data, importJobId]);
 
   const mappingSucceeded = () => {
     setDetailCandidate(null);
@@ -408,13 +417,16 @@ function HistoricalWorkspace({
   };
 
   const mapMutation = useMutation({
-    mutationFn: async (args: { tokens: string[]; dimId: number; rememberCustomer?: boolean }) => {
+    mutationFn: async (args: { tokens: string[]; dimId: number; rememberCustomer?: boolean; previous?: CporStewardRow['previous'] }) => {
       if (importJobId == null) throw new Error('No import job');
       if (args.tokens.length === 1) {
         return mapCporHistoricalToken({
           jobId: importJobId,
           entity: activeTab,
           token: args.tokens[0]!,
+          ...(args.previous ? { previousProduct: {
+            product_id: args.previous.product_id, row_count: args.previous.row_count,
+          } } : {}),
           ...(args.rememberCustomer ? { rememberCustomer: true } : {}),
           dimId: args.dimId,
         });
@@ -505,7 +517,7 @@ function HistoricalWorkspace({
         (selectedIds.length && !selectedIdSet.has(row.id))) return [];
     return [{
       id: row.id, entity: activeTab, token: row.token, rowCount: row.row_count,
-      target: top.label, targetId: top.dim_id, reason: cporMatchReason(top.reason),
+      target: top.label, targetId: top.dim_id, reason: [cporSuggestionReason(top), top.support].filter(Boolean).join(' · '),
     }];
   });
   const checkedRows = preview?.rows.filter((r) => preview.checked?.includes(r.id)) ?? [];
@@ -578,7 +590,8 @@ function HistoricalWorkspace({
         busy={stewardOverlayBusy}
         onClose={() => setDetailCandidate(null)}
         onMap={async ({ token, dimId, rememberCustomer }) => {
-          await mapMutation.mutateAsync({ tokens: [token], dimId, rememberCustomer });
+          await mapMutation.mutateAsync({ tokens: [token], dimId, rememberCustomer,
+            previous: effectiveDetailCandidate.previous });
         }}
       />
     ) : null;
@@ -589,8 +602,46 @@ function HistoricalWorkspace({
         <Alert severity="info" data-testid="cpor-historical-steward-case-counts">
           Job {summaryQuery.data.id} · {summaryQuery.data.cases_ready} case(s) ready ·{' '}
           {summaryQuery.data.cases_blocked} blocked · {summaryQuery.data.staging_count} staging rows
+          {summaryQuery.data.case_blockers && summaryQuery.data.cases_blocked > 0 ? (
+            <details>
+              <summary>Case reasons (a case can have several)</summary>
+              {Object.entries(summaryQuery.data.case_blockers).map(([reason, codes]) => (
+                <details key={reason}>
+                  <summary>{reason.replace(/_/g, ' ')} ({codes.length})</summary>
+                  {codes.join(', ')}
+                </details>
+              ))}
+            </details>
+          ) : null}
         </Alert>
       ) : null}
+
+      {activeTab === 'product' && summaryQuery.data?.previous_products?.length ? (
+        <Alert severity="warning">
+          Earlier product choices lack an exact identifier or a recorded confirmation.
+          Confirm the current product or choose a replacement before applying these cases.
+          <Stack direction="row" flexWrap="wrap">
+            {summaryQuery.data.previous_products.map((p) => (
+              <Button key={`${p.id}-${p.product_id}`} disabled={stewardOverlayBusy || summaryQuery.isError}
+                onClick={() => setDetailCandidate({
+                  id: p.id, token: p.token, entity_type: 'product', normalized_key: p.token,
+                  row_count: p.row_count, status: 'unresolved', plan_class: 'needs_review',
+                  previous: p, case_codes: p.case_codes, confidence_score: null, context: null,
+                  match_reason: 'Confirm or replace the previous product for these rows',
+                  total_units: null, total_reported_value: null, sample_raw_values: [],
+                  suggestions: [{ dim_id: p.product_id, label: p.label, reason: 'Previous choice', score: 0 }],
+                })}>
+                Review {p.token} ({p.row_count} rows)
+              </Button>
+            ))}
+          </Stack>
+        </Alert>
+      ) : null}
+
+      <Typography variant="caption" color="text.secondary">
+        Confidence describes the leading suggestion. Low means limited or conflicting evidence.
+        Medium means supporting history still needs review. Only plan targets can be applied automatically.
+      </Typography>
 
       {planApplySummary ? (
         <Alert severity={planApplySummary.severity} onClose={() => setPlanApplySummary(null)}>
@@ -769,6 +820,11 @@ function HistoricalWorkspace({
                     const top = r.suggestions?.[0];
                     const target = planTarget(r.id);
                     if (!top && !target) return '—';
+                    const reason = top && !target
+                      ? cporSuggestionReason(top)
+                      : cporMatchReason(r.match_reason ?? '');
+                    const support = r.entity_type !== 'product' ? top?.support
+                      : top?.support && !target ? 'Open Map to compare product history' : null;
                     return (
                       <Stack spacing={0.25} sx={{ minWidth: 180, overflowWrap: 'anywhere' }}>
                         <Typography variant="body2" sx={{ fontWeight: 600 }}>
@@ -776,7 +832,8 @@ function HistoricalWorkspace({
                           <span>{target ?? top?.label}</span>
                         </Typography>
                         <Typography variant="caption" color="text.secondary">
-                          {target ? 'Plan target' : 'Suggestion only'} · {cporMatchReason(r.match_reason ?? top?.reason ?? '')}
+                          {target ? 'Plan target' : 'Suggestion only'} · {reason}
+                          {support ? <Box component="span" display="block">{support}</Box> : null}
                         </Typography>
                       </Stack>
                     );
@@ -786,7 +843,7 @@ function HistoricalWorkspace({
                   id: 'confidence',
                   header: 'Confidence',
                   align: 'right',
-                  cell: (r) => <ConfidenceBandCell score={r.confidence_score} />,
+                  cell: (r) => <ConfidenceBandCell row={r} />,
                 },
                 {
                   id: 'actions',

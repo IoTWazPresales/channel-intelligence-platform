@@ -56,6 +56,7 @@ export async function fetchCporHistoricalCandidates(
 }
 
 export async function mapCporHistoricalToken(args: {
+  previousProduct?: { product_id: number; row_count: number };
   rememberCustomer?: boolean;
   jobId: number;
   entity: CporEntityTabId;
@@ -64,7 +65,11 @@ export async function mapCporHistoricalToken(args: {
 }): Promise<{ updated: number }> {
   return apiPost<{ updated: number }>(
     `/api/v1/cpor/historical-import/jobs/${args.jobId}/map-token`,
-    { entity: args.entity, token: args.token, dim_id: args.dimId, ...(args.rememberCustomer ? { remember_customer: true } : {}) }
+    {
+      entity: args.entity, token: args.token, dim_id: args.dimId,
+      ...(args.rememberCustomer ? { remember_customer: true } : {}),
+      ...(args.previousProduct ? { previous_product: args.previousProduct } : {}),
+    }
   );
 }
 

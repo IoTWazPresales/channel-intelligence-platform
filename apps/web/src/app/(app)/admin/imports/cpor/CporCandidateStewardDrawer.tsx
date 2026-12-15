@@ -19,6 +19,8 @@ import { safeDisplayError } from '@/lib/api';
 import type {
   CporCandidateSuggestion,
   CporEntityTabId,
+  CporHistoricalCandidate,
+  PreviousProduct,
   CporPlanClass,
 } from './cporHistoricalSteward.config';
 import {
@@ -34,7 +36,14 @@ export function cporMatchReason(reason: string): string {
   return reason.replace(/_/g, ' ').replace(/:/g, ' · ');
 }
 
+export function cporSuggestionReason(s: CporCandidateSuggestion): string {
+  if (s.reason.startsWith('fuzzy_')) return `${Math.round(s.score * 100)}% text similarity`;
+  return cporMatchReason(s.reason);
+}
+
 export type CporStewardRow = ImportStewardCandidateRowBase & {
+  confidence_band?: CporHistoricalCandidate['confidence_band'];
+  previous?: PreviousProduct;
   token: string;
   plan_class?: CporPlanClass | string | null;
   suggestions?: CporCandidateSuggestion[];
@@ -90,7 +99,7 @@ export function CporCandidateStewardDrawer({
 
   const suggestions = candidate.suggestions ?? [];
   const uniqueReady = candidate.plan_class === 'ready_to_map' && suggestions.length === 1;
-  const band = uniqueReady ? confidenceBand(candidate.confidence_score) : null;
+  const band = candidate.confidence_band ?? (uniqueReady ? confidenceBand(candidate.confidence_score) : null);
 
   const suggestionItems = useMemo(
     () =>
@@ -98,7 +107,8 @@ export function CporCandidateStewardDrawer({
         targetId: s.dim_id,
         label: s.label,
         score: uniqueReady ? s.score : null,
-        reason: cporMatchReason(s.reason),
+        reason: cporSuggestionReason(s),
+        detail: s.support,
         onMap: (dimId: number) => {
           void runMap(dimId);
         },
@@ -165,6 +175,13 @@ export function CporCandidateStewardDrawer({
             label="When I map this name, remember it for future imports from this source"
           />
         )}
+        {entity === 'product' && suggestions.some((s) => s.support) ? (
+          <Typography variant="caption" color="text.secondary">
+            Each scope combines a distributor, customer and promotion window. History includes positive
+            records through the window end. Stock may have sold since. Agreement requires a shipment
+            and a DSI purchase during the window without evidence for a competing variant.
+          </Typography>
+        ) : null}
         <StewardSuggestionCards
           suggestions={suggestionItems}
           testId="cpor-historical-suggestion"

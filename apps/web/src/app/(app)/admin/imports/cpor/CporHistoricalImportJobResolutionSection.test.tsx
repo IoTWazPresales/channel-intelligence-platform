@@ -151,7 +151,7 @@ describe('CporHistoricalImportJobResolutionSection', () => {
     vi.mocked(useStewardWriteAccess).mockReturnValue(stewardWriteAccess('steward'));
     const customers = ['IC', 'ABC', 'Other'].map((token, i) => ({
       id: i + 301, entity: 'customer', token, status: 'unresolved', row_count: i + 2,
-      confidence: 0.95, plan_class: 'needs_review',
+      confidence: 0.95, confidence_band: 'low' as const, plan_class: 'needs_review',
       suggestions: [{ dim_id: i + 90, label: 'Master ' + i, reason: 'prefix_match', score: 0.95 }],
     }));
     vi.mocked(fetchCporHistoricalSummary).mockResolvedValueOnce({
@@ -165,7 +165,9 @@ describe('CporHistoricalImportJobResolutionSection', () => {
     expect(screen.getAllByTestId('cpor-historical-confidence-band')).toHaveLength(1);
     await user.click(screen.getByTestId('cpor-historical-tab-customer'));
     expect(await screen.findByText('Master 0')).toBeInTheDocument();
-    expect(screen.queryByTestId('cpor-historical-confidence-band')).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('cpor-historical-confidence-band').map((chip) => chip.textContent))
+      .toEqual(['Low', 'Low', 'Low']);
+    expect(screen.queryByText('0.95')).not.toBeInTheDocument();
     expect(fetchCporHistoricalCandidates).not.toHaveBeenCalled();
     await user.click(screen.getByText('Review suggestions (3)'));
     expect(screen.getByText('Map confirmed (0)')).toBeDisabled();
@@ -183,6 +185,26 @@ describe('CporHistoricalImportJobResolutionSection', () => {
       ] }
     ));
   }, 15000);
+
+  it('shows case holds and reviews a prior product through the guarded map route', async () => {
+    const user = userEvent.setup();
+    vi.clearAllMocks();
+    vi.mocked(fetchCporHistoricalSummary).mockResolvedValueOnce({
+      id: 42, stage: 'validated', status: 'completed', file_name: 'test.xlsx',
+      staging_count: 12, cases_ready: 0, cases_blocked: 1, unresolved_counts: {},
+      case_blockers: { previous_product_mapping: ['CASE1'] },
+      previous_products: [{ id: 801, product_id: 34, token: 'MA', label: 'Old choice',
+        case_codes: ['CASE1'], row_count: 3 }],
+    });
+    wrap(<CporHistoricalImportJobResolutionSection importJobId={42} />);
+    await user.click(await screen.findByText('Review MA (3 rows)'));
+    expect(await screen.findByText('Old choice')).toBeInTheDocument();
+    await user.click(screen.getByTestId('cpor-historical-suggestion-map-34'));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
+      '/api/v1/cpor/historical-import/jobs/42/map-token',
+      { entity: 'product', token: 'MA', dim_id: 34, previous_product: { product_id: 34, row_count: 3 } },
+    ));
+  });
 
   it('renders entity tabs when jobId is set', async () => {
     wrap(<CporHistoricalImportJobResolutionSection importJobId={42} />);

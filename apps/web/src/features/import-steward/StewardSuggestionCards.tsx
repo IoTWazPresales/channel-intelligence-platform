@@ -15,6 +15,7 @@ export type StewardSuggestionCardItem = {
   label: string;
   score?: number | null;
   reason?: string | null;
+  detail?: ReactNode;
   /** Precomputed band; if omitted, derived from score via shared confidenceBand. */
   band?: ConfidenceBand | null;
   onMap: (targetId: number) => void;
@@ -88,6 +89,7 @@ export function StewardSuggestionCards({
                         <Chip size="small" variant="outlined" label={s.reason} />
                       ) : null}
                     </Stack>
+                    {s.detail ? <Typography variant="body2">{s.detail}</Typography> : null}
                     <Button
                       size="small"
                       variant="contained"

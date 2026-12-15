@@ -578,7 +578,7 @@ export function CporImportFlow({
           {historical && historicalSummary.data ? (
             <Alert severity="info" data-testid="cpor-import-apply-summary">
               {historicalSummary.data.cases_ready} case(s) ready to apply · {historicalSummary.data.cases_blocked}{' '}
-              blocked until their names are resolved · {historicalSummary.data.staging_count} staged rows.
+              blocked · See case reasons in Resolve · {historicalSummary.data.staging_count} staged rows.
             </Alert>
           ) : null}
           {!historical && paymentSummary.data ? (

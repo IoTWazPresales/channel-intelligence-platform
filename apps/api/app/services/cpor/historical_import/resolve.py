@@ -11,8 +11,8 @@ from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.cpor_historical import ImportCporHistoricalStagingLine
-from app.models.dimensions import DimCustomer, DimDistributor
 from app.models.ingestion import ImportJob
+from app.models.steward_audit import StewardAuditEvent
 from app.services.cpor.historical_import.product_evidence import corroborate_product_twins
 from app.services.cpor.historical_import.token_surrogate import (
     get_or_create_token_surrogate,
@@ -22,7 +22,12 @@ from app.services.cpor.historical_import.token_surrogate import (
 from app.services.imports.distributor_sales_inventory import (
     ProductResolutionIndex,
     ProductResolutionProductRow,
+    _build_resolution_cache,
+    _customer_token_is_placeholder,
+    _norm_key,
     _product_token_key,
+    _resolve_customer_from_cache,
+    _resolve_distributor_strict_from_cache,
 )
 from app.services.imports.dsi_customer_alias_scope import (
     customer_alias_scope_key,
@@ -65,41 +70,65 @@ def _norm(token: str | None) -> str:
     return " ".join(str(token or "").strip().upper().split())
 
 
-def _load_party_token_index(
-    db: Session, *, model: type[DimCustomer] | type[DimDistributor], tenant_id: str
-) -> tuple[dict[str, list[int]], dict[int, str]]:
-    from app.services.merge_redirect import build_redirect_map
+def party_indexes(
+    db: Session, job: ImportJob, customers: set[str], distributors: set[str],
+    *, allow_source_aliases: bool = True,
+) -> tuple[dict[str, list[int]], dict[int, str], dict[str, list[int]], dict[int, str], dict[str, int]]:
+    """DSI owns identity and redirects. Keep every exact competitor for CPOR review."""
+    if not customers and not distributors:
+        return {}, {}, {}, {}, {}
+    cache = _build_resolution_cache(db, job.source_id, tenant_id=job.tenant_id)
 
-    merged_col = (
-        DimCustomer.merged_into_customer_id
-        if model is DimCustomer
-        else DimDistributor.merged_into_distributor_id
-    )
-    rows = db.execute(
-        select(model.id, model.code, model.name, merged_col).where(
-            tenant_scope_predicate(model, tenant_id)
+    def labels(rows, redirects):
+        return {
+            r.id: " · ".join(dict.fromkeys(s.strip() for s in (r.name, r.code) if s.strip())) or str(r.id)
+            for r in rows if redirects.get(r.id, r.id) == r.id
+        }
+
+    cl = labels(cache.all_customers, cache.customer_redirect)
+    dl = labels(cache.all_distributors, cache.distributor_redirect)
+    ci: dict[str, list[int]] = defaultdict(list)
+    di: dict[str, list[int]] = defaultdict(list)
+
+    def add(index, key, pid, visible):
+        k = _norm(key)
+        if k and pid in visible and pid not in index[k]:
+            index[k].append(pid)
+
+    for key, ids in cache.customer_name_to_ids.items():
+        for pid in ids:
+            add(ci, key, pid, cl)
+    for key, pid in cache.customer_code_to_id.items():
+        add(ci, key, pid, cl)
+    for row in cache.all_distributors:
+        for key in (row.code, row.name):
+            add(di, key, cache.distributor_redirect.get(row.id, row.id), dl)
+
+    # DSI's raw cache also contains dealer-group and distributor-specific names.
+    # CPOR maps whole tokens, so pass only verified bindings for this exact source.
+    eligible = {t for t in customers if not _customer_token_is_placeholder(_norm_key(t), t)}
+    aliases = _customer_aliases(db, job, eligible, cl) if allow_source_aliases else {}
+    cache.cust_aliases = [
+        a for a in cache.cust_aliases if a.source_definition_id == job.source_id
+        and a.distributor_id is None and aliases.get(a.match_key) == a.customer_id
+    ]
+    for token in customers:
+        if token not in eligible:
+            ci.pop(_norm(token), None)
+            continue
+        cid, _ = _resolve_customer_from_cache(
+            source_id=job.source_id, distributor_id=None, customer_raw=token,
+            dealer_group_raw=None, channel_raw=None, open_flag_raw=None, res_cache=cache,
         )
-    ).all()
-    redirect = build_redirect_map((int(did), mid) for did, _code, _name, mid in rows)
-    idx: dict[str, list[int]] = defaultdict(list)
-    labels: dict[int, str] = {}
-    raw_labels: dict[int, str] = {}
-    for did, code, name, _mid in rows:
-        dim_id = int(did)
-        raw_labels[dim_id] = " · ".join(
-            dict.fromkeys(x.strip() for x in (name, code) if x and x.strip())
-        ) or str(dim_id)
-    for dim_id in raw_labels:
-        tid = int(redirect.get(dim_id, dim_id))
-        if tid in raw_labels:
-            labels.setdefault(tid, raw_labels[tid])
-    for did, code, name, _mid in rows:
-        tid = int(redirect.get(int(did), int(did)))
-        for raw in (code, name):
-            key = _norm(raw)
-            if key and tid in labels and tid not in idx[key]:
-                idx[key].append(tid)
-    return idx, labels
+        add(ci, token, cid, cl)
+    cache.dist_aliases = [
+        a for a in cache.dist_aliases
+        if allow_source_aliases and a.source_definition_id == job.source_id
+    ]
+    for token in distributors:
+        did, _ = _resolve_distributor_strict_from_cache(token, job.source_id, cache)
+        add(di, token, did, dl)
+    return ci, cl, di, dl, aliases
 
 
 def _customer_aliases(
@@ -113,7 +142,7 @@ def _customer_aliases(
     rows = load_approved_customer_aliases_for_scopes(
         db, {k for k in keys if k[0]}, tenant_id=job.tenant_id
     )
-    return {k[0]: int(v.customer_id) for k, v in rows.items() if v.customer_id in labels}
+    return {k[0]: int(v.customer_id) for k, v in rows.items() if v.customer_id in labels and not v.dealer_group_token}
 
 
 def _product_label(row: ProductResolutionProductRow | None, dim_id: int) -> str:
@@ -273,16 +302,15 @@ def _classify_from_suggestions(
         top = suggestions[0] if suggestions else None
         return (
             forced_class,
-            float(top["score"]) if top else None,
+            float(top["score"]) if top and forced_class == "ready_to_map" else None,
             str(top["reason"]) if top else None,
         )
     if not suggestions:
         return "no_match", None, None
     top = suggestions[0]
-    confidence = float(top["score"])
     match_reason = str(top["reason"])
     # D-069(b) and D-068: a text similarity score alone never establishes identity.
-    return "needs_review", confidence, match_reason
+    return "needs_review", None, match_reason
 
 
 def suggest_party_token(
@@ -357,6 +385,14 @@ def _review_party_evidence(
             ).tuples().all()
             aliases = build_unique_approved_customer_alias_id_by_token(list(rows))
 
+    if not items:
+        return
+    # Normalize the full master list. A legitimate name can miss the fuzzy shortlist entirely.
+    normalized: dict[str, set[int]] = defaultdict(set)
+    for did, label in labels.items():
+        key = comparable(label.split(" · ", 1)[0])
+        if key:
+            normalized[key].add(did)
     for row in items:
         choices = row["suggestions"]
         if choices and choices[0]["reason"].startswith(("exact_key", "approved_source_alias")):
@@ -369,14 +405,21 @@ def _review_party_evidence(
                 _suggestion(other, labels[other], 1.0, reason),
                 *(s for s in choices if s["dim_id"] != other),
             ][:_MAX_SUGGESTIONS]
-        elif choices:
-            # Explain existing suggestions only. Never bind on removal of legal suffixes.
-            key = comparable(token)
-            if not key or comparable(choices[0]["label"].split(" \u00b7 ", 1)[0]) != key:
-                continue
-            choices[0]["reason"] = "Same name after DSI normalization. Confirm identity"
         else:
-            continue
+            matches = normalized.get(comparable(token), set())
+            if len(matches) != 1:
+                continue
+            did = next(iter(matches))
+            suggestion = next((s for s in choices if s["dim_id"] == did), None)
+            if suggestion is None:
+                # Exact identity is decided by the scoped resolver. Do not reintroduce
+                # an excluded exact name as a new normalized suggestion.
+                if _norm(labels[did].split(" · ", 1)[0]) == _norm(token):
+                    continue
+                suggestion = _suggestion(did, labels[did], 1.0, "normalized_name")
+            suggestion["reason"] = "Same name after DSI normalization. Confirm identity"
+            choices[:] = [suggestion, *(s for s in choices if s["dim_id"] != did)][:_MAX_SUGGESTIONS]
+        choices[0]["evidence"] = "alias" if other in labels else "normalized"
         if "plan_class" in row:
             row["plan_class"] = "needs_review"
             row["confidence"] = None
@@ -389,9 +432,11 @@ def add_party_suggestions_for_review(
     """Supply the same ranked party choices to review-only screens without granting readiness."""
     if not items or entity not in {"customer", "distributor"}:
         return
-    index, labels = _load_party_token_index(
-        db, model=DimCustomer if entity == "customer" else DimDistributor, tenant_id=job.tenant_id
+    tokens = {item["token"] for item in items}
+    ci, cl, di, dl, _ = party_indexes(
+        db, job, tokens if entity == "customer" else set(), tokens if entity == "distributor" else set()
     )
+    index, labels = (ci, cl) if entity == "customer" else (di, dl)
     fuzzy = _fuzzy_table(index)
     for item in items:
         item["suggestions"] = suggest_party_token(
@@ -605,12 +650,9 @@ def resolve_staging_entities(db: Session, *, job_id: int) -> dict[str, Any]:
     if job is None:
         raise ValueError("Import job not found")
     product_index = get_product_resolution_index(db, tenant_id=job.tenant_id)
-    customers, customer_labels = _load_party_token_index(
-        db, model=DimCustomer, tenant_id=job.tenant_id
-    )
-    distributors, _ = _load_party_token_index(db, model=DimDistributor, tenant_id=job.tenant_id)
-    aliases = _customer_aliases(
-        db, job, {r.customer_token for r in rows if r.customer_token}, customer_labels
+    customers, _, distributors, _, aliases = party_indexes(
+        db, job, {r.customer_token for r in rows if r.customer_token},
+        {r.distributor_token for r in rows if r.distributor_token},
     )
     products = {
         token: _product_exact_ids(product_index, token)
@@ -669,6 +711,7 @@ def map_staging_tokens(
     tokens: list[str],
     dim_id: int | dict[str, int],
     expected_counts: dict[str, int] | None = None,
+    previous_product_id: int | None = None,
 ) -> int:
     """One set-based write to a common master or individually reviewed party targets."""
     line = ImportCporHistoricalStagingLine
@@ -689,9 +732,18 @@ def map_staging_tokens(
     stmt = update(line).where(
         line.import_job_id == job_id,
         line.skip_apply.is_(False),
-        target.is_(None),
+        target.is_(None) if previous_product_id is None else target == previous_product_id,
         key.in_(wanted),
     ).execution_options(synchronize_session="fetch")
+    if previous_product_id is not None:
+        if entity != "product" or len(wanted) != 1 or not isinstance(dim_id, int) or not expected_counts:
+            raise ValueError("Invalid product review")
+        with db.begin_nested() as savepoint:
+            changed = db.execute(stmt.values({target: dim_id})).rowcount
+            if changed != expected_counts.get(next(iter(wanted))):
+                savepoint.rollback()
+                return 0
+            return changed
     if isinstance(dim_id, dict):
         if entity not in {"customer", "distributor"} or set(dim_id) != wanted or not expected_counts:
             raise ValueError("Invalid reviewed party selection")
@@ -751,7 +803,9 @@ def _accumulate_token(
         agg["has_reported_value"] = True
 
 
-def list_unresolved_candidates(db: Session, *, job_id: int) -> dict[str, list[dict[str, Any]]]:
+def list_unresolved_candidates(
+    db: Session, *, job_id: int, rows: list[ImportCporHistoricalStagingLine] | None = None
+) -> dict[str, list[dict[str, Any]]]:
     """Group unresolved tokens for steward workspace tabs — with ranked suggestions.
 
     Also get-or-creates a stable numeric token-surrogate id per (entity, token) — see
@@ -760,14 +814,11 @@ def list_unresolved_candidates(db: Session, *, job_id: int) -> dict[str, list[di
     rows (they are flushed via a SAVEPOINT so a race is harmless, but remain uncommitted
     until the caller commits).
     """
-    rows = list(
-        db.scalars(
-            select(ImportCporHistoricalStagingLine).where(
-                ImportCporHistoricalStagingLine.import_job_id == job_id,
-                ImportCporHistoricalStagingLine.skip_apply.is_(False),
-            )
-        ).all()
-    )
+    if rows is None:
+        rows = list(db.scalars(select(ImportCporHistoricalStagingLine).where(
+            ImportCporHistoricalStagingLine.import_job_id == job_id,
+            ImportCporHistoricalStagingLine.skip_apply.is_(False),
+        )))
     products: dict[str, dict[str, Any]] = defaultdict(_new_token_aggregate)
     customers: dict[str, dict[str, Any]] = defaultdict(_new_token_aggregate)
     distributors: dict[str, dict[str, Any]] = defaultdict(_new_token_aggregate)
@@ -786,18 +837,9 @@ def list_unresolved_candidates(db: Session, *, job_id: int) -> dict[str, list[di
     if job is None:
         raise ValueError("Import job not found")
     product_index = get_product_resolution_index(db, tenant_id=job.tenant_id) if products else None
-    customer_index, customer_labels = (
-        _load_party_token_index(db, model=DimCustomer, tenant_id=job.tenant_id)
-        if customers
-        else ({}, {})
+    customer_index, customer_labels, distributor_index, distributor_labels, aliases = party_indexes(
+        db, job, set(customers), set(distributors)
     )
-    distributor_index, distributor_labels = (
-        _load_party_token_index(db, model=DimDistributor, tenant_id=job.tenant_id)
-        if distributors
-        else ({}, {})
-    )
-
-    aliases = _customer_aliases(db, job, set(customers), customer_labels)
 
     # Built once for every token (not per candidate); one query for the job's surrogate ids.
     product_tables = product_suggestion_tables(product_index) if product_index is not None else None
@@ -845,14 +887,22 @@ def list_unresolved_candidates(db: Session, *, job_id: int) -> dict[str, list[di
             )
         return packed
 
-    product_candidates = _pack(products, "product")
-    if product_index is not None:
-        corroborate_product_twins(db, job.tenant_id, product_index, product_candidates, rows)
-    return {
-        "product": product_candidates,
+    result = {
+        "product": _pack(products, "product"),
         "customer": _pack(customers, "customer"),
         "distributor": _pack(distributors, "distributor"),
     }
+    corroborate_product_twins(
+        db, job.tenant_id, product_index, result["product"], rows,
+        result["customer"] + result["distributor"],
+    )
+    for group in result.values():
+        for item in group:
+            if item["plan_class"] == "ready_to_map":
+                item["confidence_band"] = "high"
+            elif item["suggestions"]:
+                item.setdefault("confidence_band", "low")
+    return result
 
 
 def _cpor_flags_dict(row: ImportCporHistoricalStagingLine) -> dict[str, Any]:
@@ -975,4 +1025,66 @@ def case_apply_blockers(row: ImportCporHistoricalStagingLine) -> list[str]:
         blockers.append("unresolved_distributor")
     if not row.window_start or not row.window_end:
         blockers.append("missing_window")
+    elif row.window_end < row.window_start:
+        blockers.append("reversed_window")
     return sorted(set(blockers))
+
+
+def historical_case_blockers(
+    rows: list[ImportCporHistoricalStagingLine], recheck: set[tuple[str, int]]
+) -> list[str]:
+    """One case has one customer. Summary and apply must use the same decision."""
+    blocked = {reason for row in rows for reason in case_apply_blockers(row)}
+    if len({row.resolved_customer_id for row in rows if row.resolved_customer_id}) > 1:
+        blocked.add("multiple_customers")
+    if any(((row.sales_model_token or "").strip(), row.resolved_product_id) in recheck for row in rows):
+        blocked.add("previous_product_mapping")
+    return sorted(blocked)
+
+
+def previous_product_reviews(
+    db: Session, job: ImportJob, rows: list[ImportCporHistoricalStagingLine]
+) -> dict[tuple[str, int], dict[str, Any]]:
+    """Hold previously stewarded tokens without a catalogue hit or explicit mapping audit.
+
+    An old plan could promote a fuzzy suggestion. Its surrogate survives the assignment.
+    Never infer approval from a similarity score, or overwrite the staged choice on read.
+    """
+    ids = load_token_surrogate_ids(db, job_id=job.id)
+    apply = ((job.staged_metadata or {}).get("cpor_historical") or {}).get("apply") or {}
+    blocked = apply.get("blocked_detail") or {}
+    grouped = defaultdict(list)
+    for row in rows:
+        token = (row.sales_model_token or "").strip()
+        if row.resolved_product_id and ("product", token) in ids and not row.skip_apply:
+            grouped[token, row.resolved_product_id].append(row)
+    if not grouped:
+        return {}
+    approved = set()
+    for event in db.scalars(select(StewardAuditEvent).where(
+        StewardAuditEvent.import_job_id == job.id,
+        StewardAuditEvent.tenant_id == job.tenant_id,
+        StewardAuditEvent.importer == "cpor",
+        StewardAuditEvent.entity_type == "product",
+        StewardAuditEvent.action.in_(("map", "bulk_map")),
+    )):
+        tokens = [event.entity_token] if event.entity_token else (event.payload_json or {}).get("tokens", [])
+        approved.update((t.strip(), event.target_id) for t in tokens if t)
+    index = get_product_resolution_index(db, tenant_id=job.tenant_id)
+    reviews = {}
+    for (token, pid), lines in sorted(grouped.items()):
+        if job.stage == "loaded" and any((r.case_code or "").strip() not in blocked for r in lines):
+            continue  # The selection includes previously applied cases.
+        if (token, pid) in approved:
+            continue
+        exact, tier = _product_exact_ids(index, token)
+        if pid in exact and tier not in {"inferred_base", "trailer_stripped"}:
+            continue
+        if exact == [pid] and tier == "trailer_stripped":
+            continue
+        reviews[token, pid] = {
+            "id": ids["product", token], "token": token, "product_id": pid,
+            "label": _product_label(index.products_by_id.get(pid), pid),
+            "row_count": len(lines), "case_codes": sorted({r.case_code for r in lines if r.case_code}),
+        }
+    return reviews

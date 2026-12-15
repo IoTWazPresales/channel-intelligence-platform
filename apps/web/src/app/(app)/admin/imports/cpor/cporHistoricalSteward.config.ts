@@ -73,7 +73,18 @@ export type CporPlanClass =
   | 'no_match'
   | 'needs_review';
 
+export type PreviousProduct = {
+  id: number;
+  token: string;
+  product_id: number;
+  label: string;
+  row_count: number;
+  case_codes: string[];
+};
+
 export type CporHistoricalSummary = {
+  case_blockers?: Record<string, string[]>;
+  previous_products?: PreviousProduct[];
   id: number;
   stage: string;
   status: string;
@@ -94,6 +105,7 @@ export type CporCandidateSuggestion = {
   label: string;
   score: number;
   reason: string;
+  support?: string;
 };
 
 export type CporHistoricalCandidate = {
@@ -104,6 +116,7 @@ export type CporHistoricalCandidate = {
   row_count: number;
   status: string;
   confidence?: number | null;
+  confidence_band?: 'high' | 'medium' | 'low';
   plan_class?: CporPlanClass | string | null;
   match_reason?: string | null;
   suggestions?: CporCandidateSuggestion[];

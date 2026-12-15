@@ -226,6 +226,16 @@ def test_payment_suggestions_are_review_only_and_mapping_preserves_existing_targ
     assert rows[1].resolved_customer_id == other.id
     assert not any(row.create_shell_case for row in rows)
 
+    from app.services.cpor.payment_evidence.resolve import resolve_payment_staging
+
+    rows[0].resolved_customer_id = None
+    db.flush()
+    assert resolve_payment_staging(db, job.id)["customers"] == 0
+    rows[0].customer_token = rows[1].customer_token = first.name
+    db.flush()
+    assert resolve_payment_staging(db, job.id)["customers"] == 1
+    assert rows[0].resolved_customer_id == first.id and rows[1].resolved_customer_id == other.id
+
 
 def test_other_source_alias_for_review_only(cpor_job):
     from app.models.import_distributor_si import CustomerSourceTokenAlias as Alias
@@ -361,3 +371,51 @@ def test_review_batch_endpoint_rejects_unavailable_targets_and_updates_summary(c
     result = api.historical_job_summary(job.id, user)
     assert result["unresolved_counts"]["customer"] == 1
     assert result["candidate_snapshot"]["customer"][0]["token"] == name + " branch"
+
+
+def test_block_mixed_customers_reversed_and_unconfirmed_staged_product():
+    from datetime import date
+    from app.services.cpor.historical_import.resolve import historical_case_blockers
+
+    first = Line(resolved_customer_id=1, sales_model_token="X", resolved_product_id=7,
+                 window_start=date(2026, 1, 1), window_end=date(2026, 1, 2))
+    second = Line(resolved_customer_id=2, resolved_product_id=8,
+                  window_start=first.window_end, window_end=first.window_start)
+    assert historical_case_blockers([first], set()) == []
+    assert historical_case_blockers([first, second], {("X", 7)}) == [
+        "multiple_customers", "previous_product_mapping", "reversed_window"
+    ]
+
+
+def test_previous_product_requires_current_scope_and_a_recorded_choice(cpor_job, monkeypatch):
+    from app.api.v1.endpoints import cpor_historical_import as api
+    from app.models.dimensions import DimProduct
+    from app.services.cpor.historical_import.token_surrogate import get_or_create_token_surrogate
+    from fastapi import HTTPException
+    from sqlalchemy.orm import Session
+
+    db, job, token, user = cpor_job
+    connection = db.connection()
+    monkeypatch.setattr(api, "SessionLocal", lambda: Session(
+        bind=connection, join_transaction_mode="create_savepoint"
+    ))
+    pid = db.scalar(select(DimProduct.id).where(DimProduct.tenant_id == job.tenant_id))
+    assert pid
+    for row in db.scalars(select(Line).where(Line.import_job_id == job.id)):
+        row.sales_model_token, row.resolved_product_id = token, pid
+    get_or_create_token_surrogate(db, job_id=job.id, entity="product", token=token)
+    db.flush()
+    summary = api.historical_job_summary(job.id, user)
+    assert summary["previous_products"][0]["row_count"] == 4
+    assert summary["case_blockers"]["previous_product_mapping"] == ["Test"]
+    body = api.MapTokenBody(entity="product", token=token, dim_id=pid,
+                            previous_product=api.PreviousProduct(product_id=pid, row_count=3))
+    with pytest.raises(HTTPException) as stale:
+        api.historical_map_token(job.id, body, user)
+    assert stale.value.status_code == 409
+    body.previous_product.row_count = 4
+    assert api.historical_map_token(job.id, body, user)["updated"] == 4
+    assert not api.historical_job_summary(job.id, user)["previous_products"]
+    with pytest.raises(HTTPException) as repeat:
+        api.historical_map_token(job.id, body, user)
+    assert repeat.value.status_code == 409

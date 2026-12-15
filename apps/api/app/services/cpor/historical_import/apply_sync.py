@@ -26,7 +26,7 @@ from app.services.commercial_tenant_profile import (
     configured_vat_rate_pct,
     require_tenant_currency_code,
 )
-from app.services.cpor.historical_import.resolve import case_apply_blockers
+from app.services.cpor.historical_import.resolve import historical_case_blockers, previous_product_reviews
 from app.services.cpor.lifecycle import workflow_status_for
 from app.services.cpor.promotion_type_vocab import require_channel
 from app.services.cpor.line_window import follow_case_window
@@ -80,6 +80,7 @@ def run_cpor_historical_apply_sync(
             if code:
                 by_case[code].append(row)
 
+        recheck = set(previous_product_reviews(db, job, rows))
         case_codes = sorted(by_case.keys())
         total = len(case_codes)
         applied = 0
@@ -93,9 +94,7 @@ def run_cpor_historical_apply_sync(
 
         for idx, case_code in enumerate(case_codes):
             case_rows = by_case[case_code]
-            blockers: set[str] = set()
-            for r in case_rows:
-                blockers.update(case_apply_blockers(r))
+            blockers = historical_case_blockers(case_rows, recheck)
             if blockers:
                 blocked += 1
                 blocked_detail[case_code] = sorted(blockers)
@@ -157,11 +156,10 @@ def _apply_one_case(
     actor: str | None,
 ) -> None:
     head = case_rows[0]
-    customer_id = int(head.resolved_customer_id)  # type: ignore[arg-type]
-    # Prefer a shared customer if all lines agree
-    cust_ids = {int(r.resolved_customer_id) for r in case_rows if r.resolved_customer_id}
-    if len(cust_ids) == 1:
-        customer_id = next(iter(cust_ids))
+    cust_ids = {r.resolved_customer_id for r in case_rows}
+    if len(cust_ids) != 1 or None in cust_ids:
+        raise ValueError("A historical case requires one resolved customer")
+    customer_id = next(iter(cust_ids))
 
     window_start = head.window_start
     window_end = head.window_end

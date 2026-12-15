@@ -63,7 +63,7 @@ def test_party_ambiguous_exact_collision():
     labels = {10: "Acme A", 20: "Acme B"}
     out = suggest_party_token("Acme Retail", index=index, labels=labels)
     assert out["plan_class"] == "ambiguous_eligible"
-    assert out["confidence"] == 1.0
+    assert out["confidence"] is None
     assert out["match_reason"] == "exact_key_collision"
     assert len(out["suggestions"]) == 2
     assert {s["dim_id"] for s in out["suggestions"]} == {10, 20}
@@ -78,7 +78,8 @@ def test_party_one_strong_prefix_review_only():
     labels = {7: "Computer Mania Johannesburg", 8: "Other Store"}
     out = suggest_party_token("Computer Mania", index=index, labels=labels)
     assert out["plan_class"] == "needs_review"
-    assert out["confidence"] is not None and out["confidence"] >= 0.90
+    assert out["confidence"] is None
+    assert out["suggestions"][0]["score"] == 0.92
     assert len(out["suggestions"]) == 1
     assert out["suggestions"][0]["dim_id"] == 7
     assert out["suggestions"][0]["reason"] == "prefix_match"
@@ -106,7 +107,7 @@ def test_product_ambiguous_sales_model_collision():
     out = suggest_product_token("X515", product_index=index)
     assert out["plan_class"] == "ambiguous_eligible"
     assert len(out["suggestions"]) == 2
-    assert out["confidence"] == 1.0
+    assert out["confidence"] is None
     assert str(out["match_reason"]).startswith("exact_key_collision")
 
 
@@ -119,7 +120,8 @@ def test_product_prefix_fuzzy_review_only():
     out = suggest_product_token("Vivobook 15", product_index=index)
     assert out["plan_class"] == "needs_review"
     assert out["suggestions"][0]["dim_id"] == 3
-    assert out["confidence"] is not None and out["confidence"] >= 0.90
+    assert out["confidence"] is None
+    assert out["suggestions"][0]["score"] == 0.92
 
 
 def test_product_ready_via_shared_channel_suffix_strip():
@@ -390,7 +392,7 @@ def test_global_alias_cannot_hide_a_historical_collision():
     day = date(2026, 1, 1)
     _support(out, {(12, 20, day, day)}, index, {}, {})
     assert out["plan_class"] == "ambiguous_eligible"
-    assert "global alias" in out["suggestions"][0]["reason"]
+    assert "global alias" in out["suggestions"][0]["support"]
 
 
 def test_new_peeled_sku_hit_is_review_only():
@@ -400,3 +402,22 @@ def test_new_peeled_sku_hit_is_review_only():
     out = suggest_product_token("AB-123-DG", product_index=index)
     assert out["plan_class"] == "needs_review"
     assert out["match_reason"] == "inferred_base"
+
+
+def test_historical_evidence_uses_only_the_right_parties_and_closed_periods():
+    index = _empty_product_index(
+        sales_model_name_to_ids={"ab-123": (1, 2)},
+        products_by_id={i: _product_row(i, sales_model="AB-123") for i in (1, 2)},
+    )
+    day = date(2026, 1, 2)
+    scope = (12, 20, day, day)
+    history = {("Landed", 12, 1): date(2026, 1, 3), ("Customer stock", 21, 1): day}
+    for competing in (False, True):
+        if competing:
+            history["Sell-through", 20, 1] = date(2026, 1, 1)
+        out = dict(suggest_product_token("AB-123", product_index=index), token="AB-123")
+        _support(out, {scope}, index, {(12, 2): {(0, day)}}, {(12, 2): {(20, day)}}, history)
+        assert (out["plan_class"] == "ready_to_map") is not competing
+        second = out["suggestions"][1]["support"]
+        assert ("Sell-through" in second) is competing
+        assert "Landed" not in second and "Customer stock" not in second

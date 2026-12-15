@@ -1,7 +1,15 @@
 # CURRENT state
 
-**Last updated:** 2026-12-14 (CPOR stewardship deployed).
+**Last updated:** 2026-12-15 (local CPOR matching changes awaiting review).
 **Branch:** `feat/cpor-import-centre-20261211` (live checkout). Feature branch `feat/cpor-steward-finish-20261213`. Runtime code through `e0403e12`.
+
+## CPOR matching and case readiness (15 Dec 2026, local only)
+
+- Working tree on `c4c99bfc`. Deployment remains at `e0403e12`. No mappings, case writes or plan actions on the live database.
+- Historical and payment staging share DSI's tenant-scoped party cache. Payment stays exact-only. D-069(b) keeps similar parties review-only. The historical screen separates text similarity, qualitative confidence, supporting history and readiness. Only the plan grants automatic mapping.
+- D-068 product alternatives are checked over each customer, distributor and window. Prior positive shipments, actual POD, DSI transaction/invoice dates, inventory and completed sell-through help review. A direct collision needs one eligible variant with shipments and DSI purchases agreeing within every window, without conflicting history.
+- Job 1714, read-only replay of 226 outstanding tokens. 29 medium, 175 low, 22 without suggestions, none ready to map. Seven previous assignments on 25 rows lack exact support or recorded confirmation. Review before applying. Summary and apply share blockers including mixed customers and reversed dates. 345 of 1,335 cases eligible versus 348 before.
+- 161 API checks and 5 boundary tests passed on `cip_test`, plus 23 focused web tests, TypeScript and web source lint. Repository lint also scans old generated Next builds and fails there. Playwright used an isolated Next copy, test job 29259 and simulated product choices for the drawers. No live write smoke.
 
 ## CPOR batch review (14 Dec 2026, 18:12 SAST)
 

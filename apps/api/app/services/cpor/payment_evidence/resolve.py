@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from typing import Any
 
 from sqlalchemy import func, select, update
@@ -10,7 +9,9 @@ from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase
 from app.models.cpor_payment import ImportCporPaymentStagingLine
-from app.models.dimensions import DimCustomer, DimDistributor
+from app.models.ingestion import ImportJob
+from app.services.cpor.historical_import.resolve import _norm as party_key
+from app.services.cpor.historical_import.resolve import party_indexes
 
 
 def _norm(s: str | None) -> str:
@@ -35,52 +36,15 @@ def resolve_payment_staging(db: Session, import_job_id: int) -> dict[str, Any]:
         for c in db.scalars(select(CporCase).where(CporCase.case_code.in_(list(case_codes)))).all()
     }
 
-    cust_tokens = {_norm(ln.customer_token) for ln in lines if ln.customer_token}
-    dist_tokens = {_norm(ln.distributor_token) for ln in lines if ln.distributor_token}
-
-    cust_by_token: dict[str, int] = {}
-    if cust_tokens:
-        from app.services.merge_redirect import (
-            build_redirect_map,
-            collapse_ids,
-            merged_into_customer_id,
-        )
-
-        customers = db.scalars(select(DimCustomer)).all()
-        redirect = build_redirect_map(
-            (int(c.id), merged_into_customer_id(c)) for c in customers
-        )
-        buckets: dict[str, list[int]] = defaultdict(list)
-        for c in customers:
-            for key in (_norm(c.code), _norm(c.name)):
-                if key and key in cust_tokens:
-                    buckets[key].append(int(c.id))
-        for tok, ids in buckets.items():
-            uniq = collapse_ids(ids, redirect)
-            if len(uniq) == 1:
-                cust_by_token[tok] = uniq[0]
-
-    dist_by_token: dict[str, int] = {}
-    if dist_tokens:
-        from app.services.merge_redirect import (
-            build_redirect_map,
-            collapse_ids,
-            merged_into_distributor_id,
-        )
-
-        dists = db.scalars(select(DimDistributor)).all()
-        redirect_d = build_redirect_map(
-            (int(d.id), merged_into_distributor_id(d)) for d in dists
-        )
-        buckets_d: dict[str, list[int]] = defaultdict(list)
-        for d in dists:
-            for key in (_norm(d.code), _norm(d.name)):
-                if key and key in dist_tokens:
-                    buckets_d[key].append(int(d.id))
-        for tok, ids in buckets_d.items():
-            uniq = collapse_ids(ids, redirect_d)
-            if len(uniq) == 1:
-                dist_by_token[tok] = uniq[0]
+    job = db.get(ImportJob, import_job_id)
+    if job is None:
+        raise ValueError("Import job not found")
+    customers, _, distributors, _, _ = party_indexes(
+        db, job,
+        {ln.customer_token for ln in lines if ln.customer_token},
+        {ln.distributor_token for ln in lines if ln.distributor_token},
+        allow_source_aliases=False,
+    )
 
     linked = cust_n = dist_n = 0
     for ln in lines:
@@ -94,18 +58,18 @@ def resolve_payment_staging(db: Session, import_job_id: int) -> dict[str, Any]:
             ln.linked_case_id = None
             flags["case_unlinked"] = True
 
-        if ln.customer_token:
-            rid = cust_by_token.get(_norm(ln.customer_token))
-            if rid is not None:
-                ln.resolved_customer_id = rid
+        if ln.customer_token and ln.resolved_customer_id is None:
+            matches = customers.get(party_key(ln.customer_token), [])
+            if len(matches) == 1:
+                ln.resolved_customer_id = matches[0]
                 cust_n += 1
                 flags.pop("customer_unresolved", None)
             else:
                 flags["customer_unresolved"] = True
-        if ln.distributor_token:
-            rid = dist_by_token.get(_norm(ln.distributor_token))
-            if rid is not None:
-                ln.resolved_distributor_id = rid
+        if ln.distributor_token and ln.resolved_distributor_id is None:
+            matches = distributors.get(party_key(ln.distributor_token), [])
+            if len(matches) == 1:
+                ln.resolved_distributor_id = matches[0]
                 dist_n += 1
                 flags.pop("distributor_unresolved", None)
             else:

@@ -25,7 +25,8 @@ from app.services.cpor.historical_import.apply_sync import run_cpor_historical_a
 from app.services.cpor.historical_import.pipeline import ensure_default_mapping_profile
 from app.services.cpor.historical_import.resolution_plan import build_cpor_historical_resolution_plan_sync
 from app.services.cpor.historical_import.resolve import (
-    case_apply_blockers,
+    historical_case_blockers,
+    previous_product_reviews,
     list_unresolved_candidates,
     map_staging_token,
     map_staging_tokens,
@@ -63,7 +64,13 @@ _require_cpor_historical_writer = require_roles(Role.ADMIN, Role.STEWARD, Role.P
 TEMPLATE_SLUG = "cpor_historical_cases"
 
 
+class PreviousProduct(BaseModel):
+    product_id: int = Field(gt=0)
+    row_count: int = Field(gt=0)
+
+
 class MapTokenBody(BaseModel):
+    previous_product: PreviousProduct | None = None
     remember_customer: bool = False
     entity: Literal["product", "customer", "distributor"]
     token: str = Field(min_length=1, max_length=256)
@@ -377,8 +384,6 @@ def historical_job_summary(
             )
             or 0
         )
-        unresolved = list_unresolved_candidates(db, job_id=job_id)
-        db.commit()  # persist any newly get-or-created token surrogate ids (D-014)
         rows = list(
             db.scalars(
                 select(ImportCporHistoricalStagingLine).where(
@@ -387,19 +392,24 @@ def historical_job_summary(
                 )
             ).all()
         )
+        unresolved = list_unresolved_candidates(db, job_id=job_id, rows=rows)
+        reviews = previous_product_reviews(db, job, rows)
         by_case: dict[str, list[ImportCporHistoricalStagingLine]] = {}
         for r in rows:
-            by_case.setdefault(r.case_code, []).append(r)
-        ready = 0
+            code = (r.case_code or "").strip()
+            if code:
+                by_case.setdefault(code, []).append(r)
+        recheck = set(reviews)
+        reasons: dict[str, list[str]] = {}
         blocked = 0
         for code, case_rows in by_case.items():
-            blockers: set[str] = set()
-            for r in case_rows:
-                blockers.update(case_apply_blockers(r))
+            blockers = historical_case_blockers(case_rows, recheck)
             if blockers:
                 blocked += 1
-            else:
-                ready += 1
+                for reason in blockers:
+                    reasons.setdefault(reason, []).append(code)
+        ready = len(by_case) - blocked
+        db.commit()  # persist any newly get-or-created token surrogate ids (D-014)
         hist = (job.staged_metadata or {}).get("cpor_historical") or {}
         return {
             "id": job.id,
@@ -414,6 +424,8 @@ def historical_job_summary(
             "plan_class_counts": plan_class_counts(unresolved),
             "cases_ready": ready,
             "cases_blocked": blocked,
+            "case_blockers": reasons,
+            "previous_products": list(reviews.values()),
             "cpor_historical": hist,
         }
 
@@ -563,9 +575,26 @@ def historical_map_token(
             alias_id = _remember_customer_names(
                 db, job, user, body.entity, {body.token: body.dim_id}
             )[0]
-        updated = map_staging_token(
-            db, job_id=job_id, entity=body.entity, token=body.token, dim_id=body.dim_id
-        )
+        previous = body.previous_product
+        if previous:
+            if body.entity != "product":
+                raise HTTPException(409, "Only a staged product can be reviewed.")
+            line = ImportCporHistoricalStagingLine
+            rows = list(db.scalars(select(line).where(
+                line.import_job_id == job_id, line.skip_apply.is_(False),
+                line.resolved_product_id == previous.product_id,
+                func.trim(line.sales_model_token, " \t\n\r\f\v") == body.token.strip(),
+            ).with_for_update()))
+            if (body.token.strip(), previous.product_id) not in previous_product_reviews(db, job, rows):
+                raise HTTPException(409, "This product was already reviewed. Refresh the job.")
+            updated = map_staging_tokens(
+                db, job_id=job_id, entity="product", tokens=[body.token], dim_id=body.dim_id,
+                previous_product_id=previous.product_id, expected_counts={body.token.strip(): previous.row_count},
+            )
+        else:
+            updated = map_staging_token(
+                db, job_id=job_id, entity=body.entity, token=body.token, dim_id=body.dim_id
+            )
         if not updated:
             raise HTTPException(status_code=409, detail="This selection changed. Refresh the job.")
         record_steward_audit_sync(
@@ -578,7 +607,8 @@ def historical_map_token(
             import_job_id=job_id,
             target_dim=body.entity,
             target_id=body.dim_id,
-            payload={"updated": updated, "alias_id": alias_id},
+            payload={"updated": updated, "alias_id": alias_id,
+                     "previous_product_id": previous.product_id if previous else None},
         )
         db.commit()
     return {"updated": updated, "entity": body.entity, "token": body.token, "dim_id": body.dim_id}
@@ -623,6 +653,7 @@ def historical_bulk_map_token(
             payload={
                 "updated": updated,
                 "token_count": len(tokens),
+                **({"tokens": tokens} if body.entity == "product" else {}),
                 **({"reviewed_targets": targets, "alias_ids": aliases} if reviewed else {}),
             },
             db=db,
