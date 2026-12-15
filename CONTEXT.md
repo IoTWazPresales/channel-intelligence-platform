@@ -12,6 +12,8 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-15 — Mustek 1716 loaded. Deployed `faa7e34e` locally for DSI progress, customer search and Related names. Warren owns duplicate decisions. See BACKLOG-308.
+
 - 2026-12-15 — Supervisor deployed `0f410934` locally, including Mustek DSI fixes `ef319ca2`. Deployment checks passed. Warren owns job 1716 validation. CPOR and Listings paused. See CURRENT and BACKLOG-308.
 
 - 2026-12-15 — Retested the original CPOR workbook on `38b05a6b` in isolated job 29336. All 20,268 staging keys overlap live job 1714. Verified discovery schedule and polling gaps. See CURRENT, BACKLOG-307 and BACKLOG-279.

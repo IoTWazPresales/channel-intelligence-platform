@@ -4674,6 +4674,8 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 ## BACKLOG-308 — Mustek historical DSI verification and conflicting identifiers
 
+**Update 15 Dec 18:22 SAST** — Job 1716 loaded. The validation trigger below is superseded. Use `/admin/customers/duplicates?tab=related` for steward review. Read-only previews found Smart Guy 4611/6213, First Technology KZN 5616/6240, Mint Fresh 3487/6267, Ethemba 1659/6309 and Sopra 4422/6355. These are possible matches only. Check division identity separately for Pepkor. No merges executed. Check the progress display on the next ordinary revalidation. Earlier product conflicts remain a separate review.
+
 **TRIGGER** — After the local fixes are deployed, Warren will validate job 1716. Expect 22,356 rows, including 702 negative credit rows. Keep Customer as source customer name and Customer Province as region. Map Supplier Part as primary and PartNum as the optional blank fallback. Check that the 4,000 previously staged rows are replaced and that the worker passes 6,000.
 
 **Before Apply** — A preliminary comparison without full shipment corroboration found 715 rows where the two product columns resolved to different IDs. Blank fallback does not arbitrate populated conflicts. Review against product and shipment evidence. Check shared customer aliases before creating any new ones. No automatic adoption of CustID as a customer master code.

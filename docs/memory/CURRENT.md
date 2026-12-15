@@ -1,13 +1,14 @@
 # CURRENT state
 
-**Last updated:** 2026-12-15 (Mustek historical DSI deployed locally).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `0f410934` including DSI code `ef319ca2`. Local commits pending push.
+**Last updated:** 2026-12-15 (Mustek applied, DSI customer review deployed locally).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Local commits pending push.
 
 ## Mustek historical DSI (15 Dec, deployed locally)
 
 - Supervisor deployment `deploy-20261215-160438.json` passed at 16:04 SAST. Build `iLN4V8Mc9nnsi6aB1Sy5d`, healthy API, worker and web, fresh heartbeat and stable launches. Local web served the new mapping label. No validation or Apply started during deployment.
 
-- Warren paused CPOR and Listings. Job 1716 failed when a normalised province replaced the row number at the 6,000-row checkpoint. Last observed 4,000 staged, mapping ready. Revalidate the existing job after deployment. The writer clears that job's prior staging before processing.
+- Warren paused CPOR and Listings. Job 1716 recovered from the province checkpoint defect. Apply succeeded at 18:02 SAST. Reconciliation, velocity and forecasting finished. 20,646 sell-out facts and 651 returns. All 897 pending staging rows have steward ignore markers. Do not rerun for duplicate review.
+- Supervisor deployment `deploy-20261215-182205.json` passed at 18:22 SAST. Customer search includes approved aliases, related names prompt review before automatic provisional creation, and inactive polls no longer supply progress. 87 focused API tests and 54 web tests passed. Browser reached login. Warren owns signed-in review and any merge decisions under Admin → Customers → Duplicates → Related names. See BACKLOG-308.
 - Separated region evidence from checkpoint progress. Failed DSI jobs now signal worker failure. Optional fallback product mapping uses the same matcher only on blank primary values. Scope the resolution cache by product column and distributor. No customer or alias writes. Syntax and diff checks only. Warren owns verification and validation. See BACKLOG-308.
 
 ## CPOR matching and case readiness (15 Dec 2026, deployed)
