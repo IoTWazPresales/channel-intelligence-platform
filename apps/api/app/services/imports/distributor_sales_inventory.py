@@ -57,6 +57,7 @@ from app.utils.json_safe import to_jsonable, verify_json_serializable
 CANONICAL = (
     "distributor_token",
     "product_identifier",
+    "fallback_product_identifier",
     "transaction_date",
     "invoice_no",
     "snapshot_date",
@@ -2280,6 +2281,7 @@ def process_distributor_sales_inventory(
     # Pre-compute reverse column lookups (mapping is immutable over the loop)
     _c_dist = _col(mapping, "distributor_token")
     _c_prod = _col(mapping, "product_identifier")
+    _c_fallback_prod = _col(mapping, "fallback_product_identifier")
     weekly_workflow = not historical_relaxed
     _c_cust = _col(mapping, "customer_dealer_token")
     _c_dg = _col(mapping, "dealer_group_token")
@@ -2347,7 +2349,7 @@ def process_distributor_sales_inventory(
 
     _memo_dist: dict[str, tuple[int | None, str | None, list[str]]] = {}
     _memo_prod: dict[
-        tuple[str, str | None],
+        tuple[str, str | None, str | None, int | None],
         tuple[int | None, str | None, list[str], str | None, ProductResolutionEvidence | None],
     ] = {}
     _memo_cust: dict[
@@ -2360,17 +2362,17 @@ def process_distributor_sales_inventory(
 
     for i in range(total_rows):
         row_t0 = time.monotonic() if profile.enabled else 0.0
-        rn = i + 1
-        if rn == 1 or rn % 10000 == 0:
+        row_number = i + 1
+        if row_number == 1 or row_number % 10000 == 0:
             logger.info(
                 "process_distributor_sales_inventory: job_id=%s processing row %d / %d",
                 job.id,
-                rn,
+                row_number,
                 total_rows,
             )
         _now = time.monotonic()
         if on_progress is not None and _now >= _progress_next:
-            on_progress("processing_rows", "Processing rows", rn, total_rows)
+            on_progress("processing_rows", "Processing rows", row_number, total_rows)
             _progress_next = _now + _PROGRESS_INTERVAL
         raw_payload = _raw_payload_at_index(df, i)
         mapped = _build_mapped_canonical_at_index(df, i, mapping, ignored_src_cols, col_index)
@@ -2379,6 +2381,10 @@ def process_distributor_sales_inventory(
 
         dist_raw = _cell_str(df, i, _c_dist, col_index)
         prod_raw = _cell_str(df, i, _c_prod, col_index)
+        product_column = _c_prod
+        if not prod_raw and _c_fallback_prod:
+            prod_raw = _cell_str(df, i, _c_fallback_prod, col_index)
+            product_column = _c_fallback_prod
         cust_raw = _cell_str(df, i, _c_cust, col_index)
         dg_raw = _cell_str(df, i, _c_dg, col_index)
         ch_raw = _cell_str(df, i, _c_channel, col_index)
@@ -2482,7 +2488,8 @@ def process_distributor_sales_inventory(
             if dist_memo_key:
                 _memo_dist[dist_memo_key] = (rdid, derr, list(dist_diag))
 
-        prod_memo_key = (_norm_key(prod_raw) if prod_raw else "", ev_month_key)
+        # Both the identifier's source column and the distributor affect resolution.
+        prod_memo_key = (_norm_key(prod_raw) if prod_raw else "", ev_month_key, product_column, rdid)
         pev: ProductResolutionEvidence | None = None
         presolve_tag: str | None = None
         perr: str | None = None
@@ -2512,7 +2519,7 @@ def process_distributor_sales_inventory(
             amb_for_weekly = pev.ambiguous_eligible if pev is not None else None
             for wcode in weekly_dsi_product_resolution_warnings(
                 weekly_workflow=weekly_workflow,
-                product_source_column=_c_prod,
+                product_source_column=product_column,
                 presolve_tag=presolve_tag,
                 product_error=perr,
                 ambiguous_eligible=amb_for_weekly,
@@ -2888,7 +2895,7 @@ def process_distributor_sales_inventory(
         staging_buffer.append(
             _staging_line_row_dict(
                 job_id=int(job.id),
-                source_row_number=rn,
+                source_row_number=row_number,
                 raw_payload=raw_payload,
                 mapped=mapped,
                 dist_raw=dist_raw,
@@ -3070,11 +3077,11 @@ def process_distributor_sales_inventory(
                 a["strategic_channel_hint"] = True
 
             if reg_raw:
-                rn = _norm_key(reg_raw)
-                if _region_channel_evidence_norm_usable(rn, reg_raw):
+                region_norm = _norm_key(reg_raw)
+                if _region_channel_evidence_norm_usable(region_norm, reg_raw):
                     norms_r: list[str] = a["region_evidence_norms"]
-                    if rn not in norms_r and len(norms_r) < 8:
-                        norms_r.append(rn)
+                    if region_norm not in norms_r and len(norms_r) < 8:
+                        norms_r.append(region_norm)
                     if len(set(norms_r)) > 1:
                         a["provisional_region_conflict"] = True
                     srs: list[str] = a["source_region_raw_samples"]
@@ -3094,7 +3101,7 @@ def process_distributor_sales_inventory(
                     if tch and tch not in sch and len(sch) < 8:
                         sch.append(tch)
 
-        _maybe_flush_staging(rn)
+        _maybe_flush_staging(row_number)
         if profile.enabled:
             elapsed = time.monotonic() - row_t0
             profile.row_loop_s += elapsed

@@ -115,11 +115,15 @@ def process_import_job_task(self, job_id: int) -> int:
 
     try:
         with SessionLocal() as db:
-            process_import_job_sync(db, job_id, on_progress=_on_progress)
+            job = process_import_job_sync(db, job_id, on_progress=_on_progress)
+            dsi_failed = job is not None and job.template_slug == "distributor_inventory" and job.status == "failed"
     except Exception:
         logger.exception("process_import_job_task failed job_id=%s — writing STAGE_FAILED", job_id)
         _write_task_level_failure(job_id)
         raise
+    # The pipeline already persisted the original error. Do not write it a second time.
+    if dsi_failed:
+        raise RuntimeError(f"DSI import {job_id} failed. See the import job for details.")
     return job_id
 
 

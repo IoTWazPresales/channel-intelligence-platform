@@ -464,12 +464,34 @@ def test_distributor_candidates_from_cache_no_db_query(monkeypatch) -> None:
     assert out[0]["id"] == 1
 
 
+def test_failed_dsi_pipeline_result_fails_worker_without_second_write(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from app.worker import tasks
+
+    job = SimpleNamespace(template_slug="distributor_inventory", status="failed")
+    monkeypatch.setattr(tasks, "_persist_process_job_celery_slot", lambda *_: None)
+    monkeypatch.setattr("app.db.session_sync.SessionLocal", MagicMock())
+    monkeypatch.setattr(tasks, "process_import_job_sync", lambda *args, **kwargs: job)
+    writeback = MagicMock()
+    monkeypatch.setattr(tasks, "_write_task_level_failure", writeback)
+    with pytest.raises(RuntimeError, match="DSI import 42 failed"):
+        tasks.process_import_job_task.run(42)
+    writeback.assert_not_called()
+    job.status = "completed"
+    assert tasks.process_import_job_task.run(42) == 42
+
+
 def test_dsi_validate_bulk_staging_checkpoint_on_process(dsi_source_id: int) -> None:
     """Multi-row validate persists checkpoint metadata and uses chunked staging."""
     row_count = _DSI_STAGING_INSERT_CHUNK + 50
-    header = "distributor_code,sku,date,qty,customer_name,soh\n"
+    header = "distributor_code,sku,date,qty,customer_name,soh,province,alternate\n"
     body = "".join(
-        f"DIST-01,SKU-ALPHA-01,2024-07-{1 + (i % 28):02d},1,CUST-1001,{i % 10}\n"
+        # Unresolved customer on the exact commit boundary exercises the region evidence path.
+        "DIST-01,,2024-07-01,1,Unmapped checkpoint dealer,0,KWAZULU-NATAL,SKU-ALPHA-01\n"
+        if i + 1 == _DSI_STAGING_INSERT_CHUNK
+        else f"DIST-01,SKU-ALPHA-01,2024-07-{1 + (i % 28):02d},1,CUST-1001,{i % 10},,OTHER-SKU\n"
         for i in range(row_count)
     )
     csv_bytes = (header + body).encode("utf-8")
@@ -534,6 +556,8 @@ def test_dsi_validate_bulk_staging_checkpoint_on_process(dsi_source_id: int) -> 
                 "qty": "quantity_sold",
                 "customer_name": "customer_dealer_token",
                 "soh": "stock_on_hand",
+                "province": "region_or_province_token",
+                "alternate": "fallback_product_identifier",
             },
             staged_metadata={"dsi_workflow_mode_explicit": "historical"},
         )
@@ -554,6 +578,16 @@ def test_dsi_validate_bulk_staging_checkpoint_on_process(dsi_source_id: int) -> 
             .where(ImportDistributorSiStagingLine.import_job_id == jid)
         )
         assert staging_count == row_count
+        boundary = db.scalar(select(ImportDistributorSiStagingLine).where(
+            ImportDistributorSiStagingLine.import_job_id == jid,
+            ImportDistributorSiStagingLine.source_row_number == _DSI_STAGING_INSERT_CHUNK,
+        ))
+        assert boundary.resolved_customer_id is None
+        assert boundary.mapped_canonical["region_or_province_token"] == "KWAZULU-NATAL"
+        assert boundary.resolved_product_id is not None
+        assert set(db.scalars(select(ImportDistributorSiStagingLine.raw_product_token).where(
+            ImportDistributorSiStagingLine.import_job_id == jid
+        ))) == {"SKU-ALPHA-01"}
         j = db.get(ImportJob, jid)
         meta = j.staged_metadata or {}
         assert meta.get("dsi_validate_rows_committed") == row_count

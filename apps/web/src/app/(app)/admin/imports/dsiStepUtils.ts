@@ -8,6 +8,7 @@ export function dsiTargetLabel(t: string): string {
     dealer_group_token: 'Customer account',
     customer_dealer_token: 'Source customer name',
     product_identifier: 'Product identifier (SKU / part # / model)',
+    fallback_product_identifier: 'Product identifier when primary is blank',
     quantity_sold: 'Quantity sold',
     unit_sellout_price_ex_tax_amount: 'Unit sell-out price ex tax / ex VAT',
     reported_revenue_amount: 'Reported line value / revenue',
@@ -28,7 +29,9 @@ export function dsiTargetDescription(t: string): string | undefined {
     dealer_group_token:
       'Primary customer account for this import: rows roll up here for reporting, matching, and facts. On RAW workbooks map the Dealer Name Group column here—not the free-text customer name.',
     customer_dealer_token:
-      'Secondary label from the file only: the raw customer / site name as printed (e.g. Customer name on RAW). Stored as alias and matching evidence under the Customer account, not as the rollup account.',
+      'Map the Customer name printed on the report here. It supplies alias evidence and is used for matching when the Customer account is blank, a placeholder or unmapped.',
+    fallback_product_identifier:
+      'Optional. Map a second product column here. DSI uses it only when the primary cell is empty. A populated primary stays in use even if it has no match.',
   };
   return descriptions[t];
 }

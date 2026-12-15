@@ -52,6 +52,10 @@ def flag_dsi_cross_file_raw_overlaps(
             work[col] = ""
         work[col] = work[col].fillna("").astype(str).str.strip()
 
+    if "fallback_product_identifier" in work.columns:
+        blank = work["product_identifier"].str.lower().isin(["", "nan"])
+        fallback = work["fallback_product_identifier"].fillna("").astype(str).str.strip()
+        work.loc[blank, "product_identifier"] = fallback[blank]
     date_col = work["transaction_date"].where(work["transaction_date"] != "", work["snapshot_date"])
     work["_raw_grain"] = (
         work["distributor_token"]
