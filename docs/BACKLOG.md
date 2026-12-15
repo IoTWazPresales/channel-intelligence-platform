@@ -4255,6 +4255,8 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 
 ## BACKLOG-279 — Discovery live activation and reader gaps
 
+**15 Dec 2026, read-only.** Discovery schedule, debounce hours and confirmation wait are unset. Browser fallback is enabled. Last poll at 09:02 UTC skipped 116 listings for missing adapters. No recent probe result was available. On activation, verify a linked Takealot listing with the existing probe and check price, seller, stock and observation time. Amazon has no linked product for the identity check. Confirm a product link first. Check Evetech as the configured comparison.
+
 | Field | Detail |
 |-------|--------|
 | **Status / parked** | Deferred tonight · 2026-11-25 |
@@ -4670,7 +4672,15 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 **TRIGGER** — Running change (several products left after narrowing) becomes a top reason on the steward's sell-through worklist.
 
+## BACKLOG-308 — Mustek historical DSI verification and conflicting identifiers
+
+**TRIGGER** — After the local fixes are deployed, Warren will validate job 1716. Expect 22,356 rows, including 702 negative credit rows. Keep Customer as source customer name and Customer Province as region. Map Supplier Part as primary and PartNum as the optional blank fallback. Check that the 4,000 previously staged rows are replaced and that the worker passes 6,000.
+
+**Before Apply** — A preliminary comparison without full shipment corroboration found 715 rows where the two product columns resolved to different IDs. Blank fallback does not arbitrate populated conflicts. Review against product and shipment evidence. Check shared customer aliases before creating any new ones. No automatic adoption of CustID as a customer master code.
+
 ## BACKLOG-307 — CPOR Import Centre: blocked rows from the 11 Dec move (open, 11 Dec 2026)
+
+**15 Dec 2026, repeat import.** Before validating the same workbook on live, check how the original job and review decisions should be preserved. All 20,268 keys from isolated job 29336 match job 1714. The staging upsert conflicts on `source_key` alone and replaces `import_job_id` and resolved IDs. Reproduce with two jobs in isolation before changing staging. API upload, mapping, validation and the steward browser view were verified separately. The template deep link returned to Details during automation and the template card click timed out. Check the full file picker journey separately. No live job changes.
 
 **15 Dec 2026, deployed 38b05a6b.** Historical evidence, previous-choice review and shared case holds shipped. TRIGGER for remaining visual check — an authorised signed-in browser session is available. Open job 1714, inspect counts, bands, product and customer drawers and prior choices without confirming any action. The isolated browser required sign-in. Read-only replay against the deployed UI rendered these details but encountered request teardown errors twice.
 

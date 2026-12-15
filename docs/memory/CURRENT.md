@@ -1,7 +1,12 @@
 # CURRENT state
 
-**Last updated:** 2026-12-15 (CPOR matching deployed).
+**Last updated:** 2026-12-15 (Mustek historical DSI fixes in working tree).
 **Branch:** `feat/cpor-import-centre-20261211` (live checkout). Runtime code through `38b05a6b`. Local commits pending push.
+
+## Mustek historical DSI (15 Dec, local changes only)
+
+- Warren paused CPOR and Listings. Job 1716 failed when a normalised province replaced the row number at the 6,000-row checkpoint. Last observed 4,000 staged, mapping ready. Revalidate the existing job after deployment. The writer clears that job's prior staging before processing.
+- Separated region evidence from checkpoint progress. Failed DSI jobs now signal worker failure. Optional fallback product mapping uses the same matcher only on blank primary values. Scope the resolution cache by product column and distributor. No customer or alias writes. Syntax and diff checks only. Warren owns verification and validation. See BACKLOG-308.
 
 ## CPOR matching and case readiness (15 Dec 2026, deployed)
 
@@ -12,9 +17,12 @@
 - 161 API checks and 5 boundary tests passed on `cip_test`, plus 23 focused web tests and TypeScript. Full web 2,154/2,156. Both affected files passed all 10 tests when rerun serially (Settings and CST). Package lint excluding generated `.tmp` and `.next-*` trees had 0 errors and 48 warnings. Unfiltered lint fails in generated builds.
 - The job's 20,268 staging rows retained the same assignment checksum, 233 token IDs and zero audit events. Playwright passed on isolated job 29259. A separate replay of 1714 against deployed web assets showed the expected counts, bands, product evidence and seven prior choices. Two replay runs reported request cleanup errors. Authenticated live verification remains open under BACKLOG-307.
 
+- Fresh workbook test on `cip_test` job 29336. API upload, mapping and async validation succeeded in the isolated stack. Playwright opened the steward and showed customer confidence bands. Plan completed with 945 unresolved names against the test catalogue. No Apply. The browser file picker flow remains unverified. SHA-256, mapping and all 20,268 source keys matched 1714. A live repeat would reassign those staging rows (BACKLOG-307).
+- Read-only replay of the fresh rows against 1714's live masters and source yielded 153 products, 72 customers and 8 distributors pending. 29 medium, 182 low, 22 without suggestions, zero automatic targets. Seven previously selected products returned to review on 25 included rows across 14 cases, plus three skipped rows. 345 of 1,335 cases eligible. Live assignment checksum unchanged.
+
 ## Next priorities from Warren (15 Dec)
 
-- Monitored Listings first. Read-only baseline via capture health and price matrix. Amazon and Takealot have no selected reader, 51 and 79 listings skipped respectively. Evetech uses `html_page`. Of 45 matrix prices marked in stock, 26 were over 30 days old. Check site compatibility, linkage and freshness before treating the matrix as current. No settings changed (BACKLOG-279).
+- Monitored Listings first. Discovery scheduling and both timings unset. The 15 Dec 09:02 UTC poll skipped 51 Amazon and 65 Takealot listings for missing readers. Amazon has no linked products across 51 listings. Takealot has 57 linked across 79. Evetech uses `html_page`. Of 45 matrix prices marked in stock, 26 were over 30 days old. Check existing probes, linkage and freshness before changing readers. No settings changed (BACKLOG-279).
 - Then competition discovery and display using the listings interaction model, then system-drafted CPOR promotion cases based on stock and market conditions.
 
 ## CPOR batch review (14 Dec 2026, 18:12 SAST)
