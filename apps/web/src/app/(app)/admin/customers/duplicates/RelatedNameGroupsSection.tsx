@@ -37,7 +37,7 @@ type RelatedMember = {
   customer_status: string;
   survivor_hint: boolean;
   reference_counts: ReferenceCount[];
-  match_basis: 'anchor' | 'contained_prefix' | 'root_similarity';
+  match_basis: 'anchor' | 'contained_prefix' | 'root_similarity' | 'name_variant';
 };
 
 type RelatedGroup = {
@@ -63,7 +63,8 @@ type MergePreview = {
 type Pick = { included: number[]; keeper: number | null };
 
 const BASIS_LABEL: Record<RelatedMember['match_basis'], string> = {
-  anchor: 'Shortest name',
+  anchor: 'Reference name',
+  name_variant: 'Similar spelling or shared company name',
   contained_prefix: 'Starts with that name',
   root_similarity: 'Same root name',
 };
@@ -149,7 +150,7 @@ export function RelatedNameGroupsSection({
   return (
     <>
       <Alert severity="info" variant="outlined" sx={{ mb: 2 }}>
-        Customers whose name starts with another customer&apos;s whole name, or shares its root name. Tick the records
+        These names share a spelling, prefix or company name. Divisions may be separate accounts. Tick the records
         that are the same business, choose the keeper, then preview. Merged names are added as aliases of the keeper,
         so later files with those names land on the keeper.
       </Alert>

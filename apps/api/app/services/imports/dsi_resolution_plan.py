@@ -1092,6 +1092,24 @@ def plan_dsi_candidate_sync(
                 "needs_confirm_suspicious_distributor": False,
             })
 
+        if plan_ctx is not None and primary:
+            review_ids = plan_ctx.customer_review_ids(primary, source_def_id, dist_id)
+            if review_ids:
+                names = {c.id: c.name for c in plan_ctx.res_cache.all_customers if c.id in review_ids}
+                choices = ", ".join(f"{names.get(cid, 'Customer')} (#{cid})" for cid in review_ids[:5])
+                return _fin({
+                    **base,
+                    "suggested_action": "map_customer",
+                    "plan_status": "needs_review",
+                    "ready": False,
+                    "confidence": 0.0,
+                    "reason": f"Review similar accounts before creating a customer. {choices}",
+                    "resolution_signal": "related_customer_review",
+                    "suggested_target_id": review_ids[0] if len(review_ids) == 1 else None,
+                    "needs_defaults": False,
+                    "needs_confirm_suspicious_distributor": False,
+                })
+
         if plan_ctx is not None:
             geo = derive_effective_provisional_customer_geo_for_plan(
                 plan_ctx,
@@ -1199,6 +1217,8 @@ def _infer_plan_rule_path(cand: ImportEntityMappingCandidate, row: dict[str, Any
         return "product.needs_review"
 
     if entity == "customer_dealer_token":
+        if row.get("resolution_signal") == "related_customer_review":
+            return "customer.related_name_review"
         if ctx.get("strategic_channel_hint"):
             return "customer.strategic_channel_review"
         if action == "map_customer":
@@ -1830,9 +1850,10 @@ async def apply_dsi_resolution_plan_rows(
     precomputed = effective_plan_rows_by_cid or {}
     needs_replan = any(int(cid) not in precomputed for cid in candidate_ids)
 
-    if needs_replan and product_index is None:
-        product_index = await db.run_sync(_load_product_resolution_index)
-    shared_prod_idx = product_index
+    replan_ctx = (
+        await db.run_sync(lambda s: build_dsi_plan_build_context(s, current_job_id=job_id))
+        if needs_replan else None
+    )
 
     def _plan_sync(sess: Session, cid: int, jid: int, dr: int | None, dc: int | None) -> dict[str, Any] | None:
         job = sess.get(ImportJob, jid)
@@ -1840,7 +1861,7 @@ async def apply_dsi_resolution_plan_rows(
         if not job or not cand or cand.import_job_id != jid:
             return None
         return plan_dsi_candidate_sync(
-            sess, cand, job, shared_prod_idx, default_region_id=dr, default_channel_id=dc
+            sess, cand, job, product_index, default_region_id=dr, default_channel_id=dc, plan_ctx=replan_ctx
         )
 
     by_cid: dict[int, dict[str, Any]] = {}

@@ -11,6 +11,7 @@ Test-fixture customers are left out of the worklist (and counted), never edited.
 from __future__ import annotations
 
 from collections import defaultdict
+from difflib import SequenceMatcher
 from typing import Any
 
 from sqlalchemy import select
@@ -28,6 +29,7 @@ from app.services.customer_test_fixtures import is_test_fixture_customer
 from app.services.imports.dsi_customer_name_normalization import (
     anchor_is_eligible,
     compare_root_identities_from_raw,
+    customer_review_keys,
     containment_score,
     is_token_prefix_containment,
     normalize_customer_name_for_similarity,
@@ -53,25 +55,30 @@ def build_related_master_groups(rows: list[_CustomerRow]) -> list[dict[str, Any]
     normalized = {r.id: k for r in rows if (k := normalize_customer_name_for_similarity(r.name))}
     by_id = {r.id: r for r in rows}
     blocks: dict[str, list[int]] = defaultdict(list)
+    review_blocks: dict[str, list[int]] = defaultdict(list)
+    review_keys = {cid: customer_review_keys(norm) for cid, norm in normalized.items()}
     for cid, norm in normalized.items():
         blocks[norm.split()[0]].append(cid)
+        for key in review_keys[cid]:
+            review_blocks[key].append(cid)
 
     groups: list[dict[str, Any]] = []
     seen_sets: set[frozenset[int]] = set()
     for block_ids in blocks.values():
-        if len(block_ids) < 2:
-            continue
         for anchor_id in block_ids:
             anchor_norm = normalized[anchor_id]
             if not anchor_is_eligible(anchor_norm):
                 continue
             anchor = by_id[anchor_id]
             meta: dict[int, dict[str, Any]] = {anchor_id: {"match_basis": "anchor", "score": 1.0}}
-            for other_id in block_ids:
+            variants = {cid for key in review_keys[anchor_id] for cid in review_blocks[key]}
+            for other_id in sorted(set(block_ids) | variants):
                 other_norm = normalized[other_id]
                 if other_id == anchor_id or other_norm == anchor_norm:
                     continue
                 hit = _match(anchor, anchor_norm, by_id[other_id], other_norm)
+                if hit is None and other_id in variants:
+                    hit = ("name_variant", round(SequenceMatcher(None, anchor_norm, other_norm).ratio(), 4))
                 if hit is not None:
                     meta[other_id] = {"match_basis": hit[0], "score": hit[1]}
             if len(meta) < 2:

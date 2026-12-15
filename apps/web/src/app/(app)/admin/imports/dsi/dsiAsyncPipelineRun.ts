@@ -13,6 +13,10 @@ export function notifyDsiAsyncPipelineStarted(
     onSetAsync?: (running: boolean) => void;
   }
 ): void {
+  // Revalidation reuses the job ID. A previous terminal response must not
+  // immediately stop this run's observer while its first request is in flight.
+  void qc.resetQueries({ queryKey: ['dsi-async-validate-import-job', importJobId], exact: true });
+  void qc.resetQueries({ queryKey: ['import-job-pipeline-progress', importJobId], exact: true });
   options.onSetAsync?.(true);
   void qc.invalidateQueries({ queryKey: ['background-tasks-active'] });
   const taskId =

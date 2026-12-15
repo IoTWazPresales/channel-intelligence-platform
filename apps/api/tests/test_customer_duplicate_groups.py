@@ -27,6 +27,20 @@ def _row(
     )
 
 
+def test_related_spelling_and_division_variants_stay_out_of_exact_groups():
+    from app.services.customer_related_master_groups import build_related_master_groups
+
+    rows = [
+        _row(1, "Micro Point SA (Pty) Ltd"), _row(2, "Micropoint SA"),
+        _row(3, "Pepkor Trading (PLS) CEHO"), _row(4, "Pepkor Trading (PLS) IC"),
+        _row(5, "SopraTech"), _row(6, "Sopra Tech (Pty) Ltd"),
+    ]
+    assert not build_duplicate_groups(rows)
+    pairs = [{member.id for member in group["members"]} for group in build_related_master_groups(rows)]
+    for expected in ({1, 2}, {3, 4}, {5, 6}):
+        assert expected in pairs
+
+
 def test_build_duplicate_groups_filters_singletons_and_empty_keys():
     rows = [
         _row(1, "Acme Corp Pty Ltd"),

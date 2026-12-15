@@ -185,6 +185,39 @@ def test_plan_product_running_change_suggests_ignore_not_token_alias() -> None:
     assert "running_change_token_alias_blocked" in (out.get("resolution_blockers") or [])
 
 
+def test_similar_existing_accounts_require_review_before_provisional_creation() -> None:
+    from dataclasses import fields
+    from types import SimpleNamespace
+
+    from app.services.imports.dsi_plan_build_context import DSIPlanBuildContext
+
+    cache = SimpleNamespace(
+        customer_sim_name_to_ids={"micropoint sa": [1], "pepkor trading pls ic": [2], "pepkor trading pls clu1": [3]},
+        all_customers=[SimpleNamespace(id=i, name=n) for i, n in enumerate(["Micropoint SA", "Pepkor IC", "Pepkor CLU1"], 1)],
+        cust_aliases=[
+            SimpleNamespace(customer_id=1, normalized_token="OtherBrand", source_definition_id=9, distributor_id=7)
+        ],
+        customer_redirect={},
+    )
+    args = {f.name: {} for f in fields(DSIPlanBuildContext)}
+    ctx = DSIPlanBuildContext(**{**args, "res_cache": cache})
+    assert ctx.customer_review_ids("Other Brand", 9, 7) == [1]
+    assert not ctx.customer_review_ids("Other Brand", 9, 8)
+    assert not ctx.customer_review_ids("Other Brand", 8, 7)
+    job = MagicMock()
+    job.source.id = 9
+    for raw, target in (("Micro Point SA (Pty) Ltd", 1), ("Pepkor Trading (PLS) CEHO", None)):
+        candidate = _cand(entity_type="customer_dealer_token", context={"source_customer_name_raw_samples": [raw]})
+        with patch("app.services.imports.dsi_resolution_plan.resolve_customer_for_plan", return_value=(None, [])):
+            row = plan_dsi_candidate_sync(
+                MagicMock(), candidate, job, ctx.prod_idx, default_region_id=None, default_channel_id=None, plan_ctx=ctx
+            )
+        assert row["suggested_action"] == "map_customer"
+        assert row["suggested_target_id"] == target
+        assert row["ready"] is False
+        assert row["plan_status"] == "needs_review"
+
+
 def test_plan_customer_maps_existing() -> None:
     sess = MagicMock()
     job = MagicMock()

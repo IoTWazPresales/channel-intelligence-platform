@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
 from sqlalchemy import func, select
@@ -25,6 +26,7 @@ from app.services.imports.distributor_sales_inventory import (
     DSIResolutionCache,
     ProductResolutionIndex,
     _build_resolution_cache,
+    _cached_customer_id,
     _load_product_resolution_index,
     _norm_key,
     _resolve_customer_from_cache,
@@ -60,6 +62,40 @@ class DSIPlanBuildContext:
     product_staging_scopes: dict[str, list[EvidenceScope]]
     shipment_corr_cache: ShipmentCorroborationCache | None
     global_product_identity: GlobalProductIdentityIndex | None
+
+    @cached_property
+    def customer_review_index(self) -> dict[tuple[str, int | None, int | None], set[int]]:
+        """Keep approximate evidence separate from approved identity lookups."""
+        from app.services.imports.dsi_customer_name_normalization import (
+            customer_review_keys,
+            normalize_customer_name_for_similarity,
+        )
+
+        index: dict[tuple[str, int | None, int | None], set[int]] = {}
+        for name, ids in self.res_cache.customer_sim_name_to_ids.items():
+            for key in customer_review_keys(name):
+                index.setdefault((key, None, None), set()).update(ids)
+        for alias in self.res_cache.cust_aliases:
+            cid = _cached_customer_id(self.res_cache, alias.customer_id)
+            if cid is None:
+                continue
+            for key in customer_review_keys(normalize_customer_name_for_similarity(alias.normalized_token)):
+                index.setdefault((key, alias.source_definition_id, alias.distributor_id), set()).add(cid)
+        return index
+
+    def customer_review_ids(self, raw: str, source_id: int | None, distributor_id: int | None) -> list[int]:
+        from app.services.imports.dsi_customer_name_normalization import (
+            customer_review_keys,
+            normalize_customer_name_for_similarity,
+        )
+
+        return sorted({
+            cid
+            for key in customer_review_keys(normalize_customer_name_for_similarity(raw))
+            for source in {None, source_id}
+            for distributor in {None, distributor_id}
+            for cid in self.customer_review_index.get((key, source, distributor), ())
+        })
 
 
 def build_dsi_plan_build_context(session: Session, *, current_job_id: int | None = None) -> DSIPlanBuildContext:

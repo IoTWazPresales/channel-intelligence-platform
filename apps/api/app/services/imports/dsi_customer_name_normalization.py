@@ -75,6 +75,26 @@ def normalize_customer_name_for_similarity(raw: str | None) -> str:
     return s
 
 
+def customer_review_keys(normalized: str) -> tuple[str, ...]:
+    """Review only. Never use these looser keys to assign a customer ID."""
+    if not anchor_is_eligible(normalized):
+        return ()
+    # In a multi-word company name a standalone N may be a printed conjunction.
+    words = normalized.split()
+    if len(words) >= 4:
+        words[1:-1] = ["and" if word == "n" else word for word in words[1:-1]]
+    compact = "".join(c for word in words for c in word if c.isalnum())
+    if len(compact) < 5:
+        return ()
+    keys = ["compact:" + compact]
+    # Preserve the division suffix for the steward. Shared company stems suggest
+    # related accounts, but the suffix may distinguish different businesses.
+    stem, _, suffix = normalized.rpartition(" ")
+    if len(stem.split()) >= 3 and len(stem) >= 12 and suffix and anchor_is_eligible(stem):
+        keys.append("stem:" + stem)
+    return tuple(keys)
+
+
 def normalize_customer_name_token(raw: str | None) -> str:
     """Normalised token stored on candidate context for downstream matching (may be empty)."""
     return normalize_customer_name_for_similarity(raw)

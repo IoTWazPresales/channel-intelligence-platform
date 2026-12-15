@@ -352,10 +352,30 @@ async def list_customers(
     filters = [where_tenant(DimCustomer.tenant_id, user)]
     if q and q.strip():
         needle = f"%{q.strip()}%"
+        # The steward may know only the spelling on a distributor's report.
+        # Search approved aliases without joining them into the paginated customer rows.
+        from app.services.imports.dsi_customer_name_normalization import normalize_customer_name_for_similarity
+
+        compact = "".join(c for c in normalize_customer_name_for_similarity(q) if c.isalnum())
+        alias_matches = [CustomerSourceTokenAlias.raw_token.ilike(needle)]
+        name_matches = [DimCustomer.name.ilike(needle)]
+        if len(compact) >= 5:
+            for column, matches in (
+                (DimCustomer.name, name_matches),
+                (CustomerSourceTokenAlias.raw_token, alias_matches),
+            ):
+                matches.append(func.regexp_replace(func.lower(column), "[^[:alnum:]]", "", "g").contains(compact))
+        alias_hit = select(CustomerSourceTokenAlias.id).where(
+            CustomerSourceTokenAlias.customer_id == DimCustomer.id,
+            CustomerSourceTokenAlias.tenant_id == DimCustomer.tenant_id,
+            CustomerSourceTokenAlias.status == "approved",
+            or_(*alias_matches),
+        ).exists()
         filters.append(
             or_(
                 DimCustomer.code.ilike(needle),
-                DimCustomer.name.ilike(needle),
+                *name_matches,
+                alias_hit,
                 DimCustomer.account_owner_internal.ilike(needle),
                 DimCustomer.notes_summary.ilike(needle),
             )

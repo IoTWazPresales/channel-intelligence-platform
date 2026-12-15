@@ -6,6 +6,10 @@ import {
 } from './dsiImportWizardRouting';
 
 describe('dsiJobHasValidationComplete', () => {
+  it('keeps polling when the previous validated stage survives a new dispatch', () => {
+    expect(dsiJobHasValidationComplete({ stage: 'validated', status: 'running' })).toBe(false);
+  });
+
   it('is true for validated stage', () => {
     expect(dsiJobHasValidationComplete({ stage: 'validated', status: 'completed' })).toBe(true);
   });

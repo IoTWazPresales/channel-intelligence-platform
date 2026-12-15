@@ -1561,7 +1561,7 @@ function AdminImportsPageContent() {
     },
   });
 
-  const { data: dsiValidatePollJob } = useQuery({
+  const { data: validateSnapshot } = useQuery({
     // Dedicated key so this poller is not merged with `['import-job', jobIdParam]` (revisit flow),
     // which would drop `refetchInterval` and stop polling while stage is still `dsi_mapping_ready`.
     queryKey: ['dsi-async-validate-import-job', lastJobId],
@@ -1571,16 +1571,15 @@ function AdminImportsPageContent() {
       const j = q.state.data;
       if (!j) return 1500;
       const status = (j.status || '').trim().toLowerCase();
-      if (status === 'running') return 1500;
-      const st = (j.stage || '').trim();
-      if (st === 'validated' || st === 'failed') return false;
+      if (status === 'failed' || status === 'interrupted' ||
+          dsiJobHasValidationComplete({ stage: j.stage ?? '', status })) return false;
       return 1500;
     },
   });
 
   // Apply poll: terminal on `loaded`/`failed` (apply's terminal stage), NOT `validated` — apply
   // passes through `validated` before the worker's complete step upserts facts and promotes to `loaded`.
-  const { data: dsiApplyPollJob } = useQuery({
+  const { data: applySnapshot } = useQuery({
     queryKey: ['dsi-async-apply-import-job', lastJobId],
     queryFn: ({ signal }) => apiGet<Job>(`/api/v1/imports/jobs/${lastJobId!}`, { signal }),
     enabled: Boolean(isDsi && lastJobId != null && dsiApplyAsync),
@@ -1593,9 +1592,15 @@ function AdminImportsPageContent() {
     },
   });
 
-  const { data: dsiProgress } = useImportJobProgressQuery(lastJobId ?? undefined, {
+  // Disabled React Query observers still expose their last data. Only the
+  // active operation can supply progress or override the server's job state.
+  const dsiValidatePollJob = dsiValidateAsync ? validateSnapshot : undefined;
+  const dsiApplyPollJob = dsiApplyAsync ? applySnapshot : undefined;
+  const dsiPipelineInFlight = dsiValidateAsync || dsiApplyAsync;
+  const { data: progressSnapshot } = useImportJobProgressQuery(lastJobId ?? undefined, {
     enabled: Boolean(isDsi && lastJobId != null && (dsiValidateAsync || dsiApplyAsync)),
   });
+  const dsiProgress = dsiPipelineInFlight ? progressSnapshot : undefined;
 
   useEffect(() => {
     if (!dsiValidateAsync) return;
@@ -1625,7 +1630,7 @@ function AdminImportsPageContent() {
       setDsiValidateAsync(false);
       return;
     }
-    if (progressPhase === 'complete' || st === 'validated') {
+    if (progressPhase === 'complete' || st === 'validated' || st === 'loaded') {
       setDsiValidateAsync(false);
       void (async () => {
         await refetchDsiImportJobStewardQueries(qc, j.id, { includeImportJobsList: true });
@@ -1667,12 +1672,11 @@ function AdminImportsPageContent() {
     [lastJobId, qc]
   );
 
-  const dsiPipelineInFlight = useMemo(() => {
-    if (dsiValidateAsync || dsiApplyAsync) return true;
-    const j = dsiValidatePollJob ?? dsiApplyPollJob;
-    if (!j) return false;
-    return (j.status || '').trim().toLowerCase() === 'running';
-  }, [dsiValidateAsync, dsiApplyAsync, dsiValidatePollJob, dsiApplyPollJob]);
+  const startDsiApplyPolling = () => {
+    void qc.resetQueries({ queryKey: ['dsi-async-apply-import-job', lastJobId], exact: true });
+    void qc.resetQueries({ queryKey: ['import-job-pipeline-progress', lastJobId], exact: true });
+    setDsiApplyAsync(true);
+  };
 
   useEffect(() => {
     dsiValidate.reset();
@@ -1700,7 +1704,7 @@ function AdminImportsPageContent() {
     },
     onSuccess: (data) => {
       if (data && (data as { async?: boolean }).async) {
-        setDsiApplyAsync(true);
+        startDsiApplyPolling();
       }
       void qc.invalidateQueries({ queryKey: ['import-job-rows', lastJobId] });
       if (lastJobId == null) return;
@@ -1739,7 +1743,7 @@ function AdminImportsPageContent() {
     },
     onSuccess: (data) => {
       if (data && (data as { async?: boolean }).async) {
-        setDsiApplyAsync(true);
+        startDsiApplyPolling();
       }
       void qc.invalidateQueries({ queryKey: ['import-job-rows', lastJobId] });
       if (lastJobId == null) return;
@@ -1780,40 +1784,16 @@ function AdminImportsPageContent() {
     ]
   );
 
-  const dsiValidateStage = useMemo(() => {
-    const polled = (dsiValidatePollJob?.stage || '').trim();
-    if (polled) return polled;
-    return (dsiMappingState?.stage || '').trim();
-  }, [dsiValidatePollJob?.stage, dsiMappingState?.stage]);
-
-  const dsiJobSnapshotForRouting = useMemo(() => {
-    const job =
-      (dsiValidatePollJob?.id === lastJobId ? dsiValidatePollJob : null) ??
-      (dsiApplyPollJob?.id === lastJobId ? dsiApplyPollJob : null) ??
-      (jobDetail?.id === lastJobId && jobDetail.template_slug === 'distributor_inventory'
-        ? jobDetail
-        : null) ??
-      (dsiMappingState?.id === lastJobId ? dsiMappingState : null);
-    if (!job) {
-      return { stage: dsiValidateStage, status: '' };
-    }
-    return {
-      stage: String(job.stage ?? dsiValidateStage ?? ''),
-      status: String(job.status ?? ''),
-    };
-  }, [
-    dsiValidatePollJob,
-    dsiApplyPollJob,
-    jobDetail,
-    dsiMappingState,
-    lastJobId,
-    dsiValidateStage,
-  ]);
-
-  const dsiValidationComplete = useMemo(
-    () => dsiJobHasValidationComplete(dsiJobSnapshotForRouting),
-    [dsiJobSnapshotForRouting]
-  );
+  const dsiCurrentJob =
+    (dsiApplyPollJob?.id === lastJobId ? dsiApplyPollJob : null) ??
+    (dsiValidatePollJob?.id === lastJobId ? dsiValidatePollJob : null) ??
+    (dsiMappingState?.id === lastJobId ? dsiMappingState : null) ??
+    (jobDetail?.id === lastJobId && jobDetail.template_slug === 'distributor_inventory' ? jobDetail : null);
+  const dsiJobSnapshotForRouting = {
+    stage: dsiCurrentJob?.stage ?? '',
+    status: dsiCurrentJob?.status ?? '',
+  };
+  const dsiValidationComplete = dsiJobHasValidationComplete(dsiJobSnapshotForRouting);
 
   const dsiDerivedStepRef = useRef<{ jobId: number | null; step: number | null }>({ jobId: null, step: null });
   const shipmentDerivedStepRef = useRef<{ jobId: number | null; step: number | null }>({ jobId: null, step: null });
@@ -1846,13 +1826,7 @@ function AdminImportsPageContent() {
 
   useEffect(() => {
     if (!isDsi || lastJobId == null) return;
-    const job =
-      (dsiValidatePollJob?.id === lastJobId ? dsiValidatePollJob : null) ??
-      (dsiApplyPollJob?.id === lastJobId ? dsiApplyPollJob : null) ??
-      (jobDetail?.id === lastJobId && jobDetail.template_slug === 'distributor_inventory'
-        ? jobDetail
-        : null) ??
-      (dsiMappingState?.id === lastJobId ? dsiMappingState : null);
+    const job = dsiCurrentJob;
     if (!job) return;
     if (activeStep < 4 && jobIdParam !== lastJobId) return;
 
@@ -1878,10 +1852,7 @@ function AdminImportsPageContent() {
     lastJobId,
     jobIdParam,
     activeStep,
-    dsiValidatePollJob,
-    dsiApplyPollJob,
-    jobDetail,
-    dsiMappingState,
+    dsiCurrentJob,
     dsiPipelineInFlight,
     dsiValidateAsync,
     dsiApplyAsync,

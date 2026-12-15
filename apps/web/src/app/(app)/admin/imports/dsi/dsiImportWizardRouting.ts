@@ -8,7 +8,8 @@ export type DsiWizardJobSnapshot = {
 export function dsiJobHasValidationComplete(snapshot: DsiWizardJobSnapshot): boolean {
   const stage = (snapshot.stage || '').trim();
   const status = (snapshot.status || '').trim().toLowerCase();
-  if (stage === 'validated' || stage === 'failed') return true;
+  if (status === 'running') return false;
+  if (stage === 'validated' || stage === 'failed' || stage === 'loaded') return true;
   if (status === 'completed' || status === 'completed_with_errors') return true;
   return false;
 }
