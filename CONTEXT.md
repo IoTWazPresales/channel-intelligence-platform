@@ -12,7 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
-- 2026-12-15 — Mustek DSI 1716 checkpoint, worker failure reporting and optional blank product fallback committed locally in `ef319ca2`. Warren will validate after deployment. CPOR and Listings paused. See CURRENT and BACKLOG-308.
+- 2026-12-15 — Supervisor deployed `0f410934` locally, including Mustek DSI fixes `ef319ca2`. Deployment checks passed. Warren owns job 1716 validation. CPOR and Listings paused. See CURRENT and BACKLOG-308.
 
 - 2026-12-15 — Retested the original CPOR workbook on `38b05a6b` in isolated job 29336. All 20,268 staging keys overlap live job 1714. Verified discovery schedule and polling gaps. See CURRENT, BACKLOG-307 and BACKLOG-279.
 - 2026-12-15 — Deployed CPOR matching and case holds at `38b05a6b`. Job 1714 assignments unchanged. Authenticated UI check remains open (BACKLOG-307). Monitored Listings is next, then competition discovery and promotion planning. See CURRENT.

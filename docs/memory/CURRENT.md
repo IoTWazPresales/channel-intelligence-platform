@@ -1,9 +1,11 @@
 # CURRENT state
 
-**Last updated:** 2026-12-15 (Mustek historical DSI fixes in working tree).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Runtime code through `38b05a6b`. Local commits pending push.
+**Last updated:** 2026-12-15 (Mustek historical DSI deployed locally).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `0f410934` including DSI code `ef319ca2`. Local commits pending push.
 
-## Mustek historical DSI (15 Dec, local changes only)
+## Mustek historical DSI (15 Dec, deployed locally)
+
+- Supervisor deployment `deploy-20261215-160438.json` passed at 16:04 SAST. Build `iLN4V8Mc9nnsi6aB1Sy5d`, healthy API, worker and web, fresh heartbeat and stable launches. Local web served the new mapping label. No validation or Apply started during deployment.
 
 - Warren paused CPOR and Listings. Job 1716 failed when a normalised province replaced the row number at the 6,000-row checkpoint. Last observed 4,000 staged, mapping ready. Revalidate the existing job after deployment. The writer clears that job's prior staging before processing.
 - Separated region evidence from checkpoint progress. Failed DSI jobs now signal worker failure. Optional fallback product mapping uses the same matcher only on blank primary values. Scope the resolution cache by product column and distributor. No customer or alias writes. Syntax and diff checks only. Warren owns verification and validation. See BACKLOG-308.
