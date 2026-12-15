@@ -12,7 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
-- 2026-12-15 — Local CPOR matching review on `c4c99bfc` separated similarity, confidence and readiness, shared party lookup, and aligned case holds. Read-only replay of 1714 found 0 of 226 ready to map and 7 past choices to confirm. See CURRENT. No deployment.
+- 2026-12-15 — Deployed CPOR matching and case holds at `38b05a6b`. Job 1714 assignments unchanged. Authenticated UI check remains open (BACKLOG-307). Monitored Listings is next, then competition discovery and promotion planning. See CURRENT.
 
 - 2026-12-14 — Deployed `e0403e12` CPOR party batch review with optional customer memory, shared summary snapshot, suggestion-first drawer, confidence and barcode display fixes. See CURRENT and BACKLOG-307.
 - 2026-12-14 — CPOR steward deployed at `1448596c`, API follow-up `e277d5e8` adds review-only cross-source aliases and DSI name evidence. See CURRENT for 1714 evidence and live browser limitation.

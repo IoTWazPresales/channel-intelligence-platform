@@ -1,15 +1,21 @@
 # CURRENT state
 
-**Last updated:** 2026-12-15 (local CPOR matching changes awaiting review).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Feature branch `feat/cpor-steward-finish-20261213`. Runtime code through `e0403e12`.
+**Last updated:** 2026-12-15 (CPOR matching deployed).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Runtime code through `38b05a6b`. Local commits pending push.
 
-## CPOR matching and case readiness (15 Dec 2026, local only)
+## CPOR matching and case readiness (15 Dec 2026, deployed)
 
-- Working tree on `c4c99bfc`. Deployment remains at `e0403e12`. No mappings, case writes or plan actions on the live database.
+- Supervisor deployed `38b05a6b` at 10:50 SAST, record `deploy-20261215-105015.json`, web build `gAbGQ9S4fH81EUlPvJu3n`. API ready 200, fresh worker heartbeat, two web 200s a minute apart, stable launches. Public tunnel already blocked on outbound TCP 7844. No migration or live mappings, case writes or plan actions.
 - Historical and payment staging share DSI's tenant-scoped party cache. Payment stays exact-only. D-069(b) keeps similar parties review-only. The historical screen separates text similarity, qualitative confidence, supporting history and readiness. Only the plan grants automatic mapping.
 - D-068 product alternatives are checked over each customer, distributor and window. Prior positive shipments, actual POD, DSI transaction/invoice dates, inventory and completed sell-through help review. A direct collision needs one eligible variant with shipments and DSI purchases agreeing within every window, without conflicting history.
 - Job 1714, read-only replay of 226 outstanding tokens. 29 medium, 175 low, 22 without suggestions, none ready to map. Seven previous assignments on 25 rows lack exact support or recorded confirmation. Review before applying. Summary and apply share blockers including mixed customers and reversed dates. 345 of 1,335 cases eligible versus 348 before.
-- 161 API checks and 5 boundary tests passed on `cip_test`, plus 23 focused web tests, TypeScript and web source lint. Repository lint also scans old generated Next builds and fails there. Playwright used an isolated Next copy, test job 29259 and simulated product choices for the drawers. No live write smoke.
+- 161 API checks and 5 boundary tests passed on `cip_test`, plus 23 focused web tests and TypeScript. Full web 2,154/2,156. Both affected files passed all 10 tests when rerun serially (Settings and CST). Package lint excluding generated `.tmp` and `.next-*` trees had 0 errors and 48 warnings. Unfiltered lint fails in generated builds.
+- The job's 20,268 staging rows retained the same assignment checksum, 233 token IDs and zero audit events. Playwright passed on isolated job 29259. A separate replay of 1714 against deployed web assets showed the expected counts, bands, product evidence and seven prior choices. Two replay runs reported request cleanup errors. Authenticated live verification remains open under BACKLOG-307.
+
+## Next priorities from Warren (15 Dec)
+
+- Monitored Listings first. Read-only baseline via capture health and price matrix. Amazon and Takealot have no selected reader, 51 and 79 listings skipped respectively. Evetech uses `html_page`. Of 45 matrix prices marked in stock, 26 were over 30 days old. Check site compatibility, linkage and freshness before treating the matrix as current. No settings changed (BACKLOG-279).
+- Then competition discovery and display using the listings interaction model, then system-drafted CPOR promotion cases based on stock and market conditions.
 
 ## CPOR batch review (14 Dec 2026, 18:12 SAST)
 

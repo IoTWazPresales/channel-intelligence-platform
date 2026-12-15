@@ -4672,6 +4672,8 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 ## BACKLOG-307 — CPOR Import Centre: blocked rows from the 11 Dec move (open, 11 Dec 2026)
 
+**15 Dec 2026, deployed 38b05a6b.** Historical evidence, previous-choice review and shared case holds shipped. TRIGGER for remaining visual check — an authorised signed-in browser session is available. Open job 1714, inspect counts, bands, product and customer drawers and prior choices without confirming any action. The isolated browser required sign-in. Read-only replay against the deployed UI rendered these details but encountered request teardown errors twice.
+
 **14 Dec 2026, deployed through e277d5e8.** Payment W3 ranked customer and distributor suggestions implemented for explicit mapping. W5 payment plan, W6 async apply, W9 mappings workspace and W10 persisted IDs remain open, as do E5, M3/M4, X4, F1 and F2. Keep unscoped historical product aliases advisory pending a scope decision by Warren.
 
 **Idea** — Close the rows the CPOR Import Centre move could not close inside its limits (`docs/audits/CPOR_IMPORT_CENTRE_DIFFERENCES_20261211.md`): E5 (finance role), M3/M4 (sheet roles and remembered mapping write the tenant-wide profile), W3/W5 (ranked suggestions and a resolution plan for payment names), W6 (async payment apply), W9 (CPOR names in the mappings workspace), W10 (persisted payment row IDs, a schema change), X4 (CSV payments), F1 (show a planner-case collision at validate, not only at apply) and F2 (live `cpor_channels` and margins not configured).
