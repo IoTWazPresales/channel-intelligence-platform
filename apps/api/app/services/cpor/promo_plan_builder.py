@@ -1071,6 +1071,7 @@ def create_case_from_promo_draft(
     seed_case_id: int | None = None,
     customer_id: int | None = None,
     promotion_type: str | None = None,
+    channel: str | None = None,
     tenant_id: str = "default",
     product_id: int | None = None,
     period_label: str | None = None,
@@ -1153,8 +1154,8 @@ def create_case_from_promo_draft(
     if seed is not None:
         # A seed case already stores its type and channel. Copy them. Fill only a blank from tenant config.
         tenant = seed.tenant_id or tenant_id or "default"
-        channel = (seed.channel or "").strip() or require_channel(tenant, None)
-        promo = (seed.promotion_type or "").strip() or require_promotion_type(tenant, None)
+        resolved_channel = (seed.channel or "").strip() or require_channel(tenant, channel)
+        promo = (seed.promotion_type or "").strip() or require_promotion_type(tenant, promotion_type)
         win_start, win_end = seed.window_start, seed.window_end
         cid = int(seed.customer_id)
         origin = "proposed_by_cip"
@@ -1169,7 +1170,7 @@ def create_case_from_promo_draft(
         currency = seed.currency_code or tenant_profile.require_tenant_currency_code(tenant)
     else:
         tenant = tenant_id or "default"
-        channel = require_channel(tenant, None)
+        resolved_channel = require_channel(tenant, channel)
         promo = require_promotion_type(tenant, promotion_type)
         win_start, win_end = window_from_period_label(period_label)
         cid = int(customer_id)  # type: ignore[arg-type]
@@ -1207,7 +1208,7 @@ def create_case_from_promo_draft(
         origin=origin,
         roe_snapshot=roe,
         currency_code=currency,
-        channel=channel,
+        channel=resolved_channel,
         notes=notes,
         created_by=actor_s,
         export_version=1,

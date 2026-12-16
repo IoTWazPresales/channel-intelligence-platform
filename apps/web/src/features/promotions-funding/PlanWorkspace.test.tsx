@@ -1,5 +1,6 @@
 import React from 'react';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -50,10 +51,12 @@ const baseCase = {
 };
 
 let detail: Record<string, unknown> = baseCase;
+let cipQty: Record<string, unknown> = { lines: [] };
 
 vi.mock('@/lib/api', () => ({
   apiGet: vi.fn(async (url: string) => {
     if (url === '/api/v1/cpor/cases/77') return detail;
+    if (url === '/api/v1/cpor/cases/77/cip-quantities') return cipQty;
     return {};
   }),
   apiPost: vi.fn(async () => ({})),
@@ -74,6 +77,7 @@ describe('PlanWorkspace approve / FX (N-0044, ported from CporCaseWorkspace)', (
   beforeEach(() => {
     vi.clearAllMocks();
     detail = baseCase;
+    cipQty = { lines: [] };
   });
 
   it('approves with no rate typed: the stored rate for the case date books server-side', async () => {
@@ -168,10 +172,75 @@ describe('PlanWorkspace approve / FX (N-0044, ported from CporCaseWorkspace)', (
     renderWorkspace();
     const button = await screen.findByTestId('plan-use-cip-qty');
     expect(button).toBeEnabled();
+    await userEvent.hover(button.parentElement ?? button);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'Fills each line from the sell-through run rate and cover. Flags do not block.',
+    );
     fireEvent.click(button);
     await waitFor(() =>
       expect(vi.mocked(apiPost)).toHaveBeenCalledWith('/api/v1/cpor/cases/77/cip-quantities', {}),
     );
+    expect(
+      await screen.findByText('Filled 1 line from the sell-through run rate and cover. Flags do not block.'),
+    ).toBeInTheDocument();
+  });
+
+  it('labels the run-rate figure and hides unused history on the line drawer', async () => {
+    detail = {
+      ...baseCase,
+      status: 'draft',
+      lines: [
+        {
+          id: 9,
+          product_id: 1,
+          product_sku: 'SKU-9',
+          product_name: 'Monitor',
+          distributor_id: null,
+          pod_quarter: '26Q4',
+          srp: 100,
+          vat_rate: 0.15,
+          dealer_margin_pct: 0.1,
+          margin_source: 'tenant',
+          cost_basis: 50,
+          cost_source: 'cst_reported',
+          estimate_qty: 4,
+          dealer_price: 90,
+          support_unit: 10,
+          ttl_support: 40,
+          flags: ['observed_cover_high'],
+        },
+      ],
+    };
+    cipQty = {
+      lines: [
+        {
+          line_id: 9,
+          suggested_estimate_qty: 12,
+          blocks: false,
+          quantity_evidence: {
+            forecast_units: 88,
+            history_units: null,
+            history_line_count: 0,
+            cover_surplus_units: 3,
+            blocks: false,
+          },
+        },
+      ],
+    };
+    renderWorkspace();
+    const ledger = await screen.findByTestId('capability-ledger');
+    expect(ledger).toHaveTextContent('sell-through run rate');
+    expect(ledger).toHaveTextContent('reported stock');
+    expect(ledger).toHaveTextContent('cover target');
+    expect(ledger).toHaveTextContent('sell-through MAC');
+    expect(ledger).not.toHaveTextContent(/lineup/i);
+    expect(ledger).not.toHaveTextContent(/forecast/i);
+    expect(ledger).not.toHaveTextContent(/history/i);
+    fireEvent.click(await screen.findByRole('button', { name: /SKU-9/ }));
+    expect(await screen.findByText('Sell-through run rate × horizon')).toBeInTheDocument();
+    expect(screen.getByText('88')).toBeInTheDocument();
+    expect(screen.queryByText('Forecast')).not.toBeInTheDocument();
+    expect(screen.queryByText(/This customer.s history/)).not.toBeInTheDocument();
   });
 
   it('edits FX mode and the proposed rate on a draft through the existing PATCH', async () => {

@@ -495,3 +495,131 @@ def test_load_promotion_line_evidence_failed_read_is_not_an_honest_empty(caplog)
     assert evidence["observed_cover"]["data_unavailable"] is True
     assert any("promotion line evidence read failed" in record.message for record in caplog.records)
     assert any(record.exc_info and record.exc_info[0] is RuntimeError for record in caplog.records)
+
+
+def _customer_period_create_session():
+    """Hand-built session for a customer+period create (no seed case)."""
+    added: list[object] = []
+
+    class FakeSession:
+        def get(self, model, key):
+            name = getattr(model, "__name__", str(model))
+            if name == "DimCustomer":
+                return SimpleNamespace(id=int(key), tenant_id="acme")
+            if name == "DimProduct":
+                return SimpleNamespace(id=int(key), sku="SKU-A", name="Alpha", sales_model_name="M")
+            return None
+
+        def scalars(self, *_a, **_k):
+            return MagicMock(all=MagicMock(return_value=[]))
+
+        def execute(self, *_a, **_k):
+            class R:
+                def scalar(self):
+                    return 0
+
+                def one(self):
+                    return (0, 0)
+
+                def all(self):
+                    return []
+
+            return R()
+
+        def add(self, obj):
+            added.append(obj)
+
+        def flush(self):
+            nxt = 1
+            for obj in added:
+                if getattr(obj, "id", None) is None:
+                    obj.id = nxt
+                    nxt += 1
+
+        def commit(self):
+            return None
+
+        def refresh(self, _obj):
+            return None
+
+    return FakeSession(), added
+
+
+def _patch_two_saved_channels(monkeypatch):
+    """Two channels and one promotion type, so an omitted channel cannot be filled in."""
+    import app.services.cpor.promo_plan_builder as mod
+
+    monkeypatch.setattr(
+        "app.services.cpor.promotion_type_vocab.channels",
+        lambda _tenant="default": ("reseller", "disti"),
+    )
+    monkeypatch.setattr(
+        "app.services.cpor.promotion_type_vocab.promotion_types",
+        lambda _tenant="default": ("Sell-Through PP",),
+    )
+    monkeypatch.setattr(
+        mod.tenant_profile, "require_tenant_currency_code", lambda *_a, **_k: "ZAR"
+    )
+
+    def _draft(*_a, **_k):
+        return {
+            "lines": [
+                {"product_id": 101, "promotion_evidence": {"observed_cover": {"weeks": 4}}}
+            ],
+            "product_set_source": "customer_sellthrough",
+            "budget_check": {
+                "create_blocked": False,
+                "over_budget_warn": False,
+                "tracks": {"money": {"status": "ok"}},
+            },
+        }
+
+    monkeypatch.setattr(mod, "build_promo_plan_draft", _draft)
+    monkeypatch.setattr(
+        mod,
+        "suggest_sellthrough_mac",
+        lambda *_a, **_k: SimpleNamespace(
+            cost_basis=12.5, cost_source="cst_reported", evidence={}, flags=[]
+        ),
+    )
+
+
+def _create_customer_period_case(session, *, channel):
+    return create_case_from_promo_draft(
+        session,
+        customer_id=7,
+        period_label="2026Q2",
+        promotion_type="Sell-Through PP",
+        channel=channel,
+        tenant_id="acme",
+        confirm_over_budget=True,
+        actor="test",
+        lines=[{"product_id": 101, "srp": 199, "estimate_qty": 2, "pod_quarter": "2026Q2"}],
+        generate_case_code=lambda *_a: "C-NEW",
+        record_event=lambda *_a, **_k: None,
+        recompute_case_line=lambda *_a, **_k: {"flags": []},
+        resolve_default_margin=lambda *_a, **_k: (0.12, "customer_default"),
+        suggest_cost_basis=lambda *_a, **_k: SimpleNamespace(cost_basis=1.0),
+    )
+
+
+def test_create_case_from_promo_draft_writes_the_explicit_channel_when_two_are_saved(monkeypatch):
+    from app.models.cpor import CporCase
+
+    _patch_two_saved_channels(monkeypatch)
+    session, added = _customer_period_create_session()
+    out = _create_customer_period_case(session, channel="disti")
+    created = next(obj for obj in added if isinstance(obj, CporCase))
+    assert created.channel == "disti"
+    assert created.promotion_type == "Sell-Through PP"
+    assert out["case_code"] == "C-NEW"
+
+
+def test_create_case_from_promo_draft_still_requires_a_channel_when_two_are_saved(monkeypatch):
+    from app.models.cpor import CporCase
+
+    _patch_two_saved_channels(monkeypatch)
+    session, added = _customer_period_create_session()
+    with pytest.raises(ValueError, match="channel_required"):
+        _create_customer_period_case(session, channel=None)
+    assert not any(isinstance(obj, CporCase) for obj in added)
