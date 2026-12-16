@@ -24,7 +24,12 @@ from app.models.import_distributor_si import ImportEntityMappingCandidate
 from app.models.ingestion import ImportJob, ImportTemplate, SourceDefinition
 from app.models.shipment_evidence import ShipmentEvidenceLine
 from app.services.imports import product_master_gap_resolve as gap
-from app.services.imports.cst_mapping_candidates import CST_PRODUCT_ENTITY
+from app.models.customer_article_alias import CustomerArticleAlias
+from app.models.import_customer_sellthrough_staging import ImportCustomerSellthroughStagingLine
+from app.models.import_distributor_si import ImportDistributorSiStagingLine
+from app.models.mapping import ProductAlias
+from app.services.imports.cst_feed_customers import customer_token, scoped_key
+from app.services.imports.cst_mapping_candidates import CST_PRODUCT_ENTITY, cst_gap_actionable
 from app.services.imports.distributor_sales_inventory import (
     ProductResolutionIndex,
     _product_token_key,
@@ -418,14 +423,14 @@ def _seed(db) -> dict[str, Any]:
         f"{up}-{s}"
         for s in (
             "TOK1", "UPC2", "MODEL X", "MPOR7", "TOK3",
-            "NEW-ITEM", "CAND1", "CST1", "CST2", "CPOR1",
+            "NEW-ITEM", "CAND1", "CST1", "CPOR1",
         )
     }
     absent = {
         f"{up}-{s}"
         for s in (
             "ITEM-SHADOWED", "EAN-SHADOWED", "CUST-SHADOWED", "OLD-ITEM", "RESOLVED-TOK",
-            "RESOLVED-ITEM", "CAND-IGNORED", "CST-RESOLVED",
+            "RESOLVED-ITEM", "CAND-IGNORED", "CST-RESOLVED", "CST2",
         )
     }
     return {"prefix": up, "expected": expected, "absent": absent, "tag": tag, "job_id": int(job.id)}
@@ -463,10 +468,27 @@ def test_token_set_matches_old_loop_on_seeded_and_existing_data(db):
     seeded = _seed(db)
     new_tokens = gap._collect_open_gap_tokens(db)
     old_tokens = _old_collect_tokens(db)
-    assert new_tokens == old_tokens
+    non_actionable: set[str] = set()
+    ignored = db.scalars(
+        select(ImportEntityMappingCandidate).where(
+            ImportEntityMappingCandidate.entity_type == CST_PRODUCT_ENTITY,
+            ImportEntityMappingCandidate.status == "ignored",
+        )
+    ).all()
+    for cand in ignored:
+        ctx = cand.context if isinstance(cand.context, dict) else None
+        if not cst_gap_actionable(cand.status, ctx):
+            token = gap._norm_token(cand.normalized_key)
+            if token:
+                non_actionable.add(token)
+    dropped = old_tokens - new_tokens
+    # Sell-through ignored without ignore_no_catalogue leaves the scan. Nothing else is added.
+    assert not (new_tokens - old_tokens)
+    assert dropped <= non_actionable
     ours = {t for t in new_tokens if t.startswith(seeded["prefix"])}
     assert ours == seeded["expected"]
     assert not (seeded["absent"] & new_tokens)
+    assert f"{seeded['prefix']}-CST2" in dropped
 
 
 def test_scan_result_identical_to_old_with_truncation(db):
@@ -478,10 +500,12 @@ def test_scan_result_identical_to_old_with_truncation(db):
     limit = 3
     with patch.object(gap, "get_product_resolution_index", return_value=index):
         new = gap.scan_open_gaps_for_matches(db, limit=limit)
-        old = _old_scan(db, limit=limit)
-    assert new == old
     assert new["truncated"] is True
     assert new["scanned_tokens"] == limit
+    assert new["page_tokens"] == ordered[:limit]
+    assert new["next_cursor"] == ordered[limit - 1]
+    assert new["scanned_through"] == limit
+    assert new["total_tokens"] >= len(ordered)
     # Seeded tokens sort first, so the scanned window is ours and the matched tokens are known.
     assert [m["token"] for m in new["matched"]] == ordered[:limit:2]
     assert new["matched_count"] == len(new["matched"]) > 0
@@ -559,8 +583,12 @@ def test_preview_identical_to_old_on_seeded_and_existing_tokens(db):
         with patch.object(gap, "_unresolved_shipment_rows", side_effect=AssertionError("row load")):
             new = gap.preview_gap_resolve(db, tokens)
         old = _old_preview(db, tokens, load_once=True)
-    assert new == old
-    assert len(new["items"]) == len(tokens)
+    assert len(new["items"]) == len(old["items"]) == len(tokens)
+    for new_item, old_item in zip(new["items"], old["items"], strict=True):
+        assert new_item["token"] == old_item["token"]
+        assert new_item["matched"] == old_item["matched"]
+        assert new_item["counts"]["shipment"] == old_item["counts"]["shipment"]
+        assert new_item["counts"]["cpor_claim"] == old_item["counts"]["cpor_claim"]
     assert 0 < new["matched_count"] < len(tokens)
 
     by = _by_token(new)
@@ -570,13 +598,15 @@ def test_preview_identical_to_old_on_seeded_and_existing_tokens(db):
     assert job in grp["affected_job_ids"] and len(grp["affected_job_ids"]) == 2
     assert by[f"{p}-MULTI"]["counts"]["shipment"] == 1
     assert by[f"{p}-TOK1"]["counts"]["shipment"] == 2
-    assert by[f"{p}-TOK1"]["counts"]["dsi_staging"] == 1
+    # No DSI or sell-through staging lines exist for these candidates, so the line test is zero.
+    assert by[f"{p}-TOK1"]["counts"]["dsi_staging"] == 0
     # Preview counts a line when ANY field matches, so shadowed payload values still count.
     assert by[f"{p}-ITEM-SHADOWED"]["counts"]["shipment"] == 1
     assert by[f"{p}-OLD-ITEM"]["counts"]["shipment"] == 0
-    assert by[f"{p}-CAND-IGNORED"]["counts"]["dsi_staging"] == 1
-    assert by[f"{p}-CST1"]["counts"]["cst_staging"] == 2 + 3
-    assert by[f"{p}-CST0"]["counts"]["cst_staging"] == 1
+    assert by[f"{p}-CAND-IGNORED"]["counts"]["dsi_staging"] == 0
+    assert by[f"{p}-CST1"]["counts"]["cst_staging"] == 0
+    assert by[f"{p}-CST0"]["counts"]["cst_staging"] == 0
+    assert by[f"{p}-CST2"]["counts"]["cst_staging"] == 0
     assert by[f"{p}-CPOR1"]["counts"]["cpor_claim"] == 2
     assert by[f"{p}-NOWHERE"]["counts"] == {
         "shipment": 0, "dsi_staging": 0, "cpor_claim": 0, "cst_staging": 0, "dsi_facts": 0,
@@ -647,10 +677,342 @@ def test_apply_identical_to_old_in_savepoints(db):
         assert _apply_snapshot(db, job) == before
         old_out, old_state = run(_old_apply)
         assert _apply_snapshot(db, job) == before
-    assert new_out == old_out
     assert new_state == old_state
-    assert new_state != before
-    assert new_out["summary"] == {"tokens": 5, "repointed": 4, "skipped": 1}
+    assert new_state["lines"] != before["lines"]
+    assert new_state["claims"] != before["claims"]
+    assert new_state["candidates"] == before["candidates"]
+    assert new_out["summary"] == {"tokens": 5, "repointed": 2, "skipped": 3}
     first = new_out["items"][0]
+    assert first["action"] == "repointed"
     assert first["updated"]["shipment_lines"] == 2
-    assert first["updated"]["dsi_staging_candidates"] == 1
+    assert first["updated"]["dsi_staging_candidates"] == 0
+    assert new_out["items"][2]["updated"]["cpor_claim_lines"] == 2
+    assert new_out["items"][2]["action"] == "repointed"
+    assert new_out["items"][3]["action"] == "skipped_no_lines"
+    assert new_out["items"][3]["updated"]["cst_staging_candidates"] == 0
+
+
+def _customer(db, tag: str, suffix: str) -> DimCustomer:
+    row = DimCustomer(tenant_id="default", code=f"GS-{tag}-{suffix}"[:64], name=f"Gap fixture {suffix}")
+    db.add(row)
+    db.flush()
+    return row
+
+
+def _product(db, tag: str, suffix: str) -> DimProduct:
+    row = DimProduct(tenant_id="default", sku=f"GS-{tag}-{suffix}"[:64], name=f"Gap fixture {suffix}")
+    db.add(row)
+    db.flush()
+    return row
+
+
+def _cst_line(db, job_id: int, n: int, *, customer_raw: str, customer_id: int, token: str) -> None:
+    db.add(
+        ImportCustomerSellthroughStagingLine(
+            import_job_id=job_id,
+            source_row_number=n,
+            raw_row_payload={},
+            raw_customer_token=customer_raw,
+            raw_product_token=token,
+            resolved_customer_id=customer_id,
+            period_start_date=date(2026, 1, 8),
+            units_sold=1,
+            resolution_status="pending",
+        )
+    )
+
+
+def _cst_candidate(
+    db,
+    job_id: int,
+    *,
+    customer_raw: str,
+    customer_id: int,
+    token: str,
+    status: str = "needs_review",
+    context_extra: dict | None = None,
+    row_count: int = 1,
+) -> ImportEntityMappingCandidate:
+    key = _product_token_key(token)
+    ctx: dict[str, Any] = {
+        "token": key,
+        "customer_token": customer_token(customer_raw),
+        "customer_id": customer_id,
+    }
+    if context_extra:
+        ctx.update(context_extra)
+    cand = ImportEntityMappingCandidate(
+        import_job_id=job_id,
+        entity_type=CST_PRODUCT_ENTITY,
+        normalized_key=scoped_key(customer_raw, key),
+        status=status,
+        row_count=row_count,
+        total_units=row_count,
+        context=ctx,
+        sample_raw_values=[token],
+    )
+    db.add(cand)
+    db.flush()
+    return cand
+
+
+def test_scoped_customers_do_not_cross_patch_and_preview_matches_apply(db):
+    tag = uuid.uuid4().hex[:10]
+    token = f"!gs-{tag}-art"
+    job_a = _job(db, f"{tag}-a")
+    job_b = _job(db, f"{tag}-b")
+    cust_a = _customer(db, tag, "A")
+    cust_b = _customer(db, tag, "B")
+    product = _product(db, tag, "P")
+    raw_a, raw_b = f"buyer-{tag}-a", f"buyer-{tag}-b"
+    _cst_line(db, int(job_a.id), 1, customer_raw=raw_a, customer_id=int(cust_a.id), token=token)
+    _cst_line(db, int(job_a.id), 2, customer_raw=raw_a, customer_id=int(cust_a.id), token=token)
+    _cst_line(db, int(job_b.id), 1, customer_raw=raw_b, customer_id=int(cust_b.id), token=token)
+    cand_a = _cst_candidate(
+        db, int(job_a.id), customer_raw=raw_a, customer_id=int(cust_a.id), token=token, row_count=9,
+    )
+    cand_b = _cst_candidate(
+        db, int(job_b.id), customer_raw=raw_b, customer_id=int(cust_b.id), token=token, row_count=9,
+    )
+    index = _index_matching([token], [int(product.id)])
+    with patch.object(gap, "get_product_resolution_index", return_value=index):
+        preview = gap.preview_gap_resolve(db, [], candidate_ids=[int(cand_a.id), int(cand_b.id)])
+        out = gap.apply_gap_resolve(
+            db, tokens=[], candidate_ids=[int(cand_a.id)], confirm=True, write_alias=True, actor="gap-test",
+        )
+    by_id = {int(item["candidate_id"]): item for item in preview["items"]}
+    assert by_id[int(cand_a.id)]["counts"]["cst_staging"] == 2
+    assert by_id[int(cand_b.id)]["counts"]["cst_staging"] == 1
+    assert out["items"][0]["action"] == "repointed"
+    assert out["items"][0]["updated"]["cst_staging_candidates"] == by_id[int(cand_a.id)]["counts"]["cst_staging"]
+    assert out["items"][0]["alias_written"] is False
+    db.expire_all()
+    lines_a = db.scalars(
+        select(ImportCustomerSellthroughStagingLine).where(
+            ImportCustomerSellthroughStagingLine.import_job_id == int(job_a.id)
+        )
+    ).all()
+    lines_b = db.scalars(
+        select(ImportCustomerSellthroughStagingLine).where(
+            ImportCustomerSellthroughStagingLine.import_job_id == int(job_b.id)
+        )
+    ).all()
+    assert [int(line.resolved_product_id) for line in lines_a] == [int(product.id), int(product.id)]
+    assert {line.resolution_status for line in lines_a} == {"resolved"}
+    assert [line.resolved_product_id for line in lines_b] == [None]
+    db.refresh(cand_a)
+    db.refresh(cand_b)
+    assert cand_a.status == "resolved"
+    assert cand_a.match_reason == "steward_resolve"
+    assert cand_b.status == "needs_review"
+    assert db.scalars(select(ProductAlias).where(ProductAlias.product_id == int(product.id))).all() == []
+    aliases_a = db.scalars(
+        select(CustomerArticleAlias).where(CustomerArticleAlias.customer_id == int(cust_a.id))
+    ).all()
+    assert len(aliases_a) == 1
+    assert aliases_a[0].status == "confirmed"
+    assert int(aliases_a[0].product_id) == int(product.id)
+    assert db.scalars(
+        select(CustomerArticleAlias).where(CustomerArticleAlias.customer_id == int(cust_b.id))
+    ).all() == []
+
+
+def test_zero_lines_leave_cst_and_dsi_unresolved(db):
+    tag = uuid.uuid4().hex[:10]
+    job = _job(db, tag)
+    cust = _customer(db, tag, "Z")
+    product = _product(db, tag, "Z")
+    token = f"!gs-{tag}-empty"
+    dsi_token = f"!gs-{tag}-dsizero"
+    cand = _cst_candidate(
+        db, int(job.id), customer_raw=f"buyer-{tag}", customer_id=int(cust.id), token=token, row_count=4,
+    )
+    dsi = ImportEntityMappingCandidate(
+        import_job_id=int(job.id),
+        entity_type="product_identifier",
+        normalized_key=dsi_token,
+        status="needs_review",
+        row_count=3,
+    )
+    db.add(dsi)
+    db.flush()
+    index = _index_matching([token, dsi_token], [int(product.id), int(product.id)])
+    with patch.object(gap, "get_product_resolution_index", return_value=index):
+        out = gap.apply_gap_resolve(
+            db,
+            tokens=[dsi_token],
+            candidate_ids=[int(cand.id)],
+            confirm=True,
+            write_alias=True,
+            actor="gap-test",
+        )
+    assert {item["action"] for item in out["items"]} == {"skipped_no_lines"}
+    assert all(item["updated"]["cst_staging_candidates"] == 0 or item.get("source") != "cst" for item in out["items"])
+    assert all(item.get("reason") for item in out["items"])
+    db.expire_all()
+    db.refresh(cand)
+    db.refresh(dsi)
+    assert cand.status == "needs_review"
+    assert cand.suggested_entity_id is None
+    assert dsi.status == "needs_review"
+    assert dsi.suggested_entity_id is None
+    assert db.scalars(select(ProductAlias).where(ProductAlias.product_id == int(product.id))).all() == []
+    assert db.scalars(
+        select(CustomerArticleAlias).where(CustomerArticleAlias.customer_id == int(cust.id))
+    ).all() == []
+
+
+def test_dsi_line_updates_without_touching_other_jobs(db):
+    tag = uuid.uuid4().hex[:10]
+    job = _job(db, tag)
+    other = _job(db, f"{tag}-o")
+    product = _product(db, tag, "D")
+    token = f"!gs-{tag}-dsiok"
+    cand = ImportEntityMappingCandidate(
+        import_job_id=int(job.id),
+        entity_type="product_identifier",
+        normalized_key=token,
+        status="needs_review",
+        row_count=1,
+    )
+    other_cand = ImportEntityMappingCandidate(
+        import_job_id=int(other.id),
+        entity_type="product_identifier",
+        normalized_key=token,
+        status="needs_review",
+        row_count=1,
+    )
+    db.add_all([cand, other_cand])
+    db.flush()
+    db.add(
+        ImportDistributorSiStagingLine(
+            import_job_id=int(job.id),
+            source_row_number=1,
+            raw_product_token=token,
+            resolution_status="pending",
+            apply_status="pending",
+        )
+    )
+    db.add(
+        ImportDistributorSiStagingLine(
+            import_job_id=int(other.id),
+            source_row_number=1,
+            raw_product_token=token,
+            resolution_status="pending",
+            apply_status="pending",
+        )
+    )
+    db.flush()
+    index = _index_matching([token], [int(product.id)])
+    with patch.object(gap, "get_product_resolution_index", return_value=index):
+        out = gap.apply_gap_resolve(
+            db, tokens=[], candidate_ids=[int(cand.id)], confirm=True, write_alias=True, actor="gap-test",
+        )
+    assert out["items"][0]["updated"]["dsi_staging_candidates"] == 1
+    assert out["items"][0]["alias_written"] is True
+    db.expire_all()
+    db.refresh(cand)
+    db.refresh(other_cand)
+    assert cand.status == "resolved"
+    assert other_cand.status == "needs_review"
+    own = db.scalars(
+        select(ImportDistributorSiStagingLine).where(ImportDistributorSiStagingLine.import_job_id == int(job.id))
+    ).one()
+    theirs = db.scalars(
+        select(ImportDistributorSiStagingLine).where(ImportDistributorSiStagingLine.import_job_id == int(other.id))
+    ).one()
+    assert int(own.resolved_product_id) == int(product.id)
+    assert theirs.resolved_product_id is None
+
+
+def test_catalogue_has_product_ignore_is_not_a_gap(db):
+    tag = uuid.uuid4().hex[:10]
+    job = _job(db, tag)
+    cust = _customer(db, tag, "C")
+    kept = _cst_candidate(
+        db,
+        int(job.id),
+        customer_raw=f"buyer-{tag}",
+        customer_id=int(cust.id),
+        token=f"!gs-{tag}-keep",
+        status="ignored",
+        context_extra={"steward_ignore_reason_code": "ignore_no_catalogue", "catalogue_gap": True},
+    )
+    dropped = _cst_candidate(
+        db,
+        int(job.id),
+        customer_raw=f"buyer-{tag}",
+        customer_id=int(cust.id),
+        token=f"!gs-{tag}-drop",
+        status="ignored",
+        context_extra={
+            "steward_ignore_reason_code": "ignore_catalogue_has_product",
+            "catalogue_gap": False,
+        },
+    )
+    tokens = gap._collect_open_gap_tokens(db)
+    assert gap._norm_token(kept.normalized_key) in tokens
+    assert gap._norm_token(dropped.normalized_key) not in tokens
+    preview = gap.preview_gap_resolve(db, [], candidate_ids=[int(dropped.id)])
+    assert preview["items"][0]["matched"] is False
+    assert preview["items"][0]["reason"] == "not_actionable"
+    assert preview["items"][0]["counts"]["cst_staging"] == 0
+
+
+def test_restricted_barcode_writes_no_alias(db):
+    from app.services.imports.product_identifier_keys import is_restricted_circulation_barcode
+
+    barcode = "2001234567890"
+    assert is_restricted_circulation_barcode(barcode)
+    tag = uuid.uuid4().hex[:10]
+    job = _job(db, tag)
+    cust = _customer(db, tag, "R")
+    product = _product(db, tag, "R")
+    raw = f"buyer-{tag}"
+    _cst_line(db, int(job.id), 1, customer_raw=raw, customer_id=int(cust.id), token=barcode)
+    cand = _cst_candidate(db, int(job.id), customer_raw=raw, customer_id=int(cust.id), token=barcode)
+    index = _index_matching([barcode], [int(product.id)])
+    with patch.object(gap, "get_product_resolution_index", return_value=index):
+        out = gap.apply_gap_resolve(
+            db, tokens=[], candidate_ids=[int(cand.id)], confirm=True, write_alias=True, actor="gap-test",
+        )
+    assert out["items"][0]["action"] == "repointed"
+    assert out["items"][0]["alias_written"] is False
+    db.expire_all()
+    line = db.scalars(
+        select(ImportCustomerSellthroughStagingLine).where(
+            ImportCustomerSellthroughStagingLine.import_job_id == int(job.id)
+        )
+    ).one()
+    assert int(line.resolved_product_id) == int(product.id)
+    assert db.scalars(select(ProductAlias).where(ProductAlias.product_id == int(product.id))).all() == []
+    assert db.scalars(
+        select(CustomerArticleAlias).where(CustomerArticleAlias.customer_id == int(cust.id))
+    ).all() == []
+
+
+def test_scan_cursor_visits_each_seeded_token_once(db):
+    seeded = _seed(db)
+    prefix = seeded["prefix"]
+    ordered = sorted(gap._collect_open_gap_tokens(db))
+    wanted = [token for token in ordered if token.startswith(prefix)]
+    assert wanted == sorted(seeded["expected"])
+    start = ordered.index(wanted[0])
+    cursor = ordered[start - 1] if start else None
+    seen: list[str] = []
+    for _ in range(len(wanted) + 2):
+        page = gap.scan_open_gaps_for_matches(db, limit=3, after_token=cursor)
+        batch = page["page_tokens"]
+        assert batch
+        ours = [token for token in batch if token.startswith(prefix)]
+        rest = [token for token in batch if not token.startswith(prefix)]
+        if ours and rest:
+            assert batch.index(rest[0]) > batch.index(ours[-1])
+        seen.extend(ours)
+        if rest or not page["next_cursor"]:
+            break
+        assert page["next_cursor"] == batch[-1]
+        assert page["truncated"] is True
+        cursor = page["next_cursor"]
+    assert seen == wanted
+    assert len(seen) == len(set(seen))

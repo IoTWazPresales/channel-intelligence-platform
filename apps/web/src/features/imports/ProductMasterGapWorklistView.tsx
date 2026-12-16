@@ -30,16 +30,36 @@ import { apiGet, apiPost, safeDisplayError } from '@/lib/api';
 
 type GapRow = {
   token: string;
+  row_id?: string;
+  scope_key?: string;
   sources: string[];
   status: 'unresolved' | 'ignored';
   resolution_statuses: string[];
   occurrence_count: number;
   quantity_impact: number;
+  staging_line_count?: number;
+  staging_units?: number;
+  fact_units?: number;
+  count_basis?: string;
+  actionable?: boolean;
+  category?: string;
+  candidate_id?: number | null;
+  identifier_type?: string | null;
+  customer_label?: string | null;
   sample_identifiers: string;
   first_seen: string | null;
   last_seen: string | null;
   affected_job_ids: number[];
   deep_link: { href: string; label: string };
+};
+
+type ScanResponse = {
+  matched_count: number;
+  scanned_tokens: number;
+  total_tokens?: number;
+  scanned_through?: number;
+  next_cursor?: string | null;
+  truncated?: boolean;
 };
 
 type WorklistResponse = {
@@ -51,6 +71,8 @@ type WorklistResponse = {
 
 type PreviewItem = {
   token: string;
+  candidate_id?: number;
+  source?: string;
   matched?: boolean;
   product_id?: number;
   match_tier?: string;
@@ -79,6 +101,14 @@ type ApplyResponse = {
   summary?: { tokens: number; repointed: number; skipped: number };
 };
 
+function previewTokenLabel(token: string): string {
+  const head = token.slice(0, 64);
+  if (token.length > 65 && token[64] === ':' && /^[0-9A-F]{64}$/.test(head)) {
+    return token.slice(65);
+  }
+  return token;
+}
+
 export function ProductMasterGapWorklistView() {
   const [source, setSource] = useState<'all' | 'shipment' | 'dsi' | 'cpor_claim' | 'cst'>('all');
   const [status, setStatus] = useState<'all' | 'unresolved' | 'ignored'>('all');
@@ -88,6 +118,10 @@ export function ProductMasterGapWorklistView() {
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [writeAlias, setWriteAlias] = useState(true);
   const [banner, setBanner] = useState<{ severity: 'info' | 'success' | 'warning' | 'error'; text: string } | null>(
+    null,
+  );
+  const [scanCursor, setScanCursor] = useState<string | null>(null);
+  const [jobList, setJobList] = useState<{ label: string; hrefFor: (id: number) => string; ids: number[] } | null>(
     null,
   );
   const queryClient = useQueryClient();
@@ -104,19 +138,27 @@ export function ProductMasterGapWorklistView() {
   });
 
   const scanMut = useMutation({
-    mutationFn: () => apiPost<{ matched_count: number; scanned_tokens: number }>('/api/v1/product-master-gaps/scan'),
+    mutationFn: (after: string | null) => {
+      const params = new URLSearchParams();
+      if (after) params.set('after_token', after);
+      const qs = params.toString();
+      return apiPost<ScanResponse>(`/api/v1/product-master-gaps/scan${qs ? `?${qs}` : ''}`);
+    },
     onSuccess: (data) => {
+      const seen = data.scanned_through ?? data.scanned_tokens;
+      const total = data.total_tokens ?? data.scanned_tokens;
+      setScanCursor(data.next_cursor ?? null);
       setBanner({
         severity: 'info',
-        text: `Scan complete: ${data.matched_count} of ${data.scanned_tokens} open token(s) now match Product Master.`,
+        text: `Scan complete: scanned ${seen} of ${total}. ${data.matched_count} now match Product Master.`,
       });
     },
     onError: (err) => setBanner({ severity: 'error', text: safeDisplayError(err) }),
   });
 
   const previewMut = useMutation({
-    mutationFn: (tokens: string[]) =>
-      apiPost<PreviewResponse>('/api/v1/product-master-gaps/preview', { tokens }),
+    mutationFn: (body: { tokens: string[]; candidate_ids: number[] }) =>
+      apiPost<PreviewResponse>('/api/v1/product-master-gaps/preview', body),
     onSuccess: (data) => {
       setPreview(data);
       setPreviewOpen(true);
@@ -126,9 +168,10 @@ export function ProductMasterGapWorklistView() {
   });
 
   const applyMut = useMutation({
-    mutationFn: (tokens: string[]) =>
+    mutationFn: (body: { tokens: string[]; candidate_ids: number[] }) =>
       apiPost<ApplyResponse>('/api/v1/product-master-gaps/apply', {
-        tokens,
+        tokens: body.tokens,
+        candidate_ids: body.candidate_ids,
         confirm: true,
         write_alias: writeAlias,
       }),
@@ -145,13 +188,18 @@ export function ProductMasterGapWorklistView() {
       gridApi?.deselectAll();
       setSelectedCount(0);
       void queryClient.invalidateQueries({ queryKey: ['product-master-gaps'] });
+      void queryClient.invalidateQueries({ queryKey: ['imports', 'cst-candidates'] });
+      void queryClient.invalidateQueries({ queryKey: ['imports', 'cst-candidate-counts'] });
+      void queryClient.invalidateQueries({ queryKey: ['imports', 'cst-mapping-state'] });
     },
     onError: (err) => setBanner({ severity: 'error', text: safeDisplayError(err) }),
   });
 
   const columnDefs = useMemo<ColDef<GapRow>[]>(
     () => [
-      { field: 'token', headerName: 'Product token', flex: 1, minWidth: 180 },
+      { field: 'token', headerName: 'Product token', flex: 1, minWidth: 160 },
+      { field: 'identifier_type', headerName: 'Identifier', width: 130 },
+      { field: 'customer_label', headerName: 'Customer', width: 160 },
       {
         field: 'sources',
         headerName: 'Source(s)',
@@ -182,18 +230,21 @@ export function ProductMasterGapWorklistView() {
         valueFormatter: (p) => (p.value as string[] | undefined)?.join(', ') ?? '',
       },
       {
-        field: 'occurrence_count',
-        headerName: 'Occurrences',
-        width: 120,
+        colId: 'staging_lines',
+        headerName: 'Staging lines',
+        width: 130,
         type: 'numericColumn',
+        valueGetter: (p) => p.data?.staging_line_count ?? p.data?.occurrence_count ?? 0,
       },
       {
-        field: 'quantity_impact',
-        headerName: 'Qty impact',
-        width: 110,
+        colId: 'staging_units',
+        headerName: 'Staging units',
+        width: 130,
         type: 'numericColumn',
+        valueGetter: (p) => p.data?.staging_units ?? p.data?.quantity_impact ?? 0,
         valueFormatter: (p) => new Intl.NumberFormat().format(Math.round(Number(p.value ?? 0))),
       },
+      { field: 'count_basis', headerName: 'Basis', width: 160 },
       { field: 'sample_identifiers', headerName: 'Sample IDs', flex: 1, minWidth: 160 },
       {
         field: 'affected_job_ids',
@@ -207,7 +258,20 @@ export function ProductMasterGapWorklistView() {
         width: 130,
         cellRenderer: (p: ICellRendererParams<GapRow>) => {
           const link = p.data?.deep_link;
+          const ids = p.data?.affected_job_ids ?? [];
           if (!link) return null;
+          if (ids.length > 1) {
+            const hrefFor = (id: number) => link.href.replace(/job(?:_id)?=\d+/, (hit) => hit.replace(/\d+$/, String(id)));
+            return (
+              <Button
+                size="small"
+                variant="text"
+                onClick={() => setJobList({ label: link.label, hrefFor, ids: [...ids].sort((a, b) => b - a) })}
+              >
+                {ids.length} jobs
+              </Button>
+            );
+          }
           return (
             <Button size="small" component={Link} href={link.href} variant="text">
               {link.label}
@@ -221,7 +285,8 @@ export function ProductMasterGapWorklistView() {
 
   const gridOptions = useMemo(
     () => ({
-      getRowId: (p: { data: GapRow }) => p.data.token,
+      getRowId: (p: { data: GapRow }) =>
+        p.data.row_id || `${p.data.sources?.[0] ?? 'gap'}:${p.data.candidate_id ?? p.data.token}`,
       rowSelection: {
         mode: 'multiRow' as const,
         checkboxes: true,
@@ -242,10 +307,41 @@ export function ProductMasterGapWorklistView() {
     [q.data?.rows],
   );
 
-  const selectedTokens = () =>
-    (gridApi?.getSelectedRows() ?? [])
-      .map((r) => r.token)
-      .filter(Boolean);
+  const gapSummary = useMemo(() => {
+    const rows = q.data?.rows ?? [];
+    const gaps = rows.filter(
+      (r) => r.actionable !== false && r.category !== 'warning' && r.category !== 'not_a_gap',
+    ).length;
+    const other = rows.length - gaps;
+    return `${gaps} catalogue gap${gaps === 1 ? '' : 's'}${other ? ` · ${other} not actionable` : ''}`;
+  }, [q.data?.rows]);
+
+  const selectedPayload = () => {
+    const tokens: string[] = [];
+    const candidateIds: number[] = [];
+    for (const row of gridApi?.getSelectedRows() ?? []) {
+      if (row.actionable === false) continue;
+      if (row.candidate_id != null && (row.sources.includes('cst') || row.sources.includes('dsi'))) {
+        candidateIds.push(row.candidate_id);
+      } else if (row.scope_key || row.token) {
+        tokens.push(row.scope_key || row.token);
+      }
+    }
+    return { tokens, candidate_ids: candidateIds };
+  };
+
+  const applyPayload = () => {
+    const tokens: string[] = [];
+    const candidateIds: number[] = [];
+    for (const item of matchedPreview) {
+      if (item.candidate_id != null && (item.source === 'cst' || item.source === 'dsi')) {
+        candidateIds.push(item.candidate_id);
+      } else if (item.token) {
+        tokens.push(item.token);
+      }
+    }
+    return { tokens, candidate_ids: candidateIds };
+  };
 
   const matchedPreview = (preview?.items ?? []).filter((i) => i.matched);
   const unmatchedPreview = (preview?.items ?? []).filter((i) => !i.matched);
@@ -298,22 +394,36 @@ export function ProductMasterGapWorklistView() {
         <Button
           size="small"
           variant="outlined"
-          onClick={() => scanMut.mutate()}
+          onClick={() => {
+            setScanCursor(null);
+            scanMut.mutate(null);
+          }}
           disabled={scanMut.isPending}
           data-testid="pmg-scan"
         >
           Scan for matches
         </Button>
+        {scanCursor ? (
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={() => scanMut.mutate(scanCursor)}
+            disabled={scanMut.isPending}
+            data-testid="pmg-scan-continue"
+          >
+            Continue scan
+          </Button>
+        ) : null}
         <Button
           size="small"
           variant="contained"
           onClick={() => {
-            const tokens = selectedTokens();
-            if (!tokens.length) {
-              setBanner({ severity: 'warning', text: 'Select at least one token.' });
+            const payload = selectedPayload();
+            if (!payload.tokens.length && !payload.candidate_ids.length) {
+              setBanner({ severity: 'warning', text: 'Select at least one catalogue gap.' });
               return;
             }
-            previewMut.mutate(tokens);
+            previewMut.mutate(payload);
           }}
           disabled={selectedCount === 0 || previewMut.isPending}
           data-testid="pmg-preview-resolve"
@@ -324,7 +434,7 @@ export function ProductMasterGapWorklistView() {
 
       {q.data ? (
         <Typography variant="body2" color="text.secondary" data-testid="pmg-summary">
-          {q.data.total} token{q.data.total === 1 ? '' : 's'}
+          {gapSummary}
           {job310Count > 0 ? ` · ${job310Count} touching job 310` : ''}
           {q.data.truncated ? ' (truncated)' : ''}
         </Typography>
@@ -357,7 +467,8 @@ export function ProductMasterGapWorklistView() {
           <Stack spacing={2}>
             <Typography variant="body2">
               Matched {preview?.matched_count ?? 0} · unmatched {preview?.unmatched_count ?? 0}. Apply
-              updates shipment evidence, distributor-sales staging, and claim lines only — it never creates
+              updates shipment lines, distributor-sales staging lines, sell-through staging lines, and claim
+              lines. A row is resolved only when at least one of its own lines changes. This never creates
               products.
             </Typography>
             {hasDsiFactsFlag ? (
@@ -370,16 +481,20 @@ export function ProductMasterGapWorklistView() {
               control={
                 <Checkbox checked={writeAlias} onChange={(e) => setWriteAlias(e.target.checked)} />
               }
-              label="Write steward-approved ProductAlias for matched tokens"
+              label="Write a ProductAlias when a shipment, DSI or claim token updates lines. Sell-through keeps the customer article alias only."
             />
             {matchedPreview.map((item) => (
-              <Box key={item.token} sx={{ borderBottom: 1, borderColor: 'divider', pb: 1 }}>
+              <Box
+                key={`${item.source ?? 'token'}:${item.candidate_id ?? item.token}`}
+                sx={{ borderBottom: 1, borderColor: 'divider', pb: 1 }}
+              >
                 <Typography variant="subtitle2">
-                  {item.token} → product #{item.product_id} ({item.match_tier})
+                  {previewTokenLabel(item.token)} → product #{item.product_id} ({item.match_tier})
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
-                  shipment {item.counts?.shipment ?? 0} · DSI staging {item.counts?.dsi_staging ?? 0} ·
-                  CPOR {item.counts?.cpor_claim ?? 0} · Sell-through {item.counts?.cst_staging ?? 0} · jobs{' '}
+                  shipment {item.counts?.shipment ?? 0} lines · DSI {item.counts?.dsi_staging ?? 0} lines ·
+                  CPOR {item.counts?.cpor_claim ?? 0} lines · sell-through {item.counts?.cst_staging ?? 0}{' '}
+                  lines · jobs{' '}
                   {(item.affected_job_ids ?? []).join(', ') || '—'}
                 </Typography>
               </Box>
@@ -397,11 +512,37 @@ export function ProductMasterGapWorklistView() {
             variant="contained"
             color="primary"
             disabled={!matchedPreview.length || applyMut.isPending}
-            onClick={() => applyMut.mutate(matchedPreview.map((i) => i.token))}
+            onClick={() => applyMut.mutate(applyPayload())}
             data-testid="pmg-confirm-resolve"
           >
             Confirm resolve
           </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={jobList != null} onClose={() => setJobList(null)} maxWidth="xs" fullWidth>
+        <DialogTitle>Jobs for this gap</DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={1}>
+            <Typography variant="body2" color="text.secondary">
+              Newest applicable job first. Each link opens that job in the existing steward.
+            </Typography>
+            {(jobList?.ids ?? []).map((id) => (
+              <Button
+                key={id}
+                size="small"
+                component={Link}
+                href={jobList?.hrefFor(id) ?? '#'}
+                variant="text"
+                onClick={() => setJobList(null)}
+              >
+                Job {id}
+              </Button>
+            ))}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setJobList(null)}>Close</Button>
         </DialogActions>
       </Dialog>
     </Stack>

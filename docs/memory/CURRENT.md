@@ -1,7 +1,17 @@
 # CURRENT state
 
-**Last updated:** 2026-12-16 (shipment progress committed and pushed, not deployed).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. The shipment progress work below is committed and pushed but not deployed. Do not treat it as live.
+**Last updated:** 2026-12-16 (catalogue-gap correction committed, not deployed).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. The catalogue-gap and shipment progress sections are committed but not deployed. Do not treat either as live.
+
+## Catalogue gaps (16 Dec, committed, not deployed)
+
+- Assignment 02. Read-only inspection of `cip`, then a code correction. No live resolve, alias, migration or restart. Reviewed and committed by Claude Code, which reran 26 gap tests and 50 adjacent CST steward tests on `cip_test` and removed an unused helper. Review follow-ups are BACKLOG-310.
+- Sell-through resolve goes through `resolve_cst_candidate_sync`. A candidate is resolved only when at least one open line in its own job and customer scope is updated; otherwise it stays unchanged (`skipped_no_lines`). The count returned is lines, not candidates. Sell-through does not write a global ProductAlias. The customer article alias stays on `remember_cst_product_mapping`, and a restricted-circulation barcode still writes nothing.
+- The same fail-closed line rule applies to DSI. Shipment and CPOR writers are unchanged. DSI scan still takes `needs_review` only. DSI list rows stay one per candidate and remain selectable.
+- List, scan, preview and apply share `cst_gap_actionable`: `needs_review`, ignored as `ignore_no_catalogue`, or a legacy ignored row explicitly marked `catalogue_gap`. Catalogue-has-product ignores and identifier warnings are listed separately and are not gaps.
+- Scan takes `after_token` and returns `next_cursor` and `truncated`. The worklist shows scanned N of M and continues on request. The grid row id is per candidate. The deep link uses the newest job, and several jobs open a list. Counts stay staging lines and units, with fact units at 0.
+- Tests used `cip_test`, not `cip`. Gap scan, resolve and catalogue-gap: 26 passed. CST mapping and bulk: 25 passed. Steward memory: 8 passed. Identifier slots: 25 passed. Catalogue-gap unit file rerun after the DSI list correction: 5 passed. Web vitest: 16 passed. `tsc --noEmit` exited 0. `git diff --check` exited 0, with an existing CRLF notice on `test_cst_catalogue_gap_b129.py`. Browser smoke was not run. API `:8001`, the worker and web `:3000` need a restart before this is visible.
+- Open for Warren: whether a later loaded job supersedes an older open candidate for the same customer and token. Job 1713 has `error_summary` exactly `Cancelled by user` while status is completed, so it is not treated as a user cancel. The live `catalogue_gap_bulk_resolve` path has never marked a candidate on `cip` (counts were 0).
 
 ## Inbound shipment progress (16 Dec, committed, not deployed)
 

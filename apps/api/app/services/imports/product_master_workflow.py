@@ -356,7 +356,10 @@ def run_pm_commit_worker(db: Session, job_id: int, *, confirm_destructive: bool,
 
             scan = scan_open_gaps_for_matches(db, limit=500)
             matched_n = int(scan.get("matched_count") or 0)
-            if matched_n > 0:
+            scanned = int(scan.get("scanned_tokens") or 0)
+            total = int(scan.get("total_tokens") or scanned)
+            truncated = bool(scan.get("truncated"))
+            if matched_n > 0 or truncated:
                 db.add(
                     ImportRowResult(
                         job_id=job_id,
@@ -364,14 +367,18 @@ def run_pm_commit_worker(db: Session, job_id: int, *, confirm_destructive: bool,
                         severity="info",
                         code="catalogue_gap_scan_after_pm",
                         message=(
-                            f"Post-PM gap scan: {matched_n} open token(s) now match Product Master. "
+                            f"Post-PM gap scan: scanned {scanned} of {total}. "
+                            f"{matched_n} now match Product Master. "
                             "Confirm resolve on /admin/product-master-gaps (no auto-apply)."
                         ),
                         raw_payload=to_jsonable(
                             {
                                 "matched_count": matched_n,
-                                "scanned_tokens": scan.get("scanned_tokens"),
-                                "truncated": scan.get("truncated"),
+                                "scanned_tokens": scanned,
+                                "total_tokens": total,
+                                "scanned_through": scan.get("scanned_through"),
+                                "next_cursor": scan.get("next_cursor"),
+                                "truncated": truncated,
                             }
                         ),
                     )

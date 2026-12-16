@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
@@ -24,12 +24,23 @@ router = APIRouter()
 _STEWARD_WRITE = [Depends(require_roles(Role.ADMIN, Role.STEWARD))]
 
 
-class TokensBody(BaseModel):
-    tokens: list[str] = Field(min_length=1, max_length=500)
+class GapSelection(BaseModel):
+    """Tokens for shipment and CPOR. Candidate ids for one sell-through or DSI row.
+
+    Apply re-reads those rows. The preview body is not sent back.
+    """
+
+    tokens: list[str] = Field(default_factory=list, max_length=500)
+    candidate_ids: list[int] = Field(default_factory=list, max_length=500)
+
+    @model_validator(mode="after")
+    def _has_target(self) -> "GapSelection":
+        if not self.tokens and not self.candidate_ids:
+            raise ValueError("Provide tokens or candidate_ids")
+        return self
 
 
-class ApplyBody(BaseModel):
-    tokens: list[str] = Field(min_length=1, max_length=500)
+class ApplyBody(GapSelection):
     confirm: bool = False
     write_alias: bool = True
 
@@ -57,11 +68,18 @@ async def get_product_master_gap_worklist(
 
 
 @router.post("/scan", dependencies=_STEWARD_WRITE)
-def post_gap_scan(limit: int = Query(default=500, ge=1, le=2000)):
-    """On-demand: find open gap tokens that now exact-match Product Master."""
+def post_gap_scan(
+    limit: int = Query(default=500, ge=1, le=2000),
+    after_token: str | None = Query(default=None, max_length=512),
+):
+    """On-demand: find open gap tokens that now exact-match Product Master.
+
+    Pass the previous response's next_cursor as after_token to continue. One page per call.
+    """
+    cursor = after_token.strip() if after_token else None
     with SessionLocal() as session:
         try:
-            return scan_open_gaps_for_matches(session, limit=limit)
+            return scan_open_gaps_for_matches(session, limit=limit, after_token=cursor or None)
         except Exception as exc:
             raise HTTPException(
                 status_code=503,
@@ -70,11 +88,22 @@ def post_gap_scan(limit: int = Query(default=500, ge=1, le=2000)):
 
 
 @router.post("/preview", dependencies=_STEWARD_WRITE)
-def post_gap_preview(body: TokensBody):
+def post_gap_preview(body: GapSelection):
     """Read-only preview: match + counts by source. No writes."""
     with SessionLocal() as session:
         try:
-            return preview_gap_resolve(session, body.tokens)
+            if body.candidate_ids and not body.tokens:
+                return preview_gap_resolve(session, [], candidate_ids=body.candidate_ids)
+            preview = preview_gap_resolve(session, body.tokens)
+            if body.candidate_ids:
+                extra = preview_gap_resolve(session, [], candidate_ids=body.candidate_ids)
+                preview = {
+                    **preview,
+                    "items": [*preview["items"], *extra["items"]],
+                    "matched_count": preview["matched_count"] + extra["matched_count"],
+                    "unmatched_count": preview["unmatched_count"] + extra["unmatched_count"],
+                }
+            return preview
         except Exception as exc:
             raise HTTPException(
                 status_code=503,
@@ -98,6 +127,7 @@ def post_gap_apply(
                 confirm=True,
                 write_alias=body.write_alias,
                 actor=_actor(x_user_id),
+                candidate_ids=body.candidate_ids or None,
             )
             session.commit()
             return result

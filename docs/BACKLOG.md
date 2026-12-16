@@ -4711,3 +4711,16 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **Regression traps** — Match the shipment branch: read the job again and return 200 with `queued: false`. Do not add a second dispatcher. The in-process-thread dev mode returns `dispatched=True` with no task id and must keep working.
 
 **TRIGGER** — The next change to import retry or to `import_dispatch.py`, or a broker outage report.
+
+## BACKLOG-310 — Catalogue Gaps follow-ups from the Assignment 02 review (open, 16 Dec 2026)
+
+**Idea** — Three gaps remain after the 02 correction in `product_master_gap_resolve.py`.
+1. Sell-through preview and scan now count lines with `_open_line_ids_for_resolved_candidate`, one query per candidate. Every preview and scan also reads all open DSI staging lines grouped by job and token. This has not been timed on `cip`. Batch per job if it is slow.
+2. A sell-through row resolved from Catalogue Gaps now gets `match_reason='steward_resolve'`, like a manual resolve. Nothing on the candidate records that it came from Catalogue Gaps.
+3. `resolve_cst_candidate_sync` refuses a running job with 409. Inside `apply_gap_resolve` that aborts and rolls back the whole batch, and the route returns a generic 503.
+
+**Why it matters** — (1) A slow scan or preview on a large group job blocks the request. (2) Audits cannot tell bulk gap resolves from manual ones. (3) One busy job fails every selected row with an unclear message.
+
+**Regression traps** — Keep the fail-closed rule: lines must change before a candidate is resolved. Keep the CST resolve on the canonical steward path. Do not add a second line matcher. For (3), report the busy job per item (`skipped_job_running`) rather than resolving it anyway.
+
+**TRIGGER** — A slow Catalogue Gaps scan or preview, an audit of how candidates were resolved, or a 503 from Confirm resolve.

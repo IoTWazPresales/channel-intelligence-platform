@@ -36,6 +36,54 @@ def _norm_token(raw: str | None) -> str:
     return re.sub(r"\s+", " ", str(raw).strip().upper())
 
 
+def _readable_token(normalized_key: str | None, context: dict | None) -> str:
+    """Display token. A scoped key stays internal; the grid shows context['token'] or the suffix."""
+    ctx = context if isinstance(context, dict) else {}
+    raw = ctx.get("token")
+    if raw:
+        shown = _norm_token(str(raw))
+        if shown:
+            return shown
+    norm = _norm_token(normalized_key)
+    head, sep, tail = norm.partition(":")
+    if sep and len(head) == 64 and all(c in "0123456789ABCDEF" for c in head) and tail:
+        return tail
+    return norm
+
+
+_IDENTIFIER_LABELS = {
+    "part_number": "part number",
+    "barcode": "barcode",
+    "sales_model": "sales model",
+    "any_identifier": "article",
+    "customer_code": "article",
+}
+
+
+def _identifier_type(context: dict | None) -> str | None:
+    from app.services.imports.product_resolution_standard import SLOT_ORDER
+
+    ctx = context if isinstance(context, dict) else {}
+    slots: list[str] = []
+    for row in ctx.get("identifier_rows") or []:
+        if isinstance(row, dict) and isinstance(row.get("identifiers"), dict):
+            slots.extend(str(slot) for slot in row["identifiers"])
+    for slot in SLOT_ORDER:
+        if slot in slots and slot in _IDENTIFIER_LABELS:
+            return _IDENTIFIER_LABELS[slot]
+    if ctx.get("articles"):
+        return "article"
+    if ctx.get("has_barcode"):
+        return "barcode"
+    return None
+
+
+def _staging_basis(job: Any) -> str:
+    if job is None:
+        return "staging"
+    return f"staging · {job.import_mode}/{job.stage}"
+
+
 def _shipment_display_token(row: ShipmentEvidenceCurrent) -> str:
     for field in (
         row.product_resolution_token,
@@ -80,7 +128,13 @@ async def product_master_gap_worklist(
         out = [r for r in out if r["status"] == status]
     if search:
         q = search.strip().upper()
-        out = [r for r in out if q in r["token"] or q in (r.get("sample_identifiers") or "").upper()]
+        out = [
+            r for r in out
+            if q in r["token"]
+            or q in (r.get("sample_identifiers") or "").upper()
+            or q in (r.get("customer_label") or "").upper()
+            or q in (r.get("scope_key") or "").upper()
+        ]
 
     truncated = len(out) > limit
     out = out[:limit]
@@ -192,18 +246,32 @@ async def _merge_dsi_tokens(db: AsyncSession, rows_by_token: dict[str, dict[str,
         wl_status: WorklistStatus = "ignored" if cand.status == "ignored" or ignored_reason else "unresolved"
         pstatus = str(ctx.get("product_match_status") or cand.match_reason or "needs_review")
         sample = cand.sample_raw_values[0] if isinstance(cand.sample_raw_values, list) and cand.sample_raw_values else None
+        shown = _readable_token(cand.normalized_key, ctx)
+        customer_id = ctx.get("customer_id")
         _upsert_token_row(
             rows_by_token,
-            token=token,
+            token=shown,
             source="dsi",
             status=wl_status,
             resolution_status=pstatus if wl_status == "unresolved" else (ignored_reason or "ignored"),
             occurrence_count=int(cand.row_count or 0),
             quantity_impact=float(cand.total_units or 0),
-            sample_identifiers=str(sample) if sample else token,
-            job_ids={int(cand.import_job_id)},
+            sample_identifiers=str(sample) if sample else shown,
+            job_ids={int(cand.import_job_id)} if cand.import_job_id is not None else set(),
             first_seen=cand.created_at,
             last_seen=cand.updated_at or cand.created_at,
+            row_key=f"dsi:{cand.import_job_id}:{cand.id}",
+            extra={
+                "scope_key": token,
+                "candidate_id": int(cand.id),
+                "actionable": True,
+                "category": "gap",
+                "identifier_type": _identifier_type(ctx),
+                "customer_id": int(customer_id) if customer_id is not None else None,
+                "fact_units": 0,
+                "count_basis": "staging",
+                "counts_as_facts": False,
+            },
         )
 
 
@@ -245,8 +313,15 @@ async def _merge_cpor_claim_tokens(db: AsyncSession, rows_by_token: dict[str, di
 
 
 async def _merge_cst_tokens(db: AsyncSession, rows_by_token: dict[str, dict[str, Any]]) -> None:
-    """CST product tokens (needs_review / ignored) — catalogue-gap surface (BACKLOG-129)."""
-    from app.services.imports.cst_mapping_candidates import CST_PRODUCT_ENTITY
+    """One row per CST product candidate. Scoped keys stay internal; the token shown is readable.
+
+    Actionable rows are needs_review or ignored as ignore_no_catalogue. Catalogue-has-product
+    ignores stay on the list as their own non-actionable rows and are not added into a gap.
+    Counts are that candidate's recorded staging lines and units, not facts and not a sum across jobs.
+    """
+    from app.models.dimensions import DimCustomer
+    from app.models.ingestion import ImportJob
+    from app.services.imports.cst_mapping_candidates import CST_PRODUCT_ENTITY, cst_gap_actionable
 
     candidates = (
         await db.execute(
@@ -256,20 +331,37 @@ async def _merge_cst_tokens(db: AsyncSession, rows_by_token: dict[str, dict[str,
             )
         )
     ).scalars().all()
+    job_ids = {int(c.import_job_id) for c in candidates if c.import_job_id is not None}
+    jobs = {
+        int(job.id): job
+        for job in (
+            await db.execute(select(ImportJob).where(ImportJob.id.in_(job_ids)))
+        ).scalars().all()
+    } if job_ids else {}
+    customer_ids = {
+        int(c.context["customer_id"])
+        for c in candidates
+        if isinstance(c.context, dict) and c.context.get("customer_id") is not None
+    }
+    customers = {
+        int(row.id): row.name
+        for row in (
+            await db.execute(
+                select(DimCustomer.id, DimCustomer.name).where(DimCustomer.id.in_(customer_ids))
+            )
+        ).all()
+    } if customer_ids else {}
 
     for cand in candidates:
-        token = _norm_token(cand.normalized_key)
-        if not token:
+        scope = _norm_token(cand.normalized_key)
+        if not scope:
             continue
         ctx = cand.context if isinstance(cand.context, dict) else {}
-        if cand.status == "ignored" and ctx.get("catalogue_gap") is False:
-            # Ignored although an identifier on its rows matched a catalogue product: not a gap (D-068).
-            continue
+        actionable = cst_gap_actionable(cand.status, ctx)
+        shown = _readable_token(cand.normalized_key, ctx)
         ignored_reason = None
         if cand.status == "ignored":
-            ignored_reason = str(
-                ctx.get("steward_ignore_reason_code") or "ignore_no_catalogue"
-            )
+            ignored_reason = str(ctx.get("steward_ignore_reason_code") or "ignored")
         wl_status: WorklistStatus = "ignored" if cand.status == "ignored" else "unresolved"
         pstatus = str(ctx.get("product_match_status") or cand.match_reason or "needs_review")
         sample = (
@@ -277,18 +369,36 @@ async def _merge_cst_tokens(db: AsyncSession, rows_by_token: dict[str, dict[str,
             if isinstance(cand.sample_raw_values, list) and cand.sample_raw_values
             else None
         )
+        job = jobs.get(int(cand.import_job_id)) if cand.import_job_id is not None else None
+        customer_id = ctx.get("customer_id")
+        tenant = getattr(job, "tenant_id", None) or "default"
         _upsert_token_row(
             rows_by_token,
-            token=token,
+            token=shown,
             source="cst",
             status=wl_status,
             resolution_status=pstatus if wl_status == "unresolved" else (ignored_reason or "ignored"),
             occurrence_count=int(cand.row_count or 0),
             quantity_impact=float(cand.total_units or 0),
-            sample_identifiers=str(sample) if sample else token,
+            sample_identifiers=str(sample) if sample else shown,
             job_ids={int(cand.import_job_id)} if cand.import_job_id is not None else set(),
             first_seen=cand.created_at,
             last_seen=cand.updated_at or cand.created_at,
+            row_key=f"cst:{tenant}:{customer_id or 0}:{cand.import_job_id}:{cand.id}",
+            extra={
+                "scope_key": scope,
+                "candidate_id": int(cand.id),
+                "actionable": actionable,
+                "category": "gap" if actionable else "not_a_gap",
+                "identifier_type": _identifier_type(ctx),
+                "customer_id": int(customer_id) if customer_id is not None else None,
+                "customer_label": customers.get(int(customer_id)) if customer_id is not None else None,
+                "fact_units": 0,
+                "count_basis": _staging_basis(job),
+                "counts_as_facts": False,
+                "job_import_mode": getattr(job, "import_mode", None),
+                "job_stage": getattr(job, "stage", None),
+            },
         )
 
 
@@ -343,6 +453,17 @@ async def _merge_cst_product_flags(db: AsyncSession, rows_by_token: dict[str, di
                 job_ids={int(job_id)},
                 first_seen=created_at,
                 last_seen=updated_at or created_at,
+                row_key=f"cst-flag:{job_id}:{code}:{token}:{pid if pid is not None else 'none'}",
+                extra={
+                    "actionable": False,
+                    "category": "warning",
+                    "candidate_id": None,
+                    "identifier_type": "barcode" if code == FLAG_BARCODE_MISSING else None,
+                    "fact_units": 0,
+                    "count_basis": "warning",
+                    "counts_as_facts": False,
+                    "scope_key": token,
+                },
             )
 
 
@@ -390,11 +511,13 @@ def _upsert_token_row(
     job_ids: set[int],
     first_seen: datetime | None,
     last_seen: datetime | None,
+    row_key: str | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> None:
-    key = token
+    key = row_key or token
     existing = rows_by_token.get(key)
     if existing is None:
-        rows_by_token[key] = {
+        row = {
             "token": token,
             "sources": [source],
             "status": status,
@@ -406,7 +529,22 @@ def _upsert_token_row(
             "last_seen": last_seen.isoformat() if last_seen else None,
             "affected_job_ids": sorted(job_ids),
             "deep_link": _deep_link(source, job_ids),
+            "row_id": key,
+            "scope_key": token,
+            "staging_line_count": occurrence_count,
+            "staging_units": quantity_impact,
+            "fact_units": 0,
+            "count_basis": "staging",
+            "counts_as_facts": False,
+            "actionable": True,
+            "category": "gap",
+            "candidate_id": None,
+            "identifier_type": None,
+            "customer_label": None,
         }
+        if extra:
+            row.update(extra)
+        rows_by_token[key] = row
         return
 
     if source not in existing["sources"]:
@@ -418,6 +556,8 @@ def _upsert_token_row(
         existing["status"] = "ignored"
     existing["occurrence_count"] += occurrence_count
     existing["quantity_impact"] += quantity_impact
+    existing["staging_line_count"] = existing["occurrence_count"]
+    existing["staging_units"] = existing["quantity_impact"]
     merged_jobs = set(existing["affected_job_ids"]) | job_ids
     existing["affected_job_ids"] = sorted(merged_jobs)
     existing["deep_link"] = _deep_link(existing["sources"][0], merged_jobs)
@@ -428,7 +568,7 @@ def _upsert_token_row(
 
 
 def _deep_link(source: str, job_ids: set[int]) -> dict[str, str]:
-    jid = min(job_ids) if job_ids else None
+    jid = max(job_ids) if job_ids else None
     if source == "dsi" and jid is not None:
         return {
             "href": f"/admin/imports?job={jid}&entity=product",

@@ -45,7 +45,9 @@ def _session_returning(*batches):
 
     session.scalars.side_effect = _scalars
     session.scalar.return_value = None
-    session.execute.return_value = MagicMock()
+    executed = MagicMock()
+    executed.all.return_value = []
+    session.execute.return_value = executed
     return session
 
 
@@ -102,6 +104,7 @@ def test_preview_counts_and_dsi_facts_flag(mock_idx: MagicMock) -> None:
         product_id=None,
     )
     session = _session_returning([cand], [claim], [])
+    session.execute.return_value.all.return_value = [(200, "GAP-SKU", 1)]
     with patch(
         "app.services.imports.product_master_gap_resolve._shipment_counts_by_key",
         return_value={"GAP-SKU": (1, {100})},
@@ -169,7 +172,11 @@ def test_apply_repoints_and_skips_dsi_facts(mock_idx: MagicMock, mock_inv: Magic
         [claim],
         [],
     )
+    session.execute.return_value.all.return_value = [(200, "GAP-SKU", 1)]
     with patch(
+        "app.services.imports.product_master_gap_resolve._shipment_counts_by_key",
+        return_value={"GAP-SKU": (1, {100})},
+    ), patch(
         "app.services.imports.product_master_gap_resolve._unresolved_shipment_rows",
         return_value=[ship],
     ):
@@ -204,7 +211,8 @@ def test_apply_idempotent_when_already_resolved(mock_idx: MagicMock, _inv: Magic
     out = apply_gap_resolve(session, tokens=["GAP-SKU"], confirm=True, write_alias=False)
     assert out["ok"] is True
     item = out["items"][0]
-    assert item["action"] == "repointed"
+    assert item["action"] == "skipped_no_lines"
+    assert item["reason"] == "no intended line in this candidate's job and customer scope"
     assert item["updated"]["shipment_lines"] == 0
     assert item["updated"]["dsi_staging_candidates"] == 0
     assert item["updated"]["cpor_claim_lines"] == 0

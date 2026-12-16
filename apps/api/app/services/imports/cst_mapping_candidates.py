@@ -66,6 +66,29 @@ _STEWARD_RESOLVABLE_STATUSES = frozenset({"pending", "unresolved", "ai_suggested
 _CST_READY_SCORE_THRESHOLD = 0.90
 #: Ignore reason when an identifier on the rows matched a catalogue product: not a catalogue gap.
 IGNORE_CATALOGUE_HAS_PRODUCT = "ignore_catalogue_has_product"
+IGNORE_NO_CATALOGUE = "ignore_no_catalogue"
+
+
+def cst_gap_actionable(status: str | None, context: dict | None) -> bool:
+    """Who is a catalogue gap: needs_review, or ignored as ignore_no_catalogue.
+
+    List, scan, preview and apply share this. An ignore because the catalogue
+    already has the product is not a gap. A legacy ignored row with no reason
+    counts only when it was explicitly marked catalogue_gap. Identifier-conflict
+    warnings are a separate list, not this predicate.
+    """
+    state = str(status or "")
+    ctx = context if isinstance(context, dict) else {}
+    if state == "needs_review":
+        return True
+    if state != "ignored":
+        return False
+    code = str(ctx.get("steward_ignore_reason_code") or "").strip()
+    if code == IGNORE_NO_CATALOGUE:
+        return True
+    if code:
+        return False
+    return ctx.get("catalogue_gap") is True
 
 
 def classify_cst_candidate_plan_class(cand: dict[str, Any]) -> tuple[str, bool]:
@@ -553,55 +576,107 @@ def cst_candidate_job_ids(session: Session, job_id: int) -> tuple[int, ...]:
     return (job_id,)
 
 
-def _patch_staging_for_resolved_candidate(
-    session: Session, cand: ImportEntityMappingCandidate
-) -> None:
-    entity_id = cand.suggested_entity_id
-    if entity_id is None:
-        return
+def _staging_scope_where(session: Session, cand: ImportEntityMappingCandidate) -> list | None:
+    """SQL scope for this candidate: its job, and its customer when the key is scoped.
+
+    None means the customer token is on the candidate and no staged row carries it, so the
+    patch must not widen to other customers.
+    """
     Line = ImportCustomerSellthroughStagingLine
+    where: list = [Line.import_job_id == cand.import_job_id]
     ctx = cand.context or {}
-    token = ctx.get("token", cand.normalized_key)
-    # One file is one job (D-067), so a group job can hold hundreds of thousands of lines. Narrow in
-    # SQL to the candidate's customer and to lines still open, and read only the identifying columns.
-    where = [Line.import_job_id == cand.import_job_id]
     if "customer_token" in ctx:
         raws = session.scalars(select(Line.raw_customer_token).where(*where).distinct()).all()
         mine = [r for r in raws if customer_token(r) == ctx["customer_token"]]
+        if not mine:
+            return None
         clauses = [Line.raw_customer_token.in_([r for r in mine if r is not None])]
         if None in mine:
             clauses.append(Line.raw_customer_token.is_(None))
         where.append(or_(*clauses))
+    return where
+
+
+def _open_line_ids_for_resolved_candidate(
+    session: Session, cand: ImportEntityMappingCandidate
+) -> list[int]:
+    """Line ids the steward patch would update. No writes.
+
+    A customer decision updates nothing here: Validate assigned rows does that work.
+    """
     if cand.entity_type == CST_CUSTOMER_ENTITY:
-        # A customer decision changes aliases, VAT, locations, listing seeds and receipts for every
-        # row of that token. Validate does all of it per row, so the rows wait for Validate assigned
-        # rows (mark_customer_decisions_pending) instead of being patched here.
-        return
+        return []
+    where = _staging_scope_where(session, cand)
+    if where is None:
+        return []
+    Line = ImportCustomerSellthroughStagingLine
+    ctx = cand.context or {}
+    token = ctx.get("token", cand.normalized_key)
     if cand.entity_type == CST_PRODUCT_ENTITY:
-        token_cols = (Line.raw_product_token, Line.raw_part_number_token, Line.raw_barcode_token,
-                      Line.raw_sales_model_token, Line.raw_article_token)
-        rows = session.execute(select(Line.id, *token_cols).where(*where, Line.resolved_product_id.is_(None))).all()
-        names = ("raw_product_token", "raw_part_number_token", "raw_barcode_token",
-                 "raw_sales_model_token", "raw_article_token")
-        ids = [r.id for r in rows if _product_token_key(line_primary_token(dict(zip(names, r[1:])))) == token]
+        token_cols = (
+            Line.raw_product_token, Line.raw_part_number_token, Line.raw_barcode_token,
+            Line.raw_sales_model_token, Line.raw_article_token,
+        )
+        rows = session.execute(
+            select(Line.id, *token_cols).where(*where, Line.resolved_product_id.is_(None))
+        ).all()
+        names = (
+            "raw_product_token", "raw_part_number_token", "raw_barcode_token",
+            "raw_sales_model_token", "raw_article_token",
+        )
+        return [
+            r.id for r in rows
+            if _product_token_key(line_primary_token(dict(zip(names, r[1:])))) == token
+        ]
+    if cand.entity_type == CST_LOCATION_ENTITY:
+        rows = session.execute(
+            select(Line.id, Line.raw_location_token).where(*where, Line.resolved_location_id.is_(None))
+        ).all()
+        return [r.id for r in rows if _location_token_key(r.raw_location_token) == token]
+    return []
+
+
+def _patch_staging_for_resolved_candidate(
+    session: Session, cand: ImportEntityMappingCandidate
+) -> int:
+    """Write the steward's product or location onto the open lines. Returns how many lines changed."""
+    entity_id = cand.suggested_entity_id
+    if entity_id is None:
+        return 0
+    ids = _open_line_ids_for_resolved_candidate(session, cand)
+    if not ids:
+        return 0
+    Line = ImportCustomerSellthroughStagingLine
+    if cand.entity_type == CST_PRODUCT_ENTITY:
         for chunk in _chunks(ids):
-            session.execute(update(Line).where(Line.id.in_(chunk))
-                            .values(resolved_product_id=int(entity_id), product_match_tier="steward")
-                            .execution_options(synchronize_session=False))
+            session.execute(
+                update(Line).where(Line.id.in_(chunk))
+                .values(resolved_product_id=int(entity_id), product_match_tier="steward")
+                .execution_options(synchronize_session=False)
+            )
             # The load step takes only rows marked resolved; a steward-mapped row is one (as a
             # re-process would mark it). Without this, mapped rows never reached the facts.
-            session.execute(update(Line).where(Line.id.in_(chunk), Line.resolved_customer_id.is_not(None),
-                                               Line.resolution_status.in_(tuple(_STEWARD_RESOLVABLE_STATUSES)))
-                            .values(resolution_status="resolved").execution_options(synchronize_session=False))
+            session.execute(
+                update(Line).where(
+                    Line.id.in_(chunk),
+                    Line.resolved_customer_id.is_not(None),
+                    Line.resolution_status.in_(tuple(_STEWARD_RESOLVABLE_STATUSES)),
+                )
+                .values(resolution_status="resolved")
+                .execution_options(synchronize_session=False)
+            )
         _expire_lines(session, ids)
-    elif cand.entity_type == CST_LOCATION_ENTITY:
-        rows = session.execute(select(Line.id, Line.raw_location_token)
-                               .where(*where, Line.resolved_location_id.is_(None))).all()
-        ids = [r.id for r in rows if _location_token_key(r.raw_location_token) == token]
+        return len(ids)
+    if cand.entity_type == CST_LOCATION_ENTITY:
         for chunk in _chunks(ids):
-            session.execute(update(Line).where(Line.id.in_(chunk)).values(resolved_location_id=int(entity_id))
-                            .execution_options(synchronize_session=False))
+            session.execute(
+                update(Line).where(Line.id.in_(chunk))
+                .values(resolved_location_id=int(entity_id))
+                .execution_options(synchronize_session=False)
+            )
         _expire_lines(session, ids)
+        return len(ids)
+    return 0
 
 
 def _chunks(ids: list[int], size: int = 5000):
