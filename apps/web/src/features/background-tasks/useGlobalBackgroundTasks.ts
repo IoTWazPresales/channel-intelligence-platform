@@ -12,6 +12,25 @@ const POLL_MS = 3000;
 /** Do not show client-only tasks as fake Queued after this age if the server never picked them up. */
 const CLIENT_ORPHAN_STALE_MS = 90_000;
 
+/** One finished attempt. `completed_at` changes when that job finishes again; the label does not. */
+export function backgroundTaskResultKey(task: {
+  task_id: string;
+  completed_at?: string | null;
+}): string {
+  return `${task.task_id}|${task.completed_at ?? ''}`;
+}
+
+/** Hide only the dismissed result. A later failure or success of the same job stays visible. */
+export function visibleBackgroundTasks(
+  tasks: BackgroundTaskRecord[],
+  dismissedResultKeys: ReadonlySet<string>
+): BackgroundTaskRecord[] {
+  return tasks.filter((task) => {
+    if (task.status !== 'failed' && task.status !== 'succeeded') return true;
+    return !dismissedResultKeys.has(backgroundTaskResultKey(task));
+  });
+}
+
 function mergeTasks(
   server: BackgroundTaskRecord[],
   client: ReturnType<typeof useBackgroundTaskRegistry.getState>['clientTasks']
@@ -21,8 +40,12 @@ function mergeTasks(
     byId.set(t.task_id, t);
   }
   const now = Date.now();
+  const settledJobIds = new Set(
+    server.filter((t) => t.status === 'succeeded' || t.status === 'failed').map((t) => t.import_job_id)
+  );
   for (const c of Object.values(client)) {
     if (byId.has(c.taskId)) continue;
+    if (settledJobIds.has(c.importJobId)) continue;
     if (now - c.registeredAt > CLIENT_ORPHAN_STALE_MS) continue;
     byId.set(c.taskId, {
         task_id: c.taskId,
@@ -62,7 +85,7 @@ export function useGlobalBackgroundTasks() {
   const clearOlder = useBackgroundTaskRegistry((s) => s.clearOlderThan);
   const clientTaskCount = Object.keys(clientTasks).length;
   const [cancellingJobIds, setCancellingJobIds] = useState<Set<number>>(() => new Set());
-  const [dismissedFailedJobIds, setDismissedFailedJobIds] = useState<Set<number>>(() => new Set());
+  const [dismissedResultKeys, setDismissedResultKeys] = useState<Set<string>>(() => new Set());
 
   const listQuery = useQuery({
     queryKey: ['background-tasks-active'],
@@ -82,8 +105,8 @@ export function useGlobalBackgroundTasks() {
 
   const merged = useMemo(() => {
     const base = mergeTasks(listQuery.data?.tasks ?? [], clientTasks);
-    return base.filter((t) => t.status !== 'failed' || !dismissedFailedJobIds.has(t.import_job_id));
-  }, [listQuery.data?.tasks, clientTasks, dismissedFailedJobIds]);
+    return visibleBackgroundTasks(base, dismissedResultKeys);
+  }, [listQuery.data?.tasks, clientTasks, dismissedResultKeys]);
 
   const activeCount = useMemo(
     () => merged.filter((t) => t.status === 'running' || cancellingJobIds.has(t.import_job_id)).length,
@@ -92,7 +115,7 @@ export function useGlobalBackgroundTasks() {
 
   useEffect(() => {
     for (const t of listQuery.data?.tasks ?? []) {
-      if (t.status === 'running' || t.status === 'failed') removeClient(t.task_id);
+      if (t.status === 'running' || t.status === 'failed' || t.status === 'succeeded') removeClient(t.task_id);
     }
   }, [listQuery.data?.tasks, removeClient]);
 
@@ -130,18 +153,14 @@ export function useGlobalBackgroundTasks() {
     mutationFn: (importJobId: number) => retryImportJob(importJobId),
     onSuccess: (data) => {
       if (data.task_id) {
+        const shipment = data.kind === 'shipment_import';
         useBackgroundTaskRegistry.getState().registerTask({
           taskId: data.task_id,
           importJobId: data.job_id,
-          kind: 'dsi_pipeline',
-          label: `Import job ${data.job_id}`,
+          kind: shipment ? 'shipment_import' : 'dsi_pipeline',
+          label: shipment ? `Shipment import ${data.job_id}` : `Import job ${data.job_id}`,
         });
       }
-      setDismissedFailedJobIds((prev) => {
-        const next = new Set(prev);
-        next.delete(data.job_id);
-        return next;
-      });
       void qc.invalidateQueries({ queryKey: ['background-tasks-active'] });
       void qc.invalidateQueries({ queryKey: ['import-job', data.job_id] });
       void qc.invalidateQueries({ queryKey: ['dsi-async-validate-import-job', data.job_id] });
@@ -152,8 +171,9 @@ export function useGlobalBackgroundTasks() {
 
   const dismissTask = useCallback(
     (task: BackgroundTaskRecord) => {
-      if (task.status === 'failed') {
-        setDismissedFailedJobIds((prev) => new Set(prev).add(task.import_job_id));
+      if (task.status === 'failed' || task.status === 'succeeded') {
+        const key = backgroundTaskResultKey(task);
+        setDismissedResultKeys((prev) => new Set(prev).add(key));
       } else {
         removeClient(task.task_id);
       }

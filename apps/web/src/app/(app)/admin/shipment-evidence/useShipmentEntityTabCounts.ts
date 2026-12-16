@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 
 import { apiGet } from '@/lib/api';
 
+import { sumShipmentNeedsReview } from './shipmentImportWizardRouting';
 import { SHIPMENT_STEWARD_CONFIG } from './shipmentSteward.config';
 import { SHIPMENT_ENTITY_TAB_DEFS, type ShipmentEntityTabId } from './shipmentEntityTabs';
 
@@ -41,5 +42,9 @@ export function useShipmentEntityTabCounts(importJobId: number, enabled: boolean
     }
   }
 
-  return { counts, openByTab, tabCountsQuery };
+  const needsReviewCount = tabCountsQuery.isSuccess
+    ? sumShipmentNeedsReview(tabCountsQuery.data?.counts)
+    : null;
+
+  return { counts, openByTab, tabCountsQuery, needsReviewCount };
 }

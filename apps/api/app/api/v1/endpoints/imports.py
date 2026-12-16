@@ -74,6 +74,11 @@ from app.worker.celery_app import celery_app
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+
+def _open_import_job_session():
+    """Open the process sync session used by import-job retry writes."""
+    return SessionLocal()
+
 # N-0086 role gates (reads stay sign-in only; the router already requires sign-in).
 # Steward writes: resolve / map / ignore candidates, bulk steward actions, resolution plans and the
 # DSI / CST / shipment pipeline steps. Admin always passes require_roles.
@@ -1521,6 +1526,8 @@ def _dispatch_cst_upload_job(job_id: int, *, claimed: bool = False) -> dict[str,
     the upload still completes. A dispatch that fails after the claim marks the job failed, so it
     is never left ``running`` with no task.
     """
+    from datetime import datetime, timezone
+
     from app.ingestion.pipeline import STAGE_FAILED
     from app.services.imports.import_job_background_metadata import (
         clear_background_task_metadata_on_job,
@@ -1546,6 +1553,7 @@ def _dispatch_cst_upload_job(job_id: int, *, claimed: bool = False) -> dict[str,
                 job.status = "failed"
                 job.stage = STAGE_FAILED
                 job.error_summary = message
+                job.completed_at = datetime.now(timezone.utc)
                 db.add(job)
                 db.commit()
         return {"outcome": "error", "error": message, "status": "failed", "stage": STAGE_FAILED}
@@ -2121,10 +2129,21 @@ async def post_retry_import_job(
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
-    """Re-enqueue ``imports.process_job`` for a failed job (same pattern as validate/revalidate)."""
+    """Re-enqueue the canonical worker for a failed job.
+
+    Shipment apply retries ``imports.shipment_apply`` when that attempt committed
+    no facts. Shipment validation and every other importer still use
+    ``imports.process_job``.
+    """
     import asyncio
 
-    from app.services.imports.import_job_task_control import prepare_import_job_retry_sync
+    from app.services.imports.import_job_background_metadata import pipeline_dispatch_conflict_message
+    from app.services.imports.import_job_task_control import (
+        ShipmentApplyRetryBlocked,
+        prepare_failed_shipment_apply_retry_sync,
+        prepare_import_job_retry_sync,
+    )
+    from app.services.imports.import_pipeline_dispatch_claim import PipelineDispatchBusyError
 
     job = await db.get(ImportJob, job_id)
     if not job:
@@ -2136,7 +2155,40 @@ async def post_retry_import_job(
             detail={"error": "job_not_failed", "message": "Retry is only available when job status is failed."},
         )
 
+    slug = (job.template_slug or "").strip()
+    mode = (job.import_mode or "").strip().lower()
+
+    def _store_slot(task_id: str | None) -> None:
+        if not task_id:
+            return
+        with SessionLocal() as meta_db:
+            j_meta = meta_db.get(ImportJob, job_id)
+            if j_meta is not None:
+                set_task_slot_on_job(j_meta, SLOT_MAIN, task_id=task_id)
+                meta_db.commit()
+
     def _work() -> dict[str, Any]:
+        if slug == "inbound_shipments" and mode == "apply":
+            with _open_import_job_session() as session:
+                prepare_failed_shipment_apply_retry_sync(session, job_id)
+            from app.api.v1.endpoints.shipment_evidence import _dispatch_shipment_apply
+
+            dispatched, task_id = _dispatch_shipment_apply(job_id)
+            if dispatched and task_id:
+                _store_slot(task_id)
+            if not dispatched:
+                with _open_import_job_session() as session:
+                    fresh = session.get(ImportJob, job_id)
+                return {
+                    "queued": False,
+                    "async": False,
+                    "job_id": job_id,
+                    "kind": "shipment_import",
+                    "status": fresh.status if fresh is not None else None,
+                    "stage": fresh.stage if fresh is not None else None,
+                }
+            return {"queued": True, "job_id": job_id, "task_id": task_id, "kind": "shipment_import"}
+
         with SessionLocal() as session:
             prepare_import_job_retry_sync(session, job_id)
             session.commit()
@@ -2147,22 +2199,37 @@ async def post_retry_import_job(
             in_process_thread_name=f"import-retry-{job_id}",
         )
         if dispatched and task_id:
-            with SessionLocal() as meta_db:
-                j_meta = meta_db.get(ImportJob, job_id)
-                if j_meta is not None:
-                    set_task_slot_on_job(j_meta, SLOT_MAIN, task_id=task_id)
-                    meta_db.commit()
+            _store_slot(task_id)
         if not dispatched:
             raise RuntimeError("Failed to enqueue import job retry")
-        return {"queued": True, "job_id": job_id, "task_id": task_id}
+        kind = "shipment_import" if slug == "inbound_shipments" else "dsi_pipeline"
+        return {"queued": True, "job_id": job_id, "task_id": task_id, "kind": kind}
 
     try:
         return await asyncio.to_thread(_work)
+    except ShipmentApplyRetryBlocked as exc:
+        raise HTTPException(status_code=409, detail={"error": exc.code, "message": str(exc)}) from exc
+    except PipelineDispatchBusyError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "pipeline_busy",
+                "message": pipeline_dispatch_conflict_message(job_id),
+            },
+        ) from exc
     except ValueError as exc:
         if str(exc) == "job_not_found":
             raise HTTPException(status_code=404, detail="Job not found") from exc
         if str(exc) == "job_not_failed":
             raise HTTPException(status_code=409, detail="Job is not in failed status") from exc
+        if str(exc) == "not_apply_failure":
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": "not_apply_failure",
+                    "message": "This failure is not a shipment apply. Retry validation from the job.",
+                },
+            ) from exc
         raise
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

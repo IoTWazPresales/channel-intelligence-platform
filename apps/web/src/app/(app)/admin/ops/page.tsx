@@ -72,7 +72,7 @@ export default function AdminOpsPage() {
         minWidth: 90,
         cellRenderer: (p: { data?: FailedJob }) =>
           p.data ? (
-            <Link component={NextLink} href={`/admin/imports?jobId=${p.data.id}`}>
+            <Link component={NextLink} href={`/admin/imports?job=${p.data.id}`}>
               #{p.data.id}
             </Link>
           ) : null,

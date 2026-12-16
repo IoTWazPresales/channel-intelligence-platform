@@ -882,6 +882,13 @@ def process_import_job_sync(db: Session, job_id: int, on_progress: Any = None) -
         else:
             errors = processor(db, job, df, mapping)
 
+        if (job.template_slug or "") == "inbound_shipments":
+            from app.services.imports.import_job_background_metadata import persisted_user_cancel
+
+            if persisted_user_cancel(db, job):
+                db.rollback()
+                return db.get(ImportJob, job_id)
+
         meta_after = job.staged_metadata if isinstance(job.staged_metadata, dict) else {}
         if handler == "customer_sell_through" and meta_after.get("customer_sellthrough_error"):
             job.stage = STAGE_FAILED
@@ -911,6 +918,12 @@ def process_import_job_sync(db: Session, job_id: int, on_progress: Any = None) -
             with SessionLocal() as fresh_db:
                 job = fresh_db.get(ImportJob, job_id)
                 if job:
+                    from app.services.imports.import_job_background_metadata import persisted_user_cancel
+
+                    if (job.template_slug or "") == "inbound_shipments" and persisted_user_cancel(
+                        fresh_db, job
+                    ):
+                        return job
                     job.status = "failed"
                     job.stage = STAGE_FAILED
                     job.error_summary = err_msg

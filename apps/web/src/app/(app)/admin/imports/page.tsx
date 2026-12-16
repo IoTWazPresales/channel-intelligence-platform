@@ -87,15 +87,27 @@ import {
   notifyDsiAsyncPipelineStarted,
   refetchDsiImportJobStewardQueries,
 } from '@/app/(app)/admin/imports/dsi';
-import { notifyShipmentAsyncPipelineStarted } from '@/app/(app)/admin/shipment-evidence/shipmentSteward.engineConfig';
+import {
+  notifyShipmentApplyStarted,
+  notifyShipmentAsyncPipelineStarted,
+} from '@/app/(app)/admin/shipment-evidence/shipmentSteward.engineConfig';
+import { invalidateShipmentStewardTabCounts } from '@/app/(app)/admin/shipment-evidence/shipmentSteward.config';
+import { useShipmentEntityTabCounts } from '@/app/(app)/admin/shipment-evidence/useShipmentEntityTabCounts';
 import { deriveDsiJobDisplayState } from '@/app/(app)/admin/imports/dsi/dsiJobDisplayState';
 import {
   dsiJobHasValidationComplete,
   dsiWizardActiveStepFromServer,
 } from '@/app/(app)/admin/imports/dsi/dsiImportWizardRouting';
 import {
-  shipmentJobHasValidationComplete,
-  shipmentPipelineInFlight as shipmentJobPipelineInFlight,
+  readImportJobIdParam,
+  shipmentAttemptPollIntervalMs,
+  shipmentAttemptMayArmPolling,
+  shipmentAttemptSnapshotCurrent,
+  shipmentAuthoritativeJob,
+  shipmentFocusedJobId,
+  shipmentOperatorView,
+  shipmentOutcomeCopy,
+  shipmentStepAfterServerDerivation,
   shipmentWizardActiveStepFromServer,
 } from '@/app/(app)/admin/shipment-evidence/shipmentImportWizardRouting';
 
@@ -625,6 +637,11 @@ function AdminImportsPageContent() {
   const [shipmentMappingResetBanner, setShipmentMappingResetBanner] = useState(false);
   const prevShipmentMappingJobIdRef = useRef<number | null>(null);
   const [shipmentValidateAsync, setShipmentValidateAsync] = useState(false);
+  const [shipmentApplyAsync, setShipmentApplyAsync] = useState(false);
+  const [shipmentSessionUpload, setShipmentSessionUpload] = useState<{
+    jobId: number;
+    urlJobId: number | null;
+  } | null>(null);
   const [dsiValidateAsync, setDsiValidateAsync] = useState(false);
   // DSI apply runs async on the worker too. Tracked separately from validate because apply transits
   // through stage `validated` on its way to `loaded` — the validate poll would mis-read that
@@ -638,10 +655,7 @@ function AdminImportsPageContent() {
     setDsiBulkUploadOpen(true);
   }, []);
 
-  const jobIdParam = useMemo(() => {
-    const v = searchParams.get('job');
-    return v && !Number.isNaN(Number(v)) ? Number(v) : null;
-  }, [searchParams]);
+  const jobIdParam = useMemo(() => readImportJobIdParam(searchParams), [searchParams]);
 
   const isPm = selectedSlug === 'product_master';
   const isDsi = selectedSlug === 'distributor_inventory';
@@ -920,7 +934,15 @@ function AdminImportsPageContent() {
     if (searchParams.get('template')) return;
     if (jobIdParam == null) return;
     if (!jobDetail || !visibleTemplates.length) return;
-    setLastJobId(jobDetail.id);
+    const shipmentUploadFocused =
+      jobDetail.template_slug === 'inbound_shipments' &&
+      shipmentFocusedJobId({
+        urlJobId: jobIdParam,
+        lastJobId,
+        sessionUploadJobId: shipmentSessionUpload?.jobId ?? null,
+        urlJobIdWhenUploadFinished: shipmentSessionUpload?.urlJobId ?? null,
+      }) !== jobIdParam;
+    if (!shipmentUploadFocused) setLastJobId(jobDetail.id);
     setSelectedSlug(jobDetail.template_slug ?? null);
     setIsJobRevisitMode(true);
     if (jobDetail.template_slug === 'product_master') {
@@ -956,8 +978,13 @@ function AdminImportsPageContent() {
         const derived = shipmentWizardActiveStepFromServer({
           stage: jobDetail.stage ?? '',
           status: jobDetail.status ?? '',
+          importMode: jobDetail.import_mode ?? null,
+          errorSummary: jobDetail.error_summary ?? null,
         });
-        if (derived != null) setActiveStep(derived);
+        if (!shipmentUploadFocused && shipmentDerivedStepRef.current.jobId !== jobDetail.id) {
+          shipmentDerivedStepRef.current = { jobId: jobDetail.id, step: derived };
+          if (derived != null) setActiveStep(derived);
+        }
       } else if (jobDetail.template_slug === 'customer_sell_through') {
         // Same as shipments: a loaded job opens on Apply (its result), any other on Validate & resolve.
         // Only the opening step: moving between Validate & resolve and Apply is left to the user.
@@ -980,7 +1007,7 @@ function AdminImportsPageContent() {
         setActiveStep(4);
       }
     }
-  }, [jobDetail, visibleTemplates, searchParams, jobIdParam]);
+  }, [jobDetail, visibleTemplates, searchParams, jobIdParam, lastJobId, shipmentSessionUpload]);
 
   useEffect(() => {
     if (jobIdParam == null || !jobDetailFetched) return;
@@ -1797,6 +1824,8 @@ function AdminImportsPageContent() {
 
   const dsiDerivedStepRef = useRef<{ jobId: number | null; step: number | null }>({ jobId: null, step: null });
   const shipmentDerivedStepRef = useRef<{ jobId: number | null; step: number | null }>({ jobId: null, step: null });
+  const shipmentAttemptStartedAtRef = useRef(0);
+  const shipmentWasInFlightRef = useRef(false);
 
   // Leaving a ?job= deep link (sidebar Import Center → bare /admin/imports) must reset wizard state.
   useEffect(() => {
@@ -1817,6 +1846,8 @@ function AdminImportsPageContent() {
     setLastApplyJobId(null);
     setShipmentMapDraft({});
     setShipmentValidateAsync(false);
+    setShipmentApplyAsync(false);
+    setShipmentSessionUpload(null);
     setDsiValidateAsync(false);
     setDsiApplyAsync(false);
     setUploadZoneExpanded(false);
@@ -2074,6 +2105,7 @@ function AdminImportsPageContent() {
       setLastJobId(data.id);
       if (selectedSlug === 'inbound_shipments') {
         setShipmentApplyWarning(null);
+        setShipmentSessionUpload({ jobId: data.id, urlJobId: jobIdParam });
       }
       if (selectedSlug === 'historical_lineup' && data.import_mode === 'validate') {
         setHistoricalValidatedJobId(data.id);
@@ -2104,56 +2136,117 @@ function AdminImportsPageContent() {
   const shipmentEvidenceUrlUnlock =
     jobIdParam != null && jobDetail?.template_slug === 'inbound_shipments';
 
-  const shipmentEvidenceJobPollUnlocked = upload.isSuccess || shipmentEvidenceUrlUnlock;
+  const shipmentEvidencePollJobId = shipmentFocusedJobId({
+    urlJobId: isShipmentEvidence || shipmentEvidenceUrlUnlock ? jobIdParam : null,
+    lastJobId: isShipmentEvidence || shipmentEvidenceUrlUnlock ? lastJobId : null,
+    sessionUploadJobId: isShipmentEvidence ? (shipmentSessionUpload?.jobId ?? null) : null,
+    urlJobIdWhenUploadFinished: isShipmentEvidence ? (shipmentSessionUpload?.urlJobId ?? null) : null,
+  });
 
-  /** Prefer post-upload `lastJobId` when it wins over a stale `?job=`; else URL id when detail confirms inbound; else wizard job. */
-  const shipmentEvidencePollJobId =
-    upload.isSuccess && isShipmentEvidence && lastJobId != null
-      ? lastJobId
-      : shipmentEvidenceUrlUnlock && jobIdParam != null
-        ? jobIdParam
-        : isShipmentEvidence && lastJobId != null
-          ? lastJobId
-          : null;
+  const shipmentEvidenceJobPollUnlocked = Boolean(
+    (isShipmentEvidence || shipmentEvidenceUrlUnlock) && shipmentEvidencePollJobId != null
+  );
 
-  const { data: shipmentImportJob } = useQuery({
-    queryKey: ['import-job', shipmentEvidencePollJobId],
-    queryFn: ({ signal }) => apiGet<Job>(`/api/v1/imports/jobs/${shipmentEvidencePollJobId!}`, { signal }),
-    enabled: Boolean(shipmentEvidenceJobPollUnlocked && shipmentEvidencePollJobId != null),
+  /** Job id for shipment column mapping + validate (matches steward poll id). */
+  const shipmentMappingJobId: number | null = shipmentEvidenceJobPollUnlocked ? shipmentEvidencePollJobId : null;
+  const shipmentFocusedJobIdRef = useRef<number | null>(shipmentMappingJobId);
+  shipmentFocusedJobIdRef.current = shipmentMappingJobId;
+
+  const shipmentFocusedQueryEnabled = Boolean(
+    shipmentMappingJobId != null && (isShipmentEvidence || shipmentEvidenceUrlUnlock)
+  );
+  const { data: shipmentFocusedJob } = useQuery({
+    queryKey: ['import-job', shipmentMappingJobId],
+    queryFn: ({ signal }) => apiGet<Job>(`/api/v1/imports/jobs/${shipmentMappingJobId!}`, { signal }),
+    enabled: shipmentFocusedQueryEnabled,
     refetchInterval: (q) => {
-      const j = q.state.data;
-      if (!j) return 1500;
-      const st = (j.stage || '').trim();
-      const sts = (j.status || '').trim();
-      if (sts === 'running') return 1500;
-      // Keep polling through async validate while still at mapping_ready — otherwise the job
-      // record never refreshes after the worker commits and the progress panel spins forever.
-      if (shipmentValidateAsync && st === 'shipment_mapping_ready') return 1500;
-      if (sts === 'completed' || sts === 'completed_with_errors') return 1500;
-      if (st === 'validated' || st === 'loaded' || st === 'failed') return false;
-      if (st === 'shipment_mapping_ready') return false;
-      return 1500;
+      if (shipmentValidateAsync || shipmentApplyAsync) return false;
+      const row = q.state.data;
+      if (!row || row.id !== shipmentMappingJobId) return false;
+      return (row.status || '').trim().toLowerCase() === 'running' ? 1500 : false;
+    },
+  });
+  const shipmentDetailJob =
+    shipmentFocusedJob != null &&
+    shipmentMappingJobId != null &&
+    shipmentFocusedJob.id === shipmentMappingJobId &&
+    (shipmentFocusedJob.template_slug === 'inbound_shipments' || isShipmentEvidence)
+      ? shipmentFocusedJob
+      : null;
+  const shipmentDetailRunning = (shipmentDetailJob?.status || '').trim().toLowerCase() === 'running';
+  const shipmentDetailApply =
+    shipmentDetailRunning && (shipmentDetailJob?.import_mode || '').trim().toLowerCase() === 'apply';
+
+  const shipmentValidatePollEnabled = Boolean(shipmentMappingJobId != null && shipmentValidateAsync);
+  const shipmentApplyPollEnabled = Boolean(shipmentMappingJobId != null && shipmentApplyAsync);
+
+  const { data: shipmentValidateSnapshot, dataUpdatedAt: shipmentValidateUpdatedAt } = useQuery({
+    // Dedicated key so this poll is not merged with `['import-job', jobIdParam]` (revisit flow).
+    queryKey: ['shipment-async-validate-import-job', shipmentMappingJobId],
+    queryFn: ({ signal }) => apiGet<Job>(`/api/v1/imports/jobs/${shipmentMappingJobId!}`, { signal }),
+    enabled: shipmentValidatePollEnabled,
+    refetchInterval: (q) => {
+      const startedAt = shipmentAttemptStartedAtRef.current;
+      const data = q.state.data;
+      if (!data || (startedAt > 0 && q.state.dataUpdatedAt < startedAt)) return 1500;
+      return shipmentAttemptPollIntervalMs(
+        {
+          stage: data.stage,
+          status: data.status,
+          importMode: data.import_mode,
+          errorSummary: data.error_summary,
+        },
+        'validate',
+        true
+      );
     },
   });
 
-  useEffect(() => {
-    if (!isShipmentEvidence || !shipmentImportJob) return;
-    const st = (shipmentImportJob.stage || '').trim();
-    const sts = (shipmentImportJob.status || '').trim();
-    if (
-      st === 'validated' ||
-      st === 'loaded' ||
-      st === 'failed' ||
-      sts === 'completed' ||
-      sts === 'completed_with_errors' ||
-      sts === 'failed'
-    ) {
-      setShipmentValidateAsync(false);
-    }
-  }, [isShipmentEvidence, shipmentImportJob?.stage, shipmentImportJob?.status]);
+  const { data: shipmentApplySnapshot, dataUpdatedAt: shipmentApplyUpdatedAt } = useQuery({
+    queryKey: ['shipment-async-apply-import-job', shipmentMappingJobId],
+    queryFn: ({ signal }) => apiGet<Job>(`/api/v1/imports/jobs/${shipmentMappingJobId!}`, { signal }),
+    enabled: shipmentApplyPollEnabled,
+    refetchInterval: (q) => {
+      const startedAt = shipmentAttemptStartedAtRef.current;
+      const data = q.state.data;
+      if (!data || (startedAt > 0 && q.state.dataUpdatedAt < startedAt)) return 1500;
+      return shipmentAttemptPollIntervalMs(
+        {
+          stage: data.stage,
+          status: data.status,
+          importMode: data.import_mode,
+          errorSummary: data.error_summary,
+        },
+        'apply',
+        true
+      );
+    },
+  });
 
-  /** Job id for shipment column mapping + validate (matches steward poll id). */
-  const shipmentMappingJobId: number | null = shipmentEvidencePollJobId ?? lastJobId ?? null;
+  const shipmentFreshValidate = shipmentAttemptSnapshotCurrent(
+    shipmentValidateSnapshot,
+    shipmentMappingJobId,
+    shipmentValidateUpdatedAt,
+    shipmentAttemptStartedAtRef.current
+  )
+    ? shipmentValidateSnapshot!
+    : null;
+  const shipmentFreshApply = shipmentAttemptSnapshotCurrent(
+    shipmentApplySnapshot,
+    shipmentMappingJobId,
+    shipmentApplyUpdatedAt,
+    shipmentAttemptStartedAtRef.current
+  )
+    ? shipmentApplySnapshot!
+    : null;
+  const shipmentImportJob = shipmentAuthoritativeJob({
+    applyAsync: shipmentApplyAsync,
+    validateAsync: shipmentValidateAsync,
+    freshApply: shipmentFreshApply,
+    freshValidate: shipmentFreshValidate,
+    focusedJob: shipmentDetailJob,
+  });
+
   const shipmentStageTrim = (shipmentImportJob?.stage || '').trim();
   const shipmentPostValidateRemap =
     Boolean(isJobRevisitMode) && ['validated', 'loaded'].includes(shipmentStageTrim);
@@ -2294,7 +2387,16 @@ function AdminImportsPageContent() {
       if (data.async) {
         notifyShipmentAsyncPipelineStarted(qc, data.jid, {
           taskId: data.taskId,
-          onSetAsync: setShipmentValidateAsync,
+          onSetAsync: (running) => {
+            if (!shipmentAttemptMayArmPolling(shipmentFocusedJobIdRef.current, data.jid)) return;
+            if (!running) {
+              setShipmentValidateAsync(false);
+              return;
+            }
+            shipmentAttemptStartedAtRef.current = Date.now();
+            setShipmentApplyAsync(false);
+            setShipmentValidateAsync(true);
+          },
         });
       }
       void qc.invalidateQueries({ queryKey: ['import-job', data.jid] });
@@ -2308,67 +2410,103 @@ function AdminImportsPageContent() {
 
   const shipmentStage = (shipmentImportJob?.stage || '').trim();
   const shipmentStatus = (shipmentImportJob?.status || '').trim();
-  const shipmentJobSnapshot = useMemo(
-    () => ({ stage: shipmentStage, status: shipmentStatus }),
-    [shipmentStage, shipmentStatus]
+  const shipmentReviewCountsEnabled = Boolean(
+    shipmentMappingJobId != null && !shipmentValidateAsync && !shipmentApplyAsync && shipmentStage === 'validated'
   );
-  const shipmentValidationComplete = shipmentJobHasValidationComplete(shipmentJobSnapshot);
-  const shipmentServerPipelineInFlight = shipmentJobPipelineInFlight(shipmentJobSnapshot);
-  const shipmentPipelineInFlight = Boolean(
-    shipmentValidateRun.isPending || shipmentValidateAsync || shipmentServerPipelineInFlight
+  const shipmentTabCounts = useShipmentEntityTabCounts(shipmentMappingJobId ?? 0, shipmentReviewCountsEnabled);
+  const shipmentCountsFresh =
+    shipmentReviewCountsEnabled &&
+    shipmentTabCounts.tabCountsQuery.isSuccess &&
+    !shipmentTabCounts.tabCountsQuery.isFetching &&
+    shipmentTabCounts.tabCountsQuery.data?.import_job_id === shipmentMappingJobId &&
+    (shipmentAttemptStartedAtRef.current === 0 ||
+      shipmentTabCounts.tabCountsQuery.dataUpdatedAt >= shipmentAttemptStartedAtRef.current);
+  const shipmentNeedsReviewCount = shipmentCountsFresh ? shipmentTabCounts.needsReviewCount : null;
+
+  const shipmentProgressEnabled = Boolean(
+    shipmentMappingJobId != null &&
+      (shipmentValidateAsync || (shipmentDetailRunning && !shipmentDetailApply && !shipmentApplyAsync))
   );
-  const shipmentValidatePollEnabled = Boolean(
-    isShipmentEvidence && shipmentMappingJobId != null && shipmentPipelineInFlight
+  const { data: shipmentProgress, dataUpdatedAt: shipmentProgressUpdatedAt } = useImportJobProgressQuery(
+    shipmentMappingJobId ?? undefined,
+    { enabled: shipmentProgressEnabled }
   );
-  const { data: shipmentProgress } = useImportJobProgressQuery(shipmentMappingJobId ?? undefined, {
-    enabled: shipmentValidatePollEnabled,
+  const shipmentProgressFromThisAttempt = shipmentValidateAsync
+    ? shipmentAttemptStartedAtRef.current > 0 &&
+      shipmentProgressUpdatedAt >= shipmentAttemptStartedAtRef.current
+    : shipmentProgressEnabled;
+  const shipmentClientAttempt = shipmentValidateAsync || shipmentApplyAsync;
+  const shipmentView = shipmentOperatorView({
+    job: shipmentImportJob
+      ? {
+          stage: shipmentImportJob.stage,
+          status: shipmentImportJob.status,
+          importMode: shipmentImportJob.import_mode,
+          errorSummary: shipmentImportJob.error_summary,
+        }
+      : null,
+    attempt: shipmentApplyAsync
+      ? 'apply'
+      : shipmentValidateAsync
+        ? 'validate'
+        : shipmentDetailRunning
+          ? shipmentDetailApply
+            ? 'apply'
+            : 'validate'
+          : null,
+    attemptSnapshotReady: shipmentClientAttempt ? shipmentImportJob != null : true,
+    progressPhase: shipmentProgress?.phase ?? null,
+    progressFromThisAttempt: shipmentProgressFromThisAttempt,
+    needsReviewCount: shipmentNeedsReviewCount,
   });
-  const shipmentProgressPhase = (shipmentProgress?.phase ?? '').trim();
-  const shipmentValidating = shipmentPipelineInFlight && !shipmentValidationComplete;
+  const shipmentOutcome = shipmentOutcomeCopy(shipmentView.state, shipmentNeedsReviewCount);
 
   useEffect(() => {
-    if (!isShipmentEvidence || lastJobId == null) return;
-    const job =
-      (shipmentImportJob?.id === lastJobId ? shipmentImportJob : null) ??
-      (jobDetail?.id === lastJobId && jobDetail.template_slug === 'inbound_shipments' ? jobDetail : null);
-    if (!job) return;
-    if (activeStep < 3 && jobIdParam !== lastJobId) return;
-
-    const derived = shipmentWizardActiveStepFromServer({
-      stage: String(job.stage ?? ''),
-      status: String(job.status ?? ''),
-    });
-    if (derived == null) return;
-
-    if ((shipmentPipelineInFlight || shipmentValidateAsync) && activeStep >= 5 && derived < 5) return;
-
-    if (shipmentDerivedStepRef.current.jobId !== lastJobId) {
-      shipmentDerivedStepRef.current = { jobId: lastJobId, step: null };
-    }
-    if (shipmentDerivedStepRef.current.step === derived) return;
-    shipmentDerivedStepRef.current = { jobId: lastJobId, step: derived };
-    setActiveStep((prev) => (prev === derived ? prev : derived));
-  }, [
-    isShipmentEvidence,
-    lastJobId,
-    jobIdParam,
-    activeStep,
-    shipmentImportJob,
-    jobDetail,
-    shipmentPipelineInFlight,
-    shipmentValidateAsync,
-  ]);
-
-  useEffect(() => {
-    if (!isShipmentEvidence || shipmentMappingJobId == null) return;
-    const phase = (shipmentProgress?.phase ?? '').trim();
-    if (phase !== 'complete' && phase !== 'failed') return;
     setShipmentValidateAsync(false);
+    setShipmentApplyAsync(false);
+    shipmentWasInFlightRef.current = false;
+    shipmentAttemptStartedAtRef.current = 0;
+  }, [shipmentMappingJobId]);
+
+  useEffect(() => {
+    if (!isShipmentEvidence && !shipmentEvidenceUrlUnlock) return;
+    const inFlight = shipmentView.state === 'validating' || shipmentView.state === 'applying';
+    if (inFlight) {
+      shipmentWasInFlightRef.current = true;
+      return;
+    }
+    if (!shipmentWasInFlightRef.current || shipmentMappingJobId == null) return;
+    shipmentWasInFlightRef.current = false;
+    setShipmentValidateAsync(false);
+    setShipmentApplyAsync(false);
     void qc.invalidateQueries({ queryKey: ['import-job', shipmentMappingJobId] });
     void qc.invalidateQueries({ queryKey: ['import-jobs'] });
     void qc.invalidateQueries({ queryKey: ['shipment-mapping-state', shipmentMappingJobId] });
     void qc.invalidateQueries({ queryKey: ['import-job-rows', shipmentMappingJobId] });
-  }, [isShipmentEvidence, shipmentMappingJobId, shipmentProgress?.phase, qc]);
+    void qc.invalidateQueries({ queryKey: ['background-tasks-active'] });
+    invalidateShipmentStewardTabCounts(qc, shipmentMappingJobId);
+  }, [isShipmentEvidence, shipmentEvidenceUrlUnlock, shipmentView.state, shipmentMappingJobId, qc]);
+
+  useEffect(() => {
+    if (!isShipmentEvidence || shipmentMappingJobId == null) return;
+    if (activeStep < 3 && jobIdParam !== shipmentMappingJobId) return;
+    const next = shipmentStepAfterServerDerivation({
+      remembered: shipmentDerivedStepRef.current,
+      jobId: shipmentMappingJobId,
+      derived: shipmentView.wizardStep,
+      userStep: activeStep,
+      holdBelowValidate: shipmentView.state === 'validating' || shipmentView.state === 'applying',
+    });
+    shipmentDerivedStepRef.current = next.remembered;
+    if (next.applyStep != null && next.applyStep !== activeStep) setActiveStep(next.applyStep);
+  }, [
+    isShipmentEvidence,
+    shipmentMappingJobId,
+    jobIdParam,
+    activeStep,
+    shipmentView.wizardStep,
+    shipmentView.state,
+  ]);
 
   const shipmentMappingDraftDirty = useMemo(() => {
     if (!shipmentMappingState?.file_headers?.length) return false;
@@ -2389,13 +2527,15 @@ function AdminImportsPageContent() {
     stage: string | null;
     template_slug?: string | null;
     import_mode?: string | null;
+    async?: boolean;
+    task_id?: string | null;
     unresolved_distributor_candidates?: number;
     unresolved_customer_candidates?: number;
   };
 
   const shipmentApplyMut = useMutation({
     mutationFn: async () => {
-      const id = shipmentEvidencePollJobId ?? lastJobId;
+      const id = shipmentMappingJobId;
       if (id == null) throw new Error('No import job');
       return apiPost<ShipmentApplyResponse>(`/api/v1/shipment-evidence/jobs/${id}/apply`, {});
     },
@@ -2404,6 +2544,18 @@ function AdminImportsPageContent() {
     },
     onSuccess: (data) => {
       const id = data.id;
+      if (data.async) {
+        notifyShipmentApplyStarted(qc, id, {
+          taskId: data.task_id ?? null,
+          onSetAsync: (running) => {
+            if (!shipmentAttemptMayArmPolling(shipmentFocusedJobIdRef.current, id)) return;
+            if (!running) return;
+            shipmentAttemptStartedAtRef.current = Date.now();
+            setShipmentValidateAsync(false);
+            setShipmentApplyAsync(true);
+          },
+        });
+      }
       void qc.invalidateQueries({ queryKey: ['import-job', id] });
       void qc.invalidateQueries({ queryKey: ['shipment-evidence-mapping-candidates', id] });
       const nd = data.unresolved_distributor_candidates;
@@ -4044,11 +4196,15 @@ function AdminImportsPageContent() {
                 <strong>Save &amp; continue to validate</strong> before running validation.
               </Alert>
             ) : null}
-            {shipmentValidating ? (
+            {shipmentView.showValidateProgress ? (
               <Stack spacing={1}>
                 <ImportJobValidateProgressPanel
-                  progress={shipmentProgress}
-                  isRunning={shipmentValidating}
+                  progress={
+                    shipmentView.visibleProgressPhase && shipmentProgress
+                      ? { ...shipmentProgress, phase: shipmentView.visibleProgressPhase }
+                      : undefined
+                  }
+                  isRunning
                   title="Shipment validation"
                   phases={SHIPMENT_PROGRESS_PHASES}
                   phaseDescriptions={SHIPMENT_PROGRESS_DESCRIPTIONS}
@@ -4062,33 +4218,47 @@ function AdminImportsPageContent() {
             {shipmentValidateRun.isError ? (
               <Alert severity="error">{safeDisplayError(shipmentValidateRun.error)}</Alert>
             ) : null}
-            {(shipmentEvidenceUrlUnlock || isShipmentEvidence) &&
-            shipmentEvidencePollJobId != null &&
-            shipmentEvidenceJobPollUnlocked &&
-            shipmentImportJob &&
-            shipmentValidationComplete ? (
-              <>
-                <Alert severity="success" data-testid="shipment-validate-finished">
-                  Validation complete. Resolve distributor and channel partner tokens below, then continue to Apply.
-                </Alert>
-                <ShipmentEntityStewardPanel
-                  importJobId={shipmentEvidencePollJobId}
-                  shipmentPipelineRunning={shipmentValidating}
-                  onInvalidate={() => {
-                    if (shipmentMappingJobId == null) return;
-                    void qc.invalidateQueries({ queryKey: ['import-job', shipmentMappingJobId] });
-                    void qc.invalidateQueries({ queryKey: ['shipment-mapping-state', shipmentMappingJobId] });
-                    void qc.invalidateQueries({ queryKey: ['import-job-rows', shipmentMappingJobId] });
-                  }}
-                  onAsyncPipelineStarted={(args) => {
-                    notifyShipmentAsyncPipelineStarted(qc, args.importJobId, {
-                      taskId: args.taskId,
-                      onSetAsync: setShipmentValidateAsync,
-                    });
-                  }}
-                />
-              </>
-            ) : !shipmentValidationComplete && !shipmentValidating ? (
+            {shipmentOutcome ? (
+              <Alert severity={shipmentOutcome.severity} data-testid="shipment-validate-finished">
+                {shipmentOutcome.title}
+                {shipmentImportJob?.error_summary &&
+                (shipmentView.state === 'failed' || shipmentView.state === 'completed_with_errors') ? (
+                  <Typography variant="body2" sx={{ mt: 0.5 }}>
+                    {shipmentImportJob.error_summary}
+                  </Typography>
+                ) : null}
+              </Alert>
+            ) : null}
+            {shipmentView.showSteward && shipmentMappingJobId != null ? (
+              <ShipmentEntityStewardPanel
+                importJobId={shipmentMappingJobId}
+                shipmentPipelineRunning={shipmentView.state === 'validating'}
+                onInvalidate={() => {
+                  if (shipmentMappingJobId == null) return;
+                  void qc.invalidateQueries({ queryKey: ['import-job', shipmentMappingJobId] });
+                  void qc.invalidateQueries({ queryKey: ['shipment-mapping-state', shipmentMappingJobId] });
+                  void qc.invalidateQueries({ queryKey: ['import-job-rows', shipmentMappingJobId] });
+                }}
+                onAsyncPipelineStarted={(args) => {
+                  notifyShipmentAsyncPipelineStarted(qc, args.importJobId, {
+                    taskId: args.taskId,
+                    onSetAsync: (running) => {
+                      if (!shipmentAttemptMayArmPolling(shipmentFocusedJobIdRef.current, args.importJobId)) {
+                        return;
+                      }
+                      if (!running) {
+                        setShipmentValidateAsync(false);
+                        return;
+                      }
+                      shipmentAttemptStartedAtRef.current = Date.now();
+                      setShipmentApplyAsync(false);
+                      setShipmentValidateAsync(true);
+                    },
+                  });
+                }}
+              />
+            ) : null}
+            {!shipmentView.showValidateProgress && !shipmentOutcome && !shipmentView.showSteward ? (
               <Alert severity="info">
                 Run validation below after mapping is saved. Steward candidates appear when validation completes.
               </Alert>
@@ -4101,18 +4271,19 @@ function AdminImportsPageContent() {
                   shipmentValidateRun.isPending ||
                   saveShipmentMapping.isPending ||
                   !shipmentGateOk ||
-                  shipmentValidating
+                  shipmentView.showValidateProgress ||
+                  shipmentView.state === 'applying'
                 }
                 onClick={() => void shipmentValidateRun.mutateAsync()}
                 data-testid="shipment-run-validation"
               >
-                {shipmentValidateRun.isPending || shipmentValidateAsync || shipmentValidating
+                {shipmentValidateRun.isPending || shipmentView.showValidateProgress
                   ? 'Validating…'
-                  : shipmentValidationComplete
+                  : shipmentView.validationComplete
                     ? 'Re-run validation'
                     : 'Run validation'}
               </Button>
-              {shipmentValidationComplete && !shipmentValidating ? (
+              {shipmentView.validationComplete && !shipmentView.showValidateProgress && shipmentView.state !== 'applying' ? (
                 <Button variant="outlined" onClick={() => setActiveStep(6)}>
                   Continue to apply
                 </Button>
@@ -4152,6 +4323,9 @@ function AdminImportsPageContent() {
                   setHistoricalValidatedJobId(null);
                   setIsJobRevisitMode(false);
                   setShipmentApplyWarning(null);
+                  setShipmentApplyAsync(false);
+                  setShipmentValidateAsync(false);
+                  setShipmentSessionUpload(null);
                   void router.replace('/admin/imports');
                 }}
                 testId="shipment-import-loaded-success"
@@ -4170,8 +4344,7 @@ function AdminImportsPageContent() {
                     {shipmentApplyWarning}
                   </Alert>
                 ) : null}
-                {shipmentApplyMut.isPending ||
-                (shipmentStatus === 'running' && shipmentStageTrim !== 'loaded') ? (
+                {shipmentApplyMut.isPending || shipmentView.state === 'applying' ? (
                   <LinearProgress data-testid="shipment-apply-running" />
                 ) : null}
                 <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap alignItems="center">
@@ -4180,11 +4353,11 @@ function AdminImportsPageContent() {
                     variant="contained"
                     color="primary"
                     size="large"
-                    disabled={shipmentApplyMut.isPending || shipmentStageTrim !== 'validated'}
+                    disabled={shipmentApplyMut.isPending || shipmentApplyAsync || shipmentView.state === 'applying' || shipmentStageTrim !== 'validated'}
                     onClick={() => void shipmentApplyMut.mutateAsync()}
                     data-testid="shipment-apply-import"
                   >
-                    {shipmentApplyMut.isPending ? 'Applying…' : 'Apply import'}
+                    {shipmentApplyMut.isPending || shipmentView.state === 'applying' ? 'Applying…' : 'Apply import'}
                   </Button>
                   {shipmentStageTrim !== 'validated' && shipmentStageTrim !== 'loaded' ? (
                     <Typography variant="caption" color="text.secondary">

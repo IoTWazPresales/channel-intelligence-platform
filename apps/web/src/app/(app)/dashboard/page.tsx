@@ -98,7 +98,7 @@ export default function DashboardPage() {
                     color={t.stale ? 'warning' : 'default'}
                     label={`${t.template_slug}: ${formatAgeHours(t.age_hours)}`}
                     component={NextLink}
-                    href={t.import_job_id ? `/admin/imports?jobId=${t.import_job_id}` : '/admin/imports'}
+                    href={t.import_job_id ? `/admin/imports?job=${t.import_job_id}` : '/admin/imports'}
                     clickable
                   />
                 ))}

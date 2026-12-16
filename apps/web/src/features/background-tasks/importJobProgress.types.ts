@@ -66,6 +66,8 @@ export type BackgroundTaskRecord = {
   task_state?: string | null;
   polled_at?: string;
   can_retry?: boolean;
+  /** When this result finished. Dismissal uses it so a later attempt is a new result. */
+  completed_at?: string | null;
 };
 
 export type BackgroundTasksListResponse = {
@@ -84,4 +86,5 @@ export type RetryImportJobResponse = {
   queued: boolean;
   job_id: number;
   task_id: string | null;
+  kind?: string | null;
 };

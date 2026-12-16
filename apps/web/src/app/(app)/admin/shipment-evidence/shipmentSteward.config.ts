@@ -91,6 +91,8 @@ export function invalidateShipmentImportJobStewardQueries(qc: QueryClient, impor
   invalidateShipmentStewardTabCounts(qc, importJobId);
   void qc.invalidateQueries({ queryKey: ['shipment-evidence-mapping-candidates', importJobId] });
   void qc.invalidateQueries({ queryKey: SHIPMENT_STEWARD_CONFIG.importJobQueryKey(importJobId) });
+  // One refetch of the existing menu. Succeeded rows are not polled.
+  void qc.invalidateQueries({ queryKey: ['background-tasks-active'] });
 }
 
 export async function refetchShipmentImportJobStewardQueries(qc: QueryClient, importJobId: number) {

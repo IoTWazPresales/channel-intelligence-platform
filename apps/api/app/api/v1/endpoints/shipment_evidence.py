@@ -30,7 +30,11 @@ from app.services.imports.import_background_slots import (
     SLOT_SHIPMENT_BULK,
     set_task_slot_on_job,
 )
-from app.services.imports.import_job_background_metadata import persist_pipeline_queued_at
+from app.services.imports.import_job_background_metadata import pipeline_dispatch_conflict_message
+from app.services.imports.import_pipeline_dispatch_claim import (
+    PipelineDispatchBusyError,
+    claim_import_pipeline_dispatch_sync,
+)
 from app.services.imports.shipment_bulk_steward_enqueue import (
     TASK_SHIPMENT_BULK_APPLY_PLANS,
     TASK_SHIPMENT_BULK_IGNORE,
@@ -1322,6 +1326,52 @@ def _clear_shipment_bulk_slot(job_id: int) -> None:
             sess.commit()
 
 
+def prepare_shipment_apply_dispatch(job_id: int) -> str:
+    """Open one sync session and claim shipment apply."""
+    with SessionLocal() as sync_db:
+        return claim_shipment_apply_in_session(sync_db, job_id)
+
+
+def claim_shipment_apply_in_session(sync_db: Session, job_id: int) -> str:
+    """Lock the shipment job and claim apply on the same guard validate uses.
+
+    Returns ``already_loaded`` when the locked row is already applied.
+    """
+    locked = sync_db.execute(
+        select(ImportJob).where(ImportJob.id == job_id).with_for_update()
+    ).scalar_one_or_none()
+    if locked is None or (locked.template_slug or "") != "inbound_shipments":
+        raise HTTPException(status_code=404, detail="Shipment import job not found")
+    if locked.stage == STAGE_LOADED:
+        sync_db.rollback()
+        return "already_loaded"
+    if locked.stage != STAGE_VALIDATED:
+        sync_db.rollback()
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "invalid_job_stage",
+                "message": (
+                    f"Job must be at stage {STAGE_VALIDATED!r} to apply; "
+                    f"current stage is {locked.stage!r}."
+                ),
+            },
+        )
+    try:
+        claim_import_pipeline_dispatch_sync(sync_db, job_id, import_mode="apply")
+    except PipelineDispatchBusyError as exc:
+        sync_db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "pipeline_busy",
+                "message": pipeline_dispatch_conflict_message(job_id),
+            },
+        ) from exc
+    sync_db.commit()
+    return "claimed"
+
+
 @router.post("/jobs/{job_id}/apply")
 async def apply_shipment_import_job(
     job_id: int,
@@ -1338,7 +1388,9 @@ async def apply_shipment_import_job(
     job = await db.get(ImportJob, job_id)
     if not job or (job.template_slug or "") != "inbound_shipments":
         raise HTTPException(status_code=404, detail="Shipment import job not found")
-    if job.stage == STAGE_LOADED:
+    outcome = await asyncio.to_thread(prepare_shipment_apply_dispatch, job_id)
+    if outcome == "already_loaded":
+        await db.refresh(job)
         unresolved_d = await _unresolved_shipment_mapping_candidate_count(db, job_id, SHIPMENT_DISTRIBUTOR_ENTITY)
         unresolved_c = await _unresolved_shipment_mapping_candidate_count(db, job_id, SHIPMENT_CUSTOMER_ENTITY)
         return {
@@ -1346,32 +1398,13 @@ async def apply_shipment_import_job(
             "already_applied": True,
             "id": job.id,
             "status": job.status,
-            "stage": job.stage,
+            "stage": STAGE_LOADED,
             "template_slug": job.template_slug,
             "import_mode": job.import_mode,
             "unresolved_distributor_candidates": unresolved_d,
             "unresolved_customer_candidates": unresolved_c,
             "auto_applied_candidate_count": 0,
         }
-    if job.stage != STAGE_VALIDATED:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "error": "invalid_job_stage",
-                "message": f"Job must be at stage {STAGE_VALIDATED!r} to apply; current stage is {job.stage!r}.",
-            },
-        )
-
-    # Mark running + record dispatch time before handing off, so progress/background UI are accurate
-    # the instant the request returns (mirrors the validate dispatch path).
-    with SessionLocal() as sync_db:
-        j = sync_db.get(ImportJob, job_id)
-        if j is None:
-            raise HTTPException(status_code=404, detail="Shipment import job not found")
-        j.import_mode = "apply"
-        j.status = "running"
-        persist_pipeline_queued_at(sync_db, j)
-        sync_db.commit()
 
     dispatched, task_id = _dispatch_shipment_apply(job_id)
 

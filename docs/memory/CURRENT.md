@@ -1,7 +1,12 @@
 # CURRENT state
 
-**Last updated:** 2026-12-15 (Mustek applied, DSI customer review deployed locally).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Local commits pending push.
+**Last updated:** 2026-12-16 (shipment progress committed and pushed, not deployed).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. The shipment progress work below is committed and pushed but not deployed. Do not treat it as live.
+
+## Inbound shipment progress (16 Dec, committed, not deployed)
+
+- Correction for `inbound_shipments`, reviewed by Claude Code, committed and pushed, not deployed or browser-smoked. Generic-retry inline 503 deferred as BACKLOG-309. The wizard loads the focused shipment job, including a fresh upload that has not changed the URL. A resting job uses that row; an in-flight validate or apply uses only its own fresh snapshot. Apply claims the existing pipeline dispatch lock. Finished shipment jobs stay on the existing task menu for 60 minutes, ordered by `completed_at`. Dismissal is one finished attempt (`task_id` plus `completed_at`), so dismissing validation does not hide a later apply. A failed apply with evidence and no facts retries through `imports.shipment_apply` and keeps stewardship. When the broker is down, that retry runs the same apply inline and returns the finished job. A second apply claim while one is busy returns 409. A job that already has facts, or has no evidence, is left for the operator. A user cancel records `completed_at`, so a later cancel of the same job stays visible after the first was dismissed. A user cancel is not written over as a successful validation or apply. A late response from a previous job does not start polling the job now on screen. Stewardship refresh invalidates the menu once. An unknown review count is not shown as ready. Job 1718 was not rerun. The running API, worker, and `next start` build do not contain this diff. Apply-retry concurrency was proven with a mocked lock, not Postgres.
+- `.cursor/rules/engineering-rules.mdc` is not in the tree. The memory palace still lists it. It was not invented.
 
 ## Mustek historical DSI (15 Dec, deployed locally)
 

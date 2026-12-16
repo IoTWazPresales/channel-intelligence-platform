@@ -335,6 +335,7 @@ def list_recent_failed_import_background_tasks_sync(*, limit: int = 10) -> list[
                     "task_state": "FAILURE",
                     "polled_at": now,
                     "can_retry": True,
+                    "completed_at": job.completed_at.isoformat() if job.completed_at is not None else None,
                 }
             )
         return out
@@ -344,10 +345,112 @@ async def list_active_import_background_tasks(*, limit: int = 40) -> list[dict[s
     return await asyncio.to_thread(list_active_import_background_tasks_sync, limit=limit)
 
 
+def shipment_completion_phase_label(
+    *,
+    stage: str,
+    status: str,
+    needs_review: int | None,
+    error_summary: str | None = None,
+) -> str:
+    """Menu caption for a finished shipment job. An unknown review count is not zero."""
+    if (error_summary or "").strip() == "Cancelled by user":
+        return "Cancelled by user"
+    stage_norm = (stage or "").strip().lower()
+    status_norm = (status or "").strip().lower()
+    if stage_norm == "loaded":
+        return "Applied"
+    if status_norm == "completed_with_errors":
+        if needs_review is not None and needs_review > 0:
+            return "Review required"
+        return "Finished with errors"
+    if needs_review is None:
+        return "Validation finished"
+    if needs_review > 0:
+        return "Review required"
+    return "Ready to apply"
+
+
+def recent_completed_shipment_jobs_select(cutoff: datetime):
+    """Finished shipment jobs ordered by when the attempt completed, not by job id."""
+    return (
+        select(ImportJob)
+        .where(ImportJob.archived_at.is_(None))
+        .where(ImportJob.template_slug == "inbound_shipments")
+        .where(ImportJob.status.in_(("completed", "completed_with_errors")))
+        .where(ImportJob.stage.in_(("validated", "loaded")))
+        .where(ImportJob.completed_at.is_not(None))
+        .where(ImportJob.completed_at >= cutoff)
+        .where(ImportJob.error_summary.is_distinct_from("Cancelled by user"))
+        .order_by(ImportJob.completed_at.desc(), ImportJob.id.desc())
+    )
+
+
+def list_recent_completed_shipment_background_tasks_sync(*, limit: int = 10) -> list[dict[str, Any]]:
+    """Recent finished inbound-shipment jobs so the existing task menu can be reopened."""
+    from sqlalchemy import func
+
+    from app.models.import_distributor_si import ImportEntityMappingCandidate
+
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=60)
+    now = datetime.now(timezone.utc).isoformat()
+    with SessionLocal() as session:
+        rows = list(session.scalars(recent_completed_shipment_jobs_select(cutoff).limit(limit)).all())
+        review_by_job: dict[int, int | None] = {int(job.id): 0 for job in rows}
+        if review_by_job:
+            try:
+                counted = session.execute(
+                    select(ImportEntityMappingCandidate.import_job_id, func.count())
+                    .where(ImportEntityMappingCandidate.import_job_id.in_(list(review_by_job)))
+                    .where(ImportEntityMappingCandidate.status == "needs_review")
+                    .group_by(ImportEntityMappingCandidate.import_job_id)
+                ).all()
+            except Exception:
+                logger.exception("shipment background review counts unavailable")
+                review_by_job = {job_id: None for job_id in review_by_job}
+            else:
+                for job_id, count in counted:
+                    review_by_job[int(job_id)] = int(count)
+        out: list[dict[str, Any]] = []
+        for job in rows:
+            kind = "shipment_import"
+            out.append(
+                {
+                    "task_id": f"shipment-done-{job.id}",
+                    "import_job_id": int(job.id),
+                    "kind": kind,
+                    "label": _task_label(job, kind=kind),
+                    "status": "succeeded",
+                    "template_slug": job.template_slug,
+                    "file_name": job.file_name,
+                    "phase": "complete",
+                    "phase_label": shipment_completion_phase_label(
+                        stage=str(job.stage or ""),
+                        status=str(job.status or ""),
+                        needs_review=review_by_job.get(int(job.id)),
+                        error_summary=str(job.error_summary) if job.error_summary else None,
+                    ),
+                    "current_row": 0,
+                    "total_rows": 0,
+                    "pct": 100 if (job.stage or "") == "loaded" else 0,
+                    "task_state": "SUCCESS",
+                    "polled_at": now,
+                    "completed_at": job.completed_at.isoformat() if job.completed_at is not None else None,
+                }
+            )
+        return out
+
+
 async def list_import_background_tasks_for_ui(*, limit: int = 40, failed_limit: int = 10) -> dict[str, Any]:
     active = await list_active_import_background_tasks(limit=limit)
     failed = await asyncio.to_thread(list_recent_failed_import_background_tasks_sync, limit=failed_limit)
+    completed = await asyncio.to_thread(list_recent_completed_shipment_background_tasks_sync, limit=failed_limit)
     active_ids = {t["import_job_id"] for t in active}
+    failed_ids = {t["import_job_id"] for t in failed}
     failed_deduped = [t for t in failed if t["import_job_id"] not in active_ids]
-    tasks = active + failed_deduped
+    completed_deduped = [
+        t
+        for t in completed
+        if t["import_job_id"] not in active_ids and t["import_job_id"] not in failed_ids
+    ]
+    tasks = active + failed_deduped + completed_deduped
     return {"tasks": tasks, "count": len(tasks), "active_count": len(active)}

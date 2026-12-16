@@ -27,7 +27,43 @@ async function shipmentWaitForBulkIdle(_importJobId: number): Promise<void> {
   /* shipment plan apply does not gate on bulk idle */
 }
 
-/** Wire shipment validate/revalidate async dispatch to nav bell + imports page progress. */
+const SHIPMENT_ATTEMPT_QUERY_KEY = {
+  validate: 'shipment-async-validate-import-job',
+  apply: 'shipment-async-apply-import-job',
+} as const;
+
+/**
+ * Wire one shipment attempt to the nav bell and drop that attempt's previous snapshot.
+ * Validate and apply keep separate query keys so one cache cannot finish the other.
+ * `onSetAsync` runs before the reset so the caller can stamp the attempt first.
+ */
+export function notifyShipmentAttemptStarted(
+  qc: QueryClient,
+  importJobId: number,
+  attempt: keyof typeof SHIPMENT_ATTEMPT_QUERY_KEY,
+  options: {
+    taskId?: string | null;
+    onSetAsync?: (running: boolean) => void;
+  }
+): void {
+  options.onSetAsync?.(true);
+  void qc.resetQueries({ queryKey: [SHIPMENT_ATTEMPT_QUERY_KEY[attempt], importJobId], exact: true });
+  void qc.resetQueries({ queryKey: ['import-job-pipeline-progress', importJobId], exact: true });
+  void qc.invalidateQueries({ queryKey: ['background-tasks-active'] });
+  void qc.invalidateQueries({ queryKey: ['import-job', importJobId] });
+  const taskId =
+    (options.taskId && String(options.taskId).trim()) || `shipment-${attempt}-client-${importJobId}`;
+  registerClientBackgroundTask({
+    taskId,
+    importJobId,
+    kind: 'shipment_import',
+    label:
+      attempt === 'apply'
+        ? `Applying shipment import ${importJobId}`
+        : `Validating shipment import ${importJobId}`,
+  });
+}
+
 export function notifyShipmentAsyncPipelineStarted(
   qc: QueryClient,
   importJobId: number,
@@ -36,17 +72,18 @@ export function notifyShipmentAsyncPipelineStarted(
     onSetAsync?: (running: boolean) => void;
   }
 ): void {
-  options.onSetAsync?.(true);
-  void qc.invalidateQueries({ queryKey: ['background-tasks-active'] });
-  void qc.invalidateQueries({ queryKey: ['import-job', importJobId] });
-  const taskId =
-    (options.taskId && String(options.taskId).trim()) || `shipment-pipeline-client-${importJobId}`;
-  registerClientBackgroundTask({
-    taskId,
-    importJobId,
-    kind: 'shipment_import',
-    label: `Validating shipment import ${importJobId}`,
-  });
+  notifyShipmentAttemptStarted(qc, importJobId, 'validate', options);
+}
+
+export function notifyShipmentApplyStarted(
+  qc: QueryClient,
+  importJobId: number,
+  options: {
+    taskId?: string | null;
+    onSetAsync?: (running: boolean) => void;
+  }
+): void {
+  notifyShipmentAttemptStarted(qc, importJobId, 'apply', options);
 }
 
 function shipmentNotifyAsyncPipelineStarted(

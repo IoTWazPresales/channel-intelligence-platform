@@ -19,6 +19,7 @@ import {
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 
+import { backgroundTaskHref } from './backgroundTaskHref';
 import { useGlobalBackgroundTasks } from './useGlobalBackgroundTasks';
 import type { BackgroundTaskRecord } from './importJobProgress.types';
 
@@ -50,16 +51,6 @@ function TaskProgress({ task }: { task: BackgroundTaskRecord }) {
       ) : null}
     </Box>
   );
-}
-
-function taskHref(task: BackgroundTaskRecord): string {
-  if (task.template_slug === 'inbound_shipments') {
-    return `/admin/imports?job_id=${task.import_job_id}`;
-  }
-  if (task.template_slug === 'distributor_inventory') {
-    return `/admin/mappings?import_job_id=${task.import_job_id}`;
-  }
-  return `/admin/imports?job_id=${task.import_job_id}`;
 }
 
 type UndoToast = {
@@ -155,6 +146,13 @@ export function GlobalBackgroundTasksIndicator() {
         <Box sx={{ px: 2, py: 1 }}>
           <Typography variant="subtitle2">Background tasks</Typography>
         </Box>
+        {retryMutation.isError ? (
+          <Alert severity="warning" sx={{ mx: 2, mb: 1 }}>
+            {retryMutation.error instanceof Error
+              ? retryMutation.error.message
+              : 'Retry did not start.'}
+          </Alert>
+        ) : null}
         {tasks.map((task) => {
           const cancelling = isCancelling(task.import_job_id);
           const isRunning = task.status === 'running';
@@ -164,7 +162,7 @@ export function GlobalBackgroundTasksIndicator() {
             <MenuItem
               key={task.task_id}
               component={isFailed ? 'div' : Link}
-              href={isFailed ? undefined : taskHref(task)}
+              href={isFailed ? undefined : backgroundTaskHref(task)}
               onClick={isFailed ? undefined : () => setAnchor(null)}
               sx={{ alignItems: 'flex-start', whiteSpace: 'normal', py: 1.25 }}
               data-testid={`background-task-${task.task_id}`}
@@ -189,7 +187,7 @@ export function GlobalBackgroundTasksIndicator() {
                   {cancelling
                     ? 'Cancelling…'
                     : isFailed
-                      ? 'Failed'
+                      ? (task.phase_label || 'Failed')
                       : (task.phase_label ?? 'Running')}
                 </Typography>
                 {isFailed ? (

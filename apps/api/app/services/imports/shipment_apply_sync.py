@@ -29,6 +29,7 @@ from app.models.shipment_evidence import ShipmentEvidenceLine
 from app.services.imports.import_job_background_metadata import (
     persist_clear_background_task_metadata,
     persist_pipeline_worker_started_at,
+    persisted_user_cancel,
 )
 from app.services.imports.shipment_apply_failure import record_shipment_apply_failure
 from app.services.imports.shipment_evidence_resolution_plan import (
@@ -218,6 +219,10 @@ def run_shipment_apply_sync(
     )
 
     job = db.get(ImportJob, job_id)
+    if job is not None:
+        if persisted_user_cancel(db, job):
+            db.rollback()
+            return {"id": job_id, "outcome": "cancelled"}
     if job is not None:
         job.stage = STAGE_LOADED
         # Mirror DSI apply completion: successful fact upsert → completed + loaded.

@@ -4699,3 +4699,15 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **Live verification remaining** — On the next signed-in 1714 review verify `e0403e12` with the job-only link. Check fast tab switches, suggestions above case codes, clean barcode labels and no high score on twins. Open Review suggestions, verify the default unchecked memory control and cancel. Browser capture timed out twice after deploy. Previous release's counts, provisional confirmation and alias display were verified. Check combined template/job deep link separately.
 
 **TRIGGER** — Warren names the finance role, or a live CPOR import needs one of these rows.
+
+---
+
+## BACKLOG-309 — Generic import retry reports an inline run as a 503 (open, 16 Dec 2026)
+
+**Idea** — In `post_retry_import_job` (`apps/api/app/api/v1/endpoints/imports.py`, generic branch), `enqueue_import_worker_task` returns `dispatched=False` when the broker was unavailable and it already ran `imports.process_job` inline. The route raises `RuntimeError("Failed to enqueue import job retry")`, which becomes HTTP 503, even though the retry ran. The shipment-apply branch was corrected on 16 Dec to return the fresh job with `async: false`, as the canonical shipment Apply route does.
+
+**Why it matters** — When the broker is down, a DSI, sell-through or product-master retry that succeeded inline is reported as failed. The operator may retry again or report a false outage.
+
+**Regression traps** — Match the shipment branch: read the job again and return 200 with `queued: false`. Do not add a second dispatcher. The in-process-thread dev mode returns `dispatched=True` with no task id and must keep working.
+
+**TRIGGER** — The next change to import retry or to `import_dispatch.py`, or a broker outage report.

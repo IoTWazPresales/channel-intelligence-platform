@@ -154,6 +154,18 @@ def test_run_shipment_apply_sync_orchestration(monkeypatch) -> None:
         apply_mod, "write_shipment_facts_and_close_book",
         lambda db, job, on_progress=None: {"fact_rows": 1200, "closed": 0, "skipped_reason": None},
     )
+    monkeypatch.setattr(
+        "app.services.imports.woc_observation.shipment_distributor_ids_for_job",
+        lambda *_args, **_kwargs: [],
+    )
+    monkeypatch.setattr(
+        "app.services.shipping_digest.dispatch.dispatch_shipping_digest",
+        lambda **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        "app.services.imports.merged_id_leftover_check.run_import_complete_rail",
+        lambda *_args, **_kwargs: None,
+    )
 
     phases: list[str] = []
     out = apply_mod.run_shipment_apply_sync(

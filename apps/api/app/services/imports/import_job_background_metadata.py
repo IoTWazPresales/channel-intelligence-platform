@@ -11,9 +11,24 @@ from app.models.ingestion import ImportJob
 from app.utils.json_safe import to_jsonable
 
 # Celery states that mean work is still in flight (show in global background UI).
+CANCELLED_BY_USER = "Cancelled by user"
+
 ACTIVE_CELERY_STATES = frozenset({"PENDING", "STARTED", "PROGRESS"})
 
 TERMINAL_CELERY_STATES = frozenset({"SUCCESS", "FAILURE", "REVOKED"})
+
+
+def persisted_user_cancel(session: Session, job: ImportJob) -> bool:
+    """Reload cancel columns and report whether the user already cancelled this job.
+
+    Expires only those columns so a worker can see another transaction's commit
+    without dropping the rest of its pending work. A true result means the caller
+    rolls back instead of writing success.
+    """
+    session.expire(job, ["status", "error_summary"])
+    status = str(job.status or "").strip().lower()
+    summary = str(job.error_summary or "").strip()
+    return summary == CANCELLED_BY_USER and status == "failed"
 
 
 def job_db_indicates_pipeline_finished(job: ImportJob) -> bool:

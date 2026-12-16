@@ -12,6 +12,11 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-16 — Shipment progress (Assignment 01) reviewed and committed. Apply retry returns an inline finish, a busy claim returns 409, and cancel stamps `completed_at`. Generic retry inline 503 deferred as BACKLOG-309. Not deployed. Job 1718 was not rerun. See CURRENT.
+- 2026-12-16 — Shipment progress final corrections, still uncommitted. Dismissal is per finished attempt. A failed shipment apply with no facts retries through `imports.shipment_apply`. Cancel is not rewritten as success. Not deployed. Job 1718 was not rerun. See CURRENT.
+- 2026-12-16 — Shipment progress review corrections, still uncommitted. Focused job fetch restored for uploads without `?job=`, apply reuses the pipeline dispatch claim, and finished shipment jobs remain on the existing task menu. Not deployed. Job 1718 was not rerun. See CURRENT.
+- 2026-12-16 — Local uncommitted inbound-shipment progress resumption. Dedicated validate and apply polls, task links use `?job=`, review-required is separate from ready. Not deployed. Job 1718 was not rerun. See CURRENT.
+
 - 2026-12-15 — Mustek 1716 loaded. Deployed `faa7e34e` locally for DSI progress, customer search and Related names. Warren owns duplicate decisions. See BACKLOG-308.
 
 - 2026-12-15 — Supervisor deployed `0f410934` locally, including Mustek DSI fixes `ef319ca2`. Deployment checks passed. Warren owns job 1716 validation. CPOR and Listings paused. See CURRENT and BACKLOG-308.

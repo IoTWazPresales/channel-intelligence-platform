@@ -62,6 +62,11 @@ def record_shipment_apply_failure(
             job = db.get(ImportJob, job_id)
             if job is None:
                 return outcome
+            from app.services.imports.import_job_background_metadata import persisted_user_cancel
+
+            if persisted_user_cancel(db, job):
+                outcome["outcome"] = "cancelled"
+                return outcome
             row_number = int(source_row_number or evidence_line_id or 0)
             db.add(
                 ImportRowResult(
