@@ -33,8 +33,8 @@ programme:
     form: pre_history
     project_id: null
     root_commit: null
-  snapshot_revision: 2991
-  log_sha256: 92d9333aef9837c9ded4e417b54ffff16c6f455ab0f827185b58953686829940
+  snapshot_revision: 2992
+  log_sha256: 47d2d4fd9e47c35d76f3769b289d9944af61aa72f715c4eee1ce62dc4fdafb09
   acceptance_policy:
     milestone: operator
     root: operator
@@ -16284,6 +16284,19 @@ decisions:
     origin: operator
     status: accepted
     supersedes: D-0054
+  D-0154:
+    id: D-0154
+    scope: N-0102
+    statement: 'Discover name guesses (Warren, 2026-12-17 close-off brief): ''free search only'' (27 Nov close-off, commit
+      3bdf609a) meant no paid search key, not ''no name guesses''. Checked name guesses are approved: domains built from the
+      customer''s name variants (stored name, legal-suffix-stripped name, approved global aliases, names of customers merged
+      into it) with the tenant''s configured domain endings; proposed only when the host resolves; kept only when the fetched
+      home page title, site name or organisation name matches the customer under the existing scoring; always to review, never
+      auto-accepted; robots.txt and the polite fetch policy apply (D-0063 unchanged: a block is a stop). Implemented in web_discovery
+      candidates.py (source ''guess'') and scoring.py.'
+    origin: operator
+    status: accepted
+    supersedes: null
 evidence:
   EV-GOV008-REVIEW:
     id: EV-GOV008-REVIEW
@@ -20620,7 +20633,7 @@ deferred_findings:
   status: deferred
 ids:
   node: 5
-  decision: 153
+  decision: 154
   blocker: 22
   evidence: 213
   baseline: 18
