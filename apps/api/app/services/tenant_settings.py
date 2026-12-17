@@ -215,7 +215,7 @@ def _as_search_options(value: Any) -> dict[str, Any]:
         # startpage, wikipedia); a bare "za" fails inside every one of them.
         if not _SEARCH_REGION.fullmatch(region.strip()):
             raise ValueError("region must be country-language, for example za-en")
-        clean["region"] = region.strip()
+        clean["region"] = region.strip().lower()  # ddgs google does not lowercase it
     return clean
 
 

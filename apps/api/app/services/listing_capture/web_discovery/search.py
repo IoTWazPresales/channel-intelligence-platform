@@ -366,6 +366,22 @@ def _gate_key(provider: str, url: str) -> str:
     return f"search:{urlsplit(url).hostname}"
 
 
+_DDGS_SPACING_KEYS = (AUTO_GATE_KEY, f"search:{urlsplit(DDG_HTML_URL).hostname}")
+
+
+def _share_ddgs_spacing(getter: Any) -> None:
+    """Pauses are separate, spacing is not: auto may itself query DuckDuckGo, so the tenant's
+    min_interval holds between any two ddgs calls (and their robots requests)."""
+    try:
+        last = getter.policy.last_request_at
+        stamps = [last[key] for key in _DDGS_SPACING_KEYS if key in last]
+        if stamps:
+            for key in _DDGS_SPACING_KEYS:
+                last[key] = max(stamps)
+    except Exception:  # noqa: BLE001 - spacing bookkeeping never fails Preview
+        return
+
+
 def _run_provider(
     provider: str,
     query: str,
@@ -393,7 +409,9 @@ def _run_provider(
                 gate_key=gate_key,
                 spacing=spacing,
             )
+            _share_ddgs_spacing(getter)
         except Exception as exc:  # noqa: BLE001 - every ddgs error pauses and fails soft
+            _share_ddgs_spacing(getter)
             status = _exception_status(exc)
             reason = f"ddgs_{type(exc).__name__}"
             try:

@@ -410,7 +410,15 @@ def test_an_auto_error_pauses_only_auto_and_ddg_html_still_runs(ddgs_stub):
     assert store.get(DDG_KEY) is None
     assert getter.gate(DDG_KEY).stopped != STOP_PAUSED
 
-    # The next query: auto is skipped as paused, ddg_html searches again.
+    # Pauses are separate, spacing is shared: ddg_html waited the tenant interval after auto.
+    # Auto: robots, wait, call. ddg_html (robots cached): wait the interval again, then call.
+    assert clock.waits == [OPTIONS["min_interval_seconds"]] * 2
+    assert getter.policy.last_request_at[DDG_KEY] == getter.policy.last_request_at[
+        search.AUTO_GATE_KEY
+    ] == 2 * OPTIONS["min_interval_seconds"]
+
+    # A later run reads the stored record: auto is skipped as paused, ddg_html searches again.
+    getter, _web, _store, _clock = _getter(store=store, clock=clock)
     again = _run(getter, store, ("ddgs_auto", "ddg_html"), query="another query")
     assert again.attempts[0]["status"] == "paused"
     assert (again.status, again.provider) == ("ok", "ddg_html")
@@ -441,7 +449,7 @@ def test_ddg_html_answer_without_usable_urls_does_not_pause_and_falls_back(ddgs_
 @pytest.mark.parametrize("region", ["za-en", "ZA-en", "wt-wt", " us-en "])
 def test_country_language_regions_are_accepted(region):
     clean = ts.SETTING_VALIDATORS[ts.KEY_DISCOVERY_SEARCH_OPTIONS]({**OPTIONS, "region": region})
-    assert clean["region"] == region.strip()
+    assert clean["region"] == region.strip().lower()
 
 
 @pytest.mark.parametrize("empty", [False, True])
