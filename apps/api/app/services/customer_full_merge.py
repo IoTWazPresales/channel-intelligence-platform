@@ -7,7 +7,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.dimensions import DimCustomer
@@ -19,8 +20,11 @@ from app.services.customer_duplicate_groups import (
 )
 from app.services.customer_fk_discovery import discover_customer_fk_columns, extra_customer_ref_specs
 from app.services.customer_full_repoint import (
+    DERIVED_REPLACED_REASON,
     CustomerFullRepointAbortError,
     count_customer_fk_refs,
+    derived_rows_to_replace,
+    merge_key_collisions,
     repoint_customer_footprint_full,
 )
 
@@ -183,16 +187,27 @@ def preview_customer_full_merge(
     losers = [int(x) for x in member_ids if int(x) != kid]
 
     loser_plans: list[dict[str, Any]] = []
-    for lid in losers:
+    blocked_reasons: list[str] = []
+    for index, lid in enumerate(losers):
         fk_breakdown = [
             {"label": k, "count": v} for k, v in sorted(count_customer_fk_refs(db, lid).items())
         ]
+        derived = derived_rows_to_replace(db, lid)
+        # The same check the merge runs: a unique-key collision on kept rows blocks the merge.
+        collisions = merge_key_collisions(db, loser_id=lid, keeper_id=kid, earlier_loser_ids=losers[:index])
+        name = next((m.name for m in members if m.id == lid), None)
+        blocked_reasons += [f"{name} ({lid}): {c['reason']}" for c in collisions]
         loser_plans.append(
             {
                 "customer_id": lid,
                 "customer_code": next((m.code for m in members if m.id == lid), None),
-                "customer_name": next((m.name for m in members if m.id == lid), None),
+                "customer_name": name,
                 "fk_breakdown": fk_breakdown,
+                "rows_to_move": sum(int(x["count"]) for x in fk_breakdown) - sum(derived.values()),
+                "derived_replaced": [
+                    {"table": t, "rows": n, "reason": DERIVED_REPLACED_REASON} for t, n in sorted(derived.items())
+                ],
+                "key_collisions": collisions,
                 "action": "repoint_and_soft_redirect",
             }
         )
@@ -211,6 +226,8 @@ def preview_customer_full_merge(
         "loser_ids": losers,
         "member_ids": member_ids,
         "loser_plans": loser_plans,
+        "blocked": bool(blocked_reasons),
+        "blocked_reasons": blocked_reasons,
         "alias_seal_plan": seal_plan,
         "ambiguity_flags": _legal_form_ambiguity_flags(members),
         "fk_enumeration": _fk_enumeration_report(db),
@@ -233,6 +250,7 @@ def preview_customer_full_merge_bulk(
     previews: list[dict[str, Any]] = []
     total_losers = 0
     total_fk_rows = 0
+    blocked_groups: list[str] = []
     for g in groups:
         sk = str(g.get("similarity_key") or "").strip()
         sid = g.get("survivor_id")
@@ -244,6 +262,8 @@ def preview_customer_full_merge_bulk(
             customer_ids=g.get("customer_ids"),
         )
         previews.append(p)
+        if p.get("blocked"):
+            blocked_groups.append(sk)
         total_losers += len(p.get("loser_ids") or [])
         for lp in p.get("loser_plans") or []:
             total_fk_rows += sum(int(x.get("count") or 0) for x in lp.get("fk_breakdown") or [])
@@ -254,10 +274,45 @@ def preview_customer_full_merge_bulk(
         "group_count": len(previews),
         "total_loser_customers": total_losers,
         "total_fk_rows_to_repoint": total_fk_rows,
+        "blocked": bool(blocked_groups),
+        "blocked_group_keys": blocked_groups,
         "group_previews": previews,
         "fk_enumeration": _fk_enumeration_report(db),
         "audit_note": note,
     }
+
+
+def enqueue_keeper_recompute(db: Session, distributor_ids: list[int]) -> list[dict[str, Any]]:
+    """After a committed merge: the existing post-apply velocity recompute (which chains
+    forecasting and the demand forecast) for each distributor whose rows moved. It is stamped
+    with the distributor's latest import job, as the delete-figures recompute does. A failed
+    enqueue is reported, never fatal: the merge is already committed."""
+    from app.services.imports.dsi_velocity_enqueue import enqueue_dsi_velocity_compute
+
+    out: list[dict[str, Any]] = []
+    for dist in distributor_ids:
+        stamp = db.scalar(
+            text(
+                """
+                SELECT max(j) FROM (
+                    SELECT max(source_import_job_id) AS j FROM fact_sales_sellout WHERE distributor_id = :dist
+                    UNION ALL SELECT max(source_import_job_id) FROM fact_inventory_distributor WHERE distributor_id = :dist
+                ) s
+                """
+            ),
+            {"dist": int(dist)},
+        )
+        if stamp is None:
+            out.append({"distributor_id": int(dist), "status": "skipped_no_import_job"})
+            continue
+        try:
+            task_id, _async = enqueue_dsi_velocity_compute(int(stamp), distributor_id=int(dist), detach_from_caller=True)
+            out.append({"distributor_id": int(dist), "import_job_id": int(stamp), "task_id": task_id, "status": "queued"})
+        except Exception as exc:  # noqa: BLE001 - the merge is committed; report and continue
+            logger.exception("customer merge recompute enqueue failed distributor=%s", dist)
+            out.append({"distributor_id": int(dist), "status": "failed", "error": str(exc)[:200]})
+    db.rollback()  # close the read transaction the stamp queries opened
+    return out
 
 
 def confirm_customer_full_merge_sync(
@@ -278,6 +333,9 @@ def confirm_customer_full_merge_sync(
     )
     kid = int(preview["survivor_id"])
     losers = [int(x) for x in preview["loser_ids"]]
+    if preview.get("blocked"):
+        db.rollback()
+        raise CustomerFullMergeError("Merge blocked, nothing changed. " + " ".join(preview["blocked_reasons"]))
     survivor = db.get(DimCustomer, kid)
     if survivor is None:
         raise CustomerFullMergeError("Survivor missing at apply time")
@@ -306,6 +364,7 @@ def confirm_customer_full_merge_sync(
                 loser_id=lid,
                 keeper_id=kid,
                 expected_counts=expected,
+                replace_derived=True,
             )
             repoint_stats.append({"customer_id": lid, **stats})
 
@@ -320,6 +379,13 @@ def confirm_customer_full_merge_sync(
     except CustomerFullRepointAbortError as exc:
         db.rollback()
         raise CustomerFullMergeError(str(exc)) from exc
+    except IntegrityError as exc:
+        # Defence in depth: the preview's key check should have blocked this. All or nothing.
+        db.rollback()
+        constraint = getattr(getattr(exc.orig, "diag", None), "constraint_name", None) or "a unique key"
+        raise CustomerFullMergeError(
+            f"Merge rolled back, nothing changed: a moved row would duplicate the keeper's row on {constraint}."
+        ) from exc
 
     # BACKLOG-081: seal each merged-away name to the keeper. Conflicts are reported, never fatal.
     from app.services.customer_merge_alias_seal import seal_loser_display_name_aliases, seal_summary
@@ -345,11 +411,15 @@ def confirm_customer_full_merge_sync(
                 for s in repoint_stats
             },
             "alias_seal": seal_summary(seal),
+            "derived_deleted": {str(s["customer_id"]): s.get("derived_deleted", {}) for s in repoint_stats},
             "audit_note": audit_note.strip()[:400],
         },
         actor_label=actor,
     )
     db.commit()
+    recompute = enqueue_keeper_recompute(
+        db, sorted({d for s in repoint_stats for d in s.get("recompute_distributor_ids", [])})
+    )
     logger.info(
         "customer_full_merge keeper=%s losers=%s alias_seal=%s", kid, soft_redirected, seal_summary(seal)
     )
@@ -361,6 +431,7 @@ def confirm_customer_full_merge_sync(
         "loser_ids": losers,
         "repoint_stats": repoint_stats,
         "soft_redirected_customer_ids": soft_redirected,
+        "recompute": recompute,
         "audit_note": audit_note.strip(),
         **seal,
     }

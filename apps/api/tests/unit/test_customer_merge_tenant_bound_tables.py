@@ -92,6 +92,7 @@ def _wire(monkeypatch):
         mod, "_repoint_unique_per_customer_row", lambda *_a, **_k: {"updated": 0, "deleted_dup": 0}
     )
     monkeypatch.setattr(mod, "_repoint_import_mapping_candidates", lambda *_a, **_k: 0)
+    monkeypatch.setattr(mod, "_replace_derived_rows", lambda *_a, **_k: ({}, []))
     tenants = {1: "t1", 2: "t1"}
     monkeypatch.setattr(mod, "_customer_tenant", lambda _db, cid: tenants.get(int(cid)))
     return tenants

@@ -28,6 +28,8 @@ import { ModuleDataSection } from '@/components/ModuleDataSection';
 import { apiGet, apiPost } from '@/lib/api';
 import { toQueryError } from '@/lib/queryError';
 
+import { MergePreviewNotices, mergeBlocked, type MergePreviewBlock } from './MergePreviewNotices';
+
 type ReferenceCount = { label: string; count: number };
 
 type RelatedMember = {
@@ -54,9 +56,9 @@ type RelatedGroupsResponse = {
   test_fixture_customers_excluded: number;
 };
 
-type MergePreview = {
+type MergePreview = MergePreviewBlock & {
   loser_ids: number[];
-  loser_plans: { customer_id: number; fk_breakdown: ReferenceCount[] }[];
+  loser_plans: { customer_id: number; fk_breakdown: ReferenceCount[]; rows_to_move?: number }[];
   alias_seal_plan: { alias_seal_minted: unknown[]; alias_seal_conflicts: unknown[] };
 };
 
@@ -91,6 +93,8 @@ export function RelatedNameGroupsSection({
   const [preview, setPreview] = useState<MergePreview | null>(null);
   const [status, setStatus] = useState<{ severity: 'success' | 'error'; text: string } | null>(null);
   const [running, setRunning] = useState(false);
+  // A failed merge is shown in the dialog that ran it, not only above the page.
+  const [dialogError, setDialogError] = useState<string | null>(null);
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['admin-customer-related-groups', q, page, pageSize],
@@ -124,6 +128,7 @@ export function RelatedNameGroupsSection({
 
   const confirm = async (g: RelatedGroup) => {
     setRunning(true);
+    setDialogError(null);
     try {
       const queued = await apiPost<{ task_id: string }>('/api/v1/customers/duplicate-groups/merge-confirm', body(g));
       for (let i = 0; i < 120; i++) {
@@ -140,7 +145,7 @@ export function RelatedNameGroupsSection({
       setPicks((prev) => ({ ...prev, [g.similarity_key]: { included: [], keeper: null } }));
       void queryClient.invalidateQueries({ queryKey: ['admin-customer-related-groups'] });
     } catch (err) {
-      setStatus({ severity: 'error', text: err instanceof Error ? err.message : 'Merge failed' });
+      setDialogError(err instanceof Error ? err.message : 'Merge failed');
     } finally {
       setRunning(false);
     }
@@ -196,6 +201,7 @@ export function RelatedNameGroupsSection({
                         setActive(g);
                         setAuditNote('');
                         setPreview(null);
+                        setDialogError(null);
                         previewMutation.reset();
                       }}
                     >
@@ -290,12 +296,21 @@ export function RelatedNameGroupsSection({
                 disabled={running}
               />
               {previewMutation.isError ? (
-                <Alert severity="error">{toQueryError(previewMutation.error)?.message ?? 'Preview failed'}</Alert>
+                <Alert severity="error" data-testid="merge-preview-error">
+                  {toQueryError(previewMutation.error)?.message ?? 'Preview failed'}
+                </Alert>
               ) : null}
+              {dialogError ? (
+                <Alert severity="error" data-testid="merge-confirm-error" onClose={() => setDialogError(null)}>
+                  The merge did not run, nothing changed. {dialogError}
+                </Alert>
+              ) : null}
+              <MergePreviewNotices preview={preview} />
               {preview ? (
                 <Typography variant="body2" component="ul" sx={{ m: 0, pl: 2.5 }} data-testid="related-merge-plan">
                   <li>
-                    {preview.loser_plans.reduce((n, lp) => n + totalRefs(lp.fk_breakdown), 0)} rows move to the keeper.
+                    {preview.loser_plans.reduce((n, lp) => n + (lp.rows_to_move ?? totalRefs(lp.fk_breakdown)), 0)} rows
+                    move to the keeper.
                   </li>
                   <li>
                     {preview.alias_seal_plan.alias_seal_minted.length} alias
@@ -320,7 +335,11 @@ export function RelatedNameGroupsSection({
           >
             Preview
           </Button>
-          <Button variant="contained" disabled={!preview || running || !active} onClick={() => active && void confirm(active)}>
+          <Button
+            variant="contained"
+            disabled={!preview || mergeBlocked(preview) || running || !active}
+            onClick={() => active && void confirm(active)}
+          >
             {running ? 'Merging…' : 'Confirm merge'}
           </Button>
         </DialogActions>

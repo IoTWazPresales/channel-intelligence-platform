@@ -37,6 +37,8 @@ import { ModuleGridToolbar } from '@/components/ModuleGridToolbar';
 import { apiGet, apiPost } from '@/lib/api';
 import { toQueryError } from '@/lib/queryError';
 
+import { MergePreviewNotices, mergeBlocked, type MergePreviewBlock } from './MergePreviewNotices';
+
 type ReferenceCount = { label: string; count: number };
 
 type DuplicateMember = {
@@ -181,10 +183,14 @@ export function NameSimilarityMergeSection({
     [confirmMutation, pollMergeTask]
   );
 
+  const [mergeError, setMergeError] = useState<string | null>(null);
+
   const openMergeDialog = (group: DuplicateGroup) => {
     setMergeGroup(group);
     setAuditNote('');
     setPreview(null);
+    setMergeError(null);
+    previewMutation.reset();
   };
 
   const survivorForGroup = (group: DuplicateGroup): number | null =>
@@ -434,6 +440,17 @@ export function NameSimilarityMergeSection({
                 fullWidth
                 required
               />
+              {previewMutation.isError ? (
+                <Alert severity="error" data-testid="merge-preview-error">
+                  {toQueryError(previewMutation.error)?.message ?? 'Preview failed'}
+                </Alert>
+              ) : null}
+              {mergeError ? (
+                <Alert severity="error" data-testid="merge-confirm-error" onClose={() => setMergeError(null)}>
+                  The merge did not run, nothing changed. {mergeError}
+                </Alert>
+              ) : null}
+              <MergePreviewNotices preview={preview as MergePreviewBlock | null} />
               {preview ? (
                 <Box
                   component="pre"
@@ -456,18 +473,21 @@ export function NameSimilarityMergeSection({
           </Button>
           <Button
             variant="contained"
-            disabled={!auditNote.trim() || !preview || confirmMutation.isPending}
+            disabled={
+              !auditNote.trim() || !preview || mergeBlocked(preview as MergePreviewBlock) || confirmMutation.isPending
+            }
             onClick={async () => {
               if (!mergeGroup || !mergeBody) return;
               const sid = survivorForGroup(mergeGroup);
               if (sid == null) return;
+              setMergeError(null);
               try {
                 await runSingleMerge(mergeGroup, sid, auditNote.trim());
                 setMergeGroup(null);
                 setPreview(null);
                 void queryClient.invalidateQueries({ queryKey: ['admin-customer-duplicate-groups'] });
               } catch (err) {
-                console.error(err);
+                setMergeError(err instanceof Error ? err.message : 'Merge failed');
               }
             }}
           >
@@ -493,6 +513,13 @@ export function NameSimilarityMergeSection({
               fullWidth
               disabled={Boolean(bulkProgress)}
             />
+            {bulkPreview && (bulkPreview as { blocked?: boolean }).blocked ? (
+              <Alert severity="error" data-testid="bulk-merge-blocked">
+                Some groups are blocked: their rows would duplicate the keeper&apos;s rows. Nothing will change until
+                they are resolved. Blocked groups:{' '}
+                {((bulkPreview as { blocked_group_keys?: string[] }).blocked_group_keys ?? []).join(', ')}
+              </Alert>
+            ) : null}
             {bulkPreview ? (
               <Box
                 component="pre"
@@ -532,7 +559,12 @@ export function NameSimilarityMergeSection({
           </Button>
           <Button
             variant="contained"
-            disabled={!auditNote.trim() || !bulkPreview || Boolean(bulkProgress)}
+            disabled={
+              !auditNote.trim() ||
+              !bulkPreview ||
+              Boolean((bulkPreview as { blocked?: boolean }).blocked) ||
+              Boolean(bulkProgress)
+            }
             onClick={() => void runBulkMerge()}
           >
             Confirm merge all
