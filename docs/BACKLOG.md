@@ -4724,3 +4724,15 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **Regression traps** — Keep the fail-closed rule: lines must change before a candidate is resolved. Keep the CST resolve on the canonical steward path. Do not add a second line matcher. For (3), report the busy job per item (`skipped_job_running`) rather than resolving it anyway.
 
 **TRIGGER** — A slow Catalogue Gaps scan or preview, an audit of how candidates were resolved, or a 503 from Confirm resolve.
+
+---
+
+## BACKLOG-311 — Discover: ddgs answer with no usable URL paused both search providers (done, 17 Dec 2026)
+
+**Idea** — `_ddgs_page` raised `ValueError("No usable ddgs result URLs")` when ddgs returned rows but no usable href. `_run_provider` then paused `search:html.duckduckgo.com` with status 0, which `ddgs_auto` and `ddg_html` share, so both real providers were skipped for an hour or more.
+
+**Status** — **Done** 17 Dec 2026, `86edaed3` and `0fff8eff`. Live evidence: ddgs auto returned 10 relative `/go/v1/<opaque token>` hrefs for customer 11's first query (`docs/.tmp/discover-diag/`). The answer is now an empty search (`no_usable_urls`), not paused and not cached. Not deployed: restart the worker.
+
+**Regression traps** — Keep the status-0 pause for timeouts, network errors and other exceptions. Do not cache `no_usable_urls`: the ddgs auto cache key does not record which engine answered.
+
+**Follow-ups, not filed** — A separate gate key for `ddgs_auto`. A hyphenated-region check in the search-options validator.

@@ -3,6 +3,15 @@
 **Last updated:** 2026-12-16 (catalogue-gap correction committed, not deployed).
 **Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. The catalogue-gap and shipment progress sections are committed and pushed but not deployed. Do not treat either as live.
 
+## Monitored Listings Discover (17 Dec, committed and pushed, not deployed)
+
+- Warren ran Discover for all reporting customers at 09:45. Attempts: `ddgs_auto` error `ddgs ValueError`, `ddg_html` paused, `ddg_lite` unsupported, `ddgs_auto` paused.
+- Diagnostic `docs/.tmp/discover-diag/diag_customer11.py` (read-only DB transaction, rolled back; pause store not touched) built customer 11's first query with the real builder and called ddgs auto once: 10 rows, every href a relative `/go/v1/<opaque token>`, none accepted by `unwrap_result_href`. `_ddgs_page` then raised `ValueError('No usable ddgs result URLs')` (old `search.py:349`). The token carries no target URL, so this is not a parser gap.
+- Fix `86edaed3` + `0fff8eff`: rows with no usable URL return an empty page with reason `no_usable_urls`. No pause is written, the answer is not cached, and `ddg_html` still runs. `_run_provider`'s except branch is unchanged, so timeouts, network errors, 202/403/429 and other exceptions still pause.
+- Tests on `cip_test`: search 83 passed; candidates + preview write-free 33 passed. Opus consult: PASS WITH FINDINGS. Its finding (do not cache the empty answer) was applied in `0fff8eff`.
+- Not live until the worker is restarted (preview runs in the worker). The API does not run this code. The live search pause was not cleared; it expires on its own.
+- Not done, recommended separately: give `ddgs_auto` its own gate key so a failure in auto cannot pause `ddg_html`; require a hyphenated region in the search-options validator.
+
 ## Catalogue gaps (16 Dec, committed, not deployed)
 
 - Assignment 02. Read-only inspection of `cip`, then a code correction. No live resolve, alias, migration or restart. Reviewed and committed by Claude Code, which reran 26 gap tests and 50 adjacent CST steward tests on `cip_test` and removed an unused helper. Review follow-ups are BACKLOG-310.
