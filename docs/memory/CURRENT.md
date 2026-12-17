@@ -11,6 +11,7 @@
 - Tests on `cip_test`: search 83 passed; candidates + preview write-free 33 passed. Opus consult: PASS WITH FINDINGS. Its finding (do not cache the empty answer) was applied in `0fff8eff`.
 - Not live until the worker is restarted (preview runs in the worker). The API does not run this code. The live search pause was not cleared; it expires on its own.
 - Not done, recommended separately: give `ddgs_auto` its own gate key so a failure in auto cannot pause `ddg_html`; require a hyphenated region in the search-options validator.
+- Push of `86edaed3`..`555a86ba` (17 Dec): no web file changed, so `pnpm lint` and the web test parts do not apply to it. Only API search code, its tests and docs changed.
 
 ## Catalogue gaps (16 Dec, committed, not deployed)
 
