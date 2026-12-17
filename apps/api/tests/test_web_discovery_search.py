@@ -347,6 +347,7 @@ def test_empty_answer_is_distinct_from_malformed_library_results(ddgs_stub, rows
         assert (outcome.status, outcome.results) == ("empty", [])
         assert outcome.attempts[0]["reason"] == "no_usable_urls"
         assert store.get(DDG_KEY) is None
+        assert SearchCache(store).get_outcome("ddg_html", QUERY) is None
     else:
         assert outcome.status == "unavailable"
         assert store.get(DDG_KEY)["hours"] == 1
@@ -378,6 +379,8 @@ def test_auto_answer_without_usable_urls_does_not_pause_and_ddg_html_still_runs(
     assert [result.host for result in outcome.results] == [ALPHA, GAMMA]
     assert store.get(DDG_KEY) is None
     assert getter.gate(DDG_KEY).stopped != STOP_PAUSED
+    assert SearchCache(store).get_outcome("ddgs_auto", QUERY) is None
+    assert SearchCache(store).get_outcome("ddg_html", QUERY)["status"] == "ok"
 
 
 @pytest.mark.parametrize("empty", [False, True])

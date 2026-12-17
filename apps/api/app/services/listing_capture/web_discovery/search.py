@@ -484,7 +484,9 @@ def web_search(
         status = STATUS_OK if results else STATUS_EMPTY
         attempt["status"] = status
         attempts.append(attempt)
-        _cache_write(cache, provider, text_value, results, configuration)
+        # Unusable links say nothing about the query: ddgs auto may draw other engines next run.
+        if attempt.get("reason") != "no_usable_urls":
+            _cache_write(cache, provider, text_value, results, configuration)
         if results:
             return SearchOutcome(status, provider, results, attempts)
         empty = empty or SearchOutcome(status, provider, results, attempts)
