@@ -86,6 +86,12 @@ function PageRows({ pages }: { pages: DiscoveryPage[] }) {
   );
 }
 
+const PHASE_LABEL: Record<'own_site' | 'product_search' | 'pages', string> = {
+  own_site: 'own sites',
+  product_search: 'product searches',
+  pages: 'product pages',
+};
+
 export function DiscoveryPreview({
   previewId, canEdit, providers = [], onDiscard,
 }: {
@@ -119,7 +125,10 @@ export function DiscoveryPreview({
         {running ? (
           <Stack spacing={1} aria-live="polite">
             <LinearProgress aria-label="Checking customers" />
-            <Typography variant="body2">Checked {plan.progress.done} of {plan.progress.total} customers</Typography>
+            <Typography variant="body2">
+              Checked {plan.progress.done} of {plan.progress.total} customers
+              {plan.progress.phase ? ` (${PHASE_LABEL[plan.progress.phase]})` : ''}
+            </Typography>
           </Stack>
         ) : null}
         {plan?.status === 'failed' ? (
@@ -156,7 +165,7 @@ export function DiscoveryPreview({
                   ? 'This preview checks the site you entered.'
                   : result.scope === 'unlinked_listings'
                     ? 'This preview checks the saved listing links.'
-                    : 'Results come from sites on file, contact email domains and name guesses only.'
+                    : 'Results come from sites on file and contact email domains only.'
                 : null}
               {result.search.attempts.map((attempt, index) => (
                 <Typography key={index} variant="body2">
@@ -175,6 +184,12 @@ export function DiscoveryPreview({
                 <AccordionDetails>
                   <Stack spacing={1.5} sx={{ minWidth: 0 }}>
                     {customer.notes.map((note, index) => <Typography key={index} variant="body2" color="text.secondary">{note}</Typography>)}
+                    {customer.other_retailers?.length ? (
+                      <Typography variant="body2" color="text.secondary" data-testid={`other-retailers-note-${customer.customer_id}`}>
+                        {customer.other_retailers.length} other {customer.other_retailers.length === 1 ? 'retailer' : 'retailers'} found by product search
+                        {' '}{customer.other_retailers.length === 1 ? 'is' : 'are'} listed under Other retailers selling these products. They are not this customer&apos;s site.
+                      </Typography>
+                    ) : null}
                     <TableContainer>
                       <Table size="small" aria-label={`Candidate sites for ${customer.customer_name}`} sx={{ minWidth: 640 }}>
                         <TableHead><TableRow><TableCell>Domain</TableCell><TableCell>After Apply</TableCell><TableCell>Match evidence</TableCell></TableRow></TableHead>
@@ -182,7 +197,7 @@ export function DiscoveryPreview({
                           {customer.candidates.map((candidate) => (
                             <TableRow key={candidate.item_id}>
                               <TableCell sx={{ overflowWrap: 'anywhere' }}>{candidate.domain}</TableCell>
-                              <TableCell><Outcome outcome={candidate.outcome} reason={candidate.drop_reason} /></TableCell>
+                              <TableCell><Outcome outcome={candidate.outcome} reason={candidate.drop_reason || candidate.reason} /></TableCell>
                               <TableCell><DiscoveryEvidence evidence={candidate.evidence} /></TableCell>
                             </TableRow>
                           ))}

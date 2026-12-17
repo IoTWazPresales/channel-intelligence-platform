@@ -72,19 +72,41 @@ def test_a_later_source_is_used_when_the_first_has_few_products() -> None:
     assert [p.id for p in chosen] == [2, 7, 9]
 
 
-def test_product_queries_search_model_part_and_description() -> None:
-    # Requirement: free search uses the sales model, the part code and the
-    # description, each on its own.
+def test_product_queries_search_model_and_part_never_the_description() -> None:
+    # The description is an internal text: it found unrelated sellers, so it is not sent.
     assert cand.product_queries(
         _product(1, sales="Model A", part="PN-1", name="A long description"), "Testland"
     ) == [
         '"Model A" Testland',
         '"PN-1" Testland',
-        "A long description Testland",
     ]
-    long_name = "n" * 120
-    assert cand.product_queries(_product(1, name=long_name), "Testland") == [f"{'n' * 80} Testland"]
+    assert cand.product_queries(_product(1, name="Only a description"), "Testland") == []
+    assert cand.product_queries(_product(1, sales="SAME", part="SAME"), "Testland") == ['"SAME" Testland']
     assert cand.name_query("  Alpha Gadgets ", "Testland") == '"Alpha Gadgets" Testland'
+
+
+def test_name_variants_are_the_name_the_stripped_name_and_approved_aliases() -> None:
+    assert cand.name_variants("Alpha Gadgets (Pty) Ltd", ["AG Online", "alpha gadgets"]) == [
+        "Alpha Gadgets (Pty) Ltd",
+        "alpha gadgets",
+        "AG Online",
+    ]
+    # Quoted first, then unquoted, capped.
+    assert cand.name_queries("Alpha Gadgets (Pty) Ltd", [], "Testland") == [
+        '"Alpha Gadgets (Pty) Ltd" Testland',
+        '"alpha gadgets" Testland',
+        "Alpha Gadgets (Pty) Ltd Testland",
+        "alpha gadgets Testland",
+    ]
+    assert len(cand.name_queries("Alpha Gadgets (Pty) Ltd", ["A", "B", "C"], "Testland")) == cand.MAX_NAME_SEARCHES
+
+
+def test_a_legal_suffix_name_finds_its_site_through_the_stripped_variant() -> None:
+    search = FakeSearch({'"gamma stores"': ["gammastores.zz"]})
+    ctx = _ctx(name="Gamma Stores (Pty) Ltd")
+    found = cand.own_site_candidates(ctx, make_settings(), search=search)
+    assert [(c.host, c.sources) for c in found] == [("gammastores.zz", {SOURCE_NAME_SEARCH})]
+    assert found[0].extra["name_search_query"] == '"gamma stores" Testland'
 
 
 # --------------------------------------------------------------------------- email
@@ -150,7 +172,11 @@ def test_product_and_name_search_use_the_country_name_and_keep_three_hosts_per_q
     )
     ctx = _ctx(products=[_product(10, sales="Model A")])
     hosts = _by_host(cand.assemble_candidates(ctx, make_settings(), search=search, resolve=_no_dns))
-    assert search.queries == ['"Model A" Testland', "Plain name Testland", f'"{NAME}" Testland']
+    # The own-site name searches run before any product search.
+    assert search.queries == [
+        *cand.name_queries(NAME, [], "Testland"),
+        '"Model A" Testland',
+    ]
     assert "four.example.test" not in hosts
     assert hosts["one.example.test"].sources == {SOURCE_PRODUCT_SEARCH}
     assert hosts["one.example.test"].product_hits == [
@@ -171,9 +197,8 @@ def test_at_most_three_products_are_searched_and_every_hit_names_its_product() -
     search = FakeSearch({"Model": ["shop.example.test"]})
     ctx = _ctx(products=[_product(i, sales=f"Model {i}") for i in range(1, 6)])
     hosts = _by_host(cand.assemble_candidates(ctx, make_settings(), search=search, resolve=_no_dns))
-    # Requirement: model and description are separate searches.
-    # 3 products x 2, plus the customer name.
-    assert len(search.queries) == 7
+    # 3 products x 1 (sales model only), plus the name searches.
+    assert len(search.queries) == 3 + cand.MAX_NAME_SEARCHES
     assert sorted(hit["product_id"] for hit in hosts["shop.example.test"].product_hits) == [1, 2, 3]
 
 

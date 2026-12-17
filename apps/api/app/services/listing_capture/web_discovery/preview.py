@@ -8,6 +8,12 @@ records (politeness has to persist).
 
 The plan holds the whole result. Apply loads it and writes exactly what the user reviewed; it does
 not recompute (see ``apply.py``).
+
+A run has three passes over its customers: the own-site pass (on file, email, name search) for
+every customer, then the product searches, then the product pages of the sites found. The run's
+time limit can therefore cut product searches short, but never a later customer's own-site search.
+A customer's candidate list holds own-site candidates only. A product-search host with no identity
+for that customer is listed under ``other_retailers`` on the customer block and is never applied.
 """
 
 from __future__ import annotations
@@ -16,6 +22,7 @@ import inspect
 import json
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
 import redis
@@ -37,10 +44,14 @@ from app.services.listing_capture.web_discovery.scoring import (
     OUTCOME_REJECTED,
     OUTCOME_USER,
     REASON_PROVIDER_HOST,
+    SOURCE_PRODUCT_SEARCH,
     SOURCE_USER,
     build_evidence,
     explain,
+    has_exact_identity,
+    lookalike_strength,
     normalize_host,
+    own_site_blocked,
     rank_key,
 )
 from app.services.listing_capture.web_discovery.settings import (
@@ -65,6 +76,10 @@ STATUS_CANCELLED = "cancelled"
 
 DROP_REVIEW_LIMIT = "over_review_limit"
 SEARCH_NOT_USED = "not_used"
+
+PHASE_OWN_SITE = "own_site"
+PHASE_PRODUCT_SEARCH = "product_search"
+PHASE_PAGES = "pages"
 
 
 class RequestError(ValueError):
@@ -543,7 +558,13 @@ def _candidate_entry(
         extra=extra,
     )
     user_entered = SOURCE_USER in item.sources
-    if item.outcome_hint == OUTCOME_DROPPED:
+    blocked_review = (
+        item.outcome_hint == OUTCOME_DROPPED
+        and item.drop_reason != cand.DROP_PROVIDER_HOST
+        and not user_entered
+        and own_site_blocked(evidence)
+    )
+    if item.outcome_hint == OUTCOME_DROPPED and not blocked_review:
         outcome = OUTCOME_DROPPED
         reason = REASON_PROVIDER_HOST if item.drop_reason == cand.DROP_PROVIDER_HOST else item.drop_reason
     else:
@@ -567,6 +588,40 @@ def _candidate_entry(
         "evidence": evidence,
     }
     return entry
+
+
+def _is_other_retailer(entry: dict[str, Any]) -> bool:
+    """Found only by a product search and nothing ties it to this customer."""
+    evidence = entry["evidence"]
+    sources = set(evidence.get("sources") or [])
+    return (
+        sources == {SOURCE_PRODUCT_SEARCH}
+        and entry["outcome"] != OUTCOME_MONITORED
+        and not has_exact_identity(evidence)
+    )
+
+
+def flag_lookalikes(entries: list[dict[str, Any]]) -> None:
+    """When two or more sites claim one customer, flag the weaker ones as possible lookalikes.
+
+    Claimants are the auto and review outcomes. Strength is ``lookalike_strength`` (on file, email
+    or entered; exact name; country ending; home page match; robots allowed). A site on file, from
+    an email or entered by a steward is never flagged. Equal strength flags nobody.
+    """
+    claimants = [e for e in entries if e["outcome"] in (OUTCOME_AUTO, OUTCOME_QUEUE)]
+    if len(claimants) < 2:
+        return
+    strength = {id(e): lookalike_strength(e["evidence"]) for e in claimants}
+    best = max(claimants, key=lambda e: strength[id(e)])
+    top = strength[id(best)]
+    for entry in claimants:
+        if strength[id(entry)] >= top or strength[id(entry)][0] == 1:
+            continue
+        entry["evidence"]["possible_lookalike"] = {"stronger": best["domain"]}
+        outcome, reason = explain(entry["evidence"])
+        entry["outcome"] = outcome
+        entry["reason"] = reason
+        entry["evidence"]["reason"] = reason
 
 
 def _order_and_limit(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -599,33 +654,66 @@ def _order_and_limit(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
-def preview_customer(
+@dataclass
+class CustomerRun:
+    """One customer's state between the passes of a run."""
+
+    customer: DimCustomer
+    ctx: cand.CustomerContext
+    items: list[cand.Candidate] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+def own_site_pass(
     session: Session,
     customer: DimCustomer,
     settings: DiscoverySettings,
     *,
     getter: Any,
-    resolve: Callable[[str], list[str]],
     search: Callable[[str], Any] | None,
     engine_hosts: frozenset[str],
     user_domain: str | None,
+) -> CustomerRun:
+    """On file, email and name search for one customer, with their home pages loaded."""
+    ctx = cand.read_context(session, customer)
+    found = cand.own_site_candidates(
+        ctx, settings, search=search, engine_hosts=engine_hosts, user_domain=user_domain
+    )
+    return CustomerRun(customer=customer, ctx=ctx, items=cand.load_homepages(found, getter))
+
+
+def product_search_pass(
+    run: CustomerRun,
+    settings: DiscoverySettings,
+    *,
+    getter: Any,
+    search: Callable[[str], Any] | None,
+    engine_hosts: frozenset[str],
+) -> None:
+    """Product searches for one customer. New hosts are loaded; known hosts gain the hits."""
+    found = cand.product_search_candidates(
+        run.ctx, settings, search=search, engine_hosts=engine_hosts, notes=run.notes
+    )
+    new = cand.merge_product_candidates(run.items, found)
+    cand.check_product_pages(run.items, getter)
+    loaded_before = sum(1 for item in run.items if item.outcome_hint != OUTCOME_DROPPED)
+    room = max(0, cand.MAX_HOMEPAGES_PER_CUSTOMER - loaded_before)
+    run.items = cand.merge_redirects(run.items + cand.load_homepages(new, getter, limit=room))
+
+
+def finish_customer(
+    session: Session,
+    run: CustomerRun,
+    settings: DiscoverySettings,
+    *,
+    getter: Any,
     counter: list[int],
     find_pages: Callable[..., list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
-    notes: list[str] = []
-    found, ctx = cand.gather_candidates(
-        session,
-        customer,
-        settings,
-        search=search,
-        resolve=resolve,
-        engine_hosts=engine_hosts,
-        user_domain=user_domain,
-        notes=notes,
-    )
-    loaded = cand.load_homepages(found, getter)
+    """Decide every candidate, separate other retailers, flag lookalikes, then find pages."""
+    customer, ctx = run.customer, run.ctx
     entries: list[dict[str, Any]] = []
-    for item in loaded:
+    for item in run.items:
         counter[0] += 1
         entries.append(
             _candidate_entry(
@@ -636,10 +724,13 @@ def preview_customer(
                 settings=settings,
             )
         )
-    entries = _order_and_limit(entries)
+    others = sorted((e for e in entries if _is_other_retailer(e)), key=lambda e: e["domain"])
+    own = [e for e in entries if not _is_other_retailer(e)]
+    flag_lookalikes(own)
+    own = _order_and_limit(own)
 
     sites: list[dict[str, Any]] = []
-    for entry in entries:
+    for entry in own:
         if entry["outcome"] not in (OUTCOME_AUTO, OUTCOME_USER, OUTCOME_MONITORED):
             continue
         state, site_key = _site_state(entry["domain"], ctx)
@@ -671,10 +762,42 @@ def preview_customer(
         "customer_id": int(customer.id),
         "customer_name": str(customer.name or ""),
         "reporting": ctx.reporting,
-        "notes": notes,
-        "candidates": entries,
+        "notes": run.notes,
+        "candidates": own,
+        "other_retailers": others,
         "sites": sites,
     }
+
+
+def preview_customer(
+    session: Session,
+    customer: DimCustomer,
+    settings: DiscoverySettings,
+    *,
+    getter: Any,
+    resolve: Callable[[str], list[str]],
+    search: Callable[[str], Any] | None,
+    engine_hosts: frozenset[str],
+    user_domain: str | None,
+    counter: list[int],
+    find_pages: Callable[..., list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """All three passes for one customer. ``resolve`` is unused (no DNS guesses)."""
+    del resolve
+    run = own_site_pass(
+        session,
+        customer,
+        settings,
+        getter=getter,
+        search=search,
+        engine_hosts=engine_hosts,
+        user_domain=user_domain,
+    )
+    if not user_domain:
+        product_search_pass(run, settings, getter=getter, search=search, engine_hosts=engine_hosts)
+    return finish_customer(
+        session, run, settings, getter=getter, counter=counter, find_pages=find_pages
+    )
 
 
 # --------------------------------------------------------------------------- the run
@@ -781,34 +904,78 @@ def run_preview(
     tracker = SearchTracker(search_fn, settings.search_providers)
     search_for_customers: Callable[[str], Any] | None = tracker if tracker.enabled else None
     search_available = search_fn is not None
+    del resolve  # DNS name guesses are not a source
     counter = [0]
     stopped: str | None = None
-    blocks: list[dict[str, Any]] = []
-    for index, customer in enumerate(customers):
+    policy = getattr(getter, "policy", None)
+    user_domain = request.get("domain") if scope == SCOPE_DOMAIN else None
+
+    def out_of_time() -> bool:
+        return policy is not None and policy.time_left() <= 0
+
+    def progress(done: int, phase: str) -> bool:
+        """Save progress; True when the steward cancelled."""
+        plan["progress"] = {"done": done, "total": len(customers), "phase": phase}
+        if stop_if_cancelled(plan_store, tenant_id, preview_id, plan, clock()):
+            return True
+        plan_store.save(tenant_id, preview_id, plan)
+        return False
+
+    # Pass 1: every customer's own site before any product search.
+    runs: list[CustomerRun] = []
+    for customer in customers:
         if stop_if_cancelled(plan_store, tenant_id, preview_id, plan, clock()):
             return plan
-        policy = getattr(getter, "policy", None)
-        if policy is not None and policy.time_left() <= 0:
+        if out_of_time():
             stopped = "time_limit"
             break
-        blocks.append(
-            preview_customer(
+        runs.append(
+            own_site_pass(
                 session,
                 customer,
                 settings,
                 getter=getter,
-                resolve=resolve,
                 search=search_for_customers,
                 engine_hosts=hosts,
-                user_domain=request.get("domain") if scope == SCOPE_DOMAIN else None,
-                counter=counter,
-                find_pages=find_pages,
+                user_domain=user_domain,
             )
         )
-        plan["progress"] = {"done": index + 1, "total": len(customers)}
+        if progress(len(runs), PHASE_OWN_SITE):
+            return plan
+
+    # Pass 2: product searches (sales model and part code), customer by customer.
+    if user_domain is None:
+        for index, run in enumerate(runs):
+            if stop_if_cancelled(plan_store, tenant_id, preview_id, plan, clock()):
+                return plan
+            if out_of_time():
+                stopped = "time_limit"
+                break
+            product_search_pass(
+                run, settings, getter=getter, search=search_for_customers, engine_hosts=hosts
+            )
+            if progress(index + 1, PHASE_PRODUCT_SEARCH):
+                return plan
+
+    # Pass 3: decisions for every customer reached, then product pages while time is left.
+    blocks: list[dict[str, Any]] = []
+    for index, run in enumerate(runs):
         if stop_if_cancelled(plan_store, tenant_id, preview_id, plan, clock()):
             return plan
-        plan_store.save(tenant_id, preview_id, plan)
+        if out_of_time() and stopped is None:
+            stopped = "time_limit"
+        blocks.append(
+            finish_customer(
+                session,
+                run,
+                settings,
+                getter=getter,
+                counter=counter,
+                find_pages=None if out_of_time() else find_pages,
+            )
+        )
+        if progress(index + 1, PHASE_PAGES):
+            return plan
 
     listings: list[dict[str, Any]] = []
     notes: list[str] = []

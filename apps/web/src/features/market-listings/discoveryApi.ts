@@ -77,20 +77,25 @@ export type DiscoveryListing = DiscoveryPage & {
   customer_name: string;
 };
 
+export type DiscoveryCandidate = {
+  item_id: string;
+  domain: string;
+  outcome: string;
+  reason?: string | null;
+  drop_reason?: string | null;
+  proposed_site_key?: string;
+  evidence: SiteEvidence;
+};
+
 export type DiscoveryCustomer = {
   customer_id: number;
   customer_name: string;
   reporting: boolean;
   notes: string[];
-  candidates: {
-    item_id: string;
-    domain: string;
-    outcome: string;
-    reason?: string | null;
-    drop_reason?: string | null;
-    proposed_site_key?: string;
-    evidence: SiteEvidence;
-  }[];
+  /** Own-site candidates only: on file, email, name search, or a site that names this customer. */
+  candidates: DiscoveryCandidate[];
+  /** Found by product search with nothing tying them to this customer. Never saved as its site. */
+  other_retailers?: DiscoveryCandidate[];
   sites: {
     domain: string;
     site_key: string;
@@ -149,7 +154,7 @@ export type ApplyResult = {
 export type DiscoveryPlan = {
   preview_id: string;
   status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'expired';
-  progress: { done: number; total: number };
+  progress: { done: number; total: number; phase?: 'own_site' | 'product_search' | 'pages' };
   applied: ApplyResult | null;
   result: DiscoveryResult | null;
   error?: string | null;
@@ -332,7 +337,7 @@ export function previewAllowed(
 export type DiscoveryRun = {
   preview_id: string;
   status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'expired';
-  progress: { done: number; total: number };
+  progress: { done: number; total: number; phase?: 'own_site' | 'product_search' | 'pages' };
   created_at: string | null;
   finished_at: string | null;
   started_by: { id: string | null; name: string | null } | null;

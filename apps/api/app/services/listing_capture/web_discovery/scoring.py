@@ -11,6 +11,11 @@ A review queue holds only a site with an exact identity signal for that customer
 hit with no identity is another seller, unless the checked page has no shop evidence, in which
 case it is dropped. A loaded page with no shop evidence is dropped. The ranking of the queue is a
 display order, not a score.
+
+A site that blocks automated checks (a challenge page, or a home page that redirects to a path its
+robots.txt disallows) goes to review when its domain name and its country ending both match the
+customer; it is never auto-accepted and no block is bypassed. When two or more sites claim one
+customer, the weaker ones carry ``possible_lookalike`` and go to review, never auto-accept.
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ REASON_NO_SHOP = "no shop evidence"
 REASON_PROVIDER_HOST = "This host is the search provider"
 REASON_OTHER_SELLER = "Found only by a product search"
 REASON_NO_IDENTITY = "No exact identity for this customer"
+LOOKALIKE_PREFIX = "Possible lookalike of "
 
 SOURCE_ON_FILE = "on_file"
 SOURCE_EMAIL = "email"
@@ -259,6 +265,50 @@ def has_exact_identity(evidence: dict[str, Any]) -> bool:
     return bool(_sources(evidence) & {SOURCE_ON_FILE, SOURCE_EMAIL, SOURCE_USER})
 
 
+def site_blocks_checks(evidence: dict[str, Any]) -> bool:
+    """A challenge page, or a home page redirected to a path its robots.txt disallows."""
+    return (
+        evidence.get("blocked_by_site") is True
+        or (evidence.get("homepage") or {}).get("blocked") is True
+        or isinstance(evidence.get("redirect_refusal"), dict)
+    )
+
+
+def own_site_blocked(evidence: dict[str, Any]) -> bool:
+    """A blocking site whose domain name (exact or leading words) and country ending match."""
+    if not site_blocks_checks(evidence):
+        return False
+    names = evidence.get("name_match") or {}
+    keys = [str(key) for key in names.get("customer_keys") or []]
+    domain_key = str(names.get("domain_key") or "")
+    name_ok = (bool(domain_key) and domain_key in keys) or names.get("leading") is True
+    country = evidence.get("country_match") or {}
+    return name_ok and country.get("value") is True and country.get("how") == HOW_CCTLD
+
+
+def lookalike_strength(evidence: dict[str, Any]) -> tuple[int, int, int, int, int]:
+    """Evidence order for sites claiming one customer (higher is stronger): on file, email or
+    entered; exact domain name; country ending; home page names the customer; robots allowed."""
+    names = evidence.get("name_match") or {}
+    keys = [str(key) for key in names.get("customer_keys") or []]
+    domain_key = str(names.get("domain_key") or "")
+    country = evidence.get("country_match") or {}
+    return (
+        1 if _sources(evidence) & {SOURCE_ON_FILE, SOURCE_EMAIL, SOURCE_USER} else 0,
+        1 if bool(domain_key) and domain_key in keys else 0,
+        1 if country.get("value") is True and country.get("how") == HOW_CCTLD else 0,
+        1 if (evidence.get("homepage") or {}).get("match") is True else 0,
+        1 if evidence.get("robots") == "allowed" else 0,
+    )
+
+
+def _lookalike_of(evidence: dict[str, Any]) -> str | None:
+    flag = evidence.get("possible_lookalike")
+    if isinstance(flag, dict) and flag.get("stronger"):
+        return str(flag["stronger"])
+    return None
+
+
 def _queue_reason(evidence: dict[str, Any]) -> str:
     names = evidence.get("name_match") or {}
     if names.get("exact") is True:
@@ -314,6 +364,10 @@ def explain(
         return OUTCOME_REJECTED, None
     if already_monitored:
         return OUTCOME_MONITORED, None
+    stronger = _lookalike_of(evidence)
+    if own_site_blocked(evidence) and not user_entered:
+        # Review only: the name and the country ending match, but the site refused the check.
+        return OUTCOME_QUEUE, (LOOKALIKE_PREFIX + stronger) if stronger else REASON_BLOCKED
     if evidence.get("blocked_by_site") is True or (evidence.get("homepage") or {}).get("blocked") is True:
         return OUTCOME_BLOCKED, REASON_BLOCKED
     if evidence.get("provider_host") is True:
@@ -336,6 +390,8 @@ def explain(
     # site that has identity. Shop evidence only separates other sellers (above).
     if user_entered:
         return OUTCOME_USER, "Entered for this customer"
+    if stronger is not None and has_exact_identity(evidence):
+        return OUTCOME_QUEUE, LOOKALIKE_PREFIX + stronger
     if exact and country and searched and home_ok and robots_ok:
         return OUTCOME_AUTO, None
     if not has_exact_identity(evidence):
@@ -361,13 +417,15 @@ def decide(
     )[0]
 
 
-def rank_key(evidence: dict[str, Any]) -> tuple[int, int, int, int, int, int]:
-    """Sort key (ascending = best first): name, country, product hits, home page, on file, email.
+def rank_key(evidence: dict[str, Any]) -> tuple[int, int, int, int, int, int, int]:
+    """Sort key (ascending = best first): not a lookalike, name, country, product hits, home page,
+    on file, email.
 
     A display order for the review queue, not a score."""
     sources = set(evidence.get("sources") or [])
     names = evidence.get("name_match") or {}
     return (
+        1 if _lookalike_of(evidence) else 0,
         0 if names.get("exact") else (1 if names.get("leading") else 2),
         0 if (evidence.get("country_match") or {}).get("value") else 1,
         -len(evidence.get("product_search_hits") or []),

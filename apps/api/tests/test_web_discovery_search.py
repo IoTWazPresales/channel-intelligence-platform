@@ -764,8 +764,9 @@ def test_settings_factory_passes_options_without_changing_candidate_call_interfa
         resolve=lambda _host: [],
         engine_hosts=preview.engine_hosts_for(settings),
     )
-    assert tracker.queries == 4
-    assert len(ddgs_stub.calls) == 4
+    # Name search (quoted and unquoted; the stripped name equals the stored name), then 3 products.
+    assert tracker.queries == 3 + 2
+    assert len(ddgs_stub.calls) == 5
     assert tracker.summary()["provider_used"] == "ddg_html"
     assert {item.host for item in found} == {ALPHA, GAMMA}
     assert all(item.sources == {"product_search", "name_search"} for item in found)
@@ -818,7 +819,7 @@ def test_preview_finishes_and_other_candidate_sources_survive_search_failure(
     assert statements == ["SET TRANSACTION READ ONLY"]
     assert plan["status"] == "done"
     assert plan["result"]["search"]["status"] == "unavailable"
-    assert plan["progress"] == {"done": 1, "total": 1}
+    assert plan["progress"] == {"done": 1, "total": 1, "phase": preview.PHASE_PAGES}
     domains = {
         item["domain"] for item in plan["result"]["customers"][0]["candidates"]
     }

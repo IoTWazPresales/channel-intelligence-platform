@@ -260,12 +260,32 @@ def test_normalize_host() -> None:
 
 
 def test_a_challenge_page_is_never_auto_accepted() -> None:
+    # Name and country ending match: review, labelled, never auto.
     evidence = _evidence("alphagadgets.zz", hits=[dict(HIT)])
     evidence["blocked_by_site"] = True
     outcome, reason = scoring.explain(evidence)
-    assert outcome == scoring.OUTCOME_BLOCKED
+    assert outcome == scoring.OUTCOME_QUEUE
     assert reason == "This site blocks automated checks"
-    assert outcome != scoring.OUTCOME_AUTO
+    # No name or no country ending: blocked, not queued.
+    for host in ("othername.zz", "alphagadgets.example.test"):
+        other = _evidence(host, hits=[dict(HIT)])
+        other["blocked_by_site"] = True
+        assert scoring.explain(other) == (scoring.OUTCOME_BLOCKED, "This site blocks automated checks")
+
+
+def test_a_home_page_redirected_to_a_robots_disallowed_path_is_reviewed_when_name_and_ending_match() -> None:
+    evidence = _evidence("alphagadgets.zz", status=0)
+    evidence["redirect_refusal"] = {"requested": "alphagadgets.zz", "redirected_to_host": "www.alphagadgets.zz", "path": "/blocked"}
+    assert scoring.own_site_blocked(evidence) is True
+    assert scoring.explain(evidence) == (scoring.OUTCOME_QUEUE, scoring.REASON_BLOCKED)
+
+
+def test_a_possible_lookalike_is_reviewed_never_auto_and_ranks_below() -> None:
+    strong = _evidence("alphagadgets.zz", hits=[dict(HIT)])
+    assert scoring.decide(strong) == scoring.OUTCOME_AUTO
+    flagged = dict(strong, possible_lookalike={"stronger": "alpha-gadgets.zz"})
+    assert scoring.explain(flagged) == (scoring.OUTCOME_QUEUE, "Possible lookalike of alpha-gadgets.zz")
+    assert scoring.rank_key(strong) < scoring.rank_key(flagged)
 
 
 def test_product_search_only_is_another_seller() -> None:

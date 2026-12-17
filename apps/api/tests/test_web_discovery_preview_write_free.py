@@ -209,8 +209,11 @@ def test_the_preview_finds_the_customers_site_from_evidence(committed_world: Wor
     assert found["evidence"]["name_match"]["exact"] is True
     assert found["evidence"]["country_match"] == {"value": True, "how": "cctld"}
     assert found["evidence"]["product_search_hits"][0]["product_id"] == world.product_id
-    # A search hit whose page is missing is shown as not usable, never saved.
-    assert by_domain["unrelated.example.test"]["outcome"] == "dropped"
+    # A product-search hit with no identity is not this customer's candidate. It is listed apart
+    # (here as not usable: its page is missing) and never saved.
+    assert "unrelated.example.test" not in by_domain
+    others = {c["domain"]: c for c in block["other_retailers"]}
+    assert others["unrelated.example.test"]["outcome"] == "dropped"
     assert result["totals"]["sites_auto"] == 1
     assert [s["domain"] for s in block["sites"]] == [ALPHA_HOST]
 

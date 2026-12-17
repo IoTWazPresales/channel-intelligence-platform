@@ -31,7 +31,10 @@ vi.mock('@/lib/api', () => ({
           customer_id: 91, customer_name: 'Fixture merchant', reporting: true, notes: [],
           candidates: [
             { item_id: 'c1', domain: 'matched.test', outcome: 'auto_accept', evidence: { name_match: { exact: true } } },
-            { item_id: 'c2', domain: 'review.test', outcome: 'steward_queue', evidence: {} },
+            { item_id: 'c2', domain: 'review.test', outcome: 'steward_queue', reason: 'This site blocks automated checks', evidence: {} },
+          ],
+          other_retailers: [
+            { item_id: 'c3', domain: 'elsewhere.test', outcome: 'other_seller', reason: 'Found only by a product search', evidence: {} },
           ],
           sites: [{
             domain: 'matched.test', site_key: 'matched', state: 'would_create',
@@ -83,6 +86,19 @@ describe('DiscoveryPreview', () => {
     expect(screen.getByRole('link', { name: 'https://matched.test/item' })).toHaveAttribute('href', 'https://matched.test/item');
     expect(screen.getByText(/Nothing saved yet/)).toBeInTheDocument();
     expect(apiPost).not.toHaveBeenCalled();
+  });
+
+  it('keeps other retailers out of the customer list and labels review rows', async () => {
+    mount();
+    await screen.findByText('Will be added');
+    const table = screen.getByRole('table', { name: 'Candidate sites for Fixture merchant' });
+    expect(within(table).queryByText('elsewhere.test')).not.toBeInTheDocument();
+    expect(within(table).getByText('This site blocks automated checks')).toBeInTheDocument();
+    expect(screen.getByTestId('other-retailers-note-91')).toHaveTextContent(
+      '1 other retailer found by product search is listed under Other retailers selling these products.',
+    );
+    expect(screen.getByText(/sites on file and contact email domains only/)).toBeInTheDocument();
+    expect(screen.queryByText(/name guesses/)).not.toBeInTheDocument();
   });
 
   it('polls a running preview and saves only after the Apply dialog is confirmed', async () => {

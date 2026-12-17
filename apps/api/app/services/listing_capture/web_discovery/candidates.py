@@ -7,13 +7,20 @@ Sources, all keyed by host (lower-cased, ``www.`` stripped):
 - ``email``: the domain part of its active contact addresses. A domain that appears on contacts of
   two or more different customers in the tenant is not proposed (this removes shared webmail
   without a hard-coded list). Only the domain is kept, never an address.
-- ``product_search``: up to 3 of its products. Each product is searched separately by sales model,
-  part code and description, plus the tenant country. The first 3 hosts of each result are kept.
-- ``name_search``: its name plus the tenant country
+- ``name_search``: its name variants plus the tenant country: the stored name, the name without
+  legal-form suffixes (the existing customer-name normaliser) and its approved global aliases, each
+  quoted and unquoted, at most ``MAX_NAME_SEARCHES`` searches.
+- ``product_search``: up to 3 of its products. Each product is searched separately by sales model
+  and part code, plus the tenant country. The first 3 hosts of each result are kept. The product
+  description is not searched: it is an internal text and finds unrelated sellers.
 - ``user``: a domain a steward typed. This scope starts from that domain only.
 
-The database reads are in ``read_context``; ``assemble_candidates`` is pure (an injected ``search``
-and ``resolve``), so tests need no database or network.
+On file, email and name search are the own-site pass (``own_site_candidates``); product search is a
+separate pass (``product_search_candidates``). Preview runs the own-site pass for every customer
+before any product search, so the run's time limit cannot starve a customer's own-site search.
+
+The database reads are in ``read_context``; the assembly functions are pure (an injected
+``search``), so tests need no database or network.
 """
 
 from __future__ import annotations
@@ -33,8 +40,10 @@ from app.models.dimensions import CustomerContact, DimCustomer, DimProduct
 from app.models.facts import FactSalesSellout
 from app.models.lineup import FactLineupPlanItem
 from app.models.listing_capture import CustomerListing
+from app.models.import_distributor_si import CustomerSourceTokenAlias
 from app.models.listing_site import ListingSite
 from app.services.customer_reporting import is_reporting
+from app.services.imports.dsi_customer_name_normalization import customer_similarity_lookup_keys
 from app.services.listing_capture import discovery
 from app.services.listing_capture.site_onboarding import SiteOnboardError, normalize_domain
 from app.services.listing_capture.web_discovery.homepage import HomeSignals, parse_home
@@ -62,6 +71,10 @@ MAX_PRODUCTS_SEARCHED = 3
 # Warren's "top 2–3" result cap. A system bound on a search result, not a tenant rate.
 HOSTS_PER_QUERY = 3
 MAX_HOMEPAGES_PER_CUSTOMER = 25
+# Name searches per customer (variants x quoted/unquoted). Each search waits for the tenant's
+# search spacing, so this bounds the own-site pass for an all-customers run.
+MAX_NAME_SEARCHES = 4
+_MAX_ALIASES = 10
 _PRODUCT_SOURCE_LIMIT = 500
 
 DROP_ROBOTS = "robots_disallowed"
@@ -131,6 +144,9 @@ class CustomerContext:
     contact_domains: list[str] = field(default_factory=list)
     shared_contact_domains: set[str] = field(default_factory=set)
     products: list[ProductInfo] = field(default_factory=list)
+    # Approved global customer aliases (no source, no distributor). Source tokens such as
+    # "Q3 <name> RFP" are report labels, not names, and are not searched.
+    aliases: list[str] = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- database reads
@@ -288,6 +304,22 @@ def read_context(session: Session, customer: DimCustomer) -> CustomerContext:
         )
     ).all()
     ctx.contact_domains = sorted({d for d in (_contact_domain(e) for e in emails) if d})
+    ctx.aliases = [
+        str(token)
+        for token in session.scalars(
+            select(CustomerSourceTokenAlias.raw_token)
+            .where(
+                CustomerSourceTokenAlias.tenant_id == tenant_id,
+                CustomerSourceTokenAlias.customer_id == customer_id,
+                CustomerSourceTokenAlias.status == "approved",
+                CustomerSourceTokenAlias.source_definition_id.is_(None),
+                CustomerSourceTokenAlias.distributor_id.is_(None),
+            )
+            .order_by(CustomerSourceTokenAlias.id)
+            .limit(_MAX_ALIASES)
+        ).all()
+        if token
+    ]
     if ctx.contact_domains:
         domain_expr = func.lower(func.split_part(CustomerContact.email, "@", 2))
         shared = session.execute(
@@ -346,19 +378,51 @@ def choose_products(products: list[ProductInfo]) -> list[ProductInfo]:
 
 
 def product_queries(product: ProductInfo, country_name: str) -> list[str]:
-    """Separate searches for the sales model, the part code and the description."""
+    """Separate searches for the sales model and the part code. The description is not searched."""
     queries: list[str] = []
     if product.sales_model_name:
         queries.append(f'"{product.sales_model_name}" {country_name}')
-    if product.part_number:
+    if product.part_number and product.part_number != product.sales_model_name:
         queries.append(f'"{product.part_number}" {country_name}')
-    if product.name.strip():
-        queries.append(f"{product.name[:80]} {country_name}")
     return queries
 
 
 def name_query(name: str, country_name: str) -> str:
     return f'"{name.strip()}" {country_name}'
+
+
+def name_variants(name: str, aliases: list[str] | None = None) -> list[str]:
+    """The stored name, the name without legal-form suffixes (existing normaliser), then approved
+    aliases. Case-insensitively unique, whitespace collapsed, order kept."""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str | None) -> None:
+        text = " ".join((value or "").split())
+        if text and text.casefold() not in seen:
+            seen.add(text.casefold())
+            out.append(text)
+
+    add(name)
+    for key in customer_similarity_lookup_keys(name):
+        add(key)
+    for alias in aliases or []:
+        add(alias)
+    return out
+
+
+def name_queries(
+    name: str, aliases: list[str] | None, country_name: str, limit: int = MAX_NAME_SEARCHES
+) -> list[str]:
+    """Every variant quoted first, then unquoted, capped at ``limit`` searches."""
+    variants = name_variants(name, aliases)
+    queries = [name_query(v, country_name) for v in variants]
+    queries += [f"{v} {country_name}" for v in variants]
+    unique: list[str] = []
+    for query in queries:
+        if query not in unique:
+            unique.append(query)
+    return unique[: max(0, limit)]
 
 
 def _result_hosts(outcome: Any, limit: int = HOSTS_PER_QUERY) -> list[tuple[str, int, str]]:
@@ -445,22 +509,9 @@ class _Pool:
         return sorted(self.items.values(), key=lambda c: (-len(c.sources), c.host))
 
 
-def assemble_candidates(
-    ctx: CustomerContext,
-    settings: DiscoverySettings,
-    *,
-    search: Search | None,
-    resolve: Resolve,
-    engine_hosts: frozenset[str] = frozenset(),
-    user_domain: str | None = None,
-    notes: list[str] | None = None,
-) -> list[Candidate]:
-    """The candidate sites for one customer. Pure given ``search`` and ``resolve``."""
-    pool = _Pool(ctx, settings, engine_hosts)
-    if user_domain:
-        pool.add(user_domain, SOURCE_USER)
-        return pool.finish()
-
+def _add_own_site(
+    pool: _Pool, ctx: CustomerContext, settings: DiscoverySettings, search: Search | None
+) -> None:
     # 1. on file. listing_seed is not a source.
     for host in ctx.confirmed_hosts:
         pool.add(host, SOURCE_ON_FILE, extra={"on_file_via": "confirmed"})
@@ -473,34 +524,127 @@ def assemble_candidates(
             continue
         pool.add(domain, SOURCE_EMAIL)
 
+    # 3. name search: every variant, quoted and unquoted, capped.
     country_name = settings.country_name or ""
-    chosen = choose_products(ctx.products)
-    if not ctx.products and notes is not None:
-        notes.append("No products on record for this customer")
-
-    # 3. product search, then 4. name search
-    if search is not None and country_name:
-        for product in chosen:
-            for query in product_queries(product, country_name):
-                for host, rank, url in _result_hosts(search(query)):
+    if search is not None and country_name and ctx.name.strip():
+        for query in name_queries(ctx.name, ctx.aliases, country_name):
+            for host, rank, _url in _result_hosts(search(query)):
+                item = pool.items.get(normalize_host(host))
+                if item is not None and "name_search_rank" in item.extra:
+                    pool.add(host, SOURCE_NAME_SEARCH)  # keep the first query's rank
+                else:
                     pool.add(
                         host,
-                        SOURCE_PRODUCT_SEARCH,
-                        hit={
-                            "product_id": product.id,
-                            "product_label": product.label,
-                            "query": query,
-                            "rank": rank,
-                            "url": url,
-                        },
+                        SOURCE_NAME_SEARCH,
+                        extra={"name_search_rank": rank, "name_search_query": query},
                     )
-        if ctx.name.strip():
-            for host, rank, _url in _result_hosts(search(name_query(ctx.name, country_name))):
-                pool.add(host, SOURCE_NAME_SEARCH, extra={"name_search_rank": rank})
 
-    # DNS guesses are not a source. ``resolve`` stays on the signature for callers.
-    del resolve
+
+def _add_product_search(
+    pool: _Pool,
+    ctx: CustomerContext,
+    settings: DiscoverySettings,
+    search: Search | None,
+    notes: list[str] | None,
+) -> None:
+    country_name = settings.country_name or ""
+    if not ctx.products and notes is not None:
+        notes.append("No products on record for this customer")
+    if search is None or not country_name:
+        return
+    for product in choose_products(ctx.products):
+        for query in product_queries(product, country_name):
+            for host, rank, url in _result_hosts(search(query)):
+                pool.add(
+                    host,
+                    SOURCE_PRODUCT_SEARCH,
+                    hit={
+                        "product_id": product.id,
+                        "product_label": product.label,
+                        "query": query,
+                        "rank": rank,
+                        "url": url,
+                    },
+                )
+
+
+def own_site_candidates(
+    ctx: CustomerContext,
+    settings: DiscoverySettings,
+    *,
+    search: Search | None,
+    engine_hosts: frozenset[str] = frozenset(),
+    user_domain: str | None = None,
+) -> list[Candidate]:
+    """The own-site pass: on file, contact email domains and name search. Pure given ``search``."""
+    pool = _Pool(ctx, settings, engine_hosts)
+    if user_domain:
+        pool.add(user_domain, SOURCE_USER)
+    else:
+        _add_own_site(pool, ctx, settings, search)
     return pool.finish()
+
+
+def product_search_candidates(
+    ctx: CustomerContext,
+    settings: DiscoverySettings,
+    *,
+    search: Search | None,
+    engine_hosts: frozenset[str] = frozenset(),
+    notes: list[str] | None = None,
+) -> list[Candidate]:
+    """The product-search pass: sales model and part code of up to 3 products. Pure."""
+    pool = _Pool(ctx, settings, engine_hosts)
+    _add_product_search(pool, ctx, settings, search, notes)
+    return pool.finish()
+
+
+def assemble_candidates(
+    ctx: CustomerContext,
+    settings: DiscoverySettings,
+    *,
+    search: Search | None,
+    resolve: Resolve,
+    engine_hosts: frozenset[str] = frozenset(),
+    user_domain: str | None = None,
+    notes: list[str] | None = None,
+) -> list[Candidate]:
+    """Both passes for one customer, own sites first. Pure given ``search``.
+
+    DNS name guesses are not a source (the 27 Nov "free search only" direction). ``resolve`` stays
+    on the signature for callers and is never called.
+    """
+    del resolve
+    pool = _Pool(ctx, settings, engine_hosts)
+    if user_domain:
+        pool.add(user_domain, SOURCE_USER)
+        return pool.finish()
+    _add_own_site(pool, ctx, settings, search)
+    _add_product_search(pool, ctx, settings, search, notes)
+    return pool.finish()
+
+
+def merge_product_candidates(
+    existing: list[Candidate], found: list[Candidate]
+) -> list[Candidate]:
+    """Fold product-search hits into candidates the own-site pass already holds (matched by host or
+    by the host they redirected from). Returns the hosts that are new and still need loading."""
+    by_host: dict[str, Candidate] = {}
+    for item in existing:
+        by_host[item.host] = item
+        if item.redirected_from:
+            by_host.setdefault(item.redirected_from, item)
+    new: list[Candidate] = []
+    for item in found:
+        held = by_host.get(item.host)
+        if held is None:
+            new.append(item)
+            continue
+        held.sources |= item.sources
+        held.product_hits.extend(item.product_hits)
+        for key, value in item.extra.items():
+            held.extra.setdefault(key, value)
+    return new
 
 
 def gather_candidates(
@@ -603,6 +747,19 @@ def _check_product_page(item: Candidate, getter: Any) -> None:
     page_shop = shop_evidence_from_html(body, fetched.final_url or url)
     if page_shop["has_product_or_offer"] or page_shop["has_price"]:
         item.extra["shop"] = page_shop
+
+
+def check_product_pages(candidates: list[Candidate], getter: Any) -> None:
+    """After the product pass: a loaded candidate that gained product hits gets the product-page
+    shop check its home page could not answer."""
+    for item in candidates:
+        if (
+            item.product_hits
+            and item.drop_reason is None
+            and item.home is not None
+            and item.extra.get("blocked_by_site") is not True
+        ):
+            _check_product_page(item, getter)
 
 
 def load_homepages(

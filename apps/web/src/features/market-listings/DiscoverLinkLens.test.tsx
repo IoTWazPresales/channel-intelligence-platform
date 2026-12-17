@@ -16,6 +16,9 @@ const queueState = vi.hoisted(() => ({
   error: null,
   refetch: vi.fn(),
 }));
+const previewState = vi.hoisted(() => ({
+  data: null as null | { result: { customers: unknown[] } },
+}));
 const decideState = vi.hoisted(() => ({
   mutate: vi.fn(),
   mutateAsync: vi.fn(),
@@ -40,8 +43,11 @@ vi.mock('./ListingCaptureHealth', () => ({
 }));
 vi.mock('./discoveryApi', () => ({
   discoveryError: () => 'unavailable',
-  useDiscoveryCurrent: () => ({ data: { run: null }, isPending: false }),
-  useDiscoveryPreview: () => ({ data: null, isPending: false, isError: false, error: null }),
+  useDiscoveryCurrent: () => ({
+    data: { run: previewState.data ? { status: 'done', preview_id: 'p1' } : null },
+    isPending: false,
+  }),
+  useDiscoveryPreview: () => ({ data: previewState.data, isPending: false, isError: false, error: null }),
   useRejectOtherSeller: () => ({ mutate: vi.fn(), isPending: false, isError: false }),
   useSiteCandidates: (status?: string) => (
     status === 'rejected'
@@ -57,6 +63,7 @@ vi.mock('@/features/shell/useCurrentUser', () => ({
 describe('Discover & link', () => {
   beforeEach(() => {
     queueState.data = { items: [], no_longer_qualifies: [] };
+    previewState.data = null;
     decideState.mutateAsync.mockReset();
     decideState.mutateAsync.mockResolvedValue({});
   });
@@ -137,6 +144,32 @@ describe('Discover & link', () => {
     expect(scrollTop).toBe(240);
     window.location.hash = '';
     document.body.removeChild(scroller);
+  });
+
+  it('lists other retailers apart, collapsed, and never the customer\'s own candidates', () => {
+    previewState.data = {
+      result: {
+        customers: [{
+          customer_id: 7,
+          customer_name: 'Fixture customer',
+          candidates: [{ item_id: 'c1', domain: 'own.example.test', outcome: 'steward_queue', evidence: {} }],
+          other_retailers: [
+            { item_id: 'c2', domain: 'seller.example.test', outcome: 'other_seller', reason: 'Found only by a product search', evidence: {} },
+            { item_id: 'c3', domain: 'gone.example.test', outcome: 'dropped', drop_reason: 'http_404', evidence: {} },
+          ],
+        }],
+      },
+    };
+    render(<DiscoverLinkLens section="discovery" />);
+    const section = screen.getByTestId('other-retailers');
+    expect(screen.getByText('Other retailers selling these products')).toBeInTheDocument();
+    expect(within(section).getByRole('button', { name: /2 retailers in the latest preview/ })).toHaveAttribute('aria-expanded', 'false');
+    expect(within(section).getByTestId('other-seller-seller.example.test')).toHaveTextContent('Fixture customer · seller.example.test');
+    expect(within(section).queryByText(/own\.example\.test/)).not.toBeInTheDocument();
+    // Reject only where a seller was found; a page that did not load has nothing to reject.
+    // The rows sit in the collapsed panel, so query by text rather than accessible name.
+    expect(within(within(section).getByTestId('other-seller-seller.example.test')).getByText('Reject')).toBeInTheDocument();
+    expect(within(within(section).getByTestId('other-seller-gone.example.test')).queryByText('Reject')).not.toBeInTheDocument();
   });
 
   it('maps the old tabs onto sections', () => {

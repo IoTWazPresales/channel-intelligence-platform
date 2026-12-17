@@ -1,6 +1,8 @@
 'use client';
 
-import { Box, Button, Stack, Typography } from '@mui/material';
+import {
+  Accordion, AccordionDetails, AccordionSummary, Box, Button, Stack, Typography,
+} from '@mui/material';
 import { useEffect, useState } from 'react';
 
 import { Panel } from '@/features/workbench-ui/Panel';
@@ -44,53 +46,62 @@ function OtherSellers() {
     (remembered.data?.items ?? []).map((item) => `${item.customer_id}:${item.domain}`),
   );
   const rows = (preview.data?.result?.customers ?? []).flatMap((customer) =>
-    customer.candidates
-      .filter((candidate) => candidate.outcome === 'other_seller')
-      .map((candidate) => ({
-        customerId: customer.customer_id,
-        customerName: customer.customer_name,
-        domain: candidate.domain,
-        reason: candidate.reason || candidate.drop_reason || 'Found only by a product search',
-        evidence: candidate.evidence,
-      })),
+    (customer.other_retailers ?? []).map((candidate) => ({
+      customerId: customer.customer_id,
+      customerName: customer.customer_name,
+      domain: candidate.domain,
+      outcome: candidate.outcome,
+      reason: candidate.reason || candidate.drop_reason || 'Found only by a product search',
+      evidence: candidate.evidence,
+    })),
   );
   return (
-    <Panel title="Other sellers found" subtitle="Read only. Reject keeps the domain off this customer's queue.">
-      <Stack spacing={1} data-testid="other-sellers">
-        {current.isPending || (previewId && preview.isPending) ? (
-          <Typography variant="body2">Loading other sellers…</Typography>
-        ) : null}
-        {preview.isError ? <Typography variant="body2">{discoveryError(preview.error)}</Typography> : null}
-        {reject.isError ? <Typography variant="body2">{discoveryError(reject.error)}</Typography> : null}
-        {!preview.isPending && rows.length === 0 ? (
-          <Typography variant="body2">No other sellers in the latest preview.</Typography>
-        ) : null}
-        {rows.map((row) => {
-          const key = `${row.customerId}:${row.domain}`;
-          const done = rejected.has(key) || rememberedKeys.has(key);
-          return (
-            <Stack key={key} direction={{ xs: 'column', sm: 'row' }} spacing={1}
-              alignItems={{ sm: 'center' }} justifyContent="space-between" data-testid={`other-seller-${row.domain}`}>
-              <Box sx={{ minWidth: 0 }}>
-                <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
-                  {row.customerName} · {row.domain}
-                </Typography>
-                <Typography variant="caption" color="text.secondary">{done ? 'Rejected' : row.reason}</Typography>
-                <DiscoveryEvidence evidence={row.evidence as SiteEvidence} />
-              </Box>
-              {done ? null : canEdit ? (
-                <Button size="small" variant="outlined" disabled={reject.isPending}
-                  onClick={() => reject.mutate(
-                    { customer_id: row.customerId, domain: row.domain },
-                    { onSuccess: () => setRejected((current) => new Set(current).add(key)) },
-                  )}>
-                  Reject
-                </Button>
-              ) : null}
-            </Stack>
-          );
-        })}
-      </Stack>
+    <Panel title="Other retailers selling these products"
+      subtitle="Found by product searches. Not the customer's own site, and never saved as one.">
+      <Accordion disableGutters data-testid="other-retailers">
+        <AccordionSummary expandIcon={<Box component="span">⌄</Box>}>
+          <Typography variant="subtitle2">
+            {rows.length === 1 ? '1 retailer' : `${rows.length} retailers`} in the latest preview
+          </Typography>
+        </AccordionSummary>
+        <AccordionDetails>
+          <Stack spacing={1} data-testid="other-sellers">
+            {current.isPending || (previewId && preview.isPending) ? (
+              <Typography variant="body2">Loading other retailers…</Typography>
+            ) : null}
+            {preview.isError ? <Typography variant="body2">{discoveryError(preview.error)}</Typography> : null}
+            {reject.isError ? <Typography variant="body2">{discoveryError(reject.error)}</Typography> : null}
+            {!preview.isPending && rows.length === 0 ? (
+              <Typography variant="body2">No other retailers in the latest preview.</Typography>
+            ) : null}
+            {rows.map((row) => {
+              const key = `${row.customerId}:${row.domain}`;
+              const done = rejected.has(key) || rememberedKeys.has(key);
+              return (
+                <Stack key={key} direction={{ xs: 'column', sm: 'row' }} spacing={1}
+                  alignItems={{ sm: 'center' }} justifyContent="space-between" data-testid={`other-seller-${row.domain}`}>
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+                      {row.customerName} · {row.domain}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">{done ? 'Rejected' : row.reason}</Typography>
+                    <DiscoveryEvidence evidence={row.evidence as SiteEvidence} />
+                  </Box>
+                  {done || row.outcome !== 'other_seller' ? null : canEdit ? (
+                    <Button size="small" variant="outlined" disabled={reject.isPending}
+                      onClick={() => reject.mutate(
+                        { customer_id: row.customerId, domain: row.domain },
+                        { onSuccess: () => setRejected((current) => new Set(current).add(key)) },
+                      )}>
+                      Reject
+                    </Button>
+                  ) : null}
+                </Stack>
+              );
+            })}
+          </Stack>
+        </AccordionDetails>
+      </Accordion>
     </Panel>
   );
 }
