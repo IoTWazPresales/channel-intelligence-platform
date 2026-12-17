@@ -49,6 +49,8 @@ KEY_DASHBOARD_JOB_DEFAULTS = "dashboard.job_defaults"
 # ddgs has one DuckDuckGo HTML backend, not an independent Lite fallback.
 SEARCH_PROVIDER_IDS: tuple[str, ...] = ("ddg_html", "ddg_lite", "searxng", "ddgs_auto")
 MAX_SEARCH_RESULTS = 10
+# Country-language search region as ddgs uses it: za-en, us-en, wt-wt.
+_SEARCH_REGION = re.compile(r"[A-Za-z]+-[A-Za-z]+")
 MAX_DOMAIN_ENDINGS = 20
 MAX_EXCLUDED_DOMAINS = 200
 # Caps against a typo, not the value used when the tenant has not saved one.
@@ -209,6 +211,10 @@ def _as_search_options(value: Any) -> dict[str, Any]:
             or any(character.isspace() for character in region.strip())
         ):
             raise ValueError("region must be a non-empty search-region code without whitespace")
+        # ddgs engines split the region on "-" into country and language (brave, mojeek,
+        # startpage, wikipedia); a bare "za" fails inside every one of them.
+        if not _SEARCH_REGION.fullmatch(region.strip()):
+            raise ValueError("region must be country-language, for example za-en")
         clean["region"] = region.strip()
     return clean
 

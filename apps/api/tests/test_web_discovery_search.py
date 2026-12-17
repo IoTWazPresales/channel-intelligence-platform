@@ -383,6 +383,67 @@ def test_auto_answer_without_usable_urls_does_not_pause_and_ddg_html_still_runs(
     assert SearchCache(store).get_outcome("ddg_html", QUERY)["status"] == "ok"
 
 
+def test_an_auto_error_pauses_only_auto_and_ddg_html_still_runs(ddgs_stub):
+    usable = list(ddgs_stub.rows)
+    fake = sys.modules["ddgs"].DDGS
+
+    def text(self, query, **kwargs):
+        ddgs_stub.calls.append((query, kwargs))
+        if kwargs["backend"] == "auto":
+            raise RuntimeError("secret diagnostic")
+        return usable
+
+    fake.text = text
+    getter, _web, store, clock = _getter()
+    outcome = _run(getter, store, ("ddgs_auto", "ddg_html"))
+
+    assert outcome.attempts[0] == {
+        "provider": "ddgs_auto",
+        "status": "error",
+        "http_status": None,
+        "reason": "ddgs_RuntimeError",
+    }
+    assert (outcome.status, outcome.provider) == ("ok", "ddg_html")
+    record = store.get(search.AUTO_GATE_KEY)
+    assert (record["hours"], record["http_status"]) == (1, 0)
+    assert datetime.fromisoformat(record["until"]) > clock.now()
+    assert store.get(DDG_KEY) is None
+    assert getter.gate(DDG_KEY).stopped != STOP_PAUSED
+
+    # The next query: auto is skipped as paused, ddg_html searches again.
+    again = _run(getter, store, ("ddgs_auto", "ddg_html"), query="another query")
+    assert again.attempts[0]["status"] == "paused"
+    assert (again.status, again.provider) == ("ok", "ddg_html")
+    assert [kwargs["backend"] for _query, kwargs in ddgs_stub.calls] == [
+        "auto",
+        "duckduckgo",
+        "duckduckgo",
+    ]
+
+
+def test_ddg_html_answer_without_usable_urls_does_not_pause_and_falls_back(ddgs_stub):
+    ddgs_stub.rows = [{"href": "/go/v1/AQjPvtBv_opaque-token", "title": "t", "body": "b"}] * 3
+    getter, _web, store, _clock = _getter({_url(): fixture_text("searxng_results.json")})
+    outcome = _run(getter, store, ("ddg_html", "searxng"))
+
+    assert outcome.attempts[0] == {
+        "provider": "ddg_html",
+        "status": "empty",
+        "http_status": None,
+        "reason": "no_usable_urls",
+    }
+    assert (outcome.status, outcome.provider) == ("ok", "searxng")
+    assert store.get(DDG_KEY) is None
+    assert getter.gate(DDG_KEY).stopped != STOP_PAUSED
+    assert SearchCache(store).get_outcome("ddg_html", QUERY) is None
+
+
+@pytest.mark.parametrize("region", ["za-en", "ZA-en", "wt-wt", " us-en "])
+def test_country_language_regions_are_accepted(region):
+    clean = ts.SETTING_VALIDATORS[ts.KEY_DISCOVERY_SEARCH_OPTIONS]({**OPTIONS, "region": region})
+    assert clean["region"] == region.strip()
+
+
 @pytest.mark.parametrize("empty", [False, True])
 def test_s1_search_cache_key_ttl_and_hit_without_network(ddgs_stub, empty):
     if empty:
@@ -630,6 +691,9 @@ def test_search_off_missing_settings_and_unsupported_provider_have_no_network(dd
         {"timeout_seconds": False},
         {"region": ""},
         {"region": "two words"},
+        {"region": "za"},
+        {"region": "za-"},
+        {"region": "za-en-gb"},
         {"backend": "auto"},
         {"headers": {"User-Agent": "override"}},
     ],

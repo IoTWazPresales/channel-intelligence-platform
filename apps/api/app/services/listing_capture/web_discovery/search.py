@@ -7,6 +7,7 @@ is explicitly DuckDuckGo, so ddgs cannot silently fan out to other search engine
 All ddgs exceptions record a pause and return an unavailable attempt. Some ddgs failures hide
 the underlying HTTP status; those pauses use status 0 rather than inventing a 403 or 429.
 An answer whose rows carry no usable result URL is an empty search, not an exception.
+ddgs auto pauses on its own gate (AUTO_GATE_KEY), so its failures never pause ddg_html.
 Search failure never fails Preview or writes product/link data.
 """
 
@@ -354,6 +355,17 @@ def _ddgs_page(query: str, options: dict[str, Any], backend: str = "duckduckgo")
     return 200, ParsedPage(status, hits, None if hits else "no_results")
 
 
+AUTO_GATE_KEY = "search:ddgs_auto"
+
+
+def _gate_key(provider: str, url: str) -> str:
+    """ddgs auto mostly queries engines other than DuckDuckGo, so it has its own pause and
+    spacing gate: an auto failure must not pause ddg_html. Robots stay DuckDuckGo's."""
+    if provider == PROVIDER_DDGS_AUTO:
+        return AUTO_GATE_KEY
+    return f"search:{urlsplit(url).hostname}"
+
+
 def _run_provider(
     provider: str,
     query: str,
@@ -364,7 +376,7 @@ def _run_provider(
     url = request_url(provider, query, searxng_url)
     if url is None:
         return _attempt(provider, ATTEMPT_ERROR, None, "searxng_url_not_set"), None
-    gate_key = f"search:{urlsplit(url).hostname}"
+    gate_key = _gate_key(provider, url)
     if getter.paused(gate_key):
         return _attempt(provider, ATTEMPT_PAUSED, None, "site_paused"), None
     try:
