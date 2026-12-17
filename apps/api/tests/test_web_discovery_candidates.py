@@ -257,17 +257,19 @@ def test_www_is_stripped_and_hosts_are_deduplicated_across_sources() -> None:
     ]
 
 
-def test_resolve_is_never_called() -> None:
-    # Requirement: free search only. DNS guesses from the customer name are not a source.
+def test_checked_name_guesses_are_a_source_only_when_they_resolve() -> None:
+    # D-0154 (Warren, 17 Dec): "free search only" meant no paid search key. Checked name guesses are
+    # a source: built from the name variants and the tenant endings, proposed only when they resolve.
     asked: list[str] = []
 
     def resolve(host: str) -> list[str]:
         asked.append(host)
-        return ["8.8.8.8"]
+        return ["8.8.8.8"] if host == "alphagadgets.zz" else []
 
     found = cand.assemble_candidates(_ctx(), make_settings(), search=None, resolve=resolve)
-    assert asked == []
-    assert found == []
+    assert asked == cand.name_guess_hosts(NAME, [], make_settings().domain_endings)
+    assert [(c.host, c.sources) for c in found] == [("alphagadgets.zz", {SOURCE_GUESS})]
+    assert cand.assemble_candidates(_ctx(), make_settings(), search=None, resolve=_no_dns) == []
 
 
 def test_the_user_domain_scope_skips_every_other_source() -> None:

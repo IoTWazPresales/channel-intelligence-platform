@@ -16,6 +16,10 @@ A site that blocks automated checks (a challenge page, or a home page that redir
 robots.txt disallows) goes to review when its domain name and its country ending both match the
 customer; it is never auto-accepted and no block is bypassed. When two or more sites claim one
 customer, the weaker ones carry ``possible_lookalike`` and go to review, never auto-accept.
+
+A checked name guess (a domain built from the customer's name and a tenant domain ending, with no
+other own-site source) is kept only when its fetched home page names the customer, and then goes
+to review: it is never auto-accepted (D-0154).
 """
 
 from __future__ import annotations
@@ -43,6 +47,8 @@ REASON_NO_SHOP = "no shop evidence"
 REASON_PROVIDER_HOST = "This host is the search provider"
 REASON_OTHER_SELLER = "Found only by a product search"
 REASON_NO_IDENTITY = "No exact identity for this customer"
+REASON_GUESS_MATCH = "Domain built from the customer name; its home page names this customer"
+REASON_GUESS_NO_MATCH = "Domain built from the customer name; its home page does not name this customer"
 LOOKALIKE_PREFIX = "Possible lookalike of "
 
 SOURCE_ON_FILE = "on_file"
@@ -286,6 +292,15 @@ def own_site_blocked(evidence: dict[str, Any]) -> bool:
     return name_ok and country.get("value") is True and country.get("how") == HOW_CCTLD
 
 
+def guess_only(evidence: dict[str, Any]) -> bool:
+    """A checked name guess with no other own-site source (on file, email, steward, name search).
+    A product-search hit on the same host does not lift it out of review."""
+    sources = _sources(evidence)
+    return SOURCE_GUESS in sources and not (
+        sources & {SOURCE_ON_FILE, SOURCE_EMAIL, SOURCE_USER, SOURCE_NAME_SEARCH}
+    )
+
+
 def has_steward_provenance(evidence: dict[str, Any]) -> bool:
     """On file, from a contact email, or entered by a steward."""
     return bool(_sources(evidence) & {SOURCE_ON_FILE, SOURCE_EMAIL, SOURCE_USER})
@@ -371,6 +386,12 @@ def explain(
     stronger = _lookalike_of(evidence)
     if evidence.get("provider_host") is True and not user_entered:
         return OUTCOME_DROPPED, REASON_PROVIDER_HOST
+    if guess_only(evidence) and not user_entered:
+        # Kept only on a loaded home page that names the customer, and then only for review.
+        homepage = evidence.get("homepage") or {}
+        if homepage.get("match") is not True or int(homepage.get("http_status") or 0) != 200:
+            return OUTCOME_DROPPED, REASON_GUESS_NO_MATCH
+        return OUTCOME_QUEUE, (LOOKALIKE_PREFIX + stronger) if stronger else REASON_GUESS_MATCH
     if own_site_blocked(evidence) and not user_entered:
         # Review only: the name and the country ending match, but the site refused the check.
         return OUTCOME_QUEUE, (LOOKALIKE_PREFIX + stronger) if stronger else REASON_BLOCKED

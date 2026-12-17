@@ -8,14 +8,20 @@ Sources, all keyed by host (lower-cased, ``www.`` stripped):
   two or more different customers in the tenant is not proposed (this removes shared webmail
   without a hard-coded list). Only the domain is kept, never an address.
 - ``name_search``: its name variants plus the tenant country: the stored name, the name without
-  legal-form suffixes (the existing customer-name normaliser) and its approved global aliases, each
-  quoted and unquoted, at most ``MAX_NAME_SEARCHES`` searches.
+  legal-form suffixes (the existing customer-name normaliser), its approved global aliases and the
+  names of customers merged into it, each quoted and unquoted, at most ``MAX_NAME_SEARCHES``
+  searches.
+- ``guess``: a checked name guess. A domain built from a name variant and each tenant domain ending
+  (``incredible-connection`` + ``.co.za``), proposed only when it resolves, at most
+  ``MAX_NAME_GUESSES``. Scoring keeps one only when its fetched home page names the customer, and
+  then only for review: a guess is never auto-accepted. "Free search only" (27 Nov) meant no paid
+  search key; Warren approved checked guesses on 17 Dec (D-0154).
 - ``product_search``: up to 3 of its products. Each product is searched separately by sales model
   and part code, plus the tenant country. The first 3 hosts of each result are kept. The product
   description is not searched: it is an internal text and finds unrelated sellers.
 - ``user``: a domain a steward typed. This scope starts from that domain only.
 
-On file, email and name search are the own-site pass (``own_site_candidates``); product search is a
+On file, email, name search and checked guesses are the own-site pass (``own_site_candidates``); product search is a
 separate pass (``product_search_candidates``). Preview runs the own-site pass for every customer
 before any product search, so the run's time limit cannot starve a customer's own-site search.
 
@@ -25,6 +31,7 @@ The database reads are in ``read_context``; the assembly functions are pure (an 
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -58,6 +65,7 @@ from app.services.listing_capture.web_discovery.scoring import (
     OUTCOME_DROPPED,
     OUTCOME_MONITORED,
     SOURCE_EMAIL,
+    SOURCE_GUESS,
     SOURCE_NAME_SEARCH,
     SOURCE_ON_FILE,
     SOURCE_PRODUCT_SEARCH,
@@ -74,6 +82,10 @@ MAX_HOMEPAGES_PER_CUSTOMER = 25
 # Name searches per customer (variants x quoted/unquoted). Each search waits for the tenant's
 # search spacing, so this bounds the own-site pass for an all-customers run.
 MAX_NAME_SEARCHES = 4
+# Checked name guesses per customer. Each is resolved first and only a resolving host is loaded.
+MAX_NAME_GUESSES = 6
+_MIN_GUESS_LABEL = 3
+_MERGE_CHAIN_DEPTH = 5
 _MAX_ALIASES = 10
 _PRODUCT_SOURCE_LIMIT = 500
 
@@ -144,8 +156,9 @@ class CustomerContext:
     contact_domains: list[str] = field(default_factory=list)
     shared_contact_domains: set[str] = field(default_factory=set)
     products: list[ProductInfo] = field(default_factory=list)
-    # Approved global customer aliases (no source, no distributor). Source tokens such as
-    # "Q3 <name> RFP" are report labels, not names, and are not searched.
+    # Approved global customer aliases (no source, no distributor), then the names of customers
+    # merged into this one. Source tokens such as "Q3 <name> RFP" are report labels, not names,
+    # and are not searched.
     aliases: list[str] = field(default_factory=list)
 
 
@@ -319,7 +332,7 @@ def read_context(session: Session, customer: DimCustomer) -> CustomerContext:
             .limit(_MAX_ALIASES)
         ).all()
         if token
-    ]
+    ] + merged_customer_names(session, tenant_id, customer_id)
     if ctx.contact_domains:
         domain_expr = func.lower(func.split_part(CustomerContact.email, "@", 2))
         shared = session.execute(
@@ -349,6 +362,29 @@ def read_context(session: Session, customer: DimCustomer) -> CustomerContext:
         }
         ctx.products = [_product_info(by_id[pid], idx) for idx, pid in pairs if pid in by_id]
     return ctx
+
+
+def merged_customer_names(session: Session, tenant_id: str, customer_id: int) -> list[str]:
+    """Names of the customers merged into ``customer_id``, following merge chains (oldest id
+    first). A merge seals the loser's name as an alias, but older merges may not have."""
+    names: list[str] = []
+    seen = {int(customer_id)}
+    frontier = {int(customer_id)}
+    for _ in range(_MERGE_CHAIN_DEPTH):
+        rows = session.execute(
+            select(DimCustomer.id, DimCustomer.name)
+            .where(
+                DimCustomer.tenant_id == tenant_id,
+                DimCustomer.merged_into_customer_id.in_(sorted(frontier)),
+            )
+            .order_by(DimCustomer.id)
+        ).all()
+        frontier = {int(row.id) for row in rows} - seen
+        seen |= frontier
+        names += [str(row.name) for row in rows if row.name and int(row.id) in frontier]
+        if not frontier:
+            break
+    return names
 
 
 def rejected_hosts(session: Session, tenant_id: str, customer_id: int) -> set[str]:
@@ -423,6 +459,30 @@ def name_queries(
         if query not in unique:
             unique.append(query)
     return unique[: max(0, limit)]
+
+
+def name_guess_hosts(
+    name: str, aliases: list[str] | None, endings: list[str], limit: int = MAX_NAME_GUESSES
+) -> list[str]:
+    """Domains built from the name variants and the tenant's domain endings: each variant without
+    its legal form (the existing normaliser), the words joined (``computermania``) and, for a
+    multi-word name, hyphenated (``computer-mania``). Unique, at most ``limit``; a label shorter
+    than 3 characters is not guessed."""
+    labels: list[str] = []
+    for variant in name_variants(name, aliases):
+        for key in customer_similarity_lookup_keys(variant) or [variant]:
+            words = re.findall(r"[a-z0-9]+", key.lower())
+            for label in ("".join(words), "-".join(words)):
+                if len(label) >= _MIN_GUESS_LABEL and label not in labels:
+                    labels.append(label)
+    suffixes = ["." + ending.strip().lstrip(".").lower() for ending in endings if ending.strip(" .")]
+    hosts: list[str] = []
+    for label in labels:
+        for suffix in suffixes:
+            host = label + suffix
+            if host not in hosts and _usable_hostname(host):
+                hosts.append(host)
+    return hosts[: max(0, limit)]
 
 
 def _result_hosts(outcome: Any, limit: int = HOSTS_PER_QUERY) -> list[tuple[str, int, str]]:
@@ -510,7 +570,11 @@ class _Pool:
 
 
 def _add_own_site(
-    pool: _Pool, ctx: CustomerContext, settings: DiscoverySettings, search: Search | None
+    pool: _Pool,
+    ctx: CustomerContext,
+    settings: DiscoverySettings,
+    search: Search | None,
+    resolve: Resolve | None = None,
 ) -> None:
     # 1. on file. listing_seed is not a source.
     for host in ctx.confirmed_hosts:
@@ -538,6 +602,14 @@ def _add_own_site(
                         SOURCE_NAME_SEARCH,
                         extra={"name_search_rank": rank, "name_search_query": query},
                     )
+
+    # 4. checked name guesses: only a host that resolves; scoring keeps it only on a home page
+    # that names the customer, and only for review.
+    if resolve is not None and ctx.name.strip():
+        for host in name_guess_hosts(ctx.name, ctx.aliases, settings.domain_endings):
+            if host in pool.items or not resolve(host):
+                continue
+            pool.add(host, SOURCE_GUESS, extra={"name_guess": True})
 
 
 def _add_product_search(
@@ -575,13 +647,15 @@ def own_site_candidates(
     search: Search | None,
     engine_hosts: frozenset[str] = frozenset(),
     user_domain: str | None = None,
+    resolve: Resolve | None = None,
 ) -> list[Candidate]:
-    """The own-site pass: on file, contact email domains and name search. Pure given ``search``."""
+    """The own-site pass: on file, contact email domains, name search and checked name guesses.
+    Pure given ``search`` and ``resolve``."""
     pool = _Pool(ctx, settings, engine_hosts)
     if user_domain:
         pool.add(user_domain, SOURCE_USER)
     else:
-        _add_own_site(pool, ctx, settings, search)
+        _add_own_site(pool, ctx, settings, search, resolve)
     return pool.finish()
 
 
@@ -609,17 +683,13 @@ def assemble_candidates(
     user_domain: str | None = None,
     notes: list[str] | None = None,
 ) -> list[Candidate]:
-    """Both passes for one customer, own sites first. Pure given ``search``.
-
-    DNS name guesses are not a source (the 27 Nov "free search only" direction). ``resolve`` stays
-    on the signature for callers and is never called.
-    """
-    del resolve
+    """Both passes for one customer, own sites first. Pure given ``search`` and ``resolve``
+    (``resolve`` checks a name guess before its home page is loaded)."""
     pool = _Pool(ctx, settings, engine_hosts)
     if user_domain:
         pool.add(user_domain, SOURCE_USER)
         return pool.finish()
-    _add_own_site(pool, ctx, settings, search)
+    _add_own_site(pool, ctx, settings, search, resolve)
     _add_product_search(pool, ctx, settings, search, notes)
     return pool.finish()
 

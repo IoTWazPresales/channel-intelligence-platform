@@ -28,7 +28,7 @@ def _evidence(
     return scoring.build_evidence(
         host=host,
         customer_name=name,
-        sources=sources or {scoring.SOURCE_GUESS},
+        sources=sources or {scoring.SOURCE_NAME_SEARCH},
         endings=ENDINGS,
         country=COUNTRY,
         home=home if home is not None else HomeSignals(title="Home"),

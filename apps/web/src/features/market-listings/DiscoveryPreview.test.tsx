@@ -97,8 +97,9 @@ describe('DiscoveryPreview', () => {
     expect(screen.getByTestId('other-retailers-note-91')).toHaveTextContent(
       '1 other retailer found by product search is listed under Other retailers selling these products.',
     );
-    expect(screen.getByText(/sites on file and contact email domains only/)).toBeInTheDocument();
-    expect(screen.queryByText(/name guesses/)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/sites on file, contact email domains and checked name guesses only/),
+    ).toBeInTheDocument();
   });
 
   it('polls a running preview and saves only after the Apply dialog is confirmed', async () => {

@@ -4736,3 +4736,39 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **Regression traps** — Keep the status-0 pause for timeouts, network errors and other exceptions. Do not cache `no_usable_urls`: the ddgs auto cache key does not record which engine answered.
 
 **Follow-ups, not filed** — A separate gate key for `ddgs_auto`. A hyphenated-region check in the search-options validator.
+
+---
+
+## BACKLOG-312 — Discover: dealer-group and source-alias names as cleaned name variants (open, 17 Dec 2026)
+
+**Idea** — Discover's name variants are the stored name, the name without its legal form, approved global aliases and the names of customers merged into it. The dealer-group names CIP holds (for example the "<legal name> T/A <trade name>" groups on reporting customers) and the source aliases (report tokens such as "Q3 <name> RFP", "RETAIL - <abbr> Q4") are not used. A cleaner would strip report noise (quarter, RFP, RETAIL, period tokens, distributor prefixes) and keep the trade part of a trading-as name, then add only what is left and not already a variant.
+
+**Why** — On 17 Dec, customer 11 ("Hifi") and 57 ("Game") were not found by name search. Their trade names sit in dealer-group names and source aliases, not in the stored name.
+
+**Regression traps** — Keep the per-customer search cap (`MAX_NAME_SEARCHES`) and the guess cap (`MAX_NAME_GUESSES`); a new variant must not push the stored name's searches out. No hardcoded retailer names or tokens; the noise list must be generic. A source alias stays evidence for name search only; it never assigns a customer.
+
+**TRIGGER** — A reporting customer whose site is still not found after the 17 Dec checked guesses.
+
+---
+
+## BACKLOG-313 — Discover: review-level name-containment signal (open, 17 Dec 2026)
+
+**Idea** — Identity today is exact: the domain's name part equals a customer key, the leading whole words match, or the home page names the customer by key equality. A host whose name part contains the customer key with a short generic tail ("<name>corp", "<name>online") or a home page title that contains it fails all three. Add a containment signal, using the existing `is_token_prefix_containment` / `containment_score` helpers from the customer normaliser, that can only send a site to review (never auto-accept, never a lookalike winner).
+
+**Why** — The trade name is often the stored name plus a suffix ("Hifi" vs a "hificorp" domain). Exact-only identity drops it as "no exact identity".
+
+**Regression traps** — Containment must not lift a product-search seller into the customer's own list unless the review label says why. Short names (three letters or fewer) must not use containment. Keep the scoring pure.
+
+**TRIGGER** — A steward confirms a site that Discover dropped for "No exact identity".
+
+---
+
+## BACKLOG-314 — Customer duplicate detection misses hyphen and "Corporation" variants (open, 17 Dec 2026)
+
+**Idea** — `normalize_customer_name_for_similarity` keeps hyphens ("hi-fi") and does not strip "Corporation" (the `\bcorp\.?\b` pattern does not match "Corporation"). So 11 "Hifi" and 1910 "Hi-Fi Corporation" (both active) are not flagged by the Duplicates or Related names screens. Proposed: treat a hyphen between letters as joining ("hi-fi" -> "hifi") and add "corporation" to the legal-suffix patterns, behind tests for the existing keys.
+
+**Why** — 17 Dec read-only check of the 8 reporting customers (`docs/.tmp/overnight/2026-12-17/14-reporting-duplicates.py`): the only true duplicate pair the screens missed was 11/1910. The other flagged pairs (5466 "Hifi Homeless", 5468 "Makro Homeless", 5495 "Computer Mania Homeless", 5591 and 6236 Takealot Online) are already shown on Related names.
+
+**Regression traps** — The normaliser also drives DSI customer matching (`customer_similarity_lookup_keys`, `unique_sim_customer_id`): a changed key can merge or split matches on import. Run the DSI matching and duplicate-group tests, and compare the key for every live customer before and after (no key may change except by the hyphen/Corporation rule). Never auto-merge: merges stay in the UI with Warren.
+
+**TRIGGER** — Warren merges 11/1910, or a new import creates another hyphen or "Corporation" twin.

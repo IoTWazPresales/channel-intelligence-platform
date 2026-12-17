@@ -165,7 +165,7 @@ export function DiscoveryPreview({
                   ? 'This preview checks the site you entered.'
                   : result.scope === 'unlinked_listings'
                     ? 'This preview checks the saved listing links.'
-                    : 'Results come from sites on file and contact email domains only.'
+                    : 'Results come from sites on file, contact email domains and checked name guesses only.'
                 : null}
               {result.search.attempts.map((attempt, index) => (
                 <Typography key={index} variant="body2">

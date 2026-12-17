@@ -46,6 +46,7 @@ from app.services.listing_capture.web_discovery.scoring import (
     REASON_PROVIDER_HOST,
     SOURCE_PRODUCT_SEARCH,
     SOURCE_USER,
+    guess_only,
     build_evidence,
     explain,
     has_exact_identity,
@@ -688,11 +689,18 @@ def own_site_pass(
     search: Callable[[str], Any] | None,
     engine_hosts: frozenset[str],
     user_domain: str | None,
+    resolve: Callable[[str], list[str]] | None = None,
 ) -> CustomerRun:
-    """On file, email and name search for one customer, with their home pages loaded."""
+    """On file, email, name search and checked name guesses for one customer, with their home
+    pages loaded."""
     ctx = cand.read_context(session, customer)
     found = cand.own_site_candidates(
-        ctx, settings, search=search, engine_hosts=engine_hosts, user_domain=user_domain
+        ctx,
+        settings,
+        search=search,
+        engine_hosts=engine_hosts,
+        user_domain=user_domain,
+        resolve=resolve,
     )
     return CustomerRun(customer=customer, ctx=ctx, items=cand.load_homepages(found, getter))
 
@@ -739,6 +747,14 @@ def finish_customer(
                 settings=settings,
             )
         )
+    # A name guess whose home page did not name the customer is not kept (D-0154).
+    unmatched = [e for e in entries if e["outcome"] == OUTCOME_DROPPED and guess_only(e["evidence"])]
+    if unmatched:
+        run.notes.append(
+            f"{len(unmatched)} domain(s) built from the customer name were checked; "
+            "their home pages did not name this customer, so they are not listed."
+        )
+    entries = [e for e in entries if not any(e is u for u in unmatched)]
     others = sorted((e for e in entries if _is_other_retailer(e)), key=lambda e: e["domain"])
     own = [e for e in entries if not _is_other_retailer(e)]
     flag_lookalikes(own)
@@ -797,8 +813,7 @@ def preview_customer(
     counter: list[int],
     find_pages: Callable[..., list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
-    """All three passes for one customer. ``resolve`` is unused (no DNS guesses)."""
-    del resolve
+    """All three passes for one customer. ``resolve`` checks a name guess before it is loaded."""
     run = own_site_pass(
         session,
         customer,
@@ -807,6 +822,7 @@ def preview_customer(
         search=search,
         engine_hosts=engine_hosts,
         user_domain=user_domain,
+        resolve=resolve,
     )
     if not user_domain:
         product_search_pass(run, settings, getter=getter, search=search, engine_hosts=engine_hosts)
@@ -919,7 +935,6 @@ def run_preview(
     tracker = SearchTracker(search_fn, settings.search_providers)
     search_for_customers: Callable[[str], Any] | None = tracker if tracker.enabled else None
     search_available = search_fn is not None
-    del resolve  # DNS name guesses are not a source
     counter = [0]
     stopped: str | None = None
     policy = getattr(getter, "policy", None)
@@ -953,6 +968,7 @@ def run_preview(
                 search=search_for_customers,
                 engine_hosts=hosts,
                 user_domain=user_domain,
+                resolve=resolve,
             )
         )
         if progress(len(runs), PHASE_OWN_SITE):

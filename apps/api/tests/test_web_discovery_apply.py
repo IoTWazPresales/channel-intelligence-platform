@@ -69,7 +69,7 @@ def _entry(
     evidence = scoring.build_evidence(
         host=host,
         customer_name=name,
-        sources=sources or {scoring.SOURCE_GUESS},
+        sources=sources or {scoring.SOURCE_NAME_SEARCH},
         endings=ENDINGS,
         country=COUNTRY,
         home=parse_home(fixture_text("home_org_jsonld.html")),
