@@ -19,12 +19,12 @@ def write_views(project: Path, state: dict) -> None:
     project = Path(project)
     eif = project / '.eif'
     eif.mkdir(parents=True, exist_ok=True)
-    write_utf8(eif / 'PROGRAM.md', BANNER + program_md(state))
-    write_utf8(eif / 'CURRENT.md', BANNER + current_md(state))
-    write_utf8(eif / 'ROADMAP.md', BANNER + roadmap_md(state))
-    write_utf8(eif / 'ESCALATION.md', BANNER + escalation_md(state))
+    write_utf8(eif / 'PROGRAM.md', BANNER + program_md(state), newline='\n')
+    write_utf8(eif / 'CURRENT.md', BANNER + current_md(state), newline='\n')
+    write_utf8(eif / 'ROADMAP.md', BANNER + roadmap_md(state), newline='\n')
+    write_utf8(eif / 'ESCALATION.md', BANNER + escalation_md(state), newline='\n')
     leased = [n for n in state['nodes'].values() if n.get('lease')]
-    write_utf8(eif / 'WORK_ITEM.md', BANNER + work_item_md(state, leased[0] if leased else None))
+    write_utf8(eif / 'WORK_ITEM.md', BANNER + work_item_md(state, leased[0] if leased else None), newline='\n')
 
 
 def program_md(state: dict) -> str:

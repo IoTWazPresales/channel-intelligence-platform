@@ -4,13 +4,13 @@
     ".cursor/hooks.json": "cc55279f0e83e20e4ce9514333000c7c1da9774aa47a08e25b5ba51a1e922ad2",
     ".cursor/hooks/eif_guard.cmd": "7b4fa0a685fdeb9ffbdfa25241c8918e7d6fe7377c211131e580db75d1f32692",
     ".cursor/hooks/eif_guard.ps1": "8d2ddc704611019317970b659914390502702dbfc7c9b208b50bdbbc2eeae7ad",
-    ".cursor/hooks/eif_guard.py": "6ec92fbcefc0461415055ba21795f565c33c0b3983d06284dba2ff21253bae22",
+    ".cursor/hooks/eif_guard.py": "3a2e5c7aee7c1747e0457f52ba8845efe58f23a553899dc39b639c74cdc04036",
     ".cursor/hooks/eif_guard.sh": "228ed8d88af7362332b562f5a7f1c96d851d545b8ffc69195d83d99799f5df60",
     ".cursor/hooks/eif_guard_crash.json": "00d7f2cdaee97215a9d7a6ccd3a12cf352cc34bd7418be4f2a1410e6e1099a4f",
     ".cursor/hooks/eif_guard_failclosed.json": "b8a84d7b95a7da709f8f26449c96ef636d7796ff82bc7416af70d9b8bfe522f4",
     ".cursor/hooks/eif_integrity.py": "42e0b273fdc2fc6f57380fffda3422ee9cced0e6f65da516b7be52ac9f5ca497",
     ".cursor/hooks/eif_reason_codes.py": "3b589c27f49910263a19effe268c4d5db589fee5f98bde855906d216572b729e",
-    ".cursor/hooks/eif_session.py": "e73faab747b430e9d0e4bc03d14a42d8fc1fe2410e888a201ffa6933ebc48e86",
+    ".cursor/hooks/eif_session.py": "95b30fe8d07d2480f7636ca236739e4b826f2ff398921538608a03f3bc473513",
     ".cursor/hooks/eif_state.py": "4b164c8107196571002341ebe56b0c81839c773427103bcda6b70c5c8bfa4b6a"
   },
   "product_version": "0.7.0-draft"

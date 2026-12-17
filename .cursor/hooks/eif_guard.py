@@ -1334,7 +1334,29 @@ def budget_ok(root: Path, data, policy):
 # commands; PowerShell evaluates ( ), @( ) and { }; cmd.exe expands %VAR% and
 # !VAR! and ^ escapes; a glob can expand to a file named like an option.
 SHELL_READONLY_UNSAFE = re.compile(r'[$`;&|<>(){}@^%!*?\[\]\r\n]')
-SHELL_READONLY_GIT = frozenset({'status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'grep'})
+SHELL_READONLY_GIT = frozenset({'status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'grep',
+                                'fetch', 'rev-list', 'merge-base', 'cat-file', 'blame', 'describe'})
+# `git fetch` writes only objects and remote-tracking refs under .git, never
+# the worktree or a local branch, when it names no refspec destination. Only
+# these options are admitted: --upload-pack runs a program, a `src:dst` or
+# `+src:dst` refspec updates a local branch, --update-head-ok moves HEAD.
+SHELL_READONLY_FETCH_FLAGS = frozenset({
+    '-q', '--quiet', '-v', '--verbose', '--all', '-p', '--prune', '-P', '--prune-tags',
+    '-t', '--tags', '-n', '--no-tags', '--dry-run', '--progress', '--no-progress',
+    '--no-recurse-submodules', '--atomic', '--porcelain', '--no-write-fetch-head',
+})
+# Stream redirections that write no file: stderr into stdout, or into the
+# null device. Any other redirection withdraws the proof.
+SHELL_STREAM_REDIRECTS = re.compile(r'(?<!\S)(?:2>&1|2>/dev/null|2>\$null|2>nul)(?!\S)', re.I)
+# A python interpreter named by path (a venv), optionally through the
+# PowerShell call operator `&`. Only the interpreter path is lifted out of the
+# unsafe-character check; what it runs must still be `-m pytest` with
+# read-only options. Inside double quotes `$`, backtick, `%`, `!` and `^`
+# expand or escape in some shell, so they are refused there.
+_PY_CALL = re.compile(
+    r'''^\s*(?P<call>&\s*)?(?:"(?P<dq>[^"`$%!^\r\n]+)"|'(?P<sq>[^'\r\n]+)'|(?P<bare>[^\s"'`$;&|<>(){}@%!^*?\[\]]+))'''
+    r'''(?P<rest>(?:\s.*)?)$''', re.S)
+_PY_INTERPRETERS = frozenset({'python', 'python.exe', 'python3', 'python3.exe'})
 # Searches, listings and reads. A non-zero exit (grep finds nothing) is not a
 # mutation. `rg --pre` / `--pre-glob` run another program, so they are not
 # covered. `find` is not covered: -exec and -delete write.
@@ -1343,11 +1365,15 @@ SHELL_READONLY_LISTING = frozenset({
     'dir', 'ls', 'get-childitem', 'gci',
     'get-content', 'gc', 'type', 'cat', 'head', 'tail',
     'test-path', 'where', 'which', 'pwd', 'get-location',
+    # Pipeline filters and process listings: read stdin or the process table
+    # and print. (`sort -o`, `uniq out`, `tee` and `Out-File` write: not here.)
+    'wc', 'select-object', 'select', 'measure-object', 'sort-object', 'format-table', 'ft',
+    'format-list', 'fl', 'out-string', 'get-process', 'ps', 'tasklist',
 })
 # Options that write files, edit sources, install, publish or run watchers.
 # Matched on the option name, case-insensitively, after shell unquoting.
 SHELL_READONLY_WRITERS = {
-    'git': (frozenset({'output', 'output-directory', 'ext-diff', 'textconv'}), ('output',), ()),
+    'git': (frozenset({'output', 'output-directory', 'ext-diff', 'textconv', 'filters'}), ('output',), ()),
     'pytest': (frozenset({'junitxml', 'junit-xml', 'resultlog', 'result-log', 'report-log', 'html',
                           'self-contained-html', 'basetemp', 'pastebin', 'debug', 'o', 'override-ini',
                           'log-file', 'cache-clear', 'nunit-xml', 'nunitxml'}),
@@ -1475,12 +1501,18 @@ def _shell_words(cmd, escapes):
 def shell_failure_may_mutate(data):
     """True unless the command is proven read-only (then its failure is no debt).
 
-    Proven read-only: exactly pytest / python -m pytest, mypy, ruff check,
+    Proven read-only: each command of a `;` sequence or `|` pipeline (no
+    other chaining) is one of: pytest / python -m pytest (python may be named
+    by path, e.g. a venv interpreter, optionally via PowerShell `&`), mypy, ruff check,
     tsc --noEmit, git with only -C <dir> / --no-pager / --no-optional-locks
-    before status|diff|log|show|rev-parse|ls-files|grep, or a search/listing/read
-    (rg, grep, findstr, Select-String, dir, ls, Get-ChildItem, Get-Content,
-    type, cat, head, tail, Test-Path, where, pwd) with no `--pre` runner;
-    no unsafe shell character and no writer option. Ruff `--config` that sets `fix` or `unsafe-fixes`,
+    before status|diff|log|show|rev-parse|ls-files|grep|rev-list|merge-base|
+    cat-file|blame|describe or a refspec-free `fetch`, or a search/listing/read
+    or pipeline filter (rg, grep, findstr, Select-String, dir, ls,
+    Get-ChildItem, Get-Content, type, cat, head, tail, wc, Select-Object,
+    Get-Process, ps, tasklist, Test-Path, where, pwd) with no `--pre` runner;
+    no unsafe shell character (a `2>&1` or null-device stderr redirect
+    excepted) and no writer option. Script wrappers (.ps1, python -c, python
+    <file>) are never proven. Ruff `--config` that sets `fix` or `unsafe-fixes`,
     or a config path / `extend` we cannot prove leaves fixes off, is a writer
     (`--no-fix` cancels `fix` and a config file, not `unsafe-fixes`). The words
     are checked as bash would split them and as PowerShell/cmd would (backslash
@@ -1494,8 +1526,66 @@ def shell_failure_may_mutate(data):
     # The exact closure verifier writes only EIF session state. Its refusal
     # (push required, superseded request) is a closure answer, not a partial
     # project mutation; as debt it would block the closure it reports on.
-    if support('eif_session').verifier_command(cmd):
+    if support('eif_session').verifier_command(cmd) or support('eif_session').report_command(cmd):
         return False
+    stages=_readonly_chain(cmd)
+    if not stages:
+        return True
+    for stage in stages:
+        if _simple_command_may_mutate(stage):
+            return True
+    return False
+
+
+def _readonly_chain(cmd):
+    """The simple commands of a `;` sequence or `|` pipeline, or None.
+
+    Every command must then be proven read-only on its own. A `|` or `;`
+    inside quotes keeps the earlier, whole-text reading (refused), so a quoted
+    pattern can never be mistaken for a separator; `&&`, `||`, `&` and an
+    empty command stay unproven.
+    """
+    if not cmd:
+        return None
+    segs=_quote_segments(cmd)
+    if segs is None:
+        return None
+    pieces=['']
+    for text, quoted, start, end in segs:
+        if quoted:
+            if '|' in text or ';' in text:
+                return None
+            pieces[-1]+=cmd[start:end]
+            continue
+        for ch in text:
+            if ch in ';|':
+                pieces.append('')
+            else:
+                pieces[-1]+=ch
+    pieces=[piece.strip() for piece in pieces]
+    if any(not piece for piece in pieces):
+        return None
+    return pieces
+
+
+def _interpreter_call(cmd):
+    """`[& ]<path to python>[.exe] <rest>` -> `python <rest>`; else cmd unchanged.
+
+    A `&` call of anything but a python interpreter is returned unchanged, so
+    the `&` itself still withdraws the proof.
+    """
+    match=_PY_CALL.match(cmd)
+    if not match:
+        return cmd
+    path=match.group('dq') or match.group('sq') or match.group('bare') or ''
+    name=re.split(r'[\\/]', path)[-1].casefold()
+    if name not in _PY_INTERPRETERS:
+        return cmd
+    return 'python' + match.group('rest')
+
+
+def _simple_command_may_mutate(cmd):
+    cmd=SHELL_STREAM_REDIRECTS.sub(' ', _interpreter_call(cmd)).strip()
     if not cmd or SHELL_READONLY_UNSAFE.search(cmd):
         return True
     for escapes in (True, False):
@@ -1548,6 +1638,8 @@ def _words_may_mutate(tokens):
                 rest=rest[1:]
         if not rest or rest[0] not in SHELL_READONLY_GIT:
             return True
+        if rest[0]=='fetch' and _fetch_may_mutate(rest[1:]):
+            return True
         kind, args='git', rest[1:]
     elif program in SHELL_READONLY_LISTING:
         return _listing_may_mutate(tokens[1:])
@@ -1556,6 +1648,17 @@ def _words_may_mutate(tokens):
     else:
         return True
     return any(_writer_option(kind, token) for token in args)
+
+
+def _fetch_may_mutate(args):
+    """True unless `git fetch` only updates remote-tracking state (see SHELL_READONLY_FETCH_FLAGS)."""
+    for token in args:
+        if token.startswith('-'):
+            if token.casefold() not in SHELL_READONLY_FETCH_FLAGS:
+                return True
+        elif ':' in token or token.startswith('+'):
+            return True
+    return False
 
 
 def _listing_may_mutate(args):
@@ -2015,6 +2118,156 @@ def programme_ledger_rels(policy):
     sr=str((policy or {}).get('state_root') or '.eif').replace('\\','/').strip('/') or '.eif'
     return {f'{sr}/program/{name}' for name in PROGRAMME_LEDGER_FILES}
 
+PROGRAMME_LEDGER_VIEW = 'PROGRAM.md'
+
+def ledger_stage_rels(policy):
+    """The files an agent may commit as the programme ledger: the ledger and
+    its generated view, all written by the programme CLI."""
+    sr=str((policy or {}).get('state_root') or '.eif').replace('\\','/').strip('/') or '.eif'
+    return programme_ledger_rels(policy) | {f'{sr}/{PROGRAMME_LEDGER_VIEW}'}
+
+_SNAPSHOT_FIELD = re.compile(r'^  (snapshot_revision|log_sha256): *(\S+) *$', re.M)
+_VIEW_REVISION = re.compile(r'^\*\*Snapshot revision:\*\* *(\d+) *$', re.M)
+
+def ledger_integrity(root, policy):
+    """(ok, detail): the ledger files on disk (what `git add` stages) are one
+    consistent programme CLI write.
+
+    A full `program.py verify` replays every event and takes longer than a
+    hook may run; this is its structural part (ported from the lean profile,
+    BACKLOG-235): the log is UTF-8 JSON objects with seq 1..N unbroken;
+    PROGRAM.yaml's programme snapshot_revision is N and its log_sha256 is the
+    CLI's hash of the log text; PROGRAM.md carries the generated banner and
+    Snapshot revision N. A hand edit of the log breaks the hash; a
+    hand-written view or snapshot revision breaks the match.
+    """
+    if root is None:
+        return False, 'project root unknown'
+    sr=str((policy or {}).get('state_root') or '.eif').replace('\\','/').strip('/') or '.eif'
+    texts={}
+    try:
+        for key, rel in (('log', f'{sr}/program/PROGRAM_LOG.ndjson'), ('snap', f'{sr}/program/PROGRAM.yaml'),
+                         ('view', f'{sr}/{PROGRAMME_LEDGER_VIEW}')):
+            raw=support('eif_state').contained(root, rel).read_bytes().decode('utf-8')
+            texts[key]=raw.replace('\r\n', '\n').replace('\r', '\n')
+    except (OSError, ValueError) as exc:
+        return False, f'cannot read the programme ledger files ({type(exc).__name__})'
+    seq=0
+    for line in texts['log'].splitlines():
+        line=line.strip()
+        if not line:
+            continue
+        try:
+            event=json.loads(line)
+        except ValueError:
+            return False, f'PROGRAM_LOG.ndjson event {seq + 1} is not valid JSON'
+        if not isinstance(event, dict) or type(event.get('seq')) is not int or event['seq'] != seq + 1:
+            return False, f'PROGRAM_LOG.ndjson seq is not unbroken at event {seq + 1}'
+        seq+=1
+    if seq == 0:
+        return False, 'PROGRAM_LOG.ndjson has no events'
+    snap=texts['snap']
+    block=re.search(r'^programme:\n((?:[ \t].*\n|\n)*)', snap if snap.endswith('\n') else snap + '\n', re.M)
+    if not snap.startswith('schema: eif.program/1\n') or not block:
+        return False, 'PROGRAM.yaml is not a programme snapshot'
+    fields={}
+    for name, value in _SNAPSHOT_FIELD.findall(block.group(1)):
+        if name in fields:
+            return False, f'PROGRAM.yaml repeats programme {name}'
+        fields[name]=value
+    if fields.get('snapshot_revision') != str(seq):
+        return False, f'PROGRAM.yaml snapshot_revision {fields.get("snapshot_revision")} is not the log head {seq}'
+    if fields.get('log_sha256') != hashlib.sha256(texts['log'].encode('utf-8')).hexdigest():
+        return False, 'PROGRAM.yaml log_sha256 does not match PROGRAM_LOG.ndjson'
+    view=texts['view']
+    revisions=_VIEW_REVISION.findall(view)
+    if (not view.startswith('<!-- GENERATED by ')
+            or f'Authoritative history: {sr}/program/PROGRAM_LOG.ndjson -->' not in view.split('\n', 1)[0]):
+        return False, 'PROGRAM.md is not the generated programme view'
+    if revisions != [str(seq)]:
+        return False, f'PROGRAM.md snapshot revision {",".join(revisions) or "missing"} is not the log head {seq}'
+    return True, f'ledger head {seq}'
+
+def _shell_cwd_root(policy):
+    """(project root, shell runs at it) for the active hook call.
+
+    The ledger form names root-relative paths, so it is sanctioned only at the
+    project root. A call with no cwd runs at the workspace root (Cursor's
+    default). Direct callers without an active hook use the first allowed root.
+    """
+    root=_ACTIVE_ROOT
+    if root is None:
+        roots=[x for x in ((policy or {}).get('allowed_roots') or []) if x]
+        root=Path(roots[0]) if roots else None
+    if root is None:
+        return None, False
+    cwd=None
+    if isinstance(_ACTIVE_DATA, dict):
+        try:
+            cwd=support('eif_session').action(_ACTIVE_DATA)[1].get('cwd')
+        except Exception:
+            cwd=None
+    if not cwd:
+        return Path(root), True
+    try:
+        return Path(root), Path(cwd).resolve() == Path(root).resolve()
+    except (OSError, ValueError):
+        return Path(root), False
+
+def ledger_commit_consequence(cmd, policy):
+    """(deny result or None, exempt rels) for the sanctioned ledger form, else None.
+
+    The one form an agent may use on the ledger: a bare `git add` or
+    `git commit -m <message> [--]` of only the ledger files and generated view
+    (eif_session.ledger_git_command), at the project root, after the ledger
+    integrity check.
+    """
+    parsed=support('eif_session').ledger_git_command(cmd, ledger_stage_rels(policy))
+    if not parsed:
+        return None
+    root, at_root=_shell_cwd_root(policy)
+    if not at_root:
+        return _shell_result(False, 'PROGRAMME_GIT_STAGE',
+                             'commit the programme ledger from the project root: its paths are root-relative'), set()
+    ok, detail=ledger_integrity(root, policy)
+    if not ok:
+        return _shell_result(False, 'CONTROL_PLANE_PROTECTED', (
+            f'programme ledger integrity check failed: {detail}. Only the programme CLI may write the ledger and '
+            'its view; regenerate them with `python .eif/runtime/programme/program.py rebuild` (or `views` for '
+            'PROGRAM.md), then stage again')), set()
+    return None, set(parsed[1])
+
+# git add/commit options whose next word is a value, not a path.
+_GIT_VALUE_OPTIONS = frozenset({'-m', '--message', '-F', '--file', '-C', '-c', '--reuse-message',
+                                '--reedit-message', '--author', '--date', '--trailer', '--fixup',
+                                '--squash', '--pathspec-from-file', '--chmod'})
+
+def _ledger_mixed_git(cmd, policy):
+    """A git add/stage/commit naming a ledger path in any other than the sanctioned form."""
+    sub, tokens=_git_subcommand_tokens(cmd)
+    if sub not in {'add', 'stage', 'commit'}:
+        return None
+    rels=ledger_stage_rels(policy)
+    words=support('eif_session')._ledger_words(cmd[GIT_INVOCATION.search(cmd).end():])
+    if words is None:
+        # Unparseable text: judge every token; the path scan decides the rest.
+        named=[_normalize_shell_rel(tok.strip('\'"')) for tok in tokens]
+    else:
+        named=[]; skip=False
+        for word in words[1:]:
+            if skip:
+                skip=False
+            elif word in _GIT_VALUE_OPTIONS:
+                skip=True
+            elif not word.startswith('-'):
+                named.append(_normalize_shell_rel(word))
+    if not any(rel in rels for rel in named):
+        return None
+    return _shell_result(False, 'PROGRAMME_GIT_STAGE', (
+        'the programme ledger is committed alone, in one form: `git add <ledger paths>` then '
+        '`git commit -m "<message>" -- <ledger paths>`, each a bare command from the project root, '
+        f'naming only {", ".join(sorted(rels))} (no other path, no -a/--amend/-C)'))
+
 def is_programme_ledger_rel(rel, policy):
     if not rel:
         return False
@@ -2055,13 +2308,6 @@ def _git_add_is_broad(cmd):
             return True
     return False
 
-def _git_add_is_programme_ledger_only(cmd, policy):
-    paths=_git_add_explicit_paths(cmd)
-    if not paths:
-        return False
-    rels=programme_ledger_rels(policy)
-    return all(p in rels for p in paths)
-
 def _git_add_programme_consequence(cmd, policy):
     paths=_git_add_explicit_paths(cmd)
     if paths is None:
@@ -2073,7 +2319,7 @@ def _git_add_programme_consequence(cmd, policy):
         )
     if not paths:
         return None
-    rels=programme_ledger_rels(policy)
+    rels=ledger_stage_rels(policy)
     ledger=[p for p in paths if p in rels]
     if not ledger:
         return None
@@ -2081,7 +2327,8 @@ def _git_add_programme_consequence(cmd, policy):
         return None
     return _shell_result(
         False, 'PROGRAMME_GIT_STAGE',
-        'git add mixing programme ledger with other paths is denied; stage ledger files explicitly',
+        'git add mixing programme ledger with other paths is denied; stage ledger files explicitly '
+        f'and alone ({", ".join(sorted(rels))})',
     )
 
 def _command_touches_programme_paths(cmd, policy):
@@ -2175,7 +2422,8 @@ def shell_path_consequence(cmd, policy):
             "shell path check requires the policy object returned by load_policy",
         )
     programme_invoke = _programme_runtime_shell_invoke(cmd)
-    closure_invoke = support('eif_session').verifier_command(cmd)
+    closure_invoke = (support('eif_session').verifier_command(cmd)
+                      or support('eif_session').report_command(cmd))
     for m in REDIRECT_TARGET.finditer(cmd):
         rel=_normalize_shell_rel(m.group(1).strip('\'"'))
         if is_programme_ledger_rel(rel, policy):
@@ -2189,8 +2437,17 @@ def shell_path_consequence(cmd, policy):
     wt_hit=_git_programme_worktree_deny(cmd, policy)
     if wt_hit:
         return wt_hit
-    staging_only=_git_add_is_programme_ledger_only(cmd, policy)
-    ledger_rels=programme_ledger_rels(policy) if staging_only else set()
+    ledger=ledger_commit_consequence(cmd, policy)
+    if ledger:
+        refused, ledger_rels=ledger
+        if refused:
+            return refused
+    else:
+        ledger_rels=set()
+        mixed=_ledger_mixed_git(cmd, policy)
+        if mixed:
+            return mixed
+    staging_only=bool(ledger_rels)
     roots=[Path(x) for x in (policy.get('allowed_roots') or []) if x]
     protected=policy.get('protected_paths') or []
     base=roots[0] if roots else None
@@ -2345,58 +2602,93 @@ def _looks_like_refspec(token):
     return ':' in token or token in {'HEAD'} or token.startswith(('refs/', '+'))
 
 
-def _push_destinations(cmd):
-    """Branch names a git push names as its destination. ['*'] means every branch."""
-    if not REMOTE_PUSH.search(cmd or ''):
-        return []
-    sub, tokens = _git_subcommand_tokens(cmd)
-    if sub != 'push':
-        return []
-    positionals = []
-    everything = False
-    index = 0
-    while index < len(tokens):
-        token = _unquoted_token(tokens[index])
-        if token == '--':
-            positionals.extend(_unquoted_token(item) for item in tokens[index + 1:])
+def _push_command_words(text):
+    """Words of one push command: up to the first unquoted ; & | ) backtick or newline.
+
+    A push inside `$( )`, backticks or a sequence ends at that punctuation;
+    reading on made `main)` or `main;echo` look like another branch name.
+    """
+    words, current, quote = [], '', None
+    for ch in text:
+        if quote:
+            current += ch
+            if ch == quote:
+                quote = None
+            continue
+        if ch in '\'"':
+            quote = ch
+            current += ch
+        elif ch in ';&|)`\r\n':
             break
-        if token in {'--all', '--mirror'}:
-            everything = True
-            index += 1
-            continue
-        if token.startswith('-'):
-            name = token.split('=', 1)[0]
-            if '=' not in token and name in _PUSH_VALUE_OPTIONS:
-                index += 2
-                continue
-            index += 1
-            continue
-        positionals.append(token)
-        index += 1
-    if everything:
-        return ['*']
-    if len(positionals) >= 2:
-        specs = positionals[1:]
-    elif len(positionals) == 1 and _looks_like_refspec(positionals[0]):
-        specs = positionals
-    else:
-        specs = []
+        elif ch.isspace():
+            if current:
+                words.append(current)
+            current = ''
+        else:
+            current += ch
+    if current:
+        words.append(current)
+    return words
+
+
+def _push_destinations(cmd):
+    """Branch names any git push in cmd names as its destination. ['*'] means every branch.
+
+    Every `git ... push` in the text is read, not only the first git command
+    (`git status; git push origin main` pushes to main).
+    """
     destinations = []
-    for spec in specs:
-        if spec.startswith('+'):
-            spec = spec[1:]
-        dest = spec.split(':', 1)[1] if ':' in spec else spec
-        if dest.startswith('refs/heads/'):
-            dest = dest[len('refs/heads/'):]
-        elif dest.startswith('refs/'):
-            continue
-        if dest and dest not in destinations:
-            destinations.append(dest)
+    for match in REMOTE_PUSH.finditer(cmd or ''):
+        tokens = _push_command_words(cmd[match.end():])
+        positionals = []
+        everything = False
+        index = 0
+        while index < len(tokens):
+            token = _unquoted_token(tokens[index])
+            if token == '--':
+                positionals.extend(_unquoted_token(item) for item in tokens[index + 1:])
+                break
+            if token in {'--all', '--mirror'}:
+                everything = True
+                index += 1
+                continue
+            if token.startswith('-'):
+                name = token.split('=', 1)[0]
+                if '=' not in token and name in _PUSH_VALUE_OPTIONS:
+                    index += 2
+                    continue
+                index += 1
+                continue
+            positionals.append(token)
+            index += 1
+        if everything:
+            return ['*']
+        if len(positionals) >= 2:
+            specs = positionals[1:]
+        elif len(positionals) == 1 and _looks_like_refspec(positionals[0]):
+            specs = positionals
+        else:
+            specs = []
+        for spec in specs:
+            if spec.startswith('+'):
+                spec = spec[1:]
+            dest = spec.split(':', 1)[1] if ':' in spec else spec
+            if dest.startswith('refs/heads/'):
+                dest = dest[len('refs/heads/'):]
+            elif dest.startswith('refs/'):
+                continue
+            if dest and dest not in destinations:
+                destinations.append(dest)
     return destinations
 
 
-def enforcement_shell_decision(cmd, policy):
-    """Compiled enforcement lists. Absent lists add no deny."""
+def enforcement_shell_decision(cmd, policy, scan=None):
+    """Compiled enforcement lists. Absent lists add no deny.
+
+    Database names and flags are judged on the whole text. A push destination
+    is read from `scan` (data positions blanked) when given.
+    """
+    scan = cmd if scan is None else scan
     for name in _enforcement_names(policy, 'protected_database_flags'):
         if _sets_protected_flag(cmd, name):
             return _shell_result(False, 'PROTECTED_DATABASE_FLAG',
@@ -2409,15 +2701,176 @@ def enforcement_shell_decision(cmd, policy):
                                      f'shell would write to protected database {name}')
     branches = _enforcement_names(policy, 'protected_branches')
     if branches:
-        destinations = _push_destinations(cmd)
+        destinations = _push_destinations(scan)
+        _, note = _vcs_hit(REMOTE_PUSH, scan, cmd) if destinations else (None, '')
         if '*' in destinations:
             return _shell_result(False, 'PROTECTED_BRANCH',
-                                 'git push --all or --mirror would update a protected branch')
+                                 'git push --all or --mirror would update a protected branch' + note)
         for dest in destinations:
             if dest in branches:
                 return _shell_result(False, 'PROTECTED_BRANCH',
-                                     f'git push would update protected branch {dest}')
+                                     f'git push would update protected branch {dest}' + note)
     return None
+
+
+# Programs that never execute their arguments or stdin. A quoted argument of
+# such a program is data (a search pattern, a filter, text to print), unless
+# the pipeline also feeds something else or the command could evaluate it.
+DATA_PROGRAMS = frozenset({
+    'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'findstr', 'select-string', 'sls',
+    'get-process', 'ps', 'tasklist', 'get-ciminstance', 'get-wmiobject',
+    'echo', 'printf', 'write-output', 'write-host',
+    'cat', 'type', 'get-content', 'gc', 'head', 'tail', 'wc', 'select-object', 'select',
+    'sort-object', 'measure-object', 'format-table', 'ft', 'format-list', 'fl', 'out-string',
+})
+_HEREDOC_OP = re.compile(r'<<(-?)[ \t]*(?:\'([A-Za-z_][A-Za-z0-9_]*)\'|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))')
+_HERESTRING_WRITERS = re.compile(r'(?i)^\s*\|\s*(?:set-content|add-content|out-file)\b[^|;\r\n]*$')
+_HERESTRING_VALUE = re.compile(r'(?i)(?:^|[;\n])\s*(?:set-content|add-content)\b[^|;\r\n]*-value\s*$')
+
+
+def _blank(text, start, end):
+    return text[:start] + re.sub(r'[^\n]', ' ', text[start:end]) + text[end:]
+
+
+def _heredoc_bodies(cmd):
+    """[(start, end)] of heredoc / here-string bodies that are text written to a file.
+
+    bash: `cat > file <<'EOF'` (or `<<EOF` whose body has no `$` or backtick),
+    or `tee file <<'EOF'`, with no substitution or process substitution on
+    that line and nothing piped or chained after it.
+    PowerShell: a `@'...'@` here-string (or `@"..."@` without `$`/backtick)
+    piped to, or the -Value of, Set-Content / Add-Content / Out-File.
+    """
+    spans=[]
+    for line in re.finditer(r'[^\n]*\n', cmd):
+        op=_HEREDOC_OP.search(line.group(0))
+        if not op:
+            continue
+        head_text=line.group(0)[:op.start()]
+        tail_text=line.group(0)[op.end():]
+        stmt=re.split(r'[;&|]', head_text)[-1].split()
+        program=_program_name(re.split(r'[\\/]', stmt[0])[-1]) if stmt else ''
+        writes=(program == 'cat' and re.search(r'>{1,2}\s*[^\s&|;]', head_text + tail_text)) or (program == 'tee' and len(stmt) > 1)
+        # The body is data only when nothing on the operator's line can run
+        # it: a process substitution (`tee >(bash)`), a substitution, or a
+        # command chained after the write (`&& bash file`) would execute it.
+        if (not writes or re.search(r'[(){}$`]', head_text + tail_text)
+                or re.search(r'[;&|<]', tail_text)):
+            continue
+        delim=op.group(2) or op.group(3) or op.group(4)
+        quoted=bool(op.group(2) or op.group(3))
+        body_start=line.end()
+        pos=body_start
+        end=None
+        for body_line in re.finditer(r'[^\n]*(?:\n|$)', cmd[body_start:]):
+            text=body_line.group(0).rstrip('\r\n')
+            if (text.lstrip('\t') if op.group(1) else text) == delim:
+                end=body_start + body_line.start()
+                break
+            if not body_line.group(0):
+                break
+        if end is None:
+            continue
+        if not quoted and re.search(r'[$`]', cmd[body_start:end]):
+            continue
+        spans.append((body_start, end))
+    for here in re.finditer(r'@([\'"])\r?\n(.*?)\r?\n\1@', cmd, re.S):
+        if here.group(1) == '"' and re.search(r'[$`]', here.group(2)):
+            continue
+        after=cmd[here.end():].split('\n', 1)[0]
+        before=cmd[:here.start()]
+        if _HERESTRING_WRITERS.match(after) or _HERESTRING_VALUE.search(before):
+            spans.append((here.start(2), here.end(2)))
+    return spans
+
+
+def _data_quote_spans(cmd):
+    """[(start, end)] of quoted arguments that are data: every stage of their
+    pipeline is a DATA_PROGRAMS program, nothing unquoted could evaluate text
+    (no ( ) { }, $( or backtick, no rg --pre), and the quote itself expands
+    nothing (single quotes, or double quotes with no `$` or backtick)."""
+    segs=_quote_segments(cmd)
+    if segs is None:
+        return []
+    pipelines=[[[]]]
+    for text, quoted, start, end in segs:
+        if quoted:
+            pipelines[-1][-1].append((text, True, start, end))
+            continue
+        for m in re.finditer(r'\|\||&&|[;\n&]|\||[^;\n&|]+', text):
+            piece=m.group(0)
+            if piece in {'||', '&&', ';', '\n', '&'}:
+                pipelines.append([[]])
+            elif piece == '|':
+                pipelines[-1].append([])
+            else:
+                pipelines[-1][-1].append((piece, False, start + m.start(), start + m.end()))
+    spans=[]
+    for pipeline in pipelines:
+        data=True
+        for stage in pipeline:
+            head=None
+            for text, quoted, _s, _e in stage:
+                if not text.strip():
+                    continue
+                head=None if quoted else text.split()[0]
+                break
+            unquoted=' '.join(text for text, quoted, _s, _e in stage if not quoted)
+            if (head is None or _program_name(re.split(r'[\\/]', head)[-1]) not in DATA_PROGRAMS
+                    or re.search(r'[(){}`]|\$\(|\$\{', unquoted) or re.search(r'(?i)--pre\b', unquoted)):
+                data=False
+                break
+        if not data:
+            continue
+        for stage in pipeline:
+            for text, quoted, start, end in stage:
+                if quoted and (cmd[start] == "'" or not re.search(r'[$`]', text)):
+                    spans.append((start, end))
+    return spans
+
+
+def _command_positions(cmd):
+    """cmd with data blanked: heredoc / here-string bodies written to a file,
+    then quoted arguments of data-only pipelines. Offsets are unchanged."""
+    scan=cmd
+    for start, end in _heredoc_bodies(cmd):
+        scan=_blank(scan, start, end)
+    for start, end in _data_quote_spans(scan):
+        scan=_blank(scan, start, end)
+    return scan
+
+
+def _matched_note(cmd, match):
+    """Name the matched text and say when it may be data EIF could not prove."""
+    token=' '.join(match.group(0).split())[:80]
+    segs=_quote_segments(cmd) or []
+    inside=any(quoted and start <= match.start() < end for _t, quoted, start, end in segs)
+    inside=inside or any(start <= match.start() < end for start, end in _heredoc_bodies_any(cmd))
+    note=f' (matched `{token}`'
+    if inside:
+        note+=('; it sits in quoted or here-document text that EIF cannot prove is data. If it is a search '
+               'pattern or log text, use the Grep tool, or write the text with a file tool')
+    return note + ')'
+
+
+def _heredoc_bodies_any(cmd):
+    """Every heredoc body span, whatever consumes it (for messages only)."""
+    spans=[]
+    for line in re.finditer(r'[^\n]*\n', cmd):
+        op=_HEREDOC_OP.search(line.group(0))
+        if not op:
+            continue
+        delim=op.group(2) or op.group(3) or op.group(4)
+        rest=cmd[line.end():]
+        stop=re.search(r'(?m)^\t*' + re.escape(delim) + r'\r?$', rest)
+        if stop:
+            spans.append((line.end(), line.end() + stop.start()))
+    return spans
+
+
+def _vcs_hit(pattern, scan, cmd):
+    match=pattern.search(scan)
+    return (match, _matched_note(cmd, match)) if match else (None, '')
 
 
 def shell_decision(cmd, sandbox, policy):
@@ -2429,27 +2882,35 @@ def shell_decision(cmd, sandbox, policy):
     if _operator_acknowledge_command(cmd):
         return _shell_result(False, 'CONTROL_PLANE_PROTECTED',
                              'operator acknowledgement is not available through the agent shell')
-    if IDENTITY_MUTATION.search(cmd) and not action_allowed(policy,'identity_mutation'):
-        return _shell_result(False,'ACTION_IDENTITY_MUTATION','git remote identity mutation is not granted')
+    # VCS and publish words count only in executable positions: a quoted
+    # argument of a data-only pipeline or a heredoc written to a file is data.
+    scan=_command_positions(cmd)
+    hit, note=_vcs_hit(IDENTITY_MUTATION, scan, cmd)
+    if hit and not action_allowed(policy,'identity_mutation'):
+        return _shell_result(False,'ACTION_IDENTITY_MUTATION','git remote identity mutation is not granted'+note)
     prog_git=_git_programme_worktree_deny(cmd, policy)
     if prog_git:
         return prog_git
     add_git=_git_add_programme_consequence(cmd, policy)
     if add_git:
         return add_git
-    if FORCE_VCS.search(cmd) and not action_allowed(policy,'force_vcs'):
-        return _shell_result(False,'ACTION_FORCE_VCS','force/history-rewriting VCS operation is not granted')
-    if REMOTE_PUSH.search(cmd) and not action_allowed(policy,'remote_push'):
-        return _shell_result(False,'ACTION_REMOTE_PUSH','remote push is not granted')
+    hit, note=_vcs_hit(FORCE_VCS, scan, cmd)
+    if hit and not action_allowed(policy,'force_vcs'):
+        return _shell_result(False,'ACTION_FORCE_VCS','force/history-rewriting VCS operation is not granted'+note)
+    hit, note=_vcs_hit(REMOTE_PUSH, scan, cmd)
+    if hit and not action_allowed(policy,'remote_push'):
+        return _shell_result(False,'ACTION_REMOTE_PUSH','remote push is not granted'+note)
     if DESTRUCTIVE_INPUT.search(cmd) and not action_allowed(policy,'destructive_data'):
         return _shell_result(False,'ACTION_DESTRUCTIVE_DATA','destructive data/infrastructure operation is not granted')
     if INFRASTRUCTURE.search(cmd) and not action_allowed(policy,'infrastructure_control'):
         return _shell_result(False,'ACTION_INFRASTRUCTURE','external infrastructure / remote-shell mutation is not granted')
-    if GIT_CLONE.search(cmd) and not action_allowed(policy,'infrastructure_control'):
-        return _shell_result(False,'ACTION_NETWORK','cloning an external repository is not ordinary workspace verification')
-    if GLOBAL_OR_PUBLISH.search(cmd) and not action_allowed(policy,'infrastructure_control'):
-        return _shell_result(False,'ACTION_DEPENDENCY','global install or package publish is not granted')
-    enforced = enforcement_shell_decision(cmd, policy)
+    hit, note=_vcs_hit(GIT_CLONE, scan, cmd)
+    if hit and not action_allowed(policy,'infrastructure_control'):
+        return _shell_result(False,'ACTION_NETWORK','cloning an external repository is not ordinary workspace verification'+note)
+    hit, note=_vcs_hit(GLOBAL_OR_PUBLISH, scan, cmd)
+    if hit and not action_allowed(policy,'infrastructure_control'):
+        return _shell_result(False,'ACTION_DEPENDENCY','global install or package publish is not granted'+note)
+    enforced = enforcement_shell_decision(cmd, policy, scan)
     if enforced:
         return enforced
     if SHELL_FETCH.search(cmd):
@@ -2996,11 +3457,16 @@ def _main():
         if event == 'stop' and (not closed or failed):
             # Commit/push/closure-proof requirements need a follow-up even
             # when nothing failed; an executed failure takes precedence.
-            # sessionEnd has no agent turn left to prompt.
-            extra['followup_message'] = (
-                'EIF unresolved executed mutation failure: repair or resolve it; do not claim closure.'
-                if failed else
-                f'EIF closure incomplete ({code}): {message} Do not claim closure.')
+            # sessionEnd has no agent turn left to prompt. A follow-up is sent
+            # once per obligation set: repeated on every stop it re-prompted
+            # an agent that cannot clear the items, forever. Closure stays
+            # refused either way; additional_context still carries the state.
+            followup = support('eif_session').stop_followup(root, data, failed, closed, code, message)
+            if followup:
+                extra['followup_message'] = followup
+            else:
+                extra['additional_context'] += ('; follow-up already sent for this unchanged obligation set; '
+                                                'report it and stop rather than retrying.')
         return out(extra=extra)
 
     # Unconditional control-plane file denials precede workflow obligations.
@@ -3309,7 +3775,11 @@ def verify_closure_cli(arguments):
             result = (support('eif_session').verify_request(root, *arguments) if ok else
                       (False, 'IDENTITY_MISMATCH', message))
     except Exception as exc:
-        result = False, 'SESSION_STATE_FAILURE', f'Verifier could not complete: {type(exc).__name__}; inspect runtime integrity and local state.'
+        session = sys.modules.get('eif_session')
+        if session is not None and isinstance(exc, session.GitStepTimeout):
+            result = False, 'SESSION_GIT_FAILURE', f'Cannot verify Git closure: {exc}; retry the verifier.'
+        else:
+            result = False, 'SESSION_STATE_FAILURE', f'Verifier could not complete: {type(exc).__name__}; inspect runtime integrity and local state.'
     finally:
         if lock is not None:
             lock.__exit__(None, None, None)

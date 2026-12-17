@@ -47,9 +47,18 @@ import tempfile
 import time
 import uuid
 
+import eif_state
 from eif_state import atomic_json, contained, file_lock, remaining_timeout
 
 LEDGER = ('.eif/program/PROGRAM.yaml', '.eif/program/PROGRAM_LOG.ndjson')
+# The generated programme view. The CLI rewrites it with the ledger, so a
+# ledger commit carries it; it is never hand-edited.
+LEDGER_VIEW = '.eif/PROGRAM.md'
+LEDGER_STAGE = LEDGER + (LEDGER_VIEW,)
+# Read-only listing of this project's unresolved failures. Allowed while the
+# closure gate holds (like the verifier): it changes nothing.
+REPORT_COMMAND = (r'\s*(?:python(?:3)?|py)(?:\.exe)?\s+-B\s+(?:\.[/\\])?\.cursor[/\\]hooks[/\\]eif_guard\.py\s+'
+                  r'--report(?:\s+[0-9a-f]{64})?\s*')
 # The one closure verifier, bare. PowerShell/cmd spellings of the same file and
 # interpreter (backslashes, `.\`, python.exe, the py launcher) name the same
 # action; denying them looped agents on "Remote closure proof pending".
@@ -114,6 +123,97 @@ def denial_class(code):
 
 def verifier_command(command):
     return isinstance(command, str) and re.fullmatch(VERIFY_COMMAND, command) is not None
+
+
+def report_command(command):
+    """The bare read-only `--report [<session-key>]` listing; nothing else."""
+    return isinstance(command, str) and re.fullmatch(REPORT_COMMAND, command) is not None
+
+
+_LEDGER_ADD_FLAGS = frozenset({'-v', '--verbose'})
+_LEDGER_COMMIT_FLAGS = frozenset({'-q', '--quiet', '-s', '--signoff'})
+_LEDGER_UNQUOTED_UNSAFE = frozenset(';&|<>()[]{}$`@%^!*?#~\r\n')
+
+
+def _ledger_words(command):
+    """Words of one simple command, or None when anything could chain, redirect,
+    substitute, expand or glob. Inside single quotes all is literal; inside
+    double quotes `$` and backtick expand (bash and PowerShell), so refuse them.
+    A backslash before a quote is read differently by the shells: refuse it."""
+    if not isinstance(command, str) or re.search(r'\\[\'"]', command):
+        return None
+    quote = None
+    for ch in command:
+        if quote:
+            if ch == quote:
+                quote = None
+            elif ch in '\r\n' or (quote == '"' and ch in '$`'):
+                return None
+        elif ch in '\'"':
+            quote = ch
+        elif ch in _LEDGER_UNQUOTED_UNSAFE:
+            return None
+    if quote:
+        return None
+    import shlex
+    lexer = shlex.shlex(command, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ''
+    lexer.escape = ''
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
+def ledger_git_command(command, rels=None):
+    """('add'|'commit', paths) for the one sanctioned agent form, else None.
+
+    One plain `git add|stage <paths>` or `git commit -m <message> [--] <paths>`
+    whose every path is a programme ledger file (PROGRAM.yaml,
+    PROGRAM_LOG.ndjson) or the generated view (PROGRAM.md): the bare program
+    `git` first (no -C, -c or --git-dir), no chaining, redirect, substitution
+    or glob, and only quiet/verbose/signoff flags. A commit must name its
+    paths, so it commits exactly those files whatever else is staged; never
+    -a, --amend, -F or a pathspec file. The caller still runs the ledger
+    integrity check and every other shell rule.
+    """
+    words = _ledger_words(command)
+    if not words or len(words) < 3 or words[0].casefold() not in {'git', 'git.exe'}:
+        return None
+    sub, args = words[1], words[2:]
+    if sub not in {'add', 'stage', 'commit'}:
+        return None
+    allowed = _LEDGER_ADD_FLAGS if sub in {'add', 'stage'} else _LEDGER_COMMIT_FLAGS
+    paths, message, after_dashes, index = [], None, False, 0
+    while index < len(args):
+        word = args[index]
+        if after_dashes or not word.startswith('-'):
+            paths.append(word)
+        elif word == '--':
+            after_dashes = True
+        elif sub == 'commit' and word in {'-m', '--message'}:
+            if index + 1 >= len(args):
+                return None
+            message = args[index + 1]
+            index += 1
+        elif sub == 'commit' and word.startswith('--message='):
+            message = word.split('=', 1)[1]
+        elif word not in allowed:
+            return None
+        index += 1
+    if sub == 'commit' and not (message or '').strip():
+        return None
+    stage = {str(rel).replace('\\', '/') for rel in (rels or LEDGER_STAGE)}
+    normalized = []
+    for path in paths:
+        rel = path.replace('\\', '/')
+        while rel.startswith('./'):
+            rel = rel[2:]
+        normalized.append(rel)
+    if not normalized or any(rel not in stage for rel in normalized):
+        return None
+    return ('add' if sub == 'stage' else sub), normalized
 
 
 def conversation(data):
@@ -262,7 +362,7 @@ def recovery_action(data):
     if tool != 'Shell' or not isinstance(inp, dict):
         return False
     command = inp.get('command', '')
-    if verifier_command(command):
+    if verifier_command(command) or report_command(command) or ledger_git_command(command):
         return True
     if not isinstance(command, str) or RECOVERY_UNSAFE.search(command):
         return False
@@ -352,6 +452,9 @@ _STOP_PID_RES = (
     re.compile(r'(?i)(?:^|[\s;&|])kill\s+(?:-\S+\s+)*(\d+)\b'),
 )
 COMMAND_TEXT_LIMIT = 500
+# Exact replay text kept with an obligation (bytes of its JSON form). The
+# fingerprint covers the whole action, so only the exact text can clear it.
+REPLAY_LIMIT = 16 * 1024
 
 
 def redact_command(text, limit=COMMAND_TEXT_LIMIT):
@@ -359,9 +462,32 @@ def redact_command(text, limit=COMMAND_TEXT_LIMIT):
     text = str(text or '')
     for pattern in _RECORD_SECRET_PATTERNS:
         text = pattern.sub('[SECRET]', text)
-    if len(text) > limit:
+    if limit is not None and len(text) > limit:
         text = text[:limit]
     return text
+
+
+def replay_record(data, tool):
+    """(replay, redacted, omitted) for an obligation record.
+
+    replay is the exact Shell input ({command, cwd}) that clears the
+    obligation when it succeeds again. It is kept only when redaction changes
+    nothing and its JSON is at most REPLAY_LIMIT bytes; otherwise None, with
+    `redacted` true when secret-like text was the reason. Other tools have no
+    replayable text here (a Write body is not copied into session state).
+    """
+    _, inp = action(data)
+    if tool != 'Shell' or not isinstance(inp, dict) or not isinstance(inp.get('command'), str):
+        return None, False, 'not_shell'
+    command = inp['command']
+    if redact_command(command, limit=None) != command:
+        return None, True, 'secret'
+    replay = {'command': command}
+    if inp.get('cwd'):
+        replay['cwd'] = inp['cwd']
+    if len(json.dumps(replay, ensure_ascii=True)) > REPLAY_LIMIT:
+        return None, False, 'too_large'
+    return replay, False, None
 
 
 def command_label(data, tool):
@@ -468,10 +594,14 @@ def _record_unresolved(root, data, tool):
         state = read_state(path)
         if _suppress_stopped_failure(state, data):
             return False
+        replay, redacted, omitted = replay_record(data, tool)
         item = {'fingerprint': fingerprint(data), 'tool': tool,
                 'reason_code': 'POST_TOOL_FAILURE', 'kind': 'EXECUTED_MUTATION_ATTEMPT',
                 'command': redact_command(command_label(data, tool)),
+                'replay': replay, 'redacted': redacted,
                 'attempts': 1, 'at': int(time.time())}
+        if omitted:
+            item['replay_omitted'] = omitted
         state.setdefault('unresolved', [])
         # One live obligation per action; retired history stays as evidence.
         state['unresolved'] = [x for x in state['unresolved']
@@ -592,9 +722,65 @@ def unresolved_report(root, session_key=None):
             state = read_state(path)
         for item in state.get('unresolved', []):
             if not item.get('retired'):
-                rows.append(dict(session_file=path.name, **item))
+                row = dict(session_file=path.name, session_key=path.stem, **item)
+                # Records written before replay was kept have no exact text.
+                row.setdefault('replay', None)
+                row.setdefault('redacted', None)
+                rows.append(row)
     rows.sort(key=lambda row: row.get('at') or 0, reverse=True)
     return rows
+
+
+FOLLOWUP_COMMAND_DISPLAY = 160
+
+
+def _followup_key(failed, code, message):
+    if failed:
+        return 'unresolved:' + ','.join(sorted(item['fingerprint'] for item in failed))
+    # A fresh closure request id alone is not a new obligation: the next
+    # denied call carries the current id.
+    return 'closure:' + code + ':' + re.sub(r'\b[0-9a-f]{32,64}\b', '<id>', str(message))
+
+
+def stop_followup(root, data, failed, closed, code, message):
+    """The Stop follow-up for this obligation set, or None when already sent.
+
+    A follow-up re-prompts the agent. Sent on every stop while the set was
+    unchanged, it looped agents that cannot clear an item (only an exact
+    replay or the operator can). The set last prompted is kept in the session
+    file (`followup_prompted`; schema v1, absent in older files, which then
+    prompt once). Closure stays refused regardless: this changes only
+    whether the agent is prompted again.
+    """
+    if closed and not failed:
+        return None
+    path = state_path(root, data)
+    key = _followup_key(failed, code, message)
+    with file_lock(path.with_suffix('.lock')):
+        state = read_state(path)
+        prompted = state.get('followup_prompted')
+        if isinstance(prompted, dict) and prompted.get('key') == key:
+            return None
+        state['followup_prompted'] = {
+            'key': key, 'at': int(time.time()),
+            'fingerprints': sorted(item['fingerprint'] for item in failed)}
+        atomic_json(path, state)
+    if not failed:
+        return (f'EIF closure incomplete ({code}): {message} Do not claim closure. '
+                'This follow-up is not repeated until the closure state changes.')
+    lines = [f'EIF unresolved executed mutation failure: {len(failed)} action(s) in this session; '
+             'closure is refused until each is cleared. Do not claim closure.']
+    for item in failed:
+        shown = str(item.get('command') or item.get('tool') or '').replace('\r', ' ').replace('\n', ' ')
+        if len(shown) > FOLLOWUP_COMMAND_DISPLAY:
+            shown = shown[:FOLLOWUP_COMMAND_DISPLAY] + '...'
+        lines.append(f'- {item["fingerprint"]} {item.get("tool")}: {shown}')
+    lines.append('An exact successful replay of the same action (same text, same working directory) clears it. '
+                 f'`python -B .cursor/hooks/eif_guard.py --report {path.stem}` lists the exact replay text. '
+                 'Otherwise report these fingerprints to the operator once and stop: the operator resolves them '
+                 'with --acknowledge after checking what the action changed. '
+                 'This follow-up is not repeated until the set changes.')
+    return '\n'.join(lines)
 
 
 def session_started(root, data, ident):
@@ -701,9 +887,45 @@ def acknowledge(root, fp, reason):
     return 'ACKNOWLEDGED'
 
 
+# Off the hook path (the explicit verifier) there is no invocation deadline.
+# The 2 s hook budget was too tight there: after a multi-second credential
+# manager round trip, a cold `merge-base --is-ancestor` walk or status scan
+# raised TimeoutExpired and the verifier reported only that class name.
+OFF_HOOK_LOCAL_GIT_SEC = 15.0
+# Environment variables that hand a credential request to an interactive
+# helper (an editor's askpass UI). Nothing on the hook or verifier path may
+# wait for a person.
+_ASKPASS_ENV = ('GIT_ASKPASS', 'SSH_ASKPASS')
+
+
+class GitStepTimeout(RuntimeError):
+    """A local Git step did not finish in its budget; the message names it."""
+
+
+def git_env():
+    """Non-interactive Git: no terminal, askpass or credential-manager prompt."""
+    env = {key: value for key, value in os.environ.items()
+           if key not in _ASKPASS_ENV and not key.startswith('VSCODE_GIT_ASKPASS')}
+    env.update(GIT_TERMINAL_PROMPT='0', GCM_INTERACTIVE='never')
+    env.setdefault('GIT_SSH_COMMAND', 'ssh -oBatchMode=yes -oConnectTimeout=10')
+    return env
+
+
+# `core.askPass=` (empty) stops a configured askpass program; credential.interactive
+# is the Git Credential Manager's own switch.
+GIT_NONINTERACTIVE_CONFIG = ('-c', 'core.askPass=', '-c', 'credential.interactive=false')
+
+
 def git(root, *args, allowed=(0,)):
-    result = subprocess.run(['git', '--no-optional-locks', '-C', str(root), *args],
-                            capture_output=True, encoding='utf-8', errors='strict', timeout=remaining_timeout())
+    limit = OFF_HOOK_LOCAL_GIT_SEC if eif_state.DEADLINE is None else 2.0
+    timeout = remaining_timeout(limit)
+    try:
+        result = subprocess.run(['git', '--no-optional-locks', *GIT_NONINTERACTIVE_CONFIG, '-C', str(root), *args],
+                                capture_output=True, encoding='utf-8', errors='strict', timeout=timeout,
+                                stdin=subprocess.DEVNULL, env=git_env())
+    except subprocess.TimeoutExpired as exc:
+        raise GitStepTimeout(f'local `git {args[0]}` did not finish within {timeout:g}s; the repository may be '
+                             'busy (another Git process, an index refresh or a file scanner)') from exc
     if result.returncode not in allowed:
         raise RuntimeError(f'git {args[0]} exited {result.returncode}: {result.stderr.strip()[:240]}')
     return result
@@ -715,7 +937,11 @@ def closure_context(root):
         return None, (True, 'SESSION_CLOSURE_OK', 'no programme ledger')
     dirty = git(root, 'status', '--porcelain', '--untracked-files=all', '--', *LEDGER).stdout
     if dirty.strip():
-        return None, (False, 'SESSION_COMMIT_REQUIRED', 'Commit the programme ledger with explicit paths before closing or starting unrelated work.')
+        return None, (False, 'SESSION_COMMIT_REQUIRED', (
+            'Commit the programme ledger with explicit paths before closing or starting unrelated work: '
+            f'`git add {" ".join(LEDGER_STAGE)}` then '
+            f'`git commit -m "<message>" -- {" ".join(LEDGER_STAGE)}`, each as one bare command from the '
+            'project root and with no other path. The programme CLI writes all three; regenerate them with it if one is missing.'))
     commit = git(root, 'log', '-1', '--format=%H', '--', *LEDGER).stdout.strip()
     if not commit:
         return None, (False, 'SESSION_COMMIT_REQUIRED', 'Programme ledger has no committed history.')
@@ -737,7 +963,7 @@ def closure_context(root):
 
 
 def network_budget():
-    value = float(os.environ.get('EIF_CLOSURE_NETWORK_SEC', '30'))
+    value = float(os.environ.get('EIF_CLOSURE_NETWORK_SEC', '20'))
     if not math.isfinite(value) or not 1 <= value <= 120:
         raise ValueError('EIF_CLOSURE_NETWORK_SEC must be finite and between 1 and 120')
     return value
@@ -789,23 +1015,60 @@ class _WindowsJob:
             self.handle = None
 
 
+class RemoteUnavailable(RuntimeError):
+    """The remote could not answer; the message is the plain reason."""
+
+
+_REMOTE_AUTH = re.compile(r'(?i)terminal prompts disabled|could not read (?:username|password)|unable to get (?:username|password)|authentication failed|'
+                          r'permission denied \(publickey|access denied|repository not found|returned error: 40[13]|'
+                          r'host key verification failed')
+_REMOTE_UNREACHABLE = re.compile(r'(?i)could not resolve host|failed to connect|connection (?:refused|timed out|reset)|'
+                                 r'network is unreachable|no route to host|unable to access|could not read from remote|'
+                                 r'operation timed out|ssl|proxy|does not appear to be a git repository|no such file')
+_URL_USERINFO = re.compile(r'(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@')
+
+
+def _remote_reason(remote, returncode, stderr):
+    """Plain reason for a failed ls-remote; credentials and URLs never echoed."""
+    text = _URL_USERINFO.sub(r'\1***@', stderr or '')
+    first = next((line.strip() for line in text.splitlines() if line.strip()), '')
+    detail = redact_command(first, limit=200)
+    if _REMOTE_AUTH.search(text):
+        return (f'origin credentials unavailable without a prompt: remote "{remote}" asked for authentication. '
+                'Sign in once outside the agent (for example run `git ls-remote` in a terminal), then retry the '
+                f'verifier. Git said: {detail}')
+    if _REMOTE_UNREACHABLE.search(text):
+        return f'origin unreachable: remote "{remote}" could not be reached. Git said: {detail}'
+    return f'origin check failed: `git ls-remote` exited {returncode}. Git said: {detail or "(nothing)"}'
+
+
 def network_git(root, *args):
     """Off-hook only. File output avoids untimed pipe drainage on Windows.
 
     On timeout terminate the owned process tree with bounded cleanup. No fetch,
     stage, commit, push, interactive stdin, or inherited hook output handles.
+    Git runs with no terminal, askpass or credential-manager prompt, and a
+    stalled transfer is cut by the budget. A failure raises RemoteUnavailable
+    with a plain reason (unreachable, credentials, timeout), never a bare
+    exception class name.
     """
-    deadline = time.monotonic() + network_budget()
+    budget = network_budget()
+    deadline = time.monotonic() + budget
+    # ls-remote ... -- <remote> <ref>: the remote name, for the reason text only.
+    remote = args[-2] if len(args) >= 2 else 'origin'
     directory = contained(root, '.eif/runtime-session')
     directory.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GCM_INTERACTIVE='never')
-    env.setdefault('GIT_SSH_COMMAND', 'ssh -oBatchMode=yes')
+    env = git_env()
     options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {'start_new_session': True}
-    with tempfile.TemporaryFile(dir=directory) as output:
+    low_speed = str(max(1, int(budget)))
+    with tempfile.TemporaryFile(dir=directory) as output, tempfile.TemporaryFile(dir=directory) as errors:
         job = _WindowsJob() if os.name == 'nt' else None
         proc = None
+        timed_out = False
         try:
-            command = ['git', '--no-optional-locks', '-C', str(root), *args]
+            command = ['git', '--no-optional-locks', *GIT_NONINTERACTIVE_CONFIG,
+                       '-c', 'http.lowSpeedLimit=1', '-c', f'http.lowSpeedTime={low_speed}',
+                       '-C', str(root), *args]
             if job:
                 # The isolated stdlib wrapper cannot launch Git until the job
                 # assignment succeeds. This closes the child-spawn race without
@@ -815,7 +1078,7 @@ def network_git(root, *args):
                            'sys.exit(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL) if go==b"1" else 1)')
                 command = [sys.executable, '-I', '-B', '-c', wrapper, *command]
             proc = subprocess.Popen(command, stdin=subprocess.PIPE if job else subprocess.DEVNULL,
-                                    stdout=output, stderr=subprocess.DEVNULL, env=env, **options)
+                                    stdout=output, stderr=errors, env=env, **options)
             if job:
                 try:
                     job.assign(proc)
@@ -823,7 +1086,10 @@ def network_git(root, *args):
                     proc.stdin.flush()
                 finally:
                     proc.stdin.close()
-            proc.wait(timeout=max(0, deadline - time.monotonic()))
+            try:
+                proc.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                timed_out = True
         finally:
             if job:
                 job.close()
@@ -839,8 +1105,14 @@ def network_git(root, *args):
                     proc.wait(timeout=0.5)
                 except subprocess.TimeoutExpired:
                     pass
+        if timed_out:
+            raise RemoteUnavailable(
+                f'origin unreachable: remote "{remote}" gave no answer within {budget:g}s (network, proxy or a '
+                'credential helper waiting for input). Check connectivity outside the agent, then retry the verifier.')
         if proc.returncode not in (0, 2):
-            raise RuntimeError(f'git ls-remote exited {proc.returncode}; check connectivity and credentials outside the hook')
+            errors.seek(0)
+            raise RemoteUnavailable(_remote_reason(remote, proc.returncode,
+                                                   errors.read(64 * 1024).decode('utf-8', errors='replace')))
         output.seek(0)
         raw = output.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
@@ -858,16 +1130,34 @@ def closure_check(root, context=None):
         output = network_git(root, 'ls-remote', '--exit-code', '--', context['remote'], context['remote_ref'])
         matches = [line.split()[0] for line in output.splitlines()
                    if len(line.split()) == 2 and line.split()[1] == context['remote_ref']]
+        branch = context['remote_ref'][len('refs/heads/'):]
+        local = context['ledger_commit']
+        if not matches:
+            return False, 'SESSION_PUSH_REQUIRED', (
+                f'local commit not on origin: push required ({context["remote"]}/{branch} does not exist yet; '
+                f'push {local[:12]}).')
         if len(matches) != 1 or not re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', matches[0]):
-            return False, 'SESSION_PUSH_REQUIRED', 'The configured remote branch is absent or ambiguous.'
+            return False, 'SESSION_PUSH_REQUIRED', 'The configured remote branch is ambiguous.'
         remote_head = matches[0]
-        ancestor = git(root, 'merge-base', '--is-ancestor', context['ledger_commit'], remote_head, allowed=(0, 1, 128))
-        if ancestor.returncode:
-            return False, 'SESSION_PUSH_REQUIRED', 'Remote branch does not prove the ledger commit is present; push or reconcile authorised history.'
+        if remote_head != local:
+            # A remote head that is not in this repository cannot contain the
+            # local commit as far as we can prove; say so instead of walking.
+            known = git(root, 'cat-file', '-e', f'{remote_head}^{{commit}}', allowed=(0, 1, 128))
+            if known.returncode:
+                return False, 'SESSION_PUSH_REQUIRED', (
+                    f'origin has commits this repository does not have: {context["remote"]}/{branch} is at '
+                    f'{remote_head[:12]}. Fetch and reconcile, then push {local[:12]}.')
+            ancestor = git(root, 'merge-base', '--is-ancestor', local, remote_head, allowed=(0, 1, 128))
+            if ancestor.returncode:
+                return False, 'SESSION_PUSH_REQUIRED', (
+                    f'local commit not on origin: push required ({local[:12]} is not in '
+                    f'{context["remote"]}/{branch} at {remote_head[:12]}).')
         current, failure = closure_context(root)
         if failure or current != context:
             return False, 'SESSION_CLOSURE_REQUIRED', 'Git or runtime context changed during verification; request a new proof.'
         return True, 'SESSION_CLOSURE_OK', f'ledger_commit={context["ledger_commit"]}; verified_remote_head={remote_head}'
+    except (RemoteUnavailable, GitStepTimeout) as exc:
+        return False, 'SESSION_GIT_FAILURE', f'Cannot verify Git closure: {exc}'
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         return False, 'SESSION_GIT_FAILURE', f'Cannot verify Git closure: {type(exc).__name__}; retry the verifier after checking Git connectivity/configuration.'
 
