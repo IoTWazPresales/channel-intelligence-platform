@@ -342,10 +342,42 @@ def test_empty_answer_is_distinct_from_malformed_library_results(ddgs_stub, rows
         assert (outcome.status, outcome.results) == ("empty", [])
         assert SearchCache(store).get_outcome("ddg_html", QUERY)["status"] == "empty"
         assert store.get(DDG_KEY) is None
+    elif rows == [{"href": "javascript:bad"}]:
+        # Rows came back but none is a usable URL: an empty answer, not a pause.
+        assert (outcome.status, outcome.results) == ("empty", [])
+        assert outcome.attempts[0]["reason"] == "no_usable_urls"
+        assert store.get(DDG_KEY) is None
     else:
         assert outcome.status == "unavailable"
         assert store.get(DDG_KEY)["hours"] == 1
         assert SearchCache(store).get_outcome("ddg_html", QUERY) is None
+
+
+def test_auto_answer_without_usable_urls_does_not_pause_and_ddg_html_still_runs(ddgs_stub):
+    # Live 17 Dec: auto returned 10 rows whose hrefs were relative opaque redirect tokens.
+    opaque = [{"href": "/go/v1/AQjPvtBv_opaque-token", "title": "t", "body": "b"}] * 3
+    usable = list(ddgs_stub.rows)
+    fake = sys.modules["ddgs"].DDGS
+
+    def text(self, query, **kwargs):
+        ddgs_stub.calls.append((query, kwargs))
+        return opaque if kwargs["backend"] == "auto" else usable
+
+    fake.text = text
+    getter, _web, store, _clock = _getter()
+    outcome = _run(getter, store, ("ddgs_auto", "ddg_html"))
+
+    assert [kwargs["backend"] for _query, kwargs in ddgs_stub.calls] == ["auto", "duckduckgo"]
+    assert outcome.attempts[0] == {
+        "provider": "ddgs_auto",
+        "status": "empty",
+        "http_status": None,
+        "reason": "no_usable_urls",
+    }
+    assert (outcome.status, outcome.provider) == ("ok", "ddg_html")
+    assert [result.host for result in outcome.results] == [ALPHA, GAMMA]
+    assert store.get(DDG_KEY) is None
+    assert getter.gate(DDG_KEY).stopped != STOP_PAUSED
 
 
 @pytest.mark.parametrize("empty", [False, True])

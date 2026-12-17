@@ -6,6 +6,7 @@ is explicitly DuckDuckGo, so ddgs cannot silently fan out to other search engine
 
 All ddgs exceptions record a pause and return an unavailable attempt. Some ddgs failures hide
 the underlying HTTP status; those pauses use status 0 rather than inventing a 403 or 429.
+An answer whose rows carry no usable result URL is an empty search, not an exception.
 Search failure never fails Preview or writes product/link data.
 """
 
@@ -346,7 +347,9 @@ def _ddgs_page(query: str, options: dict[str, Any], backend: str = "duckduckgo")
                 )
             )
     if rows and not hits:
-        raise ValueError("No usable ddgs result URLs")
+        # The engines answered, but no href is a usable absolute URL (for example an engine's
+        # relative, opaque redirect token). That is an empty search, not a block: no pause.
+        return 200, ParsedPage(PARSED_EMPTY, [], "no_usable_urls")
     status = PARSED_OK if hits else PARSED_EMPTY
     return 200, ParsedPage(status, hits, None if hits else "no_results")
 
