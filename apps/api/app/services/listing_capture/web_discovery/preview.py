@@ -44,11 +44,12 @@ from app.services.listing_capture.web_discovery.scoring import (
     OUTCOME_REJECTED,
     OUTCOME_USER,
     REASON_PROVIDER_HOST,
+    SOURCE_GUESS,
     SOURCE_PRODUCT_SEARCH,
     SOURCE_USER,
-    guess_only,
     build_evidence,
     explain,
+    guess_only,
     has_exact_identity,
     has_steward_provenance,
     lookalike_strength,
@@ -607,7 +608,7 @@ def _is_other_retailer(entry: dict[str, Any]) -> bool:
     evidence = entry["evidence"]
     sources = set(evidence.get("sources") or [])
     return (
-        sources == {SOURCE_PRODUCT_SEARCH}
+        sources - {SOURCE_GUESS} == {SOURCE_PRODUCT_SEARCH}
         and entry["outcome"] in (OUTCOME_OTHER_SELLER, OUTCOME_REJECTED)
         and not has_exact_identity(evidence)
     )
@@ -748,7 +749,14 @@ def finish_customer(
             )
         )
     # A name guess whose home page did not name the customer is not kept (D-0154).
-    unmatched = [e for e in entries if e["outcome"] == OUTCOME_DROPPED and guess_only(e["evidence"])]
+    # A guess a product search also found stays listed like any product-search host.
+    unmatched = [
+        e
+        for e in entries
+        if e["outcome"] == OUTCOME_DROPPED
+        and guess_only(e["evidence"])
+        and SOURCE_PRODUCT_SEARCH not in (e["evidence"].get("sources") or [])
+    ]
     if unmatched:
         run.notes.append(
             f"{len(unmatched)} domain(s) built from the customer name were checked and not kept: "

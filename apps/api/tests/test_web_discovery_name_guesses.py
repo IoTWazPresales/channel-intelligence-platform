@@ -189,6 +189,31 @@ def test_preview_keeps_a_matching_guess_for_review_and_hides_the_rest_with_a_not
     )
 
 
+def test_preview_lists_a_blocked_guess_a_product_search_also_found_for_review() -> None:
+    from app.services.listing_capture.web_discovery.polite import REFUSED_ROBOTS_REDIRECT
+
+    ctx = cand.CustomerContext(customer_id=1, name=NAME)
+    getter = FakeGetter(
+        {
+            "https://deltagear.zz/": Fetched(
+                0, "", "https://www.deltagear.zz/blocked", refused=REFUSED_ROBOTS_REDIRECT
+            ),
+        }
+    )
+    item = cand.Candidate(
+        host="deltagear.zz",
+        sources={SOURCE_GUESS, "product_search"},
+        product_hits=[dict(HIT, url="https://deltagear.zz/p")],
+        extra={"name_guess": True},
+    )
+    block = _finish(ctx, cand.load_homepages([item], getter), getter)
+    assert [(c["domain"], c["outcome"], c["reason"]) for c in block["candidates"]] == [
+        ("deltagear.zz", OUTCOME_QUEUE, scoring.REASON_BLOCKED)
+    ]
+    assert block["other_retailers"] == []
+    assert not any("built from the customer name" in note for note in block["notes"])
+
+
 # --------------------------------------------------------------------------- merged-in names
 
 
