@@ -12,6 +12,8 @@
 - Not live until the worker is restarted (preview runs in the worker). The API does not run this code. The live search pause was not cleared; it expires on its own.
 - Not done, recommended separately: give `ddgs_auto` its own gate key so a failure in auto cannot pause `ddg_html`; require a hyphenated region in the search-options validator.
 - Push of `86edaed3`..`555a86ba` (17 Dec): no web file changed, so `pnpm lint` and the web test parts do not apply to it. Only API search code, its tests and docs changed.
+- Worker restarted through the supervisor at 12:18 (wrapper pid 50008, healthy 12:19:30), so the no-usable-URLs fix is live. `restart-dev.ps1` refuses while the supervisor runs; the worker-only path is `cip-supervisor-stop.ps1 -Component worker -Restart`.
+- Follow-up `91c09757` + `5fa52926`: `ddgs_auto` pauses on its own key `search:ddgs_auto`, so an auto failure no longer pauses `ddg_html`; the two still share the tenant's spacing (auto may query DuckDuckGo itself). The search-options region must be country-language (`za-en`) and is stored lowercase. Test: a `ddg_html` answer with no usable URLs is empty and falls back to SearXNG. Search + settings 105 passed, candidates + preview 33 passed (`cip_test`). Opus: PASS WITH FINDINGS; findings 1, 2, 4, 7 applied. A pause written before this deploy under `search:html.duckduckgo.com` still blocks `ddg_html` until it expires. Open: the settings form gives no region hint and shows the region error under another field (web, not changed).
 
 ## Catalogue gaps (16 Dec, committed, not deployed)
 

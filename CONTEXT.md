@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-17 — Discover follow-up pushed (`91c09757`, `5fa52926`): `ddgs_auto` has its own pause key but shares spacing with `ddg_html`; search region must be country-language, stored lowercase. Worker restarted. BACKLOG-311. See CURRENT.
 - 2026-12-17 — Monitored Listings Discover fix committed and pushed (`86edaed3`, `0fff8eff`), not deployed. ddgs auto answered customer 11's first query with 10 relative `/go/v1/<token>` links; `_ddgs_page` raised `No usable ddgs result URLs`, which paused `search:html.duckduckgo.com` with status 0 and skipped `ddg_html`. That answer is now an empty search (`no_usable_urls`): no pause, not cached. Every other status-0 pause is unchanged. Restart the worker to make it live. BACKLOG-311. See CURRENT.
 - 2026-12-16 — Catalogue gaps (Assignment 02) reviewed and committed. Sell-through resolve uses the steward path and fails closed when no line in that job and customer changes. No live writes. Not deployed. Follow-ups are BACKLOG-310. See CURRENT.
 - 2026-12-16 — Shipment progress (Assignment 01) reviewed and committed (`5f40533f`). Apply retry returns an inline finish, a busy claim returns 409, and cancel stamps `completed_at`. Generic retry inline 503 deferred as BACKLOG-309. Not deployed. Job 1718 was not rerun. See CURRENT.
