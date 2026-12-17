@@ -49,6 +49,7 @@ from app.services.listing_capture.web_discovery.scoring import (
     build_evidence,
     explain,
     has_exact_identity,
+    has_steward_provenance,
     lookalike_strength,
     normalize_host,
     own_site_blocked,
@@ -80,6 +81,11 @@ SEARCH_NOT_USED = "not_used"
 PHASE_OWN_SITE = "own_site"
 PHASE_PRODUCT_SEARCH = "product_search"
 PHASE_PAGES = "pages"
+NOTE_NO_PRODUCT_SEARCH = (
+    "Product search not run: the time limit was reached. Without a product-search hit no site is "
+    "added automatically; matches go to review."
+)
+NOTE_NO_PAGES = "Product pages not checked: the time limit was reached."
 
 
 class RequestError(ValueError):
@@ -591,12 +597,17 @@ def _candidate_entry(
 
 
 def _is_other_retailer(entry: dict[str, Any]) -> bool:
-    """Found only by a product search and nothing ties it to this customer."""
+    """A seller found only by a product search, with nothing tying it to this customer.
+
+    Only other sellers (and ones a steward already rejected) are listed apart. A product-search
+    host dropped as unreachable, with no shop evidence or as the search provider stays in the
+    customer's list as not usable: it is not a retailer.
+    """
     evidence = entry["evidence"]
     sources = set(evidence.get("sources") or [])
     return (
         sources == {SOURCE_PRODUCT_SEARCH}
-        and entry["outcome"] != OUTCOME_MONITORED
+        and entry["outcome"] in (OUTCOME_OTHER_SELLER, OUTCOME_REJECTED)
         and not has_exact_identity(evidence)
     )
 
@@ -604,18 +615,22 @@ def _is_other_retailer(entry: dict[str, Any]) -> bool:
 def flag_lookalikes(entries: list[dict[str, Any]]) -> None:
     """When two or more sites claim one customer, flag the weaker ones as possible lookalikes.
 
-    Claimants are the auto and review outcomes. Strength is ``lookalike_strength`` (on file, email
-    or entered; exact name; country ending; home page match; robots allowed). A site on file, from
-    an email or entered by a steward is never flagged. Equal strength flags nobody.
+    Claimants are the auto and review outcomes found by search. Strength is ``lookalike_strength``
+    (exact name, country ending, home page match, robots allowed). A site on file, from an email or
+    entered by a steward is neither flagged nor the stronger site. Equal strength flags nobody.
     """
-    claimants = [e for e in entries if e["outcome"] in (OUTCOME_AUTO, OUTCOME_QUEUE)]
+    claimants = [
+        e
+        for e in entries
+        if e["outcome"] in (OUTCOME_AUTO, OUTCOME_QUEUE) and not has_steward_provenance(e["evidence"])
+    ]
     if len(claimants) < 2:
         return
     strength = {id(e): lookalike_strength(e["evidence"]) for e in claimants}
     best = max(claimants, key=lambda e: strength[id(e)])
     top = strength[id(best)]
     for entry in claimants:
-        if strength[id(entry)] >= top or strength[id(entry)][0] == 1:
+        if strength[id(entry)] >= top:
             continue
         entry["evidence"]["possible_lookalike"] = {"stronger": best["domain"]}
         outcome, reason = explain(entry["evidence"])
@@ -950,6 +965,8 @@ def run_preview(
                 return plan
             if out_of_time():
                 stopped = "time_limit"
+                for skipped in runs[index:]:
+                    skipped.notes.append(NOTE_NO_PRODUCT_SEARCH)
                 break
             product_search_pass(
                 run, settings, getter=getter, search=search_for_customers, engine_hosts=hosts
@@ -964,6 +981,8 @@ def run_preview(
             return plan
         if out_of_time() and stopped is None:
             stopped = "time_limit"
+        if out_of_time() and find_pages is not None:
+            run.notes.append(NOTE_NO_PAGES)
         blocks.append(
             finish_customer(
                 session,

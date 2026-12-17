@@ -286,15 +286,19 @@ def own_site_blocked(evidence: dict[str, Any]) -> bool:
     return name_ok and country.get("value") is True and country.get("how") == HOW_CCTLD
 
 
-def lookalike_strength(evidence: dict[str, Any]) -> tuple[int, int, int, int, int]:
-    """Evidence order for sites claiming one customer (higher is stronger): on file, email or
-    entered; exact domain name; country ending; home page names the customer; robots allowed."""
+def has_steward_provenance(evidence: dict[str, Any]) -> bool:
+    """On file, from a contact email, or entered by a steward."""
+    return bool(_sources(evidence) & {SOURCE_ON_FILE, SOURCE_EMAIL, SOURCE_USER})
+
+
+def lookalike_strength(evidence: dict[str, Any]) -> tuple[int, int, int, int]:
+    """Evidence order for sites claiming one customer (higher is stronger): exact domain name,
+    country ending, home page names the customer, robots allowed."""
     names = evidence.get("name_match") or {}
     keys = [str(key) for key in names.get("customer_keys") or []]
     domain_key = str(names.get("domain_key") or "")
     country = evidence.get("country_match") or {}
     return (
-        1 if _sources(evidence) & {SOURCE_ON_FILE, SOURCE_EMAIL, SOURCE_USER} else 0,
         1 if bool(domain_key) and domain_key in keys else 0,
         1 if country.get("value") is True and country.get("how") == HOW_CCTLD else 0,
         1 if (evidence.get("homepage") or {}).get("match") is True else 0,
@@ -365,6 +369,8 @@ def explain(
     if already_monitored:
         return OUTCOME_MONITORED, None
     stronger = _lookalike_of(evidence)
+    if evidence.get("provider_host") is True and not user_entered:
+        return OUTCOME_DROPPED, REASON_PROVIDER_HOST
     if own_site_blocked(evidence) and not user_entered:
         # Review only: the name and the country ending match, but the site refused the check.
         return OUTCOME_QUEUE, (LOOKALIKE_PREFIX + stronger) if stronger else REASON_BLOCKED

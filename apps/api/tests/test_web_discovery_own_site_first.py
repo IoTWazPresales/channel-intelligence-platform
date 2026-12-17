@@ -110,6 +110,7 @@ def test_the_time_limit_cuts_product_search_not_a_later_customers_own_site_searc
     assert len(search.queries) == name_total
     assert not any(_is_product_query(q) for q in search.queries)
     assert [b["customer_id"] for b in result["customers"]] == [1, 2]
+    assert all(preview.NOTE_NO_PRODUCT_SEARCH in b["notes"] for b in result["customers"])
 
 
 def test_blocked_own_site_lookalike_and_other_retailer() -> None:
@@ -186,6 +187,46 @@ def test_a_product_search_host_whose_home_page_names_the_customer_stays_with_the
     block = preview.finish_customer(None, run, make_settings(), getter=getter, counter=[0])
     assert [c["domain"] for c in block["candidates"]] == ["shop-zz.example.test"]
     assert block["other_retailers"] == []
+
+
+def test_an_email_domain_does_not_make_the_customers_shop_a_lookalike() -> None:
+    ctx = cand.CustomerContext(customer_id=1, name="Gamma Stores (Pty) Ltd")
+    getter = FakeGetter(
+        {
+            "https://group-office.example.test/": Fetched(
+                200, home_page("Group office"), "https://group-office.example.test/"
+            ),
+            "https://gammastores.zz/": Fetched(200, home_page("Gamma Stores"), "https://gammastores.zz/"),
+        }
+    )
+    items = cand.load_homepages(
+        [
+            cand.Candidate(host="group-office.example.test", sources={"email"}),
+            cand.Candidate(
+                host="gammastores.zz",
+                sources={SOURCE_NAME_SEARCH, SOURCE_PRODUCT_SEARCH},
+                product_hits=[{"product_id": 5, "url": "https://gammastores.zz/p", "rank": 1}],
+            ),
+        ],
+        getter,
+    )
+    run = preview.CustomerRun(customer=_customer(1, ctx.name), ctx=ctx, items=items)
+    block = preview.finish_customer(None, run, make_settings(), getter=getter, counter=[0])
+    by_domain = {c["domain"]: c for c in block["candidates"]}
+    assert by_domain["gammastores.zz"]["outcome"] == "auto_accept"
+    assert all("possible_lookalike" not in c["evidence"] for c in block["candidates"])
+
+
+def test_a_product_search_host_that_is_not_a_shop_is_not_listed_as_a_retailer() -> None:
+    ctx = cand.CustomerContext(customer_id=1, name="Gamma Stores (Pty) Ltd")
+    getter = FakeGetter({"https://gone.example.test/": Fetched(404, "", "https://gone.example.test/")})
+    items = cand.load_homepages(
+        [cand.Candidate(host="gone.example.test", sources={SOURCE_PRODUCT_SEARCH})], getter
+    )
+    run = preview.CustomerRun(customer=_customer(1, ctx.name), ctx=ctx, items=items)
+    block = preview.finish_customer(None, run, make_settings(), getter=getter, counter=[0])
+    assert block["other_retailers"] == []
+    assert [(c["domain"], c["outcome"]) for c in block["candidates"]] == [("gone.example.test", "dropped")]
 
 
 def test_product_hits_on_an_own_site_candidate_are_merged_not_duplicated() -> None:
