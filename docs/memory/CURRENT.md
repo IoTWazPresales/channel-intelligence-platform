@@ -3,6 +3,10 @@
 **Last updated:** 2026-12-16 (catalogue-gap correction committed, not deployed).
 **Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. The catalogue-gap and shipment progress sections are committed and pushed but not deployed. Do not treat either as live.
 
+## Customer merge fix set aside (17 Dec, WIP; merges paused)
+
+- The fix for the merge UniqueViolation on `uq_fact_demand_forecast_grain` (merges 785<-5616 and 295<-5678 failed and rolled back; Warren paused all merges) lives on `fix/merge-derived-20261217` at `0d84b3d4` (worktree `.worktrees/merge-derived-20261217`, pushed). Not merged and not deployed. It deletes the loser's velocity and non-override demand forecast rows inside the merge and queues the existing velocity recompute; the preview and the merge share a unique-key check that blocks evidence collisions; the merge dialogs show errors inline. Backend tests pass on cip_test. Still to do: web tests for the modal, tsc, the count of blocked pairs, clone runs of 1910->11 and 5678->295, Opus consult. CIP work paused for the EIF guard fix.
+
 ## Web hygiene set aside; web rebuilt (17 Dec)
 
 - The 16 Dec pre-push hygiene work (web eslint ignores, settings and CST test fixes, `admin/imports`, vitest part scripts, PriceMatrixLens shard timeout, AGENTS.md test guidance, its CURRENT/CONTEXT lines) now lives on `fix/web-hygiene-20261216` (`2c5e66c8`, worktree `.worktrees/web-hygiene-20261216`, pushed). WIP: Opus FAIL, 3 `tsc --noEmit` errors in `admin/imports`, not reviewed. It is the next correction unit. Its 10 files were restored to HEAD in the live checkout after a file-by-file diff match.
