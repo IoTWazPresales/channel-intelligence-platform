@@ -3,6 +3,14 @@
 **Last updated:** 2026-12-16 (catalogue-gap correction committed, not deployed).
 **Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. The catalogue-gap and shipment progress sections are committed and pushed but not deployed. Do not treat either as live.
 
+## Discover: own sites first (17 Dec, committed and pushed)
+
+- `1427baf1` + `cf63060f`. Preview runs the own-site pass (on file, email, name search) for every customer, then product searches, then product pages, so the time limit cannot starve a later customer's own-site search. A customer cut short gets a note. Name search: stored name, name without legal suffixes (existing normaliser), approved global aliases (`customer_source_token_alias`, no source or distributor), quoted then unquoted, max 4. Product search: sales model and part code only (description dropped).
+- A name + country-ending match that refuses the check (challenge, or home page redirected to a robots-disallowed path) goes to review as "This site blocks automated checks", never auto. Weaker claimants carry `possible_lookalike` and go to review below the stronger one. Product-search-only sellers with no identity move to `other_retailers`, shown in the collapsed "Other retailers selling these products" panel on Discover & link; never applied.
+- DNS name guesses stay off: the 27 Nov close-off (`3bdf609a`) says "Domain/site detection per Warren ... Free search only." Warren to decide whether verified guesses are wanted.
+- Live check, report only: makro.co.za and www.makro.co.za redirect every request to `/blocked`, which robots.txt disallows; the browser fallback reads through the same polite getter and is refused. No capture code changed.
+- Tests on `cip_test`: discovery 206 + API 17 (in two halves; the file alone exceeds 5 minutes). Web Discover vitest 27. tsc: no new errors. Opus: PASS WITH FINDINGS; 1-4 applied, 5 (alias hits need a matching home page; trading-as names can use all 4 searches on quoted variants) and 6 (lookalike label can go stale in the queue) deferred.
+
 ## Monitored Listings Discover (17 Dec, committed and pushed, not deployed)
 
 - Warren ran Discover for all reporting customers at 09:45. Attempts: `ddgs_auto` error `ddgs ValueError`, `ddg_html` paused, `ddg_lite` unsupported, `ddgs_auto` paused.
