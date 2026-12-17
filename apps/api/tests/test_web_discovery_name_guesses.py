@@ -40,23 +40,35 @@ def _finish(ctx: cand.CustomerContext, items: list[cand.Candidate], getter: Fake
 # --------------------------------------------------------------------------- building guesses
 
 
-def test_guesses_come_from_every_name_variant_and_every_tenant_ending() -> None:
-    hosts = cand.name_guess_hosts(NAME, ["Delta"], [".zz", ".example.test"], limit=20)
-    # The name without its legal form (existing normaliser), joined then hyphenated, then the alias.
+def test_guesses_come_from_the_stored_name_variants_and_every_tenant_ending() -> None:
+    hosts = cand.name_guess_hosts(NAME, [".zz", ".example.test"], limit=20)
+    # The name without its legal form (existing normaliser), joined then hyphenated.
     assert hosts == [
         "deltagear.zz",
         "deltagear.example.test",
         "delta-gear.zz",
         "delta-gear.example.test",
-        "delta.zz",
-        "delta.example.test",
     ]
+    # Trading-as parts are variants of the stored name too.
+    assert "zetaoutlet.zz" in cand.name_guess_hosts("Delta Gear (Pty) Ltd t/a Zeta Outlet", [".zz"])
 
 
 def test_guesses_are_capped_and_short_labels_are_not_guessed() -> None:
-    many = cand.name_guess_hosts(NAME, ["Delta", "Delta North"], [".zz", ".example.test"])
+    many = cand.name_guess_hosts("Delta Gear t/a Zeta Outlet North", [".zz", ".example.test"])
     assert len(many) == cand.MAX_NAME_GUESSES
-    assert cand.name_guess_hosts("AB", [], [".zz"]) == []
+    assert cand.name_guess_hosts("AB", [".zz"]) == []
+
+
+def test_aliases_are_searched_but_not_guessed() -> None:
+    # The home-page match compares the stored name only, so an alias guess could never be kept.
+    asked: list[str] = []
+    ctx = cand.CustomerContext(customer_id=1, name=NAME, aliases=["Zeta Outlet"])
+    search = FakeSearch()
+    cand.own_site_candidates(
+        ctx, make_settings(), search=search, resolve=lambda h: asked.append(h) or []
+    )
+    assert any("Zeta Outlet" in q for q in search.queries)
+    assert asked and not any("zeta" in host for host in asked)
 
 
 def test_only_a_resolving_guess_is_proposed_and_after_the_name_search() -> None:
@@ -74,7 +86,7 @@ def test_only_a_resolving_guess_is_proposed_and_after_the_name_search() -> None:
     assert by_host["deltagear.zz"].sources == {SOURCE_GUESS}
     assert by_host["deltagear.zz"].extra["name_guess"] is True
     assert by_host["named.example.test"].sources == {SOURCE_NAME_SEARCH}
-    assert asked and set(asked) <= set(cand.name_guess_hosts(NAME, [], make_settings().domain_endings))
+    assert asked and set(asked) <= set(cand.name_guess_hosts(NAME, make_settings().domain_endings))
 
 
 def test_a_host_the_name_search_already_found_is_not_also_a_guess() -> None:
@@ -124,9 +136,21 @@ def test_a_guess_whose_home_page_names_the_customer_goes_to_review_never_auto() 
     # Exact name, country ending, a product-search hit, a loaded home page and robots allowed would
     # auto-accept a name-search site; a guess still goes to review.
     evidence = _evidence(home_title="Delta Gear | Shop", sources={SOURCE_GUESS, "product_search"}, hits=[HIT])
-    assert scoring.explain(evidence) == (OUTCOME_QUEUE, REASON_GUESS_MATCH)
+    assert scoring.explain(evidence) == (OUTCOME_QUEUE, "The domain name matches this customer")
+    alone = _evidence(home_title="Delta Gear | Shop")
+    assert scoring.explain(alone) == (OUTCOME_QUEUE, REASON_GUESS_MATCH)
     same_by_name_search = _evidence(home_title="Delta Gear | Shop", sources={SOURCE_NAME_SEARCH}, hits=[HIT])
     assert scoring.decide(same_by_name_search) == scoring.OUTCOME_AUTO
+
+
+def test_a_guess_a_product_search_also_found_keeps_the_ordinary_rules_below_auto() -> None:
+    # A bot challenge on the customer's likely own domain: exact name, country ending, blocked.
+    challenged = _evidence(home_title=None, sources={SOURCE_GUESS, "product_search"}, hits=[HIT])
+    challenged["blocked_by_site"] = True
+    assert scoring.explain(challenged) == (OUTCOME_QUEUE, scoring.REASON_BLOCKED)
+    # An ordinary title that does not name the customer: exact name still holds, so review.
+    plain = _evidence(home_title="Home", sources={SOURCE_GUESS, "product_search"}, hits=[HIT])
+    assert scoring.explain(plain)[0] == OUTCOME_QUEUE
 
 
 def test_a_guess_whose_home_page_does_not_name_the_customer_is_dropped() -> None:
@@ -159,7 +183,10 @@ def test_preview_keeps_a_matching_guess_for_review_and_hides_the_rest_with_a_not
         ("deltagear.zz", OUTCOME_QUEUE, REASON_GUESS_MATCH)
     ]
     assert block["sites"] == [] and block["other_retailers"] == []
-    assert any(note.startswith("2 domain(s) built from the customer name") for note in block["notes"])
+    assert any(
+        note.startswith("2 domain(s) built from the customer name were checked and not kept")
+        for note in block["notes"]
+    )
 
 
 # --------------------------------------------------------------------------- merged-in names
@@ -191,8 +218,13 @@ def test_names_of_customers_merged_into_the_target_follow_the_chain() -> None:
     assert cand.merged_customer_names(session, "t", 1) == ["Delta Gear Entry", "DELTA GEAR NORTH"]
 
 
-def test_a_merged_in_name_is_a_name_search_and_a_guess_variant() -> None:
+def test_merged_in_names_are_capped() -> None:
+    many = [(100 + i, f"Merged {i}") for i in range(40)]
+    names = cand.merged_customer_names(_MergeSession({1: many}), "t", 1)
+    assert len(names) == cand._MAX_ALIASES  # noqa: SLF001
+
+
+def test_a_merged_in_name_is_a_name_search_variant() -> None:
     merged = cand.merged_customer_names(_MergeSession({1: [(7, "Zeta Outlet")]}), "t", 1)
     assert "Zeta Outlet" in cand.name_variants(NAME, merged)
     assert '"Zeta Outlet" Testland' in cand.name_queries(NAME, merged, "Testland", limit=10)
-    assert "zetaoutlet.zz" in cand.name_guess_hosts(NAME, merged, [".zz"], limit=20)

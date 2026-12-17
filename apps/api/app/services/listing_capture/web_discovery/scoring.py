@@ -18,8 +18,9 @@ customer; it is never auto-accepted and no block is bypassed. When two or more s
 customer, the weaker ones carry ``possible_lookalike`` and go to review, never auto-accept.
 
 A checked name guess (a domain built from the customer's name and a tenant domain ending, with no
-other own-site source) is kept only when its fetched home page names the customer, and then goes
-to review: it is never auto-accepted (D-0154).
+other own-site source) is never auto-accepted (D-0154). On its own it is kept only when its fetched
+home page names the customer, and then goes to review. When a product search also found it, the
+ordinary rules apply (including the blocked-site review) with auto-accept capped at review.
 """
 
 from __future__ import annotations
@@ -387,7 +388,15 @@ def explain(
     if evidence.get("provider_host") is True and not user_entered:
         return OUTCOME_DROPPED, REASON_PROVIDER_HOST
     if guess_only(evidence) and not user_entered:
-        # Kept only on a loaded home page that names the customer, and then only for review.
+        sources = _sources(evidence)
+        if SOURCE_PRODUCT_SEARCH in sources:
+            # Found by a product search too: the rules without the guess, never above review.
+            searched_only = dict(evidence, sources=sorted(sources - {SOURCE_GUESS}))
+            outcome, reason = explain(searched_only)
+            if outcome == OUTCOME_AUTO:
+                return OUTCOME_QUEUE, (LOOKALIKE_PREFIX + stronger) if stronger else _queue_reason(evidence)
+            return outcome, reason
+        # A guess alone is kept only on a loaded home page that names the customer, for review.
         homepage = evidence.get("homepage") or {}
         if homepage.get("match") is not True or int(homepage.get("http_status") or 0) != 200:
             return OUTCOME_DROPPED, REASON_GUESS_NO_MATCH

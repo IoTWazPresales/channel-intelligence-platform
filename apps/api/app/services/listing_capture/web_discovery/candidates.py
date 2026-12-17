@@ -11,9 +11,11 @@ Sources, all keyed by host (lower-cased, ``www.`` stripped):
   legal-form suffixes (the existing customer-name normaliser), its approved global aliases and the
   names of customers merged into it, each quoted and unquoted, at most ``MAX_NAME_SEARCHES``
   searches.
-- ``guess``: a checked name guess. A domain built from a name variant and each tenant domain ending
-  (``incredible-connection`` + ``.co.za``), proposed only when it resolves, at most
-  ``MAX_NAME_GUESSES``. Scoring keeps one only when its fetched home page names the customer, and
+- ``guess``: a checked name guess. A domain built from the stored name's variants (legal form
+  stripped, trading-as parts) and each tenant domain ending (``incredible-connection`` +
+  ``.co.za``), proposed only when it resolves, at most ``MAX_NAME_GUESSES``. Aliases and merged-in
+  names are not guessed: the home-page match compares the stored name only, so such a guess could
+  never be kept (BACKLOG-312). Scoring keeps one only when its fetched home page names the customer, and
   then only for review: a guess is never auto-accepted. "Free search only" (27 Nov) meant no paid
   search key; Warren approved checked guesses on 17 Dec (D-0154).
 - ``product_search``: up to 3 of its products. Each product is searched separately by sales model
@@ -378,13 +380,14 @@ def merged_customer_names(session: Session, tenant_id: str, customer_id: int) ->
                 DimCustomer.merged_into_customer_id.in_(sorted(frontier)),
             )
             .order_by(DimCustomer.id)
+            .limit(_MAX_ALIASES)
         ).all()
         frontier = {int(row.id) for row in rows} - seen
         seen |= frontier
         names += [str(row.name) for row in rows if row.name and int(row.id) in frontier]
-        if not frontier:
+        if not frontier or len(names) >= _MAX_ALIASES:
             break
-    return names
+    return names[:_MAX_ALIASES]
 
 
 def rejected_hosts(session: Session, tenant_id: str, customer_id: int) -> set[str]:
@@ -461,20 +464,17 @@ def name_queries(
     return unique[: max(0, limit)]
 
 
-def name_guess_hosts(
-    name: str, aliases: list[str] | None, endings: list[str], limit: int = MAX_NAME_GUESSES
-) -> list[str]:
-    """Domains built from the name variants and the tenant's domain endings: each variant without
-    its legal form (the existing normaliser), the words joined (``computermania``) and, for a
-    multi-word name, hyphenated (``computer-mania``). Unique, at most ``limit``; a label shorter
-    than 3 characters is not guessed."""
+def name_guess_hosts(name: str, endings: list[str], limit: int = MAX_NAME_GUESSES) -> list[str]:
+    """Domains built from the stored name and the tenant's domain endings: the name without its
+    legal form and its trading-as parts (the existing normaliser), the words joined
+    (``computermania``) and, for a multi-word name, hyphenated (``computer-mania``). Unique, at
+    most ``limit``; a label shorter than 3 characters is not guessed."""
     labels: list[str] = []
-    for variant in name_variants(name, aliases):
-        for key in customer_similarity_lookup_keys(variant) or [variant]:
-            words = re.findall(r"[a-z0-9]+", key.lower())
-            for label in ("".join(words), "-".join(words)):
-                if len(label) >= _MIN_GUESS_LABEL and label not in labels:
-                    labels.append(label)
+    for key in customer_similarity_lookup_keys(name) or [name]:
+        words = re.findall(r"[a-z0-9]+", key.lower())
+        for label in ("".join(words), "-".join(words)):
+            if len(label) >= _MIN_GUESS_LABEL and label not in labels:
+                labels.append(label)
     suffixes = ["." + ending.strip().lstrip(".").lower() for ending in endings if ending.strip(" .")]
     hosts: list[str] = []
     for label in labels:
@@ -606,7 +606,7 @@ def _add_own_site(
     # 4. checked name guesses: only a host that resolves; scoring keeps it only on a home page
     # that names the customer, and only for review.
     if resolve is not None and ctx.name.strip():
-        for host in name_guess_hosts(ctx.name, ctx.aliases, settings.domain_endings):
+        for host in name_guess_hosts(ctx.name, settings.domain_endings):
             if host in pool.items or not resolve(host):
                 continue
             pool.add(host, SOURCE_GUESS, extra={"name_guess": True})

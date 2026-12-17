@@ -751,8 +751,8 @@ def finish_customer(
     unmatched = [e for e in entries if e["outcome"] == OUTCOME_DROPPED and guess_only(e["evidence"])]
     if unmatched:
         run.notes.append(
-            f"{len(unmatched)} domain(s) built from the customer name were checked; "
-            "their home pages did not name this customer, so they are not listed."
+            f"{len(unmatched)} domain(s) built from the customer name were checked and not kept: "
+            "the home page did not name this customer, or could not be read."
         )
     entries = [e for e in entries if not any(e is u for u in unmatched)]
     others = sorted((e for e in entries if _is_other_retailer(e)), key=lambda e: e["domain"])

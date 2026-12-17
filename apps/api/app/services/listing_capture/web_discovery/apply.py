@@ -59,6 +59,7 @@ from app.services.listing_capture.web_discovery.scoring import (
     decide,
     explain,
     homepage_match,
+    leading_keys,
     matched_ending,
     name_match,
     normalize_host,
@@ -226,7 +227,10 @@ def rederive_evidence(
     home = HomeSignals.from_dict(stored.get("home_signals")) if stored.get("home_signals") else None
     names = name_match(host, customer.name, settings.domain_endings)
     homepage = dict(stored.get("homepage") or {})
-    homepage["match"] = homepage_match(home, names["customer_keys"])["match"]
+    # The same keys as the preview (``build_evidence``), so a re-derived outcome cannot differ.
+    homepage["match"] = homepage_match(
+        home, names["customer_keys"], leading_keys(customer.name)
+    )["match"]
     hit_ids = [
         int(h["product_id"]) for h in stored.get("product_search_hits") or [] if isinstance(h, dict) and h.get("product_id") is not None
     ]

@@ -267,7 +267,7 @@ def test_checked_name_guesses_are_a_source_only_when_they_resolve() -> None:
         return ["8.8.8.8"] if host == "alphagadgets.zz" else []
 
     found = cand.assemble_candidates(_ctx(), make_settings(), search=None, resolve=resolve)
-    assert asked == cand.name_guess_hosts(NAME, [], make_settings().domain_endings)
+    assert asked == cand.name_guess_hosts(NAME, make_settings().domain_endings)
     assert [(c.host, c.sources) for c in found] == [("alphagadgets.zz", {SOURCE_GUESS})]
     assert cand.assemble_candidates(_ctx(), make_settings(), search=None, resolve=_no_dns) == []
 
