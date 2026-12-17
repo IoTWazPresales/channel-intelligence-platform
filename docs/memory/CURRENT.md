@@ -3,6 +3,11 @@
 **Last updated:** 2026-12-16 (catalogue-gap correction committed, not deployed).
 **Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. The catalogue-gap and shipment progress sections are committed and pushed but not deployed. Do not treat either as live.
 
+## Web hygiene set aside; web rebuilt (17 Dec)
+
+- The 16 Dec pre-push hygiene work (web eslint ignores, settings and CST test fixes, `admin/imports`, vitest part scripts, PriceMatrixLens shard timeout, AGENTS.md test guidance, its CURRENT/CONTEXT lines) now lives on `fix/web-hygiene-20261216` (`2c5e66c8`, worktree `.worktrees/web-hygiene-20261216`, pushed). WIP: Opus FAIL, 3 `tsc --noEmit` errors in `admin/imports`, not reviewed. It is the next correction unit. Its 10 files were restored to HEAD in the live checkout after a file-by-file diff match.
+- Web rebuilt from the clean checkout at `9d8fea2c` (tsc 0 errors): build id `AjX8Qbohkd3kGZAbe0fql` -> `nel3NnnF2VkxlN2wLVr0J`. Web restarted through the supervisor (pid 43072); `/login` 200 and serves the new build id. The Discover UI changes (own sites first, Other retailers section, checked name guesses copy) are now visible.
+
 ## Discover close-off: checked name guesses (17 Dec, committed and pushed)
 
 - `1a539870` + `affec24b` + `323f2803`. D-0154 (ledger, scope N-0102): checked name guesses. Domains come from the stored name's normalised variants × the tenant domain endings, proposed only when they resolve, at most 6. A guess alone is kept only when its home page names the customer, then goes to review; it is never auto-accepted. A guess that a product search also found follows the ordinary rules, capped at review. Names of customers merged into a customer are name-search variants. Aliases and merged names are not guessed (BACKLOG-312).
