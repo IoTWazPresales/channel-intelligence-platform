@@ -17,6 +17,23 @@ import {
 
 export { STEWARD_CANDIDATE_PAGE_SIZE_OPTIONS };
 
+/** `entity` then `status` in `candidatesPageQueryKey` (search is appended by the hook). */
+const CST_CANDIDATES_ENTITY_KEY_INDEX = 3;
+const CST_CANDIDATES_STATUS_KEY_INDEX = 4;
+
+function keepCstCandidatesIfSameList<T>(
+  previousData: T | undefined,
+  previousQuery: { queryKey: readonly unknown[] } | undefined,
+  entity: string,
+  status: string,
+): T | undefined {
+  if (!previousData || !previousQuery) return undefined;
+  const key = previousQuery.queryKey;
+  if (key[CST_CANDIDATES_ENTITY_KEY_INDEX] !== entity) return undefined;
+  if (key[CST_CANDIDATES_STATUS_KEY_INDEX] !== status) return undefined;
+  return previousData;
+}
+
 export function useCstCandidatesPage(
   importJobId: number,
   entity: CstEntityTabId,
@@ -42,6 +59,12 @@ export function useCstCandidatesPage(
     queryKey,
     enabled: queryEnabled,
     refetchOnWindowFocus: false,
+    // A new search changes the query key. Without the previous page, the list
+    // drops to a skeleton until the next response, and the row the operator
+    // just filtered for unmounts. Keep the page when the entity and status
+    // are unchanged (a tab or queue change must not show the other list).
+    placeholderData: (previousData, previousQuery) =>
+      keepCstCandidatesIfSameList(previousData, previousQuery, entity, status),
     queryFn: ({ signal }) => {
       const params = new URLSearchParams({
         skip: String(skip),

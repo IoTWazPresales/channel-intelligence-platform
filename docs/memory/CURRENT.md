@@ -1,6 +1,6 @@
 # CURRENT state
 
-**Last updated:** 2026-12-16 (catalogue-gap correction committed, not deployed).
+**Last updated:** 2026-12-16 (pre-push hygiene uncommitted; catalogue-gap correction committed, not deployed).
 **Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. The catalogue-gap and shipment progress sections are committed and pushed but not deployed. Do not treat either as live.
 
 ## Discover close-off: checked name guesses (17 Dec, committed and pushed)
@@ -34,11 +34,9 @@
 ## Catalogue gaps (16 Dec, committed, not deployed)
 
 - Assignment 02. Read-only inspection of `cip`, then a code correction. No live resolve, alias, migration or restart. Reviewed and committed by Claude Code, which reran 26 gap tests and 50 adjacent CST steward tests on `cip_test` and removed an unused helper. Review follow-ups are BACKLOG-310.
-- **Pre-push exception, 16 Dec (approved by Warren).** The branch was pushed to `origin/feat/cpor-import-centre-20261211` although the pre-push checks did not pass:
-  - Lint: plain `pnpm lint` does not finish within 10 minutes, because eslint walks the stale untracked `apps/web/.next-*` build folders. With those folders and `.tmp` excluded, web lint has 0 errors and 47 warnings.
-  - `pnpm test:web` cannot finish in one 10-minute run. Run in four parts (`vitest run --shard=N/4`), it covered 337 files and 2,195 tests.
-  - The Settings page save test times out (17 s against a 15 s limit) every run. The sell-through steward "source identifiers" test (`CstImportJobResolutionSection.test.tsx`) is flaky: it failed in 2 of 3 runs.
-  - Both failures predate this work. Neither test, nor the code it covers, changed in the pushed commits, and an earlier full run had already recorded both files failing. The fix is the next Cursor assignment.
+- **Pre-push checks, 16 Dec (not committed).** `pnpm lint` exits 0 in about 55s: 0 errors, 47 warnings. `apps/web/eslint.config.mjs` ignores `.next-*/**` and `.tmp/**`. Stale `apps/web/.next-*` folders were deleted after `/login` on :3000 was shown to embed build id `AjX8Qbohkd3kGZAbe0fql`, which matches only `apps/web/.next/BUILD_ID`. `.next` was kept. The server was not restarted. `/login` still returned 200 with that id.
+- Settings save test: 12.6s alone and about 17s under load, against the 15s limit. After the fix it passed in 6.6s. CST source-identifiers failed 1 of 5 (the row was missing). After the fix, 5 of 5 passed in 1.8–3.0s. The ag-grid mock was not involved.
+- Agent web tests are `pnpm --filter @cip/web run test:part1` through `test:part6` (`vitest run --shard=N/6 --minWorkers=1 --maxWorkers=4`). `pnpm test:web` is unchanged. `vitest list --filesOnly` reports 337 files. Measured parts: part 1, 57 files, 540 tests, 346s, pass; part 2, 57 files, 430 tests, 294s, pass; part 3, 57 files, 317 tests, 376s, pass. Part 3 is 16s over a 6-minute cap. Parts 4–6 were not finished. A later part 4 was stopped after 13 minutes. Without the worker cap, part 1 failed `PriceMatrixLens` "Account A only" twice. With the cap it passed once, then failed again once the machine slowed. Do not treat parts 4–6 as passed.
 - Sell-through resolve goes through `resolve_cst_candidate_sync`. A candidate is resolved only when at least one open line in its own job and customer scope is updated; otherwise it stays unchanged (`skipped_no_lines`). The count returned is lines, not candidates. Sell-through does not write a global ProductAlias. The customer article alias stays on `remember_cst_product_mapping`, and a restricted-circulation barcode still writes nothing.
 - The same fail-closed line rule applies to DSI. Shipment and CPOR writers are unchanged. DSI scan still takes `needs_review` only. DSI list rows stay one per candidate and remain selectable.
 - List, scan, preview and apply share `cst_gap_actionable`: `needs_review`, ignored as `ignore_no_catalogue`, or a legacy ignored row explicitly marked `catalogue_gap`. Catalogue-has-product ignores and identifier warnings are listed separately and are not gaps.

@@ -1,7 +1,7 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactElement } from 'react';
 
 import { CstImportJobResolutionSection } from './CstImportJobResolutionSection';
@@ -68,6 +68,11 @@ function renderWithClient(ui: ReactElement) {
 
 describe('CstImportJobResolutionSection', () => {
   beforeEach(() => {
+    // Query updates are otherwise deferred with setTimeout(0). The section's
+    // jsdom paint takes about 1–2s, so that timer races findByRole's 1000ms default.
+    notifyManager.setScheduler((callback) => {
+      callback();
+    });
     vi.mocked(apiGet).mockImplementation(async (path: string) => {
       if (path.includes('cst-mapping-state')) {
         return { job_id: 7, customer_id: 42, blocking_errors: [] };
@@ -88,6 +93,12 @@ describe('CstImportJobResolutionSection', () => {
     });
   });
 
+  afterEach(() => {
+    notifyManager.setScheduler((callback) => {
+      setTimeout(callback, 0);
+    });
+  });
+
   it('renders entity tabs and opens drawer with suggestion cards', async () => {
     const user = userEvent.setup();
     renderWithClient(<CstImportJobResolutionSection importJobId={7} />);
@@ -105,7 +116,6 @@ describe('CstImportJobResolutionSection', () => {
   });
 
   it('shows and searches the source identifiers for a product with no suggestion', async () => {
-    const user = userEvent.setup();
     renderWithClient(<CstImportJobResolutionSection importJobId={7} />);
 
     const row = await screen.findByRole('row', { name: /Widget Travel Case/ });
@@ -114,7 +124,9 @@ describe('CstImportJobResolutionSection', () => {
     expect(within(row).getByText('No suggestion')).toBeVisible();
     expect(within(row).getByTestId('cst-import-confidence-empty')).toBeVisible();
 
-    await user.type(screen.getByRole('textbox', { name: 'Search model, barcode or product code' }), 'Travel Case');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search model, barcode or product code' }), {
+      target: { value: 'Travel Case' },
+    });
     await waitFor(() => expect(screen.queryByText('widget-x')).not.toBeInTheDocument());
     expect(await screen.findByRole('row', { name: /Widget Travel Case/ })).toBeVisible();
   });

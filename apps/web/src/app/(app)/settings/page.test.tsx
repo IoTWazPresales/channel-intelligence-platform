@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { roleState } = vi.hoisted(() => ({ roleState: { current: 'admin' } }));
@@ -152,23 +152,38 @@ describe('SettingsPage semantic overlay gate', () => {
   it('saves currency, time zone, VAT by country and margins on the tenant profile', async () => {
     roleState.current = 'admin';
     apiPut.mockImplementation(async () => ({ ...PROFILE, overrides_present: [] }));
+    // The calendar preview posts as soon as the panel mounts. An undefined
+    // response makes that query fail and re-render the page mid-interaction.
+    apiPost.mockImplementation(async () => ({
+      year: { label: '2026', start: '2026-01-01', end: '2026-12-31', quarter: null },
+      quarters: [],
+      months: [],
+      days: 365,
+      weeks: null,
+    }));
     wrap();
     await screen.findByText(/Overrides currently set/);
-    const choose = async (testId: string, name: RegExp) => {
-      fireEvent.mouseDown(await screen.findByTestId(testId));
-      fireEvent.click(await screen.findByRole('option', { name }));
+    const pickOption = async (name: RegExp) => {
+      fireEvent.click(within(await screen.findByRole('listbox')).getByRole('option', { name }));
+    };
+    // One change sets the whole filter. Typing would mount the full currency
+    // and time-zone lists (162 and 419 options) on the first keystrokes.
+    const choose = async (testId: string, name: RegExp, typed: string) => {
+      const input = (await screen.findByTestId(testId)) as HTMLInputElement;
+      fireEvent.change(input, { target: { value: typed } });
+      await pickOption(name);
     };
     fireEvent.click(await screen.findByTestId('tenant-profile-vat-add'));
     fireEvent.click(screen.getByTestId('tenant-profile-vat-add'));
     const countryInputs = await screen.findAllByTestId('tenant-profile-vat-country');
     fireEvent.mouseDown(countryInputs[0]);
-    fireEvent.click(await screen.findByRole('option', { name: /GB —/ }));
+    await pickOption(/GB —/);
     fireEvent.change(screen.getAllByTestId('tenant-profile-vat-country-rate')[0], { target: { value: '0.2' } });
     fireEvent.mouseDown(screen.getAllByTestId('tenant-profile-vat-country')[1]);
-    fireEvent.click(await screen.findByRole('option', { name: /IE —/ }));
+    await pickOption(/IE —/);
     fireEvent.change(screen.getAllByTestId('tenant-profile-vat-country-rate')[1], { target: { value: '0.23' } });
-    await choose('tenant-profile-currency-code', /GBP —/);
-    await choose('tenant-profile-reporting-timezone', /Europe\/London/);
+    await choose('tenant-profile-currency-code', /GBP —/, 'GBP');
+    await choose('tenant-profile-reporting-timezone', /Europe\/London/, 'London');
     const set = async (id: string, value: string) => {
       const el = (await screen.findByTestId(id)) as HTMLInputElement;
       fireEvent.change(el, { target: { value } });

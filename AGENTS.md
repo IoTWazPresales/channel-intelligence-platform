@@ -251,6 +251,17 @@ run `pnpm docker:up:detached` from repo root.
 4. **Descriptive commit messages** prefixed with module name:
    `dsi: fix cross-distributor corroboration fallback`.
 5. **Pre-push checks:** `pnpm lint` and `pnpm test:web` at minimum.
+   Humans and CI keep `pnpm test:web` (one full Vitest run). That run does not
+   finish inside a 10-minute agent command, so an agent runs the web package
+   parts instead, one after another, in the foreground:
+   `pnpm --filter @cip/web run test:part1` then `test:part2` through `test:part6`.
+   Each script is `vitest run --shard=N/6 --minWorkers=1 --maxWorkers=4`.
+   The worker cap stays on the parts: this machine has 16 cores, and the default
+   pool starts enough workers that a jsdom paint misses `findByRole`'s 1000ms
+   default. The check passes only when every part passes. The parts' combined
+   file count must equal `pnpm --filter @cip/web exec vitest list --filesOnly`
+   (that command lists files and does not run tests). Do not replace `pnpm test:web`
+   with the parts, and do not add the worker cap to it.
 6. **Never push to main** without explicit instruction from the user.
    Use the words "promote to main" or "merge to main" — nothing else
    authorises a main push.

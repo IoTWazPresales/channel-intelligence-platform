@@ -9,6 +9,12 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:part1": "vitest run --shard=1/6 --minWorkers=1 --maxWorkers=4",
+    "test:part2": "vitest run --shard=2/6 --minWorkers=1 --maxWorkers=4",
+    "test:part3": "vitest run --shard=3/6 --minWorkers=1 --maxWorkers=4",
+    "test:part4": "vitest run --shard=4/6 --minWorkers=1 --maxWorkers=4",
+    "test:part5": "vitest run --shard=5/6 --minWorkers=1 --maxWorkers=4",
+    "test:part6": "vitest run --shard=6/6 --minWorkers=1 --maxWorkers=4",
     "test:watch": "vitest",
     "test:e2e": "playwright test"
   },

@@ -19,7 +19,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 
 import { AdminChrome } from '@/features/administration/AdminChrome';
 import { BusinessCalendarPanel } from '@/features/settings/BusinessCalendarPanel';
@@ -39,6 +39,16 @@ import { loadWipeAvailability } from '@/lib/wipeAvailability';
 import { useUiStore } from '@/stores/uiStore';
 
 const WIPE_CONFIRM_PHRASE = 'DELETE ALL APPLICATION DATA';
+
+// Profile field edits must not re-render the rest of the page. These panels own
+// their own queries; their props do not change when a profile field does.
+const StableLocaleSettingsFields = memo(LocaleSettingsFields);
+const StableMapSettingsPanel = memo(MapSettingsPanel);
+const StableDiscoverySettingsPanel = memo(DiscoverySettingsPanel);
+const StableDashboardDefaultsPanel = memo(DashboardDefaultsPanel);
+const StableBusinessCalendarPanel = memo(BusinessCalendarPanel);
+const StableShippingDigestRecipientsPanel = memo(ShippingDigestRecipientsPanel);
+const StableSemanticCatalogOverlayPanel = memo(SemanticCatalogOverlayPanel);
 
 type ConstraintAxis = 'money' | 'support_pct' | 'dual' | 'none';
 type OverBudgetAction = 'require_reapproval' | 'warn' | 'block';
@@ -490,7 +500,7 @@ export default function SettingsPage() {
               helperText="Currency units a shelf price must be under SRP before it counts as below. Not set means that comparison is not configured. 0 means any amount under."
               inputProps={{ 'data-testid': 'tenant-profile-below-srp-tolerance', min: 0, step: 0.01 }}
             />
-            <LocaleSettingsFields
+            <StableLocaleSettingsFields
               disabled={!isAdmin}
               currencyCode={currencyCode}
               onCurrencyCode={setCurrencyCode}
@@ -641,24 +651,24 @@ export default function SettingsPage() {
         )}
 
         <Divider sx={{ my: 3 }} />
-        <MapSettingsPanel />
+        <StableMapSettingsPanel />
         {canEditDiscovery ? (
           <>
             <Divider sx={{ my: 3 }} />
-            <DiscoverySettingsPanel />
+            <StableDiscoverySettingsPanel />
             <Divider sx={{ my: 3 }} />
-            <DashboardDefaultsPanel />
+            <StableDashboardDefaultsPanel />
           </>
         ) : null}
 
         {isAdmin ? (
           <>
             <Divider sx={{ my: 3 }} />
-            <BusinessCalendarPanel canEdit={isAdmin} />
+            <StableBusinessCalendarPanel canEdit={isAdmin} />
             <Divider sx={{ my: 3 }} />
-            <ShippingDigestRecipientsPanel />
+            <StableShippingDigestRecipientsPanel />
             <Divider sx={{ my: 3 }} />
-            <SemanticCatalogOverlayPanel />
+            <StableSemanticCatalogOverlayPanel />
           </>
         ) : null}
 

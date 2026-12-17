@@ -335,23 +335,26 @@ describe('PriceMatrixLens', () => {
     const saveDialog = await screen.findByRole('dialog', { name: 'Save view' });
     fireEvent.change(within(saveDialog).getByRole('textbox', { name: 'Name' }), { target: { value: 'Account A only' } });
     fireEvent.click(within(saveDialog).getByRole('button', { name: 'Save' }));
-    await screen.findByRole('button', { name: 'Account A only' });
+    // The chip is committed with the price-matrix paint. Under a shard that
+    // paint can miss findByRole's 1000ms default; alone this test passes in about 5s.
+    const savedView = { timeout: 8000 };
+    await screen.findByRole('button', { name: 'Account A only' }, savedView);
 
     const edit = await openColumns();
     fireEvent.click(columnToggle('customer-2'));
     fireEvent.click(within(edit).getByRole('button', { name: 'Done' }));
-    await waitFor(() => expect(headers()).toContain('Customer B'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Account A only' }));
-    await waitFor(() => expect(headers()).not.toContain('Customer B'));
+    await waitFor(() => expect(headers()).toContain('Customer B'), savedView);
+    fireEvent.click(await screen.findByRole('button', { name: 'Account A only' }, savedView));
+    await waitFor(() => expect(headers()).not.toContain('Customer B'), savedView);
 
     for (const otherViewer of [{ ...viewer, id: 'viewer-b' }, { ...viewer, tenant_id: 'tenant-b' }]) {
       act(() => page.client.setQueryData(AUTH_ME_QUERY_KEY, otherViewer));
-      await waitFor(() => expect(headers()).toContain('Customer B'));
+      await waitFor(() => expect(headers()).toContain('Customer B'), savedView);
       expect(screen.queryByRole('button', { name: 'Account A only' })).not.toBeInTheDocument();
     }
 
     act(() => page.client.setQueryData(AUTH_ME_QUERY_KEY, viewer));
-    await screen.findByRole('button', { name: 'Account A only' });
+    await screen.findByRole('button', { name: 'Account A only' }, savedView);
     expect(headers()).not.toContain('Customer B');
   });
 
