@@ -3,6 +3,14 @@
 **Last updated:** 2026-12-16 (catalogue-gap correction committed, not deployed).
 **Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. The catalogue-gap and shipment progress sections are committed and pushed but not deployed. Do not treat either as live.
 
+## Discover close-off: checked name guesses (17 Dec, committed and pushed)
+
+- `1a539870` + `affec24b` + `323f2803`. D-0154 (ledger, scope N-0102): checked name guesses. Domains come from the stored name's normalised variants × the tenant domain endings, proposed only when they resolve, at most 6. A guess alone is kept only when its home page names the customer, then goes to review; it is never auto-accepted. A guess that a product search also found follows the ordinary rules, capped at review. Names of customers merged into a customer are name-search variants. Aliases and merged names are not guessed (BACKLOG-312).
+- Read-only duplicate check of the 8 reporting customers (`docs/.tmp/overnight/2026-12-17/14-reporting-duplicates.py`): 11 "Hifi" vs 1910 "Hi-Fi Corporation" is not flagged by the Duplicates or Related screens (BACKLOG-314). Merges are Warren's, in the UI.
+- BACKLOG-312 (dealer-group and source-alias variants), 313 (containment signal), 314 (normaliser hyphen/Corporation gap).
+- Opus: FAIL on `1a539870` (1 blocking, fixed in `affec24b`), then PASS WITH FINDINGS on the fix (applied in `323f2803`).
+- The 3 `tsc --noEmit` errors in `admin/imports` (`CstImportJobResolutionSection.tsx`, `useCstCandidatesPage.ts`) come from the uncommitted hygiene work in the working tree, not from Discover.
+
 ## Discover: own sites first (17 Dec, committed and pushed)
 
 - `1427baf1` + `cf63060f`. Preview runs the own-site pass (on file, email, name search) for every customer, then product searches, then product pages, so the time limit cannot starve a later customer's own-site search. A customer cut short gets a note. Name search: stored name, name without legal suffixes (existing normaliser), approved global aliases (`customer_source_token_alias`, no source or distributor), quoted then unquoted, max 4. Product search: sales model and part code only (description dropped).
