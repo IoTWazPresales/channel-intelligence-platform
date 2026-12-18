@@ -4890,3 +4890,17 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **TRIGGER** — Before a live preview is expected to score a required price band.
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/320.md`.
+
+## BACKLOG-323 — Two competition applies can write two products for one page (open, 18 Dec 2026)
+
+**Idea** — Nothing makes `page_url` unique per tenant. Two applies of the same plan at the same time can each insert a competitor product and a mapping. A second apply also replaces `plan["applied"]`, so undo with no ids then has an empty list.
+
+**Why** — Sequential apply is idempotent (`eb415998`, proved on `cip_test` and rolled back). The overlap matters when two stewards apply one preview together. Undo by id still removes an `auto` row.
+
+**What** — One product per tenant and page, and keep the first apply's mapping ids available to undo.
+
+**Out of scope** — An advisory lock. Deleting the competitor product on undo.
+
+**TRIGGER** — Before two stewards can apply the same competition preview at the same time.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/C5.md`.

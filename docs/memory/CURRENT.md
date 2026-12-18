@@ -1,7 +1,12 @@
 # CURRENT state
 
-**Last updated:** 2026-12-18 (competitor scorer committed, not deployed).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Scorer `de4cc957`, class ids `b34fbf75`, preview `cfb306b6`, page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+**Last updated:** 2026-12-18 (competition apply committed, not deployed).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Apply `eb415998`, scorer `de4cc957`, class ids `b34fbf75`, preview `cfb306b6`, page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+
+## Competition apply (18 Dec, committed, not deployed)
+
+- `eb415998`. One writer, `apply_competition_plan`, reads a scored preview. A number at or above the plan's auto threshold is stored as `approval_status` `auto`, audited, and removable while it is still `auto`. The competitor product stays. A score between review and auto stays on the queue until the selected ids are confirmed as `approved`. Below review is not written. An empty score, a boolean, or a plan with no approval writes nothing. `eligible` is not read. The same pair applied again is skipped. Routes are `POST /listing-capture/competition/previews/{id}/apply`, `/confirm`, and `/undo`. They use the competition plan store and take no lock. The two approved-price readers also accept `auto`.
+- Direct pytest on the merged tree: apply unit file, 5 passed, no database. The database test passed on `cip_test` at `20261218_0070` and rolled back. `ALLOW_TESTS_ON_DEV_DB` was unset. `cip` was not migrated and was not written. Opus PASS WITH FINDINGS (`consults/C5.md`). Opus read the diff and could not run pytest. Not deployed. Two overlapping applies can each create a product for one page (BACKLOG-323).
 
 ## Competition scores (18 Dec, committed, not deployed)
 
