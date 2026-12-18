@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-18 — Competition comparability (`593fd2ea`): the setting stays absent until a steward saves it; a class id is the model span with memory sizes removed. Not deployed. Opus PASS WITH FINDINGS. BACKLOG-315. See CURRENT.
 - 2026-12-17 — Discover checked name guesses (D-0154; `1a539870`, `affec24b`, `323f2803`): guesses from the stored name × tenant endings, resolve first, kept only on a home page naming the customer, review only and never auto; merged-in customer names are name-search variants; BACKLOG-312..314.
 - 2026-12-17 — Discover own sites first (`1427baf1`, `cf63060f`): own-site pass for every customer before product search; name variants + aliases; description query dropped; blocked name+ending sites to review; lookalikes flagged; unrelated sellers moved to "Other retailers selling these products". DNS guesses stay off (27 Nov "free search only"; Warren to decide). See CURRENT.
 - 2026-12-17 — Discover follow-up pushed (`91c09757`, `5fa52926`): `ddgs_auto` has its own pause key but shares spacing with `ddg_html`; search region must be country-language, stored lowercase. Worker restarted. BACKLOG-311. See CURRENT.

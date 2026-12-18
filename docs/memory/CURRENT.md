@@ -1,11 +1,19 @@
 # CURRENT state
 
-**Last updated:** 2026-12-16 (catalogue-gap correction committed, not deployed).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. The catalogue-gap and shipment progress sections are committed and pushed but not deployed. Do not treat either as live.
+**Last updated:** 2026-12-18 (comparability committed, not deployed).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Comparability `593fd2ea` is committed and not deployed. The catalogue-gap and shipment progress sections are committed and pushed but not deployed. Do not treat any of them as live.
+
+## Competition comparability (18 Dec, committed, not deployed)
+
+- `593fd2ea`. `competition.comparability` is absent until a steward saves it. No weights, brands, or class-token lists are seeded. A class id is the model span after a memory size is removed, including a size written with a space or in front of the model. A steward correction replaces that id. The panel is on Settings for a steward or admin.
+- Wired + unit-tested, not proven live. Comparability unit tests 12 passed with no database. Form tests 3 passed. `tsc --noEmit` exited 0. Opus: FAIL, FAIL, then PASS WITH FINDINGS. Leftovers are BACKLOG-315.
+- Web on :3000 is the 17 Dec build (pid 43072). No restart. The new panel is not on the running page.
 
 ## Customer merge fix set aside (17 Dec, WIP; merges paused)
 
-- The fix for the merge UniqueViolation on `uq_fact_demand_forecast_grain` (merges 785<-5616 and 295<-5678 failed and rolled back; Warren paused all merges) lives on `fix/merge-derived-20261217` at `0d84b3d4` (worktree `.worktrees/merge-derived-20261217`, pushed). Not merged and not deployed. It deletes the loser's velocity and non-override demand forecast rows inside the merge and queues the existing velocity recompute; the preview and the merge share a unique-key check that blocks evidence collisions; the merge dialogs show errors inline. Backend tests pass on cip_test. Still to do: web tests for the modal, tsc, the count of blocked pairs, clone runs of 1910->11 and 5678->295, Opus consult. CIP work paused for the EIF guard fix.
+- The fix for the merge UniqueViolation on `uq_fact_demand_forecast_grain` (merges 785<-5616 and 295<-5678 failed and rolled back; Warren paused all merges) lives on `fix/merge-derived-20261217` at `0d84b3d4` (worktree `.worktrees/merge-derived-20261217`, pushed). Not merged and not deployed. It deletes the loser's velocity and non-override demand forecast rows inside the merge and queues the existing velocity recompute; the preview and the merge share a unique-key check that blocks evidence collisions; the merge dialogs show errors inline. Backend tests pass on cip_test.
+- 18 Dec live UI, on the deployed build (this fix is not in it): 6236 merged into 20. 5591 into 20 rolled back on the same grain key and is HALTED until this fix is deployed. 1910 into 11 is not selectable (hyphen and "Corporation", BACKLOG-314), so that pair was not an apply failure. Homeless records were not merged.
+- Still to do on this branch: run the web tests already written in the worktree (install there is refused by a stale closure request), tsc, the read-only blocked-pair count, clone applies of 5678 into 295 and 5591 into 20, then Opus. Do not clone 1910 into 11.
 
 ## Web hygiene set aside; web rebuilt (17 Dec)
 

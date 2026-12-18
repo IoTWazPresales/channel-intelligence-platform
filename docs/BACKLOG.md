@@ -4772,3 +4772,17 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **Regression traps** — The normaliser also drives DSI customer matching (`customer_similarity_lookup_keys`, `unique_sim_customer_id`): a changed key can merge or split matches on import. Run the DSI matching and duplicate-group tests, and compare the key for every live customer before and after (no key may change except by the hyphen/Corporation rule). Never auto-merge: merges stay in the UI with Warren.
 
 **TRIGGER** — Warren merges 11/1910, or a new import creates another hyphen or "Corporation" twin.
+
+## BACKLOG-315 — Class ids still split on a few catalogue spellings (open, 18 Dec 2026)
+
+**Idea** — `normalise_class` drops a memory size written as `8GB` or `8 GB` wherever it sits, then takes the model span. Opus PASS WITH FINDINGS on `593fd2ea` left four spellings that still change the id: `8G` stays (`4060-8g`) while `parse_quantity` treats `g` as GB; a memory-type word stays (`4060-gddr6`); `RAM 16` with no unit becomes class `16`; the unit word `in` drops the number before it.
+
+**Why** — These are real catalogue spellings, and they will split one GPU into two classes once matching uses the id. They are deferrable because a steward correction already replaces the id, and the blocking cases (`8 GB`, a leading `8GB`) are fixed. Do not add a brand list or a token list to close them.
+
+**What** — One generic rule, with tests, that treats those spellings the same way as `8GB` without listing GPU names or memory types. `RTX 4060` and `RTX 4060 Ti` must stay different. `16` and `16 GB` must stay "not a class".
+
+**Out of scope** — Seeded weights, approval thresholds, and any change to the customer-name normaliser.
+
+**TRIGGER** — Before a preview or apply uses `normalise_class` on catalogue text (competition C4), or a steward reports one part getting two class ids.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/C1-r3.md`.
