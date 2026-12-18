@@ -68,6 +68,33 @@ def review_rows(plan: dict[str, Any] | None) -> list[dict[str, Any]]:
     return kept
 
 
+def store_confirm_result(plan: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    """Remember every confirmed candidate. A later confirm must not bring an earlier one back."""
+    previous = plan.get("confirmed")
+    if not isinstance(previous, dict):
+        previous = {}
+    stored = dict(result)
+    stored["candidate_ids"] = list(
+        dict.fromkeys(
+            [
+                *[str(item) for item in previous.get("candidate_ids") or []],
+                *[str(item) for item in result.get("candidate_ids") or []],
+            ]
+        )
+    )
+    mapping_ids: list[int] = []
+    for item in [*(previous.get("mapping_ids") or []), *(result.get("mapping_ids") or [])]:
+        try:
+            number = int(item)
+        except (TypeError, ValueError):
+            continue
+        if number not in mapping_ids:
+            mapping_ids.append(number)
+    stored["mapping_ids"] = mapping_ids
+    plan["confirmed"] = stored
+    return stored
+
+
 def decision_for(score: Any, approval: dict[str, Any] | None) -> str | None:
     """Return auto, review, or drop from the saved thresholds.
 
@@ -177,6 +204,9 @@ def confirm_competition_rows(
         if isinstance(written, int):
             confirmed.append(written)
             confirmed_ids.append(str(row.get("id")))
+        elif written == "existing":
+            confirmed_ids.append(str(row.get("id")))
+            skipped.append({"id": row.get("id"), "reason": written})
         else:
             skipped.append({"id": row.get("id"), "reason": written})
     if confirmed:

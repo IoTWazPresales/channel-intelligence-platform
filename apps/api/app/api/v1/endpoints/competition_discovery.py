@@ -22,6 +22,7 @@ from app.services.listing_capture.web_discovery.competition_apply import (
     apply_competition_plan,
     confirm_competition_rows,
     review_rows,
+    store_confirm_result,
     undo_auto_mappings,
 )
 from app.services.listing_capture.web_discovery.competition_preview import (
@@ -163,7 +164,7 @@ def post_confirm(
             candidate_ids=set(body.ids),
         )
         session.commit()
-    plan["confirmed"] = result
+    store_confirm_result(plan, result)
     store.save(tenant_id, preview_id, plan)
     return result
 

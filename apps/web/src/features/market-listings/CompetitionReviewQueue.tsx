@@ -72,6 +72,11 @@ export function CompetitionReviewQueue() {
           loadingLabel="Loading the review queue…"
         >
           <Stack spacing={1}>
+            {confirm.isError ? (
+              <Typography variant="body2" color="error">
+                The selected matches were not stored. Try again.
+              </Typography>
+            ) : null}
             {allowed ? (
               <Box>
                 <Button

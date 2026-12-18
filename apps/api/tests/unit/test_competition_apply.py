@@ -164,6 +164,12 @@ def test_review_rows_are_only_the_review_tier():
     assert apply.review_rows({"candidates": [_row()]}) == []
     plan["confirmed"] = {"candidate_ids": ["review"]}
     assert apply.review_rows(plan) == []
+    second = _plan(_row(id="a", score=0.8), _row(id="b", score=0.8, url="https://shop.example.test/q"))
+    apply.store_confirm_result(second, {"candidate_ids": ["a"], "mapping_ids": [1], "confirmed": 1})
+    apply.store_confirm_result(second, {"candidate_ids": ["b"], "mapping_ids": [2], "confirmed": 1})
+    assert second["confirmed"]["candidate_ids"] == ["a", "b"]
+    assert second["confirmed"]["mapping_ids"] == [1, 2]
+    assert apply.review_rows(second) == []
 
 
 def test_an_unset_plan_writes_nothing(session):
@@ -186,6 +192,23 @@ def test_confirm_writes_a_review_row_and_refuses_an_auto_row(session, lookups):
     assert result["candidate_ids"] == ["review"]
     assert mappings[0].approval_status == "approved"
     assert {"id": "auto", "reason": "not_review"} in result["skipped"]
+
+
+def test_an_existing_mapping_leaves_the_review_queue(session, monkeypatch):
+    plan = _plan(_row(id="review", score=0.8))
+    monkeypatch.setattr(apply, "_write_row", lambda *args, **kwargs: ("existing", 0))
+    result = apply.confirm_competition_rows(
+        session,
+        plan,
+        tenant_id="tenant-a",
+        user={"tenant_id": "tenant-a"},
+        candidate_ids={"review"},
+    )
+    assert result["confirmed"] == 0
+    assert result["candidate_ids"] == ["review"]
+    apply.store_confirm_result(plan, result)
+    assert apply.review_rows(plan) == []
+    assert {"id": "review", "reason": "existing"} in result["skipped"]
 
 
 def test_undo_removes_only_an_auto_mapping_for_this_tenant(session):
