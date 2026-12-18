@@ -5040,3 +5040,31 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **TRIGGER** — Before two people confirm the same preview, or two previews can finish in the same moment.
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/c7.md`.
+
+## BACKLOG-333 — The planner price read can drop auto mappings with no test (open, 18 Dec 2026)
+
+**Idea** — The planner's competitor-price query accepts `approved` and `auto`. The merge kept that filter. No planner test fails if a later edit keeps only `approved`.
+
+**Why** — Auto mappings would drop out of the planner's competitor prices.
+
+**What** — One test that an `auto` mapping is included and a mapping that is still in review is not.
+
+**Out of scope** — A second price writer. Changing the matrix statuses.
+
+**TRIGGER** — Before the planner's competitor-price query is edited again.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/laneC-finish.md`.
+
+## BACKLOG-334 — Create-draft still shows some raw channel codes (open, 18 Dec 2026)
+
+**Idea** — `channel_required` and `promotion_type_required` become "Choose a channel." and "Choose a promotion type." `unknown_channel=` and `unknown_promotion_type=` still reach the panel as the raw code. The ledger says "suggested cost" and the drawer says "Cost suggestion". No test covers the two sentences.
+
+**Why** — A channel or type outside the saved list, if it reaches the API, is shown as a code. The two cost labels are the same fact.
+
+**What** — Map the unknown codes to a sentence. Use one label for the cost. Cover the required sentences in the panel test.
+
+**Out of scope** — Disabling the channel picker when a seed is set. The seed note is the chosen behaviour.
+
+**TRIGGER** — Before a steward is expected to understand a rejected channel or type without reading the code, or before the ledger and the drawer are expected to use the same cost words.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/laneC-finish.md`.

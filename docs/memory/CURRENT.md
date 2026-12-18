@@ -1,7 +1,12 @@
 # CURRENT state
 
-**Last updated:** 2026-12-18 (competition matrix committed, not deployed).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Matrix `6ebdb5d2`, writer `1efe0e2b`, prices `2f765b66`, apply `eb415998`, scorer `de4cc957`, class ids `b34fbf75`, preview `cfb306b6`, page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+**Last updated:** 2026-12-18 (planner channel and ledger merged, not deployed).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Planner `8da03b8e`, matrix `6ebdb5d2`, writer `1efe0e2b`, prices `2f765b66`, apply `eb415998`, scorer `de4cc957`, class ids `b34fbf75`, preview `cfb306b6`, page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+
+## Planner channel and ledger (18 Dec, committed, not deployed)
+
+- `8da03b8e` merges `33b81b1a` and `339cd4ca` from `fix/C-20261217`. The evidence note lists the sell-through run rate over the horizon, cover surplus, and the suggested cost. A seed case keeps its stored channel and type, and the panel says so. One saved channel fills a request that leaves channel out. Two saved channels and no choice still refuse. `channel_not_configured` and `promotion_type_not_configured` have sentences. `channel_required` and `promotion_type_required` become "Choose a channel." and "Choose a promotion type." The competitor-price read still accepts `approved` and `auto`. No new migration. `cip` was not written.
+- Direct pytest on the merged tree: the two new builder tests and the planner sell-through sources, 35 passed. No database write. `DATABASE_URL` pointed at `cip_test` so Settings could load, and was unset after. `ALLOW_TESTS_ON_DEV_DB` was unset. On the side branch before the merge, the builder file and the sources file were 45 passed, and the three planner vitest files were 17 passed. Opus PASS WITH FINDINGS (`consults/laneC-finish.md`). Opus ran the builder file (12 passed) and the planner vitest set (136 passed) and wrote no database. Not deployed. Web on :3000 is still the 17 Dec build. This panel is not on the running page. The auto filter has no planner test (BACKLOG-333). Unknown channel codes and the cost wording differ (BACKLOG-334).
 
 ## Competition matrix (18 Dec, committed, not deployed)
 
