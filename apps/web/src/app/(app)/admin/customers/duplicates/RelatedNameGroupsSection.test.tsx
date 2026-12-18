@@ -191,4 +191,34 @@ describe('RelatedNameGroupsSection', () => {
     expect(screen.queryByText(/Merged. The merged names now resolve to the keeper/)).not.toBeInTheDocument();
     expect(screen.queryByText(/nothing changed/)).not.toBeInTheDocument();
   });
+
+  it('says the result is unknown when the status check fails', async () => {
+    apiGet.mockImplementation(async (url: string) => {
+      if (url.includes('merge-task')) throw new Error('network down');
+      return { items: [group], total: 1, customers_scanned: 40, test_fixture_customers_excluded: 5 };
+    });
+    apiPost.mockImplementation(async (url: string) =>
+      url.endsWith('merge-preview')
+        ? {
+            blocked: false,
+            loser_ids: [1],
+            loser_plans: [{ customer_id: 1, customer_name: 'Kappa', fk_breakdown: [] }],
+            alias_seal_plan: { alias_seal_minted: [], alias_seal_conflicts: [] },
+          }
+        : { task_id: 't-wait' }
+    );
+    renderSection();
+    fireEvent.click(await screen.findByLabelText('Include Kappa'));
+    fireEvent.click(screen.getByLabelText('Include Kappa Commercial Services'));
+    fireEvent.click(screen.getByLabelText('Keep Kappa Commercial Services'));
+    fireEvent.click(screen.getByRole('button', { name: 'Merge ticked (2)' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: 'same business' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview' }));
+    const confirm = await within(dialog).findByRole('button', { name: 'Confirm merge' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    expect(await within(dialog).findByTestId('merge-confirm-unknown')).toHaveTextContent(MERGE_RESULT_UNKNOWN);
+    expect(screen.queryByText(/nothing changed/)).not.toBeInTheDocument();
+  });
 });

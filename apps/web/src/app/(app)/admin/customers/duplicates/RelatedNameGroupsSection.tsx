@@ -132,13 +132,26 @@ export function RelatedNameGroupsSection({
     setRunning(true);
     setDialogError(null);
     setDialogUnknown(null);
+    let queued: { task_id: string };
     try {
-      const queued = await apiPost<{ task_id: string }>('/api/v1/customers/duplicate-groups/merge-confirm', body(g));
+      queued = await apiPost<{ task_id: string }>('/api/v1/customers/duplicate-groups/merge-confirm', body(g));
+    } catch (err) {
+      setDialogError(err instanceof Error ? err.message : 'Merge failed');
+      setRunning(false);
+      return;
+    }
+    try {
       let finished = false;
       for (let i = 0; i < mergeTaskPoll.attempts; i++) {
-        const res = await apiGet<{ state: string; error?: string }>(
-          `/api/v1/customers/duplicate-groups/merge-task/${queued.task_id}`
-        );
+        let res: { state: string; error?: string };
+        try {
+          res = await apiGet<{ state: string; error?: string }>(
+            `/api/v1/customers/duplicate-groups/merge-task/${queued.task_id}`
+          );
+        } catch {
+          setDialogUnknown(MERGE_RESULT_UNKNOWN);
+          return;
+        }
         if (res.state === 'SUCCESS') {
           finished = true;
           break;
@@ -213,6 +226,7 @@ export function RelatedNameGroupsSection({
                         setAuditNote('');
                         setPreview(null);
                         setDialogError(null);
+                        setDialogUnknown(null);
                         previewMutation.reset();
                       }}
                     >

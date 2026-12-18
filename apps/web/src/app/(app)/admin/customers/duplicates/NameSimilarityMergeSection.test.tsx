@@ -158,4 +158,20 @@ describe('NameSimilarityMergeSection', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.queryByText(/nothing changed/)).not.toBeInTheDocument();
   });
+
+  it('says the result is unknown when the status check fails', async () => {
+    apiPost.mockImplementation(async (url: string) =>
+      String(url).endsWith('merge-preview') ? openPreview : { task_id: 't-wait', async_poll: true }
+    );
+    apiGet.mockImplementation(async (url: string) => {
+      if (String(url).includes('merge-task')) throw new Error('network down');
+      return { items: [group], page: 1, page_size: 25, total: 1, customers_scanned: 12 };
+    });
+    const dialog = await openDialog();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview FK repoint' }));
+    expect(await within(dialog).findByTestId('merge-preview-json')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm merge' }));
+    expect(await within(dialog).findByTestId('merge-confirm-unknown')).toHaveTextContent(MERGE_RESULT_UNKNOWN);
+    expect(screen.queryByText(/nothing changed/)).not.toBeInTheDocument();
+  });
 });

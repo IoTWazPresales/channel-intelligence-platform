@@ -165,9 +165,14 @@ export function NameSimilarityMergeSection({
 
   const pollMergeTask = useCallback(async (taskId: string) => {
     for (let i = 0; i < mergeTaskPoll.attempts; i++) {
-      const res = await apiGet<{ state: string; result?: Record<string, unknown>; error?: string }>(
-        `/api/v1/customers/duplicate-groups/merge-task/${taskId}`
-      );
+      let res: { state: string; result?: Record<string, unknown>; error?: string };
+      try {
+        res = await apiGet<{ state: string; result?: Record<string, unknown>; error?: string }>(
+          `/api/v1/customers/duplicate-groups/merge-task/${taskId}`
+        );
+      } catch {
+        throw new Error(MERGE_RESULT_UNKNOWN);
+      }
       if (res.state === 'SUCCESS') return res;
       if (res.state === 'FAILURE') throw new Error(res.error || 'Merge failed');
       await new Promise((r) => setTimeout(r, mergeTaskPoll.intervalMs));
@@ -192,6 +197,7 @@ export function NameSimilarityMergeSection({
     setAuditNote('');
     setPreview(null);
     setMergeError(null);
+    setMergeUnknown(null);
     previewMutation.reset();
   };
 
