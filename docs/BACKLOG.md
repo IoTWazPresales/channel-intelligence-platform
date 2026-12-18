@@ -4800,3 +4800,17 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **TRIGGER** — The next edit to `NameSimilarityMergeSection`, or before this merge fix is deployed to the live page.
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/T1-r3.md`.
+
+## BACKLOG-317 — Competitor writes still fail unhandled on the new natural keys (open, 18 Dec 2026)
+
+**Idea** — A repeated price import and a concurrent propose both commit into the new unique keys. Neither catches `IntegrityError`, so the request returns 500 and the whole batch rolls back. The price and propose reads still look across every tenant. `currency` is `varchar(3)` and stays null on new rows; the design's `char(3)` and "nullable only for rows already stored" were not adopted.
+
+**Why** — Migration `20261218_0070` (`6b39d705`) is not on `cip`, and those four tables are empty there, so nothing collides today. The design's shared price writer is the place that should skip an existing observation. A 409 on the current loop would still reject a mixed batch. Tenant filters belong with that writer, before any apply of discovered products.
+
+**What** — Skip an existing `(competitor_product_id, channel, observed_at)`, including a null channel. A concurrent propose should report the conflict instead of raising out of the commit. Brand, product, mapping, and price reads should use the caller's tenant.
+
+**Out of scope** — Applying `20261218_0070` to `cip`. Row security, until those reads set a tenant.
+
+**TRIGGER** — Before `20261218_0070` is applied to `cip`, or when the competition price writer (C6) lands.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/C2.md`.

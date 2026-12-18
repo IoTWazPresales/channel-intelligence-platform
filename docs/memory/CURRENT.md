@@ -1,7 +1,13 @@
 # CURRENT state
 
-**Last updated:** 2026-12-18 (merge fix merged, not deployed).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. The merge fix and comparability `593fd2ea` are committed and not deployed. Do not treat either as live.
+**Last updated:** 2026-12-18 (competitor tenant scope committed, not applied to cip).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+
+## Competition tenant scope (18 Dec, committed, not applied to cip)
+
+- `6b39d705`. Migration `20261218_0070` revises `20261209_0069`. Competitor brand and product gain `tenant_id` (backfill `default`). A brand name is unique per tenant. The product gains optional `page_url`. A mapping is unique on product plus competitor product. A price gains optional `currency` (`varchar(3)`, null on new rows as well) and is unique on competitor product, channel, and time, including a missing channel. Row security stays off.
+- Live `cip` was read at `20261209_0069` with 0 rows in all four tables. This unit did not upgrade `cip`. `cip_test` went upgrade, downgrade, upgrade and was left at `20261218_0070`. Rolled-back probes rejected a repeated brand, a repeated null-channel price, and a repeated mapping, and allowed one brand name on two tenants. An ORM insert that omits `tenant_id` stored `default` and was rolled back. Model tests 4 passed with no database.
+- Opus PASS WITH FINDINGS. A repeated price import or a concurrent propose still raises an unhandled IntegrityError, and reads are not filtered by tenant (BACKLOG-317). The endpoint test in `test_competition_propose_import.py` returns 401 before it reaches the import; that predates this change. Its three unit tests passed. Clone of `cip` was not taken (`SMOKE_ADMIN_PASSWORD` unset). Do not apply `20261218_0070` to `cip` until Warren says so.
 
 ## Competition comparability (18 Dec, committed, not deployed)
 

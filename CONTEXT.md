@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-18 — Competition tenant scope (`6b39d705`): migration `20261218_0070` proved upgrade/downgrade/upgrade on `cip_test` and was not applied to `cip`. Opus PASS WITH FINDINGS. BACKLOG-317. See CURRENT.
 - 2026-12-18 — Customer merge fix merged (`5bf73722`, not deployed). Dialog vitest 15 passed, tsc 0, merge pytest 11 passed on `cip_test`. A status check that fails says the result is unknown. Clone apply still halted. BACKLOG-316. See CURRENT.
 - 2026-12-18 — Merge clone halted: `SMOKE_ADMIN_PASSWORD` is unset. `pg_dump` is present. No dump was taken.
 - 2026-12-18 — Read-only on `cip`: no exact duplicate group, and none of 222 related-name default pairs are blocked by the merge collision rule. 5591→20 overlaps 20 on 494 derived forecast grains (0 overrides); the unmerged fix deletes those rows. Clone apply not run. See CURRENT.
