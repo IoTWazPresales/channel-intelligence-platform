@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import inspect
+from datetime import UTC, datetime
 
 from app.services.competition.comparability import validate_comparability
 from app.services.listing_capture.web_discovery.competition_preview import (
     BRANDS_MISSING,
     CATEGORIES_MISSING,
-    CompetitionPlanStore,
-    OwnProduct,
     SEARCH_UNAVAILABLE,
     SETTINGS_MISSING,
     SITES_MISSING,
+    CompetitionPlanStore,
+    OwnProduct,
     run_competition_preview,
     run_for_session,
     shelf_from_html,
@@ -340,6 +341,30 @@ def test_the_same_retailer_shelf_price_scores_a_required_price_band() -> None:
     )
     assert refused["candidates"][0]["score"] is None
     assert "price_uncompared" in refused["candidates"][0]["flags"]
+
+
+def test_each_preview_row_keeps_the_page_read_time() -> None:
+    when = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
+    calls = {"n": 0}
+
+    def clock() -> datetime:
+        calls["n"] += 1
+        return when
+
+    getter = FakeGetter({PAGE: Fetched(200, _page(), PAGE)})
+    plan = run_competition_preview(
+        config=_config(),
+        products=(
+            _product(),
+            _product(product_id=8, sku="SKU-OTHER", name="Other notebook"),
+        ),
+        search=Search([Hit(PAGE, HOST)]),
+        getter=getter,
+        clock=clock,
+    )
+    stamps = [row["observed_at"] for row in plan["candidates"]]
+    assert stamps == [when.isoformat(), when.isoformat()]
+    assert calls["n"] == 1 and len(getter.calls) == 1
 
 
 def test_a_required_class_or_price_band_stays_ineligible() -> None:

@@ -280,7 +280,7 @@ export const navGroups: NavGroup[] = [
         href: '/competition?tab=mappings',
         roles: ALL,
         status: 'live',
-        what: 'Our SKU against a competitor SKU, with the stored score and an approve or reject step. Propose candidates scores matches with the existing matcher.',
+        what: 'Our SKU against a competitor SKU, with the stored score and an approve or reject step. Propose candidates runs the scored preview and stores the matches.',
       },
       {
         label: 'Competitor prices',

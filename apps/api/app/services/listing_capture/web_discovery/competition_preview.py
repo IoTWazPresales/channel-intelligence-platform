@@ -8,7 +8,8 @@ the run still finishes.
 Each candidate is scored with ``score_competitor_candidate`` and the saved
 config. ``eligible`` is true only when that score is present and the decision
 is auto or review. A missing score is not treated as a pass. Nothing is
-auto-approved and nothing is inserted.
+auto-approved and nothing is inserted. Each candidate carries the time that
+page was read.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -94,6 +96,29 @@ class CompetitionPlanStore:
         return f"{self._prefix}wd:competition:{tenant_id}:{preview_id}"
 
 
+def queued_plan(preview_id: str) -> dict[str, Any]:
+    """A plan saved before the preview task runs. It writes no rows."""
+    return {
+        "status": "queued",
+        "preview_id": preview_id,
+        "error": None,
+        "candidates": [],
+        "refusals": [],
+        "excluded": [],
+        "mapping_rows": 0,
+        "price_rows": 0,
+    }
+
+
+def record_preview_failure(store: Any, tenant_id: str, preview_id: str, error: str) -> None:
+    """Mark a stored plan failed. ``error`` is a code, not a message."""
+    loaded = store.load(tenant_id, preview_id)
+    plan = loaded if isinstance(loaded, dict) else {"preview_id": preview_id, "candidates": []}
+    plan["status"] = STATUS_FAILED
+    plan["error"] = error
+    store.save(tenant_id, preview_id, plan)
+
+
 def default_plan_store() -> CompetitionPlanStore:
     from app.services.listing_capture import site_pause
 
@@ -115,6 +140,7 @@ def run_competition_preview(
     excluded_domains: Sequence[str] = (),
     parse_html: ParseHtml = page_facts_from_html,
     shelf_for: ShelfFn | None = None,
+    clock: Callable[[], datetime] | None = None,
 ) -> dict[str, Any]:
     """Build one preview plan. ``getter`` is the only way a page is fetched."""
     refusal = _list_refusal(config)
@@ -137,6 +163,8 @@ def run_competition_preview(
     excluded_rows: list[dict[str, Any]] = []
     seen_fetch: set[str] = set()
     parsed: dict[str, PageFacts] = {}
+    read_at: dict[str, str] = {}
+    read_clock = clock or (lambda: datetime.now(UTC))
     for product, url, host in hits:
         if host not in sites or host in excluded:
             continue
@@ -147,6 +175,7 @@ def run_competition_preview(
             if reason is not None:
                 refusals.append({"url": url, "reason": reason})
                 continue
+            read_at[url] = read_clock().isoformat()
             parsed[url] = parse_html(fetched.body, fetched.final_url or url)
         elif url not in parsed:
             continue
@@ -164,7 +193,7 @@ def run_competition_preview(
                 {"url": url, "product_id": product.product_id, "sku": product.sku, "reason": "brand"}
             )
             continue
-        candidates.append(_candidate(product, facts, config, shelf_for))
+        candidates.append(_candidate(product, facts, config, shelf_for, read_at[url]))
     return {
         "status": STATUS_DONE,
         "error": None,
@@ -347,7 +376,8 @@ def _candidate(
     product: OwnProduct,
     facts: PageFacts,
     config: dict[str, Any],
-    shelf_for: ShelfFn | None = None,
+    shelf_for: ShelfFn | None,
+    observed_at: str,
 ) -> dict[str, Any]:
     currency = facts.price_currency if _iso_currency(facts.price_currency) else None
     shelf_price = product.shelf_price
@@ -408,6 +438,7 @@ def _candidate(
         "decision": result.decision,
         "flags": ordered,
         "properties": list(facts.additional_properties),
+        "observed_at": observed_at,
     }
 
 
@@ -428,10 +459,11 @@ def shelf_from_html(html: str) -> tuple[float, str] | None:
 
 
 def load_shelf_price(session: Any, tenant_id: str, product_id: int, host: str) -> tuple[float, str] | None:
-    """Latest stored listing snapshot for this product on this retailer host.
+    """Newest stored listing snapshot for this product on this retailer host.
 
     The snapshot is parsed again. The listing's extracted price is not used,
-    because that column has no currency.
+    because that column has no currency. An older snapshot is not used when
+    the newest one has no ISO price.
     """
     from sqlalchemy import select
 
@@ -458,9 +490,7 @@ def load_shelf_price(session: Any, tenant_id: str, product_id: int, host: str) -
         observation = session.get(ListingObservation, observation_id)
         raw = None if observation is None else observation.raw_snapshot
         if not raw:
-            continue
+            return None
         html = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
-        found = shelf_from_html(html)
-        if found is not None:
-            return found
+        return shelf_from_html(html)
     return None

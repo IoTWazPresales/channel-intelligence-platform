@@ -12,8 +12,6 @@ from app.core.tenant_scope import tenant_id_from_user
 from app.models.dimensions import DimCompetitorBrand, DimCompetitorProduct, DimProduct
 from app.models.facts import FactCompetitorMapping, FactCompetitorPrice
 from app.services.competition.prices import iso_currency, price_upsert_stmt
-from app.services.competition.propose import propose_competitor_mappings
-from app.services.tenant_settings import KEY_COMPETITION_COMPARABILITY, get_setting
 
 router = APIRouter()
 
@@ -38,6 +36,49 @@ class PriceImportRow(BaseModel):
 
 class PriceImportBody(BaseModel):
     rows: list[PriceImportRow]
+
+
+async def _mapping_for_tenant(
+    db: AsyncSession, mapping_id: int, tenant_id: str
+) -> FactCompetitorMapping | None:
+    row = await db.get(FactCompetitorMapping, mapping_id)
+    if row is None:
+        return None
+    product = await db.get(DimProduct, row.product_id)
+    if product is None or str(product.tenant_id) != tenant_id:
+        return None
+    return row
+
+
+async def _price_for_tenant(
+    db: AsyncSession, price_id: int, tenant_id: str
+) -> FactCompetitorPrice | None:
+    row = await db.get(FactCompetitorPrice, price_id)
+    if row is None:
+        return None
+    product = await db.get(DimCompetitorProduct, row.competitor_product_id)
+    if product is None or str(product.tenant_id) != tenant_id:
+        return None
+    return row
+
+
+def _mapping_ids_for_tenant(tenant_id: str):
+    return (
+        select(FactCompetitorMapping.id)
+        .join(DimProduct, DimProduct.id == FactCompetitorMapping.product_id)
+        .where(DimProduct.tenant_id == tenant_id)
+    )
+
+
+def _price_ids_for_tenant(tenant_id: str):
+    return (
+        select(FactCompetitorPrice.id)
+        .join(
+            DimCompetitorProduct,
+            DimCompetitorProduct.id == FactCompetitorPrice.competitor_product_id,
+        )
+        .where(DimCompetitorProduct.tenant_id == tenant_id)
+    )
 
 
 @router.get("/mappings")
@@ -105,8 +146,12 @@ async def list_comp_prices(
 
 
 @router.post("/mappings/{mapping_id}/approve")
-async def approve_mapping(mapping_id: int, db: AsyncSession = Depends(get_db)):
-    m = await db.get(FactCompetitorMapping, mapping_id)
+async def approve_mapping(
+    mapping_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    m = await _mapping_for_tenant(db, mapping_id, tenant_id_from_user(user))
     if not m:
         return {"ok": False}
     m.approval_status = "approved"
@@ -115,8 +160,12 @@ async def approve_mapping(mapping_id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/mappings/{mapping_id}/reject")
-async def reject_mapping(mapping_id: int, db: AsyncSession = Depends(get_db)):
-    m = await db.get(FactCompetitorMapping, mapping_id)
+async def reject_mapping(
+    mapping_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    m = await _mapping_for_tenant(db, mapping_id, tenant_id_from_user(user))
     if not m:
         return {"ok": False}
     m.approval_status = "rejected"
@@ -125,8 +174,12 @@ async def reject_mapping(mapping_id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.delete("/mappings/{mapping_id}", status_code=204)
-async def delete_mapping(mapping_id: int, db: AsyncSession = Depends(get_db)):
-    row = await db.get(FactCompetitorMapping, mapping_id)
+async def delete_mapping(
+    mapping_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    row = await _mapping_for_tenant(db, mapping_id, tenant_id_from_user(user))
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
     try:
@@ -139,21 +192,37 @@ async def delete_mapping(mapping_id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/mappings/clear-all", status_code=200)
-async def clear_mappings(body: ClearConfirmBody, db: AsyncSession = Depends(get_db)):
+async def clear_mappings(
+    body: ClearConfirmBody,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
     if not body.confirm:
         raise HTTPException(status_code=400, detail="Set confirm to true")
+    tenant_id = tenant_id_from_user(user)
     try:
-        res = await db.execute(delete(FactCompetitorMapping))
+        res = await db.execute(
+            delete(FactCompetitorMapping).where(
+                FactCompetitorMapping.id.in_(_mapping_ids_for_tenant(tenant_id))
+            )
+        )
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        raise HTTPException(status_code=409, detail="Cannot clear: rows are still referenced by other tables. Delete dependent rows first.")
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot clear: rows are still referenced by other tables. Delete dependent rows first.",
+        )
     return {"deleted": res.rowcount or 0}
 
 
 @router.delete("/prices/{price_id}", status_code=204)
-async def delete_comp_price(price_id: int, db: AsyncSession = Depends(get_db)):
-    row = await db.get(FactCompetitorPrice, price_id)
+async def delete_comp_price(
+    price_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    row = await _price_for_tenant(db, price_id, tenant_id_from_user(user))
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
     try:
@@ -166,44 +235,46 @@ async def delete_comp_price(price_id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/prices/clear-all", status_code=200)
-async def clear_comp_prices(body: ClearConfirmBody, db: AsyncSession = Depends(get_db)):
+async def clear_comp_prices(
+    body: ClearConfirmBody,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
     if not body.confirm:
         raise HTTPException(status_code=400, detail="Set confirm to true")
+    tenant_id = tenant_id_from_user(user)
     try:
-        res = await db.execute(delete(FactCompetitorPrice))
+        res = await db.execute(
+            delete(FactCompetitorPrice).where(
+                FactCompetitorPrice.id.in_(_price_ids_for_tenant(tenant_id))
+            )
+        )
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        raise HTTPException(status_code=409, detail="Cannot clear: rows are still referenced by other tables. Delete dependent rows first.")
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot clear: rows are still referenced by other tables. Delete dependent rows first.",
+        )
     return {"deleted": res.rowcount or 0}
 
 
 @router.post("/mappings/propose")
 async def propose_mappings(
     body: ProposeBody | None = None,
-    db: AsyncSession = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
-    """Create pending mappings from this tenant's saved comparability config.
+    """Retired. Inserts nothing.
 
-    The market screen calls this route. An unset config inserts nothing.
-    ``min_score`` is recorded and is not the threshold.
+    Propose candidates starts a competition preview and applies that plan.
+    This route is not that writer.
     """
-    payload = body or ProposeBody()
-    tenant_id = tenant_id_from_user(user)
-
-    def _saved(sync_session):
-        return get_setting(sync_session, tenant_id, KEY_COMPETITION_COMPARABILITY)
-
-    saved = await db.run_sync(_saved)
-    config = saved if isinstance(saved, dict) else None
-    return await propose_competitor_mappings(
-        db,
-        min_score=payload.min_score,
-        max_per_product=payload.max_per_product,
-        config=config,
-        tenant_id=tenant_id,
-    )
+    del body, user
+    return {
+        "created": 0,
+        "state": "retired",
+        "writer": "listing-capture/competition/previews",
+    }
 
 
 @router.post("/prices/import")

@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import secrets
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 import pytest
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.api.deps import get_db
 from app.db.session import engine
 from app.main import app
 from app.models.dimensions import DimCompetitorBrand, DimCompetitorProduct, DimProduct
 from app.services.competition.propose import _candidate_profile, _internal_profile, _spec_tokens
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 def test_spec_tokens_flatten_lists_and_scalars():
@@ -104,8 +103,7 @@ async def test_propose_and_price_import_endpoints_on_cip_test():
                 )
                 assert r.status_code == 200, r.text
                 proposed = r.json()
-                assert proposed["created"] == 0 and proposed["state"] == "unset"
-                assert proposed["requested_min_score"] == 0.4
+                assert proposed["created"] == 0 and proposed["state"] == "retired"
 
                 r = await client.post(
                     "/api/v1/competition/prices/import",
@@ -114,7 +112,7 @@ async def test_propose_and_price_import_endpoints_on_cip_test():
                             {
                                 "competitor_sku": f"CMP-{tag}",
                                 "price": 999.5,
-                                "observed_at": datetime.now(timezone.utc).isoformat(),
+                                "observed_at": datetime.now(UTC).isoformat(),
                                 "channel": "web",
                             }
                         ]
@@ -134,7 +132,7 @@ async def test_propose_and_price_import_endpoints_on_cip_test():
                     json={"min_score": 0.4, "max_per_product": 3},
                 )
                 assert r.status_code == 200, r.text
-                assert r.json()["created"] == 0 and r.json()["state"] == "unset"
+                assert r.json()["created"] == 0 and r.json()["state"] == "retired"
         finally:
             if previous is None:
                 app.dependency_overrides.pop(get_db, None)

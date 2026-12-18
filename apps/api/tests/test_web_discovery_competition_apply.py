@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import secrets
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from app.db.session_sync import SessionLocal
@@ -197,4 +197,14 @@ def test_one_page_and_one_price_observation_and_the_stored_shelf_price():
         session.flush()
         assert load_shelf_price(session, tenant_id, own.id, "shop.example.test") == (1400.0, "USD")
         assert load_shelf_price(session, tenant_id, own.id, "other.example.test") is None
+        session.add(
+            ListingObservation(
+                listing_id=listing.id,
+                fetched_at=when + timedelta(minutes=5),
+                raw_snapshot=b"<html>no price</html>",
+                parser_version="test",
+            )
+        )
+        session.flush()
+        assert load_shelf_price(session, tenant_id, own.id, "shop.example.test") is None
         session.rollback()

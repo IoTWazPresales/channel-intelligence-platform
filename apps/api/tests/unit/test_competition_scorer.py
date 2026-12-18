@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from app.services.competition.matching import (
     CompetitorCandidate,
     InternalProductProfile,
@@ -195,14 +194,16 @@ class _UnusedDb:
 
 
 @pytest.mark.anyio
-async def test_unset_propose_does_not_query_or_insert():
+async def test_retired_propose_does_not_query_or_insert():
     result = await propose_competitor_mappings(_UnusedDb(), min_score=0.4)
-    assert result["created"] == 0 and result["state"] == "unset"
+    assert result["created"] == 0 and result["state"] == "retired"
     assert result["requested_min_score"] == 0.4
     again = await propose_competitor_mappings(
-        _UnusedDb(), config={"approval": {"review_min": 0.7}}, tenant_id=None
+        _UnusedDb(),
+        config={"approval": {"review_min": 0.7, "auto_min": 0.9}},
+        tenant_id="tenant-a",
     )
-    assert again["state"] == "unset"
+    assert again["created"] == 0 and again["state"] == "retired"
 
 
 def test_propose_reads_only_the_callers_tenant():

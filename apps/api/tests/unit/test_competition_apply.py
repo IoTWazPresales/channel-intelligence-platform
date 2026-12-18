@@ -195,3 +195,30 @@ def test_undo_removes_only_an_auto_mapping_for_this_tenant(session):
     assert result["mapping_ids"] == [auto.id]
     assert auto in session.deleted
     assert human not in session.deleted and foreign not in session.deleted
+
+
+def test_a_preview_stamp_is_the_price_time_not_the_apply_time(monkeypatch):
+    from datetime import UTC, datetime
+
+    seen: dict = {}
+
+    def capture(_session, **kwargs):
+        seen.update(kwargs)
+        return 1
+
+    monkeypatch.setattr(apply, "upsert_competitor_price", capture)
+    written = apply._record_price(
+        None,
+        {
+            "price": "1499.00",
+            "currency": "USD",
+            "url": "https://shop.example.test/p",
+            "observed_at": "2026-12-18T12:00:00+00:00",
+            "on_promo": True,
+        },
+        3,
+        datetime(2026, 12, 18, 18, 0, tzinfo=UTC),
+    )
+    assert written == 1
+    assert seen["observed_at"] == datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
+    assert seen["price"] == 1499.0 and seen["on_promo"] is True

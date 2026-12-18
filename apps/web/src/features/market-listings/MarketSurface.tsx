@@ -36,6 +36,7 @@ import { DiscoverLinkLens, discoverSectionFromSearch } from '@/features/market-l
 import { useSiteCandidates } from '@/features/market-listings/discoveryApi';
 import { MarketChrome, marketLensFromLocation, type MarketLens } from '@/features/market-listings/MarketChrome';
 import { PriceMatrixLens } from '@/features/market-listings/PriceMatrixLens';
+import { proposeFromPreview } from '@/features/market-listings/proposeFromPreview';
 import { SiteConfirmBar } from '@/features/market-listings/SiteConfirmBar';
 import { customersListUrl } from '@/features/market-listings/listingCustomerScope';
 import { type IntelligenceRow, useListingIntelligence } from '@/features/market-listings/listingIntelligence';
@@ -614,10 +615,19 @@ export function MarketSurface() {
     },
   });
   const proposeMaps = useMutation({
-    mutationFn: () => apiPost<{ created: number }>("/api/v1/competition/mappings/propose", {}),
+    mutationFn: () =>
+      proposeFromPreview({
+        post: apiPost,
+        get: (path) => apiGet(path),
+        wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      }),
     onSuccess: (res) => {
-      setToast(`Proposed ${res?.created ?? 0} pending competitor mapping(s).`);
+      const queued = res?.queued?.length ?? 0;
+      setToast(
+        `Applied ${res?.auto ?? 0} match(es). ${queued} waiting for review. ${res?.prices ?? 0} price(s) stored.`,
+      );
       void qc.invalidateQueries({ queryKey: ["competition-mappings"] });
+      void qc.invalidateQueries({ queryKey: ["competition-prices"] });
     },
     onError: (err) => setToast(String((err as Error)?.message ?? "Propose failed")),
   });
@@ -1524,7 +1534,7 @@ export function MarketSurface() {
                       disabled={proposeMaps.isPending}
                       onClick={() => proposeMaps.mutate()}
                     >
-                      {proposeMaps.isPending ? "Proposing…" : "Propose candidates"}
+                      {proposeMaps.isPending ? "Scoring…" : "Propose candidates"}
                     </Button>
                   }
                 />
@@ -1541,7 +1551,7 @@ export function MarketSurface() {
                   empty={{
                     title: 'No competitor mappings yet',
                     description:
-                      'A mapping pairs our SKU with a competitor SKU and is approved or rejected here. Use Propose candidates to score competitor products with the existing matcher, then approve or reject. You can also add a match from Import Center.',
+                      'A mapping pairs our SKU with a competitor SKU. Propose candidates reads the competitor pages, scores them, and stores the matches that clear the auto threshold, with their prices. Review rows stay on the queue until you confirm them. You can also add a match from Import Center.',
                     primary: { label: 'Import Center', href: '/admin/imports' },
                   }}
                   loadingLabel="Loading competitor mappings…"

@@ -1037,6 +1037,7 @@ def listing_capture_competition_preview_task(tenant_id: str, preview_id: str) ->
     from app.services.listing_capture.web_discovery.competition_preview import (
         StoreUnavailable,
         default_plan_store,
+        record_preview_failure,
         run_for_session,
     )
     from app.services.listing_capture.web_discovery.polite import PoliteGetter, dns_resolve
@@ -1045,6 +1046,10 @@ def listing_capture_competition_preview_task(tenant_id: str, preview_id: str) ->
 
     log = logging.getLogger(__name__)
     if not _listing_live_fetch_enabled():
+        try:
+            record_preview_failure(default_plan_store(), tenant_id, preview_id, "live_fetch_off")
+        except Exception:  # noqa: BLE001 - a missing store still reports the flag
+            log.warning("competition preview %s: could not record live_fetch_off", preview_id)
         return {"status": "failed", "error": "live_fetch_off"}
     try:
         store = default_plan_store()
@@ -1072,6 +1077,10 @@ def listing_capture_competition_preview_task(tenant_id: str, preview_id: str) ->
         return {"status": plan.get("status"), "error": plan.get("error")}
     except Exception as exc:  # noqa: BLE001 - the plan records the class name, never the message
         log.exception("competition preview %s failed", preview_id)
+        try:
+            record_preview_failure(store, tenant_id, preview_id, type(exc).__name__)
+        except Exception:  # noqa: BLE001
+            log.warning("competition preview %s: could not record the failure", preview_id)
         return {"status": "failed", "error": type(exc).__name__}
     finally:
         store.release(tenant_id, preview_id)

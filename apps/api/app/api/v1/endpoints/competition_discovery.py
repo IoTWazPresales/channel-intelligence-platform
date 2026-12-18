@@ -6,15 +6,18 @@ store. There is no second writer and no advisory lock.
 
 from __future__ import annotations
 
+import logging
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from app.core.security import Role, require_roles
+from app.core.security import Role, get_current_user, require_roles
 from app.core.tenant_scope import tenant_id_from_user
 from app.db.session_sync import SessionLocal
+from app.services.listing_capture.observation import listing_live_fetch_enabled
 from app.services.listing_capture.web_discovery.competition_apply import (
     apply_competition_plan,
     confirm_competition_rows,
@@ -23,7 +26,11 @@ from app.services.listing_capture.web_discovery.competition_apply import (
 from app.services.listing_capture.web_discovery.competition_preview import (
     StoreUnavailable,
     default_plan_store,
+    queued_plan,
 )
+
+logger = logging.getLogger(__name__)
+TASK_NAME = "listing_capture.competition_preview"
 
 router = APIRouter()
 
@@ -38,6 +45,58 @@ class UndoBody(BaseModel):
 
 def _error(status_code: int, code: str, message: str) -> JSONResponse:
     return JSONResponse(status_code=status_code, content={"code": code, "message": message})
+
+
+def dispatch_competition_preview(tenant_id: str, preview_id: str) -> None:
+    """Queue the existing competition preview task. This does not insert mappings."""
+    from app.worker.celery_app import celery_app
+
+    celery_app.send_task(TASK_NAME, args=[tenant_id, preview_id], ignore_result=True)
+
+
+@router.post("/previews")
+def post_preview(user: dict = Depends(require_roles(Role.STEWARD))):
+    """Start the scored preview. Apply is a later call to the same writer."""
+    if not listing_live_fetch_enabled():
+        return _error(
+            409,
+            "live_fetch_off",
+            "Live page fetching is off. Set CIP_LISTING_LIVE_FETCH=1 in apps/api/.env or enable it on the worker.",
+        )
+    tenant_id = tenant_id_from_user(user)
+    preview_id = str(uuid.uuid4())
+    try:
+        store = default_plan_store()
+    except StoreUnavailable:
+        return _error(503, "store_unavailable", "The preview store is not reachable. Try again shortly.")
+    plan = queued_plan(preview_id)
+    try:
+        store.save(tenant_id, preview_id, plan)
+        dispatch_competition_preview(tenant_id, preview_id)
+    except Exception:  # noqa: BLE001 - the response is a code, and the log has the traceback
+        logger.exception("competition preview could not be queued")
+        plan["status"] = "failed"
+        plan["error"] = "dispatch_failed"
+        try:
+            store.save(tenant_id, preview_id, plan)
+        except Exception:  # noqa: BLE001 - recording the failure must not hide the 503
+            logger.warning("competition preview %s: could not record the dispatch failure", preview_id)
+        return _error(503, "dispatch_failed", "The preview could not be queued. Try again shortly.")
+    return JSONResponse(status_code=202, content={"preview_id": preview_id, "status": "queued"})
+
+
+@router.get("/previews/{preview_id}")
+def get_preview(preview_id: str, user: dict = Depends(get_current_user)):
+    loaded = _load(preview_id, user)
+    if isinstance(loaded, JSONResponse):
+        return loaded
+    _store, plan, _tenant_id = loaded
+    return {
+        "preview_id": preview_id,
+        "status": plan.get("status"),
+        "error": plan.get("error"),
+        "candidates": len(plan.get("candidates") or []),
+    }
 
 
 def _load(preview_id: str, user: dict) -> tuple[Any, dict[str, Any], str] | JSONResponse:

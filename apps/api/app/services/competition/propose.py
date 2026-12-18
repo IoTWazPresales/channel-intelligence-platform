@@ -1,18 +1,17 @@
-"""Propose competitor mappings using the deterministic scorer."""
+"""Retired catalogue propose. It does not insert mappings.
+
+The market Propose button starts a competition preview and applies that plan
+with ``apply_competition_plan``. That is the only mapping writer.
+"""
 
 from __future__ import annotations
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.dimensions import DimCompetitorProduct, DimProduct
 from app.models.facts import FactCompetitorMapping
-from app.services.competition.matching import (
-    CompetitorCandidate,
-    InternalProductProfile,
-    score_competitor_candidate,
-)
+from app.services.competition.matching import CompetitorCandidate, InternalProductProfile
 
 
 def _attribute_text(specs: dict | None) -> dict[str, str]:
@@ -91,86 +90,15 @@ async def propose_competitor_mappings(
     config: dict | None = None,
     tenant_id: str | None = None,
 ) -> dict:
-    """Score one tenant's products against that tenant's competitor products.
+    """Retired. Does not query and does not insert.
 
-    Creates `fact_competitor_mapping` rows with approval_status=pending for
-    pairs the saved config places in auto or review. An unset config, or a
-    missing tenant, scores nothing and inserts nothing. ``min_score`` is not
-    the threshold: the saved review minimum is. Never invents a second scorer.
-
-    A concurrent insert of the same pair is counted as already present. It does
-    not fail the request.
+    A saved config used to insert pending mappings with no prices. That writer
+    is gone. The preview plan is applied by ``apply_competition_plan``.
     """
-    if not config or not tenant_id:
-        return {
-            "created": 0,
-            "considered_products": 0,
-            "considered_competitors": 0,
-            "skipped_existing": 0,
-            "state": "unset",
-            "requested_min_score": min_score,
-        }
-    review_min = float(config["approval"]["review_min"])
-    products = (await db.execute(products_for_tenant(tenant_id))).scalars().all()
-    competitors = (await db.execute(competitors_for_tenant(tenant_id))).scalars().all()
-    existing = (await db.execute(mappings_for_tenant(tenant_id))).scalars().all()
-    existing_pairs = {(m.product_id, m.competitor_product_id) for m in existing}
-
-    if not products or not competitors:
-        return {
-            "created": 0,
-            "considered_products": len(products),
-            "considered_competitors": len(competitors),
-            "skipped_existing": 0,
-            "min_score": review_min,
-            "state": "scored",
-            "requested_min_score": min_score,
-        }
-
-    created = 0
-    skipped_existing = 0
-    for product in products:
-        scored: list[tuple[float, DimCompetitorProduct, object]] = []
-        internal = _internal_profile(product)
-        for comp in competitors:
-            result = score_competitor_candidate(internal, _candidate_profile(comp), config)
-            if result.score is None or result.decision not in {"auto", "review"}:
-                continue
-            scored.append((result.score, comp, result))
-        scored.sort(key=lambda t: t[0], reverse=True)
-        for score, comp, result in scored[:max_per_product]:
-            pair = (product.id, comp.id)
-            if pair in existing_pairs:
-                skipped_existing += 1
-                continue
-            nested = await db.begin_nested()
-            try:
-                db.add(
-                    FactCompetitorMapping(
-                        product_id=product.id,
-                        competitor_product_id=comp.id,
-                        score=result.score,
-                        explanation=result.explanation,
-                        approval_status="pending",
-                    )
-                )
-                await db.flush()
-                await nested.commit()
-            except IntegrityError:
-                await nested.rollback()
-                skipped_existing += 1
-                continue
-            existing_pairs.add(pair)
-            created += 1
-
-    if created:
-        await db.commit()
+    del db, max_per_product, config, tenant_id
     return {
-        "created": created,
-        "considered_products": len(products),
-        "considered_competitors": len(competitors),
-        "skipped_existing": skipped_existing,
-        "min_score": review_min,
-        "state": "scored",
+        "created": 0,
+        "state": "retired",
+        "writer": "listing-capture/competition/previews",
         "requested_min_score": min_score,
     }
