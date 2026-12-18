@@ -238,6 +238,8 @@ describe('PlanWorkspace approve / FX (N-0044, ported from CporCaseWorkspace)', (
     expect(ledger).not.toHaveTextContent(/history/i);
     fireEvent.click(await screen.findByRole('button', { name: /SKU-9/ }));
     expect(await screen.findByText('Sell-through run rate × horizon')).toBeInTheDocument();
+    expect(screen.getByText('Cover surplus')).toBeInTheDocument();
+    expect(screen.getByText('Cost suggestion')).toBeInTheDocument();
     expect(screen.getByText('88')).toBeInTheDocument();
     expect(screen.queryByText('Forecast')).not.toBeInTheDocument();
     expect(screen.queryByText(/This customer.s history/)).not.toBeInTheDocument();

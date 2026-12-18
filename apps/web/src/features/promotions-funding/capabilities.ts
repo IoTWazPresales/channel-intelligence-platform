@@ -20,7 +20,7 @@ export const PLANNER_CAPABILITIES: CapabilityItem[] = [
   {
     label: 'Evidence behind each line in one view',
     state: 'live',
-    note: 'Each line shows the sell-through run rate over the horizon, reported stock, the cover target and sell-through MAC behind the suggested quantity. High cover does not write cover policy and does not block a save. Uplift from claim evidence is not derived.',
+    note: 'Each line shows the sell-through run rate over the horizon, cover surplus and the suggested cost. High cover does not write cover policy and does not block a save. Uplift from claim evidence is not derived.',
   },
   {
     label: 'Export in the customer’s promotion-plan format',

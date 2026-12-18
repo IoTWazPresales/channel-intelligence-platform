@@ -21,7 +21,7 @@ import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
 import { invalidateAfterCaseWrite } from '@/features/promotions-funding/calendarClashKeys';
 import { useLineIdentifierPreference } from '@/features/tenant/useLineIdentifierPreference';
-import { TenantConfigNotice } from '@/features/workbench-ui/TenantConfigNotice';
+import { TenantConfigNotice, userFacingError } from '@/features/workbench-ui/TenantConfigNotice';
 import { apiGet, apiPost } from '@/lib/api';
 
 import {
@@ -159,7 +159,11 @@ export function PromoPlanBuilderPanel() {
     });
   }, []);
 
-  const canCompose = Boolean(customer?.id) || /^\d+$/.test(seedCaseId);
+  const seedKeepsOwn = /^\d+$/.test(seedCaseId.trim());
+  const canCompose = Boolean(customer?.id) || seedKeepsOwn;
+  const choiceMissing =
+    !seedKeepsOwn &&
+    ((channelOptions.length > 1 && channel === '') || (typeOptions.length > 1 && promotionType === ''));
 
   const loadDraft = useCallback(
     async (mode: 'replace' | 'merge', extra?: PlannerRow[]) => {
@@ -215,7 +219,7 @@ export function PromoPlanBuilderPanel() {
     },
     onError: (err) => {
       setCreateIsError(true);
-      setCreateMsg(err instanceof Error ? err.message : String(err));
+      setCreateMsg(userFacingError(err));
     },
   });
 
@@ -364,6 +368,11 @@ export function PromoPlanBuilderPanel() {
           ]}
         />
       ) : null}
+      {seedKeepsOwn ? (
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }} data-testid="b4-seed-keeps-channel">
+          A seed case keeps its own channel and type.
+        </Typography>
+      ) : null}
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }} flexWrap="wrap" useFlexGap>
         <Box sx={{ minWidth: 280, flex: 1 }}>
           <EntitySearchAutocomplete<CustomerPick>
@@ -451,7 +460,7 @@ export function PromoPlanBuilderPanel() {
           size="small"
           variant="contained"
           data-testid="b4-create-case"
-          disabled={rows.length === 0 || createFromDraft.isPending || !canCompose}
+          disabled={rows.length === 0 || createFromDraft.isPending || !canCompose || choiceMissing}
           onClick={() => {
             const over = Boolean(budgetCheck?.over_budget_warn);
             if (

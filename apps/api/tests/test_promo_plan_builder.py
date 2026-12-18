@@ -1,3 +1,4 @@
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -623,3 +624,63 @@ def test_create_case_from_promo_draft_still_requires_a_channel_when_two_are_save
     with pytest.raises(ValueError, match="channel_required"):
         _create_customer_period_case(session, channel=None)
     assert not any(isinstance(obj, CporCase) for obj in added)
+
+
+def test_one_saved_channel_is_used_when_the_request_leaves_it_out(monkeypatch):
+    from app.models.cpor import CporCase
+
+    _patch_two_saved_channels(monkeypatch)
+    monkeypatch.setattr(
+        "app.services.cpor.promotion_type_vocab.channels",
+        lambda _tenant="default": ("reseller",),
+    )
+    session, added = _customer_period_create_session()
+    _create_customer_period_case(session, channel=None)
+    created = next(obj for obj in added if isinstance(obj, CporCase))
+    assert created.channel == "reseller"
+
+
+def test_a_seed_case_keeps_its_channel_when_the_request_names_another(monkeypatch):
+    from app.models.cpor import CporCase
+
+    _patch_two_saved_channels(monkeypatch)
+    seed = SimpleNamespace(
+        id=4,
+        tenant_id="acme",
+        channel="reseller",
+        promotion_type="Sell-Through PP",
+        window_start=date(2026, 4, 1),
+        window_end=date(2026, 6, 30),
+        customer_id=7,
+        case_code="SEED",
+        roe_snapshot=None,
+        currency_code="ZAR",
+    )
+    session, added = _customer_period_create_session()
+    original_get = session.get
+
+    def get(model, key):
+        if getattr(model, "__name__", "") == "CporCase":
+            return seed
+        return original_get(model, key)
+
+    session.get = get
+    create_case_from_promo_draft(
+        session,
+        seed_case_id=4,
+        customer_id=7,
+        period_label="2026Q2",
+        promotion_type="Sell-Through PP",
+        channel="disti",
+        tenant_id="acme",
+        confirm_over_budget=True,
+        actor="test",
+        lines=[{"product_id": 101, "srp": 199, "estimate_qty": 2, "pod_quarter": "2026Q2"}],
+        generate_case_code=lambda *_a: "C-NEW",
+        record_event=lambda *_a, **_k: None,
+        recompute_case_line=lambda *_a, **_k: {"flags": []},
+        resolve_default_margin=lambda *_a, **_k: (0.12, "customer_default"),
+        suggest_cost_basis=lambda *_a, **_k: SimpleNamespace(cost_basis=1.0),
+    )
+    created = next(obj for obj in added if isinstance(obj, CporCase) and obj is not seed)
+    assert created.channel == "reseller"

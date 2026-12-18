@@ -1129,6 +1129,7 @@ function LineEvidencePanel({
                   k: 'Sell-through run rate × horizon',
                   v: suggestion?.quantity_evidence?.forecast_units ?? '—',
                 },
+                // The server sends no history today. The row stays for a payload that does.
                 ...(suggestion?.quantity_evidence?.history_units == null &&
                 (suggestion?.quantity_evidence?.history_line_count ?? 0) === 0
                   ? []

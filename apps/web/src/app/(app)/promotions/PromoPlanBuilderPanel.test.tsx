@@ -89,6 +89,9 @@ describe('create-from-planner channel and promotion type', () => {
     post.mockResolvedValue({ case_id: 9, case_code: 'C9', budget_status: 'ok', line_ids: [1] });
     renderPanel();
     await proposeFromSeed();
+    expect(screen.getByTestId('b4-seed-keeps-channel')).toHaveTextContent(
+      'A seed case keeps its own channel and type.',
+    );
     const channelSelect = await screen.findByRole('combobox', { name: 'Channel' });
     const typeSelect = screen.getByRole('combobox', { name: 'Promotion type' });
     await waitFor(() => expect(channelSelect).toBeEnabled());
@@ -138,8 +141,8 @@ describe('create-from-planner channel and promotion type', () => {
     });
     renderPanel();
     const notice = await screen.findByTestId('tenant-config-notice');
-    expect(notice).toHaveTextContent(/channel not configured/i);
-    expect(notice).toHaveTextContent(/promotion type not configured/i);
+    expect(notice).toHaveTextContent(/no channel is saved for this tenant/i);
+    expect(notice).toHaveTextContent(/no promotion type is saved for this tenant/i);
     expect((screen.getByTestId('b4-channel') as HTMLInputElement).value).toBe('');
     expect((screen.getByTestId('b4-promotion-type') as HTMLInputElement).value).toBe('');
   });

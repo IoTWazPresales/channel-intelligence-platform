@@ -20,6 +20,13 @@ const SENTENCE: Record<string, string> = {
   business_calendar_not_configured: 'Business calendar is not set.',
   business_calendar_day_not_covered: 'The business calendar does not cover the reporting day.',
   profit_reservation_margins_not_configured: 'Profit reservation margins are not set.',
+  channel_not_configured: 'No channel is saved for this tenant.',
+  promotion_type_not_configured: 'No promotion type is saved for this tenant.',
+};
+
+const REQUIRED: Record<string, string> = {
+  channel_required: 'Choose a channel.',
+  promotion_type_required: 'Choose a promotion type.',
 };
 
 const CODE_KEY = /^[a-z0-9_]+_not_configured$/;
@@ -57,7 +64,11 @@ export function notConfiguredCodes(value: unknown): string[] {
 export function userFacingError(error: unknown): string {
   const codes = notConfiguredCodes(error);
   if (codes.length) return codes.map(configNoticeSentence).join(' ');
-  return safeDisplayError(error);
+  const text = safeDisplayError(error);
+  for (const [code, sentence] of Object.entries(REQUIRED)) {
+    if (text.includes(code)) return sentence;
+  }
+  return text;
 }
 
 export function TenantConfigNotice({ codes }: { codes: string[] }) {
