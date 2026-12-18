@@ -1,7 +1,7 @@
 # CURRENT state
 
-**Last updated:** 2026-12-18 (comparability committed, not deployed).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Comparability `593fd2ea` is committed and not deployed. The catalogue-gap and shipment progress sections are committed and pushed but not deployed. Do not treat any of them as live.
+**Last updated:** 2026-12-18 (merge fix merged, not deployed).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. The merge fix and comparability `593fd2ea` are committed and not deployed. Do not treat either as live.
 
 ## Competition comparability (18 Dec, committed, not deployed)
 
@@ -9,12 +9,13 @@
 - Wired + unit-tested, not proven live. Comparability unit tests 12 passed with no database. Form tests 3 passed. `tsc --noEmit` exited 0. Opus: FAIL, FAIL, then PASS WITH FINDINGS. Leftovers are BACKLOG-315.
 - Web on :3000 is the 17 Dec build (pid 43072). No restart. The new panel is not on the running page.
 
-## Customer merge fix set aside (17 Dec, WIP; merges paused)
+## Customer merge fix (18 Dec, merged, not deployed)
 
-- The fix for the merge UniqueViolation on `uq_fact_demand_forecast_grain` (merges 785<-5616 and 295<-5678 failed and rolled back; Warren paused all merges) lives on `fix/merge-derived-20261217` at `0d84b3d4` (worktree `.worktrees/merge-derived-20261217`, pushed). Not merged and not deployed. It deletes the loser's velocity and non-override demand forecast rows inside the merge and queues the existing velocity recompute; the preview and the merge share a unique-key check that blocks evidence collisions; the merge dialogs show errors inline. Backend tests pass on cip_test.
-- 18 Dec live UI, on the deployed build (this fix is not in it): 6236 merged into 20. 5591 into 20 rolled back on the same grain key and is HALTED until this fix is deployed. 1910 into 11 is not selectable (hyphen and "Corporation", BACKLOG-314), so that pair was not an apply failure. Homeless records were not merged.
-- 18 Dec, read-only on `cip` (transaction rolled back): 5,572 living customers, 0 exact similarity groups. Related-name default pairings: 183 groups, 222 pairs, none blocked by `merge_key_collisions`. 5678→295 and 5591→20 are not blocked. 5591 has 494 derived forecast grains that already exist on 20 (936 derived rows, 0 overrides). 5678 has 26, all of them already on 295 (0 overrides). The fix deletes those derived rows instead of repointing them. That is why the check does not block the pair the live merge rejected.
-- Web tests for the dialogs were run from the main install against the worktree files: 11 passed. `tsc` of those files cannot resolve packages because the worktree has no `node_modules`, and `pnpm install` there is still refused. Clone applies are halted: `SMOKE_ADMIN_PASSWORD` is not in the environment and not in `apps/api/.env`. `pg_dump` is present. Do not clone 1910 into 11.
+- Merged onto this branch at `5bf73722` from `fix/merge-derived-20261217` (`a36a27cd`). Not deployed. It deletes the loser's velocity rows and non-override demand-forecast rows inside the merge, then queues the existing recompute. Evidence unique-key collisions block the preview and the confirm. Once a task id exists, a status check that fails or never finishes says the result is unknown. The dialog does not say the merge succeeded and does not say nothing changed.
+- After the merge, on this checkout: dialog vitest 15 passed, `tsc --noEmit` exited 0, `tests/test_customer_full_merge.py` 11 passed. That pytest printed `current_database=cip_test`. `ALLOW_TESTS_ON_DEV_DB` was unset. Opus: PASS WITH FINDINGS, then FAIL, then PASS WITH FINDINGS. Dialog leftovers are BACKLOG-316.
+- 18 Dec live UI, on the deployed build (this fix is not in it): 6236 merged into 20. 5591 into 20 rolled back on the grain key and stays HALTED until this fix is deployed. 1910 into 11 is not selectable (BACKLOG-314). Homeless records were not merged.
+- Read-only on `cip`, rolled back: 0 exact similarity groups. 222 related-name default pairs, none blocked. 5591 has 494 derived forecast grains already on 20 (0 overrides). 5678 has 26, all already on 295 (0 overrides).
+- Clone applies of 5678 into 295 and 5591 into 20 are halted: `SMOKE_ADMIN_PASSWORD` is unset. `pg_dump` is present. Do not clone 1910 into 11. Do not merge those pairs on live `cip` until the clone has run or Warren accepts that gap.
 
 ## Web hygiene set aside; web rebuilt (17 Dec)
 

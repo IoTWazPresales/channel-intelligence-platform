@@ -4786,3 +4786,17 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **TRIGGER** — Before a preview or apply uses `normalise_class` on catalogue text (competition C4), or a steward reports one part getting two class ids.
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/C1-r3.md`.
+
+## BACKLOG-316 — Merge dialogs can start a second merge while one is unfinished (open, 18 Dec 2026)
+
+**Idea** — On the name-similarity merge dialog, Confirm stays enabled while the task is polled and after the result is unknown, and Cancel can close the dialog during the poll. A confirm request that fails before a task id still says nothing changed, even if the server queued the merge. The bulk merge does not say which groups already merged when a later group fails.
+
+**Why** — The unknown-result wording is fixed and tested. These leftovers can start a second merge, or hide the result, and they are deferrable until the next change to that dialog. The related-names dialog already disables Confirm while `running` is set.
+
+**What** — Disable Confirm and Cancel on the name-similarity dialog until the poll ends. A confirm request that fails with no task id should say the result is unknown when the server may have queued it. The bulk dialog should name the groups that already merged.
+
+**Out of scope** — The collision rule, the derived-row delete, and the clone apply.
+
+**TRIGGER** — The next edit to `NameSimilarityMergeSection`, or before this merge fix is deployed to the live page.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/T1-r3.md`.
