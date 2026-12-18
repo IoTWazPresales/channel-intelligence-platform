@@ -77,4 +77,80 @@ describe('RelatedNameGroupsSection', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm merge' }));
     await waitFor(() => expect(screen.getByText(/Merged. The merged names now resolve to the keeper/)).toBeInTheDocument());
   });
+
+  it('lists the collision and keeps Confirm merge off when the preview is blocked', async () => {
+    apiPost.mockImplementation(async (url: string) =>
+      url.endsWith('merge-preview')
+        ? {
+            blocked: true,
+            loser_ids: [1],
+            loser_plans: [
+              {
+                customer_id: 1,
+                customer_name: 'Kappa',
+                fk_breakdown: [{ label: 'Sell-out', count: 4 }],
+                key_collisions: [
+                  {
+                    table: 'fact_customer_sales',
+                    column: 'customer_id',
+                    unique_key: 'uq_example',
+                    rows: 2,
+                    reason: '2 row(s) in fact_customer_sales already exist for the keeper with the same product_id.',
+                  },
+                ],
+              },
+            ],
+            alias_seal_plan: { alias_seal_minted: [], alias_seal_conflicts: [] },
+          }
+        : { task_id: 't1' }
+    );
+    renderSection();
+    fireEvent.click(await screen.findByLabelText('Include Kappa'));
+    fireEvent.click(screen.getByLabelText('Include Kappa Commercial Services'));
+    fireEvent.click(screen.getByLabelText('Keep Kappa Commercial Services'));
+    fireEvent.click(screen.getByRole('button', { name: 'Merge ticked (2)' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: 'same business' } });
+    const preview = within(dialog).getByRole('button', { name: 'Preview' });
+    expect(preview).toBeEnabled();
+    fireEvent.click(preview);
+    expect(await within(dialog).findByTestId('merge-blocked')).toHaveTextContent(
+      'Kappa: 2 row(s) in fact_customer_sales already exist for the keeper with the same product_id.'
+    );
+    expect(within(dialog).getByRole('button', { name: 'Confirm merge' })).toBeDisabled();
+    expect(apiPost).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a failed merge in the dialog and does not claim success', async () => {
+    apiGet.mockImplementation(async (url: string) =>
+      url.includes('merge-task')
+        ? { state: 'FAILURE', error: 'grain already exists' }
+        : { items: [group], total: 1, customers_scanned: 40, test_fixture_customers_excluded: 5 }
+    );
+    apiPost.mockImplementation(async (url: string) =>
+      url.endsWith('merge-preview')
+        ? {
+            blocked: false,
+            loser_ids: [1],
+            loser_plans: [{ customer_id: 1, customer_name: 'Kappa', fk_breakdown: [{ label: 'Sell-out', count: 4 }] }],
+            alias_seal_plan: { alias_seal_minted: [{}], alias_seal_conflicts: [] },
+          }
+        : { task_id: 't-fail' }
+    );
+    renderSection();
+    fireEvent.click(await screen.findByLabelText('Include Kappa'));
+    fireEvent.click(screen.getByLabelText('Include Kappa Commercial Services'));
+    fireEvent.click(screen.getByLabelText('Keep Kappa Commercial Services'));
+    fireEvent.click(screen.getByRole('button', { name: 'Merge ticked (2)' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: 'same business' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview' }));
+    expect(await within(dialog).findByText(/4 rows move to the keeper/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm merge' }));
+    expect(await within(dialog).findByTestId('merge-confirm-error')).toHaveTextContent(
+      'The merge did not run, nothing changed. grain already exists'
+    );
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.queryByText(/Merged. The merged names now resolve to the keeper/)).not.toBeInTheDocument();
+  });
 });
