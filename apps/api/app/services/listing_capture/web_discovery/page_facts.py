@@ -1,8 +1,9 @@
 """Structured page evidence, extracted locally with extruct and price-parser.
 
 JSON-LD, microdata and OpenGraph are considered in that order. Identifier tuples
-retain raw evidence, including invalid GTIN claims: callers doing catalogue
-resolution must validate GTINs with gtin.normalize_gtin and check uniqueness.
+retain raw evidence, including invalid GTIN claims. ``barcode_gtins`` is the
+subset that passes ``normalize_gtin``. A wrong check digit sets ``invalid_gtin``
+and is not a barcode. A claim that is not a complete GTIN stays raw evidence only.
 SKU is always separate from manufacturer model/part evidence.
 
 No context URL, page URL or other remote resource is fetched. Only extruct's
@@ -23,6 +24,8 @@ import extruct
 from extruct.utils import parse_html
 from price_parser import Price
 
+from app.services.listing_capture.web_discovery.gtin import gtin_check_failure, normalize_gtin
+
 _GTIN_KEYS = ("gtin", "gtin8", "gtin12", "gtin13", "gtin14")
 _IDENTITY_KEYS = (*_GTIN_KEYS, "sku", "mpn", "model")
 # schema.org price: digits with "." as the decimal point and no grouping, in any locale.
@@ -41,6 +44,13 @@ class PageFacts:
     price_currency: str | None = None
     availability: str | None = None
     url: str = ""
+    # Claims that pass normalize_gtin. Invalid check digits stay on ``gtin`` and are not barcodes.
+    barcode_gtins: tuple[str, ...] = ()
+    # ``invalid_gtin`` when a complete GTIN has a wrong check digit. The raw claim stays on ``gtin``.
+    # A short or malformed claim does not set this.
+    flags: tuple[str, ...] = ()
+    # schema.org additionalProperty name/value pairs from the first product, in page order.
+    additional_properties: tuple[tuple[str, str], ...] = ()
 
 
 def _nodes(value: Any) -> Iterator[dict[str, Any]]:
@@ -200,6 +210,33 @@ def _price(offer: dict[str, Any], locale: str | None = None) -> tuple[Decimal | 
     return amount, currency.upper() if currency else parsed.currency
 
 
+def _additional_properties(product: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    """PropertyValue pairs already on the product node. Names are not filtered or rewritten."""
+    raw = product.get("additionalProperty")
+    nodes = raw if isinstance(raw, list) else [raw]
+    pairs: list[tuple[str, str]] = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        props = _properties(node)
+        name = _first(props, "name")
+        value = _first(props, "value")
+        if name and value:
+            pairs.append((name, value))
+    return tuple(dict.fromkeys(pairs))
+
+
+def _barcode_claims(raw: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    valid: list[str] = []
+    invalid: list[str] = []
+    for claim in raw:
+        if normalize_gtin(claim) is not None:
+            valid.append(claim)
+        elif gtin_check_failure(claim):
+            invalid.append(claim)
+    return tuple(dict.fromkeys(valid)), tuple(dict.fromkeys(invalid))
+
+
 def _url(value: str | None, fallback: str) -> str:
     try:
         target = urljoin(fallback, value) if value else fallback
@@ -229,8 +266,10 @@ def page_facts_from_html(html: str, url: str = "", *, locale: str | None = None)
     product = products[0]
     offer = _offer(product)
     amount, currency = _price(offer, locale)
+    raw_gtins = _values(products, *_GTIN_KEYS)
+    barcode_gtins, invalid_gtins = _barcode_claims(raw_gtins)
     return PageFacts(
-        gtin=_values(products, *_GTIN_KEYS),
+        gtin=raw_gtins,
         sku=_values(products, "sku"),
         mpn=_values(products, "mpn"),
         model=_values(products, "model"),
@@ -240,6 +279,9 @@ def page_facts_from_html(html: str, url: str = "", *, locale: str | None = None)
         price_currency=currency,
         availability=_first(offer, "availability"),
         url=_url(_first(product, "url"), url),
+        barcode_gtins=barcode_gtins,
+        flags=("invalid_gtin",) if invalid_gtins else (),
+        additional_properties=_additional_properties(product),
     )
 
 

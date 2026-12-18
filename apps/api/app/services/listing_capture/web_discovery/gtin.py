@@ -28,8 +28,8 @@ def calculate_check_digit(body: str) -> str:
     return str((-total) % 10)
 
 
-def normalize_gtin(raw: object) -> str | None:
-    """Return a valid identifier as GTIN-14, or None; all-zero placeholders are refused."""
+def _complete_gtin(raw: object) -> str | None:
+    """A complete GTIN body, or None when the claim is not one. Does not check the digit."""
     if not isinstance(raw, str):
         return None
     compact = "".join(char for char in raw if not char.isspace() and char != "-")
@@ -40,7 +40,19 @@ def normalize_gtin(raw: object) -> str | None:
         or not compact.strip("0")
     ):
         return None
-    if calculate_check_digit(compact[:-1]) != compact[-1]:
+    return compact
+
+
+def gtin_check_failure(raw: object) -> bool:
+    """True only when the claim is a complete GTIN whose check digit is wrong."""
+    compact = _complete_gtin(raw)
+    return compact is not None and calculate_check_digit(compact[:-1]) != compact[-1]
+
+
+def normalize_gtin(raw: object) -> str | None:
+    """Return a valid identifier as GTIN-14, or None; all-zero placeholders are refused."""
+    compact = _complete_gtin(raw)
+    if compact is None or calculate_check_digit(compact[:-1]) != compact[-1]:
         return None
     return compact.zfill(14)
 

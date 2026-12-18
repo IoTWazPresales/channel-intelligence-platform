@@ -11,6 +11,7 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from app.services.listing_capture.web_discovery.gtin import gtin_check_failure
 from app.services.listing_capture.web_discovery.page_facts import (
     embedded_identity,
 )
@@ -74,9 +75,16 @@ def product_models(product: Any) -> list[str]:
 def page_facts_from_html(text: str) -> dict[str, list[str]]:
     """Structured HTML evidence. SKU remains a stock code and never an identity key."""
     facts = extract_page_facts(text)
-    barcodes = list(facts.gtin)
+    # A wrong check digit is not a barcode. Other raw claims stay, including a
+    # UPC that has lost its leading zero: normalize_gtin refuses it, and the
+    # existing digit comparison still matches it.
+    barcodes = [
+        claim
+        for claim in facts.gtin
+        if claim in facts.barcode_gtins or not gtin_check_failure(claim)
+    ]
     models = list(dict.fromkeys((*facts.mpn, *facts.model)))
-    if not barcodes and not models:
+    if not barcodes and not models and "invalid_gtin" not in facts.flags:
         # Script-built pages: identity keys in the page's embedded JSON data.
         embedded = embedded_identity(text)
         barcodes = list(embedded["gtin"])

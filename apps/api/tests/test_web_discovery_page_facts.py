@@ -162,6 +162,9 @@ def test_raw_gtin_claim_is_preserved_but_validation_refuses_it():
     facts = page_facts_from_html(_ld({"@type": "Product", "gtin13": "4006381333932"}), URL)
     assert facts.gtin == ("4006381333932",)
     assert normalize_gtin(facts.gtin[0]) is None
+    assert facts.barcode_gtins == ()
+    assert facts.flags == ("invalid_gtin",)
+    assert identity_facts(_ld({"@type": "Product", "gtin13": "4006381333932"}))["barcodes"] == []
 
 
 def test_sku_never_becomes_a_barcode_or_manufacturer_model():
