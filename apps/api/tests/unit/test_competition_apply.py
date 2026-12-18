@@ -5,12 +5,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-
 from app.models.dimensions import DimCompetitorProduct, DimProduct
 from app.models.facts import FactCompetitorMapping
 from app.models.steward_audit import StewardAuditEvent
 from app.services.listing_capture.web_discovery import competition_apply as apply
-
 
 APPROVAL = {"auto_min": 0.9, "review_min": 0.7}
 
@@ -80,9 +78,49 @@ def session() -> FakeSession:
 
 @pytest.fixture
 def lookups(monkeypatch):
-    monkeypatch.setattr(apply, "_existing_brand", lambda *_a, **_k: None)
-    monkeypatch.setattr(apply, "_existing_product", lambda *_a, **_k: None)
+    def brand(session, tenant_id, name):
+        row = apply.DimCompetitorBrand(tenant_id=tenant_id, name=name)
+        session.add(row)
+        session.flush()
+        return row.id
+
+    def product(session, *, tenant_id, brand_id, sku, name, page_url):
+        row = DimCompetitorProduct(
+            tenant_id=tenant_id, brand_id=brand_id, sku=sku, name=name, page_url=page_url
+        )
+        session.add(row)
+        session.flush()
+        return row.id
+
+    monkeypatch.setattr(apply, "upsert_brand", brand)
+    monkeypatch.setattr(apply, "upsert_product", product)
     monkeypatch.setattr(apply, "_existing_mapping", lambda *_a, **_k: None)
+
+
+def test_the_page_and_price_writers_upsert_on_their_natural_keys():
+    from datetime import UTC, datetime
+
+    from app.services.competition.prices import price_upsert_stmt
+    from sqlalchemy.dialects import postgresql
+
+    dialect = postgresql.dialect()
+    product_sql = str(
+        apply.product_upsert_stmt(
+            tenant_id="tenant-a", brand_id=1, sku="abc", name="Other", page_url="https://shop.example.test/p"
+        ).compile(dialect=dialect)
+    )
+    price_sql = str(
+        price_upsert_stmt(
+            competitor_product_id=1,
+            observed_at=datetime(2026, 12, 18, tzinfo=UTC),
+            price=10.0,
+            currency="USD",
+            channel="shop.example.test",
+            on_promo=True,
+        ).compile(dialect=dialect)
+    )
+    assert "ON CONFLICT" in product_sql and "page_url IS NOT NULL" in product_sql
+    assert "ON CONFLICT ON CONSTRAINT uq_fact_competitor_price_observation" in price_sql
 
 
 def test_a_boolean_or_a_missing_score_is_not_a_decision():

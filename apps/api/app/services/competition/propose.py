@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.dimensions import DimCompetitorProduct, DimProduct
@@ -66,26 +67,41 @@ def _candidate_profile(comp: DimCompetitorProduct) -> CompetitorCandidate:
     )
 
 
+def products_for_tenant(tenant_id: str):
+    return select(DimProduct).where(DimProduct.tenant_id == tenant_id)
+
+
+def competitors_for_tenant(tenant_id: str):
+    return select(DimCompetitorProduct).where(DimCompetitorProduct.tenant_id == tenant_id)
+
+
+def mappings_for_tenant(tenant_id: str):
+    return (
+        select(FactCompetitorMapping)
+        .join(DimProduct, DimProduct.id == FactCompetitorMapping.product_id)
+        .where(DimProduct.tenant_id == tenant_id)
+    )
+
+
 async def propose_competitor_mappings(
     db: AsyncSession,
     *,
     min_score: float = 0.55,
     max_per_product: int = 3,
     config: dict | None = None,
+    tenant_id: str | None = None,
 ) -> dict:
-    """Score every internal product against competitor products.
+    """Score one tenant's products against that tenant's competitor products.
 
     Creates `fact_competitor_mapping` rows with approval_status=pending for
-    pairs the saved config places in auto or review. An unset config scores
-    nothing and inserts nothing. ``min_score`` is not the threshold: the saved
-    review minimum is. Never invents a second scorer.
+    pairs the saved config places in auto or review. An unset config, or a
+    missing tenant, scores nothing and inserts nothing. ``min_score`` is not
+    the threshold: the saved review minimum is. Never invents a second scorer.
 
-    In-request dedupe uses an existing-pair set. A concurrent propose that
-    commits the same pair raises IntegrityError from the unique constraint
-    uq_fact_competitor_mapping_product_competitor. The endpoint does not
-    turn that into a 409 yet.
+    A concurrent insert of the same pair is counted as already present. It does
+    not fail the request.
     """
-    if not config:
+    if not config or not tenant_id:
         return {
             "created": 0,
             "considered_products": 0,
@@ -95,9 +111,9 @@ async def propose_competitor_mappings(
             "requested_min_score": min_score,
         }
     review_min = float(config["approval"]["review_min"])
-    products = (await db.execute(select(DimProduct))).scalars().all()
-    competitors = (await db.execute(select(DimCompetitorProduct))).scalars().all()
-    existing = (await db.execute(select(FactCompetitorMapping))).scalars().all()
+    products = (await db.execute(products_for_tenant(tenant_id))).scalars().all()
+    competitors = (await db.execute(competitors_for_tenant(tenant_id))).scalars().all()
+    existing = (await db.execute(mappings_for_tenant(tenant_id))).scalars().all()
     existing_pairs = {(m.product_id, m.competitor_product_id) for m in existing}
 
     if not products or not competitors:
@@ -127,15 +143,23 @@ async def propose_competitor_mappings(
             if pair in existing_pairs:
                 skipped_existing += 1
                 continue
-            db.add(
-                FactCompetitorMapping(
-                    product_id=product.id,
-                    competitor_product_id=comp.id,
-                    score=result.score,
-                    explanation=result.explanation,
-                    approval_status="pending",
+            nested = await db.begin_nested()
+            try:
+                db.add(
+                    FactCompetitorMapping(
+                        product_id=product.id,
+                        competitor_product_id=comp.id,
+                        score=result.score,
+                        explanation=result.explanation,
+                        approval_status="pending",
+                    )
                 )
-            )
+                await db.flush()
+                await nested.commit()
+            except IntegrityError:
+                await nested.rollback()
+                skipped_existing += 1
+                continue
             existing_pairs.add(pair)
             created += 1
 

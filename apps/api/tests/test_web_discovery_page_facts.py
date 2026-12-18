@@ -223,6 +223,65 @@ def test_zero_and_unknown_currency_are_not_invented():
     assert absent.price_currency == "EUR"
 
 
+def test_a_list_price_and_a_lower_sale_price_are_a_promo():
+    facts = page_facts_from_html(
+        _ld(
+            {
+                "@type": "Product",
+                "name": "Widget",
+                "offers": {
+                    "@type": "Offer",
+                    "price": "999.00",
+                    "priceCurrency": "USD",
+                    "priceSpecification": [
+                        {
+                            "@type": "UnitPriceSpecification",
+                            "price": "1299.00",
+                            "priceCurrency": "USD",
+                            "priceType": "https://schema.org/ListPrice",
+                        },
+                        {
+                            "@type": "UnitPriceSpecification",
+                            "price": "999.00",
+                            "priceCurrency": "USD",
+                            "priceType": "https://schema.org/SalePrice",
+                        },
+                    ],
+                },
+            }
+        ),
+        URL,
+    )
+    assert facts.price_amount == Decimal("999.00")
+    assert facts.list_price == Decimal("1299.00")
+    assert facts.price_currency == "USD"
+    assert facts.on_promo is True
+    single = page_facts_from_html(
+        _ld({"@type": "Product", "offers": {"price": "1499.00", "priceCurrency": "USD"}}),
+        URL,
+    )
+    assert single.price_amount == Decimal("1499.00") and single.list_price is None
+    assert single.on_promo is False
+    mixed = page_facts_from_html(
+        _ld(
+            {
+                "@type": "Product",
+                "offers": {
+                    "price": "10.00",
+                    "priceCurrency": "USD",
+                    "priceSpecification": {
+                        "price": "12.00",
+                        "priceCurrency": "EUR",
+                        "priceType": "https://schema.org/ListPrice",
+                    },
+                },
+            }
+        ),
+        URL,
+    )
+    assert mixed.price_amount == Decimal("10.00") and mixed.on_promo is False
+
+
 def test_bad_metadata_url_falls_back_to_the_fetched_url():
     facts = page_facts_from_html(_ld({"@type": "Product", "url": "https://["}), URL)
     assert facts.url == URL

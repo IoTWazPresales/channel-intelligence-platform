@@ -61,6 +61,9 @@ def post_apply(preview_id: str, user: dict = Depends(require_roles(Role.STEWARD)
     with SessionLocal() as session:
         result = apply_competition_plan(session, plan, tenant_id=tenant_id, user=user)
         session.commit()
+    previous = list((plan.get("applied") or {}).get("mapping_ids") or [])
+    result = dict(result)
+    result["mapping_ids"] = list(dict.fromkeys([*previous, *(result.get("mapping_ids") or [])]))
     plan["applied"] = result
     store.save(tenant_id, preview_id, plan)
     return result

@@ -10,14 +10,22 @@ Competitor products stay: they are the page evidence.
 from __future__ import annotations
 
 import hashlib
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.dimensions import DimCompetitorBrand, DimCompetitorProduct, DimProduct
 from app.models.facts import FactCompetitorMapping
+from app.services.competition.prices import (
+    as_observed_at,
+    channel_host,
+    iso_currency,
+    upsert_competitor_price,
+)
 from app.services.steward_audit import record_steward_audit_sync
 
 AUTO = "auto"
@@ -58,7 +66,9 @@ def apply_competition_plan(
     auto_ids: list[int] = []
     queued: list[dict[str, Any]] = []
     dropped = 0
+    price_count = 0
     skipped: list[dict[str, Any]] = []
+    observed_at = datetime.now(UTC)
     for row in plan.get("candidates") or []:
         if not isinstance(row, dict):
             continue
@@ -72,7 +82,10 @@ def apply_competition_plan(
         if kind == "review":
             queued.append(_queue_row(row))
             continue
-        written = _write_row(session, row, tenant_id=tenant_id, status=AUTO)
+        written, priced = _write_row(
+            session, row, tenant_id=tenant_id, status=AUTO, observed_at=observed_at
+        )
+        price_count += priced
         if isinstance(written, int):
             auto_ids.append(written)
         else:
@@ -92,6 +105,7 @@ def apply_competition_plan(
         "mapping_ids": auto_ids,
         "queued": queued,
         "dropped": dropped,
+        "prices": price_count,
         "skipped": skipped,
     }
 
@@ -116,7 +130,13 @@ def confirm_competition_rows(
         if decision_for(row.get("score"), plan["approval"]) != "review":
             skipped.append({"id": row.get("id"), "reason": "not_review"})
             continue
-        written = _write_row(session, row, tenant_id=tenant_id, status=APPROVED)
+        written, _priced = _write_row(
+            session,
+            row,
+            tenant_id=tenant_id,
+            status=APPROVED,
+            observed_at=datetime.now(UTC),
+        )
         if isinstance(written, int):
             confirmed.append(written)
         else:
@@ -178,6 +198,7 @@ def _empty_result(state: str) -> dict[str, Any]:
         "mapping_ids": [],
         "queued": [],
         "dropped": 0,
+        "prices": 0,
         "skipped": [],
     }
 
@@ -191,39 +212,45 @@ def _queue_row(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _write_row(session: Session, row: dict[str, Any], *, tenant_id: str, status: str) -> int | str:
+def _write_row(
+    session: Session,
+    row: dict[str, Any],
+    *,
+    tenant_id: str,
+    status: str,
+    observed_at: datetime,
+) -> tuple[int | str, int]:
     product_id = row.get("product_id")
     url = str(row.get("url") or "").strip()
-    brand_name = str(row.get("brand") or "").strip()
+    brand_name = str(row.get("brand") or "").strip()[:256]
     if not isinstance(product_id, int) or not url or not brand_name:
-        return "incomplete"
+        return "incomplete", 0
     own = session.get(DimProduct, product_id)
     if own is None or str(own.tenant_id) != tenant_id:
-        return "product"
+        return "product", 0
     nested = session.begin_nested()
     try:
-        brand = _existing_brand(session, tenant_id, brand_name)
-        if brand is None:
-            brand = DimCompetitorBrand(tenant_id=tenant_id, name=brand_name[:256])
-            session.add(brand)
-            session.flush()
-        product = _existing_product(session, tenant_id, url)
-        if product is None:
-            product = DimCompetitorProduct(
-                tenant_id=tenant_id,
-                brand_id=brand.id,
-                sku=_page_sku(url),
-                name=str(row.get("name") or url)[:512],
-                page_url=url,
-            )
-            session.add(product)
-            session.flush()
-        if _existing_mapping(session, product_id, product.id) is not None:
-            nested.rollback()
-            return "existing"
+        brand_id = upsert_brand(session, tenant_id, brand_name)
+        competitor_id = upsert_product(
+            session,
+            tenant_id=tenant_id,
+            brand_id=brand_id,
+            sku=_page_sku(url),
+            name=str(row.get("name") or url)[:512],
+            page_url=url,
+        )
+        nested.commit()
+    except IntegrityError:
+        nested.rollback()
+        return "existing", 0
+    priced = _record_price(session, row, competitor_id, observed_at)
+    if _existing_mapping(session, product_id, competitor_id) is not None:
+        return "existing", priced
+    nested = session.begin_nested()
+    try:
         mapping = FactCompetitorMapping(
             product_id=product_id,
-            competitor_product_id=product.id,
+            competitor_product_id=competitor_id,
             score=float(row["score"]),
             explanation=str(row.get("explanation") or f"Comparability score {row['score']} ({status})."),
             approval_status=status,
@@ -231,28 +258,81 @@ def _write_row(session: Session, row: dict[str, Any], *, tenant_id: str, status:
         session.add(mapping)
         session.flush()
         nested.commit()
-        return int(mapping.id)
+        return int(mapping.id), priced
     except IntegrityError:
         nested.rollback()
-        return "existing"
+        return "existing", priced
 
 
-def _existing_brand(session: Session, tenant_id: str, name: str) -> DimCompetitorBrand | None:
-    return session.scalar(
-        select(DimCompetitorBrand).where(
-            DimCompetitorBrand.tenant_id == tenant_id,
-            DimCompetitorBrand.name == name,
-        )
+def upsert_brand(session: Session, tenant_id: str, name: str) -> int:
+    """Insert the brand or return the row this tenant already has under that name."""
+    stmt = pg_insert(DimCompetitorBrand).values(tenant_id=tenant_id, name=name)
+    stmt = stmt.on_conflict_do_update(
+        constraint="uq_dim_competitor_brand_tenant_name",
+        set_={"name": stmt.excluded.name},
+    ).returning(DimCompetitorBrand.id)
+    return int(session.execute(stmt).scalar_one())
+
+
+def product_upsert_stmt(*, tenant_id: str, brand_id: int, sku: str, name: str, page_url: str):
+    stmt = pg_insert(DimCompetitorProduct).values(
+        tenant_id=tenant_id,
+        brand_id=brand_id,
+        sku=sku,
+        name=name,
+        page_url=page_url,
     )
+    return stmt.on_conflict_do_update(
+        index_elements=["tenant_id", "page_url"],
+        index_where=DimCompetitorProduct.page_url.is_not(None),
+        set_={"name": stmt.excluded.name, "brand_id": stmt.excluded.brand_id},
+    ).returning(DimCompetitorProduct.id)
 
 
-def _existing_product(session: Session, tenant_id: str, page_url: str) -> DimCompetitorProduct | None:
-    return session.scalar(
-        select(DimCompetitorProduct).where(
-            DimCompetitorProduct.tenant_id == tenant_id,
-            DimCompetitorProduct.page_url == page_url,
-        )
+def upsert_product(
+    session: Session,
+    *,
+    tenant_id: str,
+    brand_id: int,
+    sku: str,
+    name: str,
+    page_url: str,
+) -> int:
+    """Insert the page or return the product this tenant already has at that address."""
+    stmt = product_upsert_stmt(
+        tenant_id=tenant_id, brand_id=brand_id, sku=sku, name=name, page_url=page_url
     )
+    return int(session.execute(stmt).scalar_one())
+
+
+def _record_price(
+    session: Session,
+    row: dict[str, Any],
+    competitor_product_id: int,
+    observed_at: datetime,
+) -> int:
+    currency = iso_currency(row.get("currency"))
+    if currency is None:
+        return 0
+    raw = row.get("price")
+    try:
+        price = float(raw)
+    except (TypeError, ValueError):
+        return 0
+    if isinstance(raw, bool) or price <= 0:
+        return 0
+    when = as_observed_at(row.get("observed_at"), observed_at)
+    host = channel_host(str(row.get("url") or ""))
+    upsert_competitor_price(
+        session,
+        competitor_product_id=competitor_product_id,
+        observed_at=when,
+        price=price,
+        currency=currency,
+        channel=host,
+        on_promo=bool(row.get("on_promo")) if row.get("on_promo") is not None else False,
+    )
+    return 1
 
 
 def _existing_mapping(session: Session, product_id: int, competitor_product_id: int) -> FactCompetitorMapping | None:

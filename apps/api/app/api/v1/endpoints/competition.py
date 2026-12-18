@@ -1,15 +1,19 @@
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from datetime import datetime, timezone
-
 from app.api.deps import get_db
+from app.core.security import get_current_user
+from app.core.tenant_scope import tenant_id_from_user
 from app.models.dimensions import DimCompetitorBrand, DimCompetitorProduct, DimProduct
 from app.models.facts import FactCompetitorMapping, FactCompetitorPrice
+from app.services.competition.prices import iso_currency, price_upsert_stmt
 from app.services.competition.propose import propose_competitor_mappings
+from app.services.tenant_settings import KEY_COMPETITION_COMPARABILITY, get_setting
 
 router = APIRouter()
 
@@ -28,6 +32,8 @@ class PriceImportRow(BaseModel):
     price: float = Field(gt=0)
     observed_at: datetime | None = None
     channel: str | None = None
+    currency: str | None = None
+    on_promo: bool | None = None
 
 
 class PriceImportBody(BaseModel):
@@ -35,8 +41,16 @@ class PriceImportBody(BaseModel):
 
 
 @router.get("/mappings")
-async def list_mappings(db: AsyncSession = Depends(get_db)):
-    res = await db.execute(select(FactCompetitorMapping))
+async def list_mappings(
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    tenant_id = tenant_id_from_user(user)
+    res = await db.execute(
+        select(FactCompetitorMapping)
+        .join(DimProduct, DimProduct.id == FactCompetitorMapping.product_id)
+        .where(DimProduct.tenant_id == tenant_id)
+    )
     rows = res.scalars().all()
     out = []
     for m in rows:
@@ -61,8 +75,17 @@ async def list_mappings(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/prices")
-async def list_comp_prices(db: AsyncSession = Depends(get_db)):
-    res = await db.execute(select(FactCompetitorPrice).order_by(FactCompetitorPrice.observed_at.desc()))
+async def list_comp_prices(
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    tenant_id = tenant_id_from_user(user)
+    res = await db.execute(
+        select(FactCompetitorPrice)
+        .join(DimCompetitorProduct, DimCompetitorProduct.id == FactCompetitorPrice.competitor_product_id)
+        .where(DimCompetitorProduct.tenant_id == tenant_id)
+        .order_by(FactCompetitorPrice.observed_at.desc())
+    )
     rows = res.scalars().all()
     out = []
     for p in rows:
@@ -73,6 +96,8 @@ async def list_comp_prices(db: AsyncSession = Depends(get_db)):
                 "competitor_sku": comp.sku if comp else None,
                 "observed_at": p.observed_at.isoformat(),
                 "price": float(p.price),
+                "currency": p.currency,
+                "on_promo": p.on_promo,
                 "channel": p.channel,
             }
         )
@@ -154,29 +179,49 @@ async def clear_comp_prices(body: ClearConfirmBody, db: AsyncSession = Depends(g
 
 
 @router.post("/mappings/propose")
-async def propose_mappings(body: ProposeBody | None = None, db: AsyncSession = Depends(get_db)):
-    """Create pending mappings from the saved comparability config.
+async def propose_mappings(
+    body: ProposeBody | None = None,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    """Create pending mappings from this tenant's saved comparability config.
 
-    This route has no tenant, so it cannot read ``competition.comparability``.
-    With no config the scorer inserts nothing. ``min_score`` is recorded and is
-    not the threshold.
+    The market screen calls this route. An unset config inserts nothing.
+    ``min_score`` is recorded and is not the threshold.
     """
     payload = body or ProposeBody()
+    tenant_id = tenant_id_from_user(user)
+
+    def _saved(sync_session):
+        return get_setting(sync_session, tenant_id, KEY_COMPETITION_COMPARABILITY)
+
+    saved = await db.run_sync(_saved)
+    config = saved if isinstance(saved, dict) else None
     return await propose_competitor_mappings(
-        db, min_score=payload.min_score, max_per_product=payload.max_per_product
+        db,
+        min_score=payload.min_score,
+        max_per_product=payload.max_per_product,
+        config=config,
+        tenant_id=tenant_id,
     )
 
 
 @router.post("/prices/import")
-async def import_comp_prices(body: PriceImportBody, db: AsyncSession = Depends(get_db)):
-    """Import competitor price observations against existing competitor SKUs.
+async def import_comp_prices(
+    body: PriceImportBody,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    """Import competitor price observations against this tenant's competitor SKUs.
 
     Does not create competitor products. Unknown SKUs are reported and skipped.
+    The same product, channel, and time updates the existing observation.
     """
     if not body.rows:
         raise HTTPException(status_code=400, detail="rows must not be empty")
     if len(body.rows) > 500:
         raise HTTPException(status_code=400, detail="at most 500 rows per import")
+    tenant_id = tenant_id_from_user(user)
     created = 0
     skipped_unknown: list[str] = []
     for row in body.rows:
@@ -184,20 +229,28 @@ async def import_comp_prices(body: PriceImportBody, db: AsyncSession = Depends(g
         if not sku:
             skipped_unknown.append("")
             continue
-        res = await db.execute(select(DimCompetitorProduct).where(DimCompetitorProduct.sku == sku))
+        res = await db.execute(
+            select(DimCompetitorProduct).where(
+                DimCompetitorProduct.sku == sku,
+                DimCompetitorProduct.tenant_id == tenant_id,
+            )
+        )
         comp = res.scalars().first()
         if not comp:
             skipped_unknown.append(sku)
             continue
-        observed = row.observed_at or datetime.now(timezone.utc)
+        observed = row.observed_at or datetime.now(UTC)
         if observed.tzinfo is None:
-            observed = observed.replace(tzinfo=timezone.utc)
-        db.add(
-            FactCompetitorPrice(
+            observed = observed.replace(tzinfo=UTC)
+        channel = (row.channel or "").strip()[:128] or None
+        await db.execute(
+            price_upsert_stmt(
                 competitor_product_id=comp.id,
                 observed_at=observed,
                 price=row.price,
-                channel=row.channel,
+                currency=iso_currency(row.currency),
+                channel=channel,
+                on_promo=row.on_promo,
             )
         )
         created += 1

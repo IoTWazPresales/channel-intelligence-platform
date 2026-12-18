@@ -6,11 +6,13 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -279,6 +281,15 @@ class DimCompetitorBrand(Base, TimestampMixin):
 
 class DimCompetitorProduct(Base, TimestampMixin):
     __tablename__ = "dim_competitor_product"
+    __table_args__ = (
+        Index(
+            "uq_dim_competitor_product_tenant_page",
+            "tenant_id",
+            "page_url",
+            unique=True,
+            postgresql_where=text("page_url IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     tenant_id: Mapped[str] = mapped_column(

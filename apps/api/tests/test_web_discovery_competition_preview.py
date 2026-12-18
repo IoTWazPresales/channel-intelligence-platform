@@ -15,6 +15,7 @@ from app.services.listing_capture.web_discovery.competition_preview import (
     SITES_MISSING,
     run_competition_preview,
     run_for_session,
+    shelf_from_html,
 )
 from app.services.listing_capture.web_discovery.polite import REFUSED_PRIVATE, REFUSED_ROBOTS
 from app.worker.celery_app import build_beat_schedule
@@ -296,6 +297,49 @@ def test_a_redirect_off_the_site_list_is_not_fetched() -> None:
     assert other not in web.calls
     assert plan["candidates"] == []
     assert plan["refusals"] == [{"url": PAGE, "reason": "host_not_allowed"}]
+
+
+def test_the_same_retailer_shelf_price_scores_a_required_price_band() -> None:
+    html = """<!doctype html><html><head>
+    <script type="application/ld+json">{
+      "@context": "https://schema.org", "@type": "Product",
+      "name": "Notebook 14",
+      "brand": {"@type": "Brand", "name": "Example Brand"},
+      "offers": {
+        "@type": "Offer", "price": "1499.00", "priceCurrency": "USD",
+        "priceSpecification": {
+          "@type": "UnitPriceSpecification", "price": "1699.00",
+          "priceCurrency": "USD", "priceType": "https://schema.org/ListPrice"
+        }
+      }
+    }</script></head><body>Notebook</body></html>"""
+    seen: list[tuple[int, str]] = []
+
+    def shelf_for(product_id: int, host: str) -> tuple[float, str]:
+        seen.append((product_id, host))
+        return (1400.0, "USD")
+
+    plan = run_competition_preview(
+        config=_config(price_required=True),
+        products=(_product(),),
+        search=Search([Hit(PAGE, HOST)]),
+        getter=FakeGetter({PAGE: Fetched(200, html, PAGE)}),
+        shelf_for=shelf_for,
+    )
+    row = plan["candidates"][0]
+    assert seen == [(7, HOST)]
+    assert shelf_from_html(html) == (1499.0, "USD")
+    assert row["price"] == "1499.00" and row["list_price"] == "1699.00" and row["on_promo"] is True
+    assert row["score"] == 1.0 and row["decision"] == "auto" and row["eligible"] is True
+    refused = run_competition_preview(
+        config=_config(price_required=True),
+        products=(_product(),),
+        search=Search([Hit(PAGE, HOST)]),
+        getter=FakeGetter({PAGE: Fetched(200, html, PAGE)}),
+        shelf_for=lambda _product_id, _host: None,
+    )
+    assert refused["candidates"][0]["score"] is None
+    assert "price_uncompared" in refused["candidates"][0]["flags"]
 
 
 def test_a_required_class_or_price_band_stays_ineligible() -> None:

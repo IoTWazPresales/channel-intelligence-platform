@@ -42,6 +42,10 @@ class PageFacts:
     name: str | None = None
     price_amount: Decimal | None = None
     price_currency: str | None = None
+    # The higher price when the offer has both a list price and a current price.
+    list_price: Decimal | None = None
+    # True when the current price is below that list price. A single price is not a promo.
+    on_promo: bool = False
     availability: str | None = None
     url: str = ""
     # Claims that pass normalize_gtin. Invalid check digits stay on ``gtin`` and are not barcodes.
@@ -184,6 +188,82 @@ def _offer(product: dict[str, Any]) -> dict[str, Any]:
     return product
 
 
+_LIST_PRICE = frozenset({"listprice", "regularprice", "srp", "strikethroughprice"})
+_SALE_PRICE = frozenset({"saleprice", "invoiceprice"})
+
+
+def _money(raw: Any, currency: Any, locale: str | None) -> tuple[Decimal | None, str | None]:
+    amount, parsed_currency = _price({"price": raw, "priceCurrency": currency}, locale)
+    code = parsed_currency or (
+        currency.strip().upper() if isinstance(currency, str) and currency.strip() else None
+    )
+    if isinstance(code, str) and not (len(code) == 3 and code.isalpha()):
+        code = None
+    return amount, code
+
+
+def _price_type(node: dict[str, Any]) -> str:
+    raw = node.get("priceType", node.get("price_type"))
+    text = ""
+    if isinstance(raw, str):
+        text = raw
+    elif isinstance(raw, dict):
+        text = str(raw.get("@id") or raw.get("name") or "")
+    return text.rstrip("/").rsplit("/", 1)[-1].rsplit("#", 1)[-1].casefold()
+
+
+def _spec_nodes(value: Any) -> list[dict[str, Any]]:
+    nodes = value if isinstance(value, list) else [value]
+    return [_properties(node) for node in nodes if isinstance(node, dict)]
+
+
+def _shelf_from_offers(product: dict[str, Any], locale: str | None) -> tuple[Decimal | None, str | None, Decimal | None, bool]:
+    """Current shelf price, its currency, the list price, and whether the current price is a promo.
+
+    A sale price and a higher list price in the same currency are was/now. One price is the
+    shelf price and is not a promo. Prices in different currencies are not compared.
+    """
+    current: tuple[Decimal, str | None] | None = None
+    sale: tuple[Decimal, str | None] | None = None
+    listed: tuple[Decimal, str | None] | None = None
+    offers = product.get("offers")
+    offer_nodes = offers if isinstance(offers, list) else [offers]
+    for offer in offer_nodes:
+        if not isinstance(offer, dict):
+            continue
+        props = _properties(offer)
+        amount, currency = _money(props.get("price"), props.get("priceCurrency"), locale)
+        if amount is not None and amount > 0:
+            kind = _price_type(props)
+            if kind in _SALE_PRICE and sale is None:
+                sale = (amount, currency)
+            elif kind in _LIST_PRICE and listed is None:
+                listed = (amount, currency)
+            elif current is None:
+                current = (amount, currency)
+        for spec in _spec_nodes(props.get("priceSpecification")):
+            spec_amount, spec_currency = _money(spec.get("price"), spec.get("priceCurrency") or currency, locale)
+            if spec_amount is None or spec_amount <= 0:
+                continue
+            kind = _price_type(spec)
+            if kind in _SALE_PRICE and sale is None:
+                sale = (spec_amount, spec_currency)
+            elif kind in _LIST_PRICE and listed is None:
+                listed = (spec_amount, spec_currency)
+    now = sale or current
+    if now is None and listed is not None:
+        now = listed
+        listed = None
+    if now is None:
+        return None, None, None, False
+    was: Decimal | None = None
+    promo = False
+    if listed is not None and (listed[1] or "") == (now[1] or "") and listed[0] > now[0]:
+        was = listed[0]
+        promo = True
+    return now[0], now[1], was, promo
+
+
 def _price(offer: dict[str, Any], locale: str | None = None) -> tuple[Decimal | None, str | None]:
     raw = _first(offer, "price")
     currency = _first(offer, "priceCurrency")
@@ -265,7 +345,10 @@ def page_facts_from_html(html: str, url: str = "", *, locale: str | None = None)
         products = [_opengraph(extracted.get("opengraph", []))]
     product = products[0]
     offer = _offer(product)
-    amount, currency = _price(offer, locale)
+    amount, currency, list_price, on_promo = _shelf_from_offers(product, locale)
+    if amount is None:
+        amount, currency = _price(offer, locale)
+        list_price, on_promo = None, False
     raw_gtins = _values(products, *_GTIN_KEYS)
     barcode_gtins, invalid_gtins = _barcode_claims(raw_gtins)
     return PageFacts(
@@ -277,6 +360,8 @@ def page_facts_from_html(html: str, url: str = "", *, locale: str | None = None)
         name=_first(product, "name"),
         price_amount=amount,
         price_currency=currency,
+        list_price=list_price,
+        on_promo=on_promo,
         availability=_first(offer, "availability"),
         url=_url(_first(product, "url"), url),
         barcode_gtins=barcode_gtins,

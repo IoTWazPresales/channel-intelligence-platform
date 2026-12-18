@@ -38,6 +38,8 @@ PLAN_TTL_SECONDS = 24 * 60 * 60
 
 ParseHtml = Callable[..., PageFacts]
 SearchFn = Callable[[str], Any]
+# product id, retailer host -> current shelf price and its ISO currency.
+ShelfFn = Callable[[int, str], tuple[float, str] | None]
 
 
 @dataclass(frozen=True)
@@ -112,6 +114,7 @@ def run_competition_preview(
     getter: Any,
     excluded_domains: Sequence[str] = (),
     parse_html: ParseHtml = page_facts_from_html,
+    shelf_for: ShelfFn | None = None,
 ) -> dict[str, Any]:
     """Build one preview plan. ``getter`` is the only way a page is fetched."""
     refusal = _list_refusal(config)
@@ -161,7 +164,7 @@ def run_competition_preview(
                 {"url": url, "product_id": product.product_id, "sku": product.sku, "reason": "brand"}
             )
             continue
-        candidates.append(_candidate(product, facts, config))
+        candidates.append(_candidate(product, facts, config, shelf_for))
     return {
         "status": STATUS_DONE,
         "error": None,
@@ -224,12 +227,16 @@ def run_for_session(
         )
         for row in rows
     ]
+
+    def shelf_for(product_id: int, host: str) -> tuple[float, str] | None:
+        return load_shelf_price(session, tenant_id, product_id, host)
     return run_competition_preview(
         config=config,
         products=products,
         search=search,
         getter=getter,
         excluded_domains=[str(domain) for domain in excluded],
+        shelf_for=shelf_for,
     )
 
 
@@ -336,8 +343,27 @@ def _catalogue_attributes(specs: Any, config: Mapping[str, Any]) -> dict[str, st
     return text
 
 
-def _candidate(product: OwnProduct, facts: PageFacts, config: dict[str, Any]) -> dict[str, Any]:
+def _candidate(
+    product: OwnProduct,
+    facts: PageFacts,
+    config: dict[str, Any],
+    shelf_for: ShelfFn | None = None,
+) -> dict[str, Any]:
     currency = facts.price_currency if _iso_currency(facts.price_currency) else None
+    shelf_price = product.shelf_price
+    shelf_currency = product.price_currency if _iso_currency(product.price_currency) else None
+    host = _host(urlsplit(facts.url or "").hostname or "")
+    if shelf_price is None and shelf_for is not None and host:
+        found = shelf_for(product.product_id, host)
+        if (
+            found is not None
+            and isinstance(found[0], (int, float))
+            and not isinstance(found[0], bool)
+            and found[0] > 0
+            and _iso_currency(found[1])
+        ):
+            shelf_price = float(found[0])
+            shelf_currency = found[1]
     page_attributes = {name: value for name, value in facts.additional_properties}
     result = score_competitor_candidate(
         InternalProductProfile(
@@ -345,9 +371,9 @@ def _candidate(product: OwnProduct, facts: PageFacts, config: dict[str, Any]) ->
             category=product.category,
             form_factor=None,
             spec_tokens=[],
-            internal_price=product.shelf_price,
+            internal_price=shelf_price,
             attributes=product.attributes,
-            price_currency=product.price_currency,
+            price_currency=shelf_currency,
         ),
         CompetitorCandidate(
             title=facts.name or "",
@@ -374,7 +400,9 @@ def _candidate(product: OwnProduct, facts: PageFacts, config: dict[str, Any]) ->
         "brand": facts.brand,
         "name": facts.name,
         "price": None if facts.price_amount is None else str(facts.price_amount),
+        "list_price": None if facts.list_price is None else str(facts.list_price),
         "currency": currency,
+        "on_promo": bool(facts.on_promo),
         "eligible": eligible,
         "score": result.score,
         "decision": result.decision,
@@ -385,3 +413,54 @@ def _candidate(product: OwnProduct, facts: PageFacts, config: dict[str, Any]) ->
 
 def _iso_currency(value: str | None) -> bool:
     return isinstance(value, str) and len(value) == 3 and value.isalpha() and value.isupper()
+
+
+def shelf_from_html(html: str) -> tuple[float, str] | None:
+    """Current shelf price from stored page HTML. Does not fetch."""
+    facts = page_facts_from_html(html or "")
+    if (
+        facts.price_amount is None
+        or facts.price_amount <= 0
+        or not _iso_currency(facts.price_currency)
+    ):
+        return None
+    return float(facts.price_amount), str(facts.price_currency)
+
+
+def load_shelf_price(session: Any, tenant_id: str, product_id: int, host: str) -> tuple[float, str] | None:
+    """Latest stored listing snapshot for this product on this retailer host.
+
+    The snapshot is parsed again. The listing's extracted price is not used,
+    because that column has no currency.
+    """
+    from sqlalchemy import select
+
+    from app.models.dimensions import DimCustomer
+    from app.models.listing_capture import CustomerListing, ListingObservation
+
+    wanted = _host(host)
+    if not wanted:
+        return None
+    rows = session.execute(
+        select(CustomerListing.url, ListingObservation.id)
+        .join(DimCustomer, DimCustomer.id == CustomerListing.customer_id)
+        .join(ListingObservation, ListingObservation.listing_id == CustomerListing.id)
+        .where(
+            DimCustomer.tenant_id == tenant_id,
+            CustomerListing.product_id == product_id,
+            ListingObservation.raw_snapshot.is_not(None),
+        )
+        .order_by(ListingObservation.fetched_at.desc())
+    ).all()
+    for url, observation_id in rows:
+        if _host(urlsplit(str(url)).hostname or "") != wanted:
+            continue
+        observation = session.get(ListingObservation, observation_id)
+        raw = None if observation is None else observation.raw_snapshot
+        if not raw:
+            continue
+        html = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+        found = shelf_from_html(html)
+        if found is not None:
+            return found
+    return None

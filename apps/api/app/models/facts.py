@@ -349,6 +349,8 @@ class FactCompetitorPrice(Base, TimestampMixin):
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     price: Mapped[float] = mapped_column(Numeric(18, 4), nullable=False)
     currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    # Null on rows stored before the promo flag existed. False is a known single price.
+    on_promo: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     channel: Mapped[str | None] = mapped_column(String(128), nullable=True)
     source_job_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("import_job.id"), nullable=True)
 

@@ -13,6 +13,7 @@ from app.services.competition.propose import (
     _candidate_profile,
     _internal_profile,
     _spec_tokens,
+    products_for_tenant,
     propose_competitor_mappings,
 )
 
@@ -198,3 +199,18 @@ async def test_unset_propose_does_not_query_or_insert():
     result = await propose_competitor_mappings(_UnusedDb(), min_score=0.4)
     assert result["created"] == 0 and result["state"] == "unset"
     assert result["requested_min_score"] == 0.4
+    again = await propose_competitor_mappings(
+        _UnusedDb(), config={"approval": {"review_min": 0.7}}, tenant_id=None
+    )
+    assert again["state"] == "unset"
+
+
+def test_propose_reads_only_the_callers_tenant():
+    from sqlalchemy.dialects import postgresql
+
+    sql = str(
+        products_for_tenant("tenant-a").compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "tenant-a" in sql
