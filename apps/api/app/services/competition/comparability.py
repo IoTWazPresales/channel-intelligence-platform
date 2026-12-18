@@ -23,8 +23,12 @@ ATTRIBUTE_MATCH = {
 
 _CLASS_ID = re.compile(r"^[a-z0-9]+(?:[-:][a-z0-9]+)*$")
 _TOKEN = re.compile(r"[a-z0-9]+")
-_SIZE = re.compile(r"^\d+(?:gb|mb|tb)$")
-_UNIT_WORD = re.compile(r"^(?:gb|mb|tb|inch|inches|in)$")
+# Joined size, including the GB abbreviation "g" that parse_quantity already accepts.
+_SIZE = re.compile(r"^\d+(?:g|gb|mb|tb)$")
+# "in" is not here: it is also the English word, and must not delete the model number.
+_UNIT_WORD = re.compile(r"^(?:gb|mb|tb|inch|inches)$")
+# Letters then a short generation: gddr6, ddr5, lpddr5x, hbm2e. Not a model number.
+_MEMORY_TYPE = re.compile(r"^[a-z]{3,}\d{1,2}[a-z]*$")
 _QUANTITY = re.compile(
     r"^(?P<num>\d+(?:\.\d+)?)(?:-|\s)*(?P<unit>gb|g|inch|inches|in|\")?$",
     re.IGNORECASE,
@@ -46,12 +50,17 @@ _MAX_EXCLUSIONS = 200
 def normalise_class(raw: str | None, corrections: Mapping[str, str] | None = None) -> str | None:
     """Class id from the model span of a spec string.
 
-    Memory sizes are left out wherever they sit: a joined size such as "8GB", or a
-    number written next to a unit such as "8 GB". The span then starts at the first
-    remaining token that contains a digit and keeps any tokens after it. Hyphens and
-    spaces split the same way, so a leading brand word does not change the id. A
-    correction keyed by the case-folded text wins. A string with no model number,
-    or only a bare amount, is not a class. No brand or token list is consulted.
+    Spec noise is left out wherever it sits, by one rule and no name list. A memory
+    size is joined ("8GB", "8G") or a number beside gb, mb, tb, inch, or inches.
+    A bare memory amount is a power of two, or three times a power of two, from 4
+    or 12 through 8192, so "RAM 16" is an amount and "4060" is not. A memory-type
+    word is letters then a short generation number. The unit word "in" is removed
+    and does not remove the number before it. A lone "g" removes only a memory
+    amount or a one- or two-digit number. The span then starts at the first
+    remaining token that contains a digit and keeps any tokens after it, so a
+    letter suffix such as Ti stays and is a different id. Hyphens and spaces split
+    the same way. A correction keyed by the case-folded text wins. A string with
+    no model number, or only an amount, is not a class.
     """
     if raw is None:
         return None
@@ -74,12 +83,47 @@ def normalise_class(raw: str | None, corrections: Mapping[str, str] | None = Non
     return "-".join(span)
 
 
+def _memory_quantity(token: str) -> bool:
+    """A bare memory amount: 2^n (n >= 2) or 3 * 2^n (n >= 2), from 4 through 8192.
+
+    16, 24 and 128 are amounts. 3, 5, 7 and 9 are series numbers. 4060 is a model
+    number. The test is the number, not a stored list of sizes.
+    """
+    if not token.isdigit() or len(token) > 4:
+        return False
+    value = int(token)
+    if value < 4 or value > 8192:
+        return False
+    if value & (value - 1) == 0:
+        return True
+    if value % 3 != 0:
+        return False
+    third = value // 3
+    return third >= 4 and third & (third - 1) == 0
+
+
+def _g_takes_previous(token: str) -> bool:
+    """A lone g means GB on a memory amount or a short number, not on a model number."""
+    if _memory_quantity(token):
+        return True
+    if not token.isdigit() or len(token) > 2:
+        return False
+    return int(token) > 0
+
+
 def _without_memory_sizes(tokens: list[str]) -> list[str]:
-    """Drop a memory size wherever it sits, including a number written beside its unit."""
+    """Drop spec noise wherever it sits, and leave the model span."""
     drop: set[int] = set()
     for index, token in enumerate(tokens):
-        if _SIZE.fullmatch(token):
+        if _SIZE.fullmatch(token) or _MEMORY_TYPE.fullmatch(token) or _memory_quantity(token):
             drop.add(index)
+        elif token == "in":
+            drop.add(index)
+        elif token == "g":
+            drop.add(index)
+            previous = index - 1
+            if previous >= 0 and _g_takes_previous(tokens[previous]):
+                drop.add(previous)
         elif _UNIT_WORD.fullmatch(token):
             drop.add(index)
             previous = index - 1

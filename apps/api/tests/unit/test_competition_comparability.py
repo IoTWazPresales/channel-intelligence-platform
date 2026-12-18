@@ -124,6 +124,41 @@ def test_class_id_uses_the_model_span_and_a_steward_correction():
     assert normalise_class("Intel Core i7-1355U", {"intel core i7-1355u": "kept:model:1"}) == "kept:model:1"
 
 
+def test_class_id_leaves_out_spec_noise_without_a_name_list():
+    """8G, a memory-type word, a bare amount, and the word "in" do not split the id."""
+    assert normalise_class("RTX 4060 8G") == "4060"
+    assert normalise_class("RTX 4060 8 G") == "4060"
+    assert normalise_class("8G RTX 4060") == "4060"
+    assert normalise_class("RTX 4060 GDDR6") == "4060"
+    assert normalise_class("RTX 4060 8 GB GDDR6") == "4060"
+    assert normalise_class("RTX 4060 8G GDDR6") == "4060"
+    assert normalise_class("RTX 4060 Ti GDDR6") == "4060-ti"
+    assert normalise_class("NVIDIA GeForce RTX 4060 Ti 8G GDDR6") == "4060-ti"
+    assert normalise_class("RTX 4060") != normalise_class("RTX 4060 Ti")
+    assert normalise_class("RTX 4060 in 8GB") == "4060"
+    assert normalise_class("RTX 4060 in 8 GB") == "4060"
+    assert normalise_class("RTX 4060 in") == "4060"
+    assert normalise_class("RTX 4060 16") == "4060"
+    assert normalise_class("RTX 4060 8") == "4060"
+    assert normalise_class("RAM 16") is None
+    assert normalise_class("RAM 12") is None
+    assert normalise_class("RAM 24") is None
+    assert normalise_class("RAM 128") is None
+    assert normalise_class("16") is None
+    assert normalise_class("16 GB") is None
+    assert normalise_class("GDDR6") is None
+    assert normalise_class("DDR5") is None
+    assert normalise_class("AMD Ryzen 7 7735HS") == "7-7735hs"
+    assert normalise_class("AMD Ryzen 7 7735HS LPDDR5X") == "7-7735hs"
+    assert normalise_class("AMD Ryzen 5 7640HS") == "5-7640hs"
+    assert normalise_class("AMD Ryzen 3 7320U") == "3-7320u"
+    assert normalise_class("RTX 4090") == "4090"
+    assert normalise_class("RTX 4080") == "4080"
+    assert normalise_class("UHD 630") == "630"
+    assert parse_quantity("8G") == 8
+    assert parse_quantity("8g") == 8
+
+
 def test_quantity_keeps_gb_and_inches_and_does_not_convert_other_units():
     assert parse_quantity("16 GB") == 16
     assert parse_quantity("15.6\"") == 15.6
