@@ -1,7 +1,12 @@
 # CURRENT state
 
-**Last updated:** 2026-12-18 (competition preview committed, not deployed).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Preview `cfb306b6`, page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+**Last updated:** 2026-12-18 (class-id rule committed, not deployed).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Class ids `b34fbf75`, preview `cfb306b6`, page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+
+## Class ids (18 Dec, committed, not deployed)
+
+- `b34fbf75`. Spec noise is left out of `normalise_class` by structure, with no brand, GPU-name, or memory-type list. A joined `8G`, a lone `g` on a short number, a bare memory amount (a power of two, or three times a power of two), a memory-type word (letters then a short generation), and the unit word `in` are left out. `in` does not remove the model number before it. `RTX 4060` and `RTX 4060 Ti` stay different. `16`, `16 GB`, and `RAM 16` are not classes. `Ryzen 7 7735HS` stays `7-7735hs`. Not deployed.
+- Direct pytest on the merged tree: comparability unit file, 14 passed. The unit conftest forbids a database connection. No web file changed. Opus PASS WITH FINDINGS. Opus could not run git or pytest (`SESSION_PUSH_REQUIRED` on its shell). Leftovers are BACKLOG-321.
 
 ## Competition preview (18 Dec, committed, not deployed)
 

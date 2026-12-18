@@ -4773,7 +4773,9 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 **TRIGGER** — Warren merges 11/1910, or a new import creates another hyphen or "Corporation" twin.
 
-## BACKLOG-315 — Class ids still split on a few catalogue spellings (open, 18 Dec 2026)
+## BACKLOG-315 — Class ids still split on a few catalogue spellings (done, 18 Dec 2026)
+
+**Status** — **Done** 18 Dec 2026, `b34fbf75`. One structural rule leaves out a joined `8G`, a memory-type word, a bare memory amount such as `RAM 16`, and the unit word `in`. `in` does not remove the model number. No name list. Comparability unit tests 14 passed. No database. Not deployed. Leftovers are BACKLOG-321.
 
 **Idea** — `normalise_class` drops a memory size written as `8GB` or `8 GB` wherever it sits, then takes the model span. Opus PASS WITH FINDINGS on `593fd2ea` left four spellings that still change the id: `8G` stays (`4060-8g`) while `parse_quantity` treats `g` as GB; a memory-type word stays (`4060-gddr6`); `RAM 16` with no unit becomes class `16`; the unit word `in` drops the number before it.
 
@@ -4847,12 +4849,26 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 **Idea** — A competition candidate can be `eligible` when its required non-class attributes are present. `score` is null and the row is flagged `unscored`. A required class flags `class_comparison_held` and is not compared. A required price band flags `price_uncompared`. Nothing is auto-approved.
 
-**Why** — `score_competitor_candidate` still uses the no-config weights, and `normalise_class` must not run on catalogue text until BACKLOG-315 is resolved. Confirming an `eligible` row would treat missing evidence as a pass.
+**Why** — `score_competitor_candidate` still uses the no-config weights. Confirming an `eligible` row would treat missing evidence as a pass. BACKLOG-315 is done (`b34fbf75`), so `normalise_class` may run on catalogue text.
 
-**What** — Score from the saved comparability config, without those no-config weights and without `normalise_class` until BACKLOG-315 is waived. Do not confirm a row from `eligible` alone.
+**What** — Score from the saved comparability config, without those no-config weights. Do not confirm a row from `eligible` alone.
 
 **Out of scope** — Baking weights, brands, or class tokens into code. Applying `20261218_0070` to `cip`.
 
-**TRIGGER** — Before a preview candidate is confirmed into a mapping (C5), or when BACKLOG-315 is resolved or waived.
+**TRIGGER** — Before a preview candidate is confirmed into a mapping (C5). BACKLOG-315 is resolved, so the class-id half of this trigger has fired.
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/C4-r2.md`.
+
+## BACKLOG-321 — Class ids still miss some model numbers and keep some trailing words (open, 18 Dec 2026)
+
+**Idea** — After `b34fbf75`, a bare power-of-two amount is left out of the class id. `AMD Radeon Vega 8 Graphics` therefore has no digit left and is not a class, while `Vega 7 Graphics` stays `7-graphics`. A brand joined to its series (`Ryzen7`, `Corei7`) matches the memory-type pattern and the series token is dropped. A bare `6` is not an amount, so `RTX 4050 6` stays `4050-6` while `RTX 4050 6G` is `4050`. Words after the model (`VRAM`, `Laptop GPU`) stay in the id; that span rule is older than this commit.
+
+**Why** — The four spellings in BACKLOG-315 are fixed, and a steward correction still replaces an id. These leftovers matter once catalogue text for integrated GPUs, joined series tokens, or a bare 6 GB is classified. They are deferrable until that text is actually scored.
+
+**What** — Keep a small model number that is the class (Vega 8) while `RAM 16` stays "not a class". Do not treat a joined series token as a memory type. Treat a bare 6 as a memory amount. Do not add a brand or GPU-name list.
+
+**Out of scope** — Seeded weights. The customer-name normaliser. Changing `4060` vs `4060-ti`.
+
+**TRIGGER** — Before `normalise_class` is used on catalogue text that includes an integrated GPU whose model number is a memory amount, a joined series token, or a bare 6.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/315.md`.
