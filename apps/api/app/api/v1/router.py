@@ -90,6 +90,7 @@ from app.api.v1.endpoints import (
     dev_wipe,
     catalog,
     competition,
+    competition_discovery,
     customers,
     dashboard,
     distributors,
@@ -172,6 +173,11 @@ api_router.include_router(
 api_router.include_router(sell_through.router, prefix="/sell-through", tags=["sell-through"])
 api_router.include_router(
     listing_discovery.router, prefix="/listing-capture/discovery", tags=["listing-discovery"]
+)
+api_router.include_router(
+    competition_discovery.router,
+    prefix="/listing-capture/competition",
+    tags=["competition-discovery"],
 )
 api_router.include_router(listing_capture.router, prefix="/listing-capture", tags=["listing-capture"])
 api_router.include_router(inbound_shipments.router, prefix="/inbound-shipments", tags=["inbound-shipments"])

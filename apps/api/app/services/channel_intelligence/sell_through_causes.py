@@ -348,7 +348,10 @@ def _competitor_prices(session: Session, products: Iterable[int]) -> tuple[dict[
             FactCompetitorPrice,
             and_(FactCompetitorPrice.competitor_product_id == DimCompetitorProduct.id, FactCompetitorPrice.observed_at == latest.c.t),
         )
-        .where(FactCompetitorMapping.product_id.in_(list(products)), FactCompetitorMapping.approval_status == "approved")
+        .where(
+            FactCompetitorMapping.product_id.in_(list(products)),
+            FactCompetitorMapping.approval_status.in_(("approved", "auto")),
+        )
     )
     out: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for r in rows:

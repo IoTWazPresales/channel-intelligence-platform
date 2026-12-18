@@ -170,6 +170,10 @@ def run_competition_preview(
         "excluded": excluded_rows,
         "mapping_rows": 0,
         "price_rows": 0,
+        "approval": {
+            "auto_min": float(config["approval"]["auto_min"]),
+            "review_min": float(config["approval"]["review_min"]),
+        },
     }
 
 

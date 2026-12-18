@@ -382,7 +382,7 @@ def _approved_competitor_prices(session: Session, product_id: int) -> list[dict[
         )
         .where(
             FactCompetitorMapping.product_id == int(product_id),
-            FactCompetitorMapping.approval_status == "approved",
+            FactCompetitorMapping.approval_status.in_(("approved", "auto")),
         )
         .order_by(FactCompetitorPrice.observed_at.desc())
     ).all()
