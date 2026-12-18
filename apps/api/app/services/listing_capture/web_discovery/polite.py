@@ -2,10 +2,12 @@
 
 For each request it:
 
-1. checks the 24 h HTTP cache (a hit sends nothing),
-2. checks robots.txt for the host (a disallowed URL sends no request),
-3. sends through the shared ``SiteFetchGate`` under a gate key,
-4. follows redirects itself, checking robots and the gate on every hop.
+1. refuses a host outside the caller's allow-list, before the cache is read,
+2. checks the 24 h HTTP cache (a hit sends nothing) and withholds a cached
+   body whose final host is outside that allow-list,
+3. checks robots.txt for the host (a disallowed URL sends no request),
+4. sends through the shared ``SiteFetchGate`` under a gate key,
+5. follows redirects itself, checking the allow-list, robots and the gate on every hop.
 
 ``guarded_call`` applies the same robots, spacing, pause and time-budget policy once at a
 third-party client's call boundary. Such a client owns its internal HTTP requests; those
@@ -239,9 +241,15 @@ class PoliteGetter:
         spacing: float | None = None,
         allowed_hosts: frozenset[str] | None = None,
     ) -> Fetched:
+        requested = (urlsplit(url).hostname or "").lower()
+        if allowed_hosts is not None and requested not in allowed_hosts:
+            return Fetched(0, "", url, refused=REFUSED_HOST)
         cached = self.cache.get_response(url)
         if cached is not None:
             status, body, final_url = cached
+            final_host = (urlsplit(final_url).hostname or "").lower()
+            if allowed_hosts is not None and final_host not in allowed_hosts:
+                return Fetched(0, "", final_url or url, refused=REFUSED_HOST)
             return Fetched(status, body, final_url, from_cache=True)
         first_host = (urlsplit(url).hostname or "").lower()
         current = url

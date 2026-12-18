@@ -5,21 +5,25 @@ comparability config, brand list, site list, or category list refuses the run
 before any fetch. A robots or private-address refusal is kept on that URL and
 the run still finishes.
 
-This module does not call ``normalise_class`` or ``score_competitor_candidate``.
-Class comparison is held (BACKLOG-315), and the scorer's no-config weights are
-not the live ranking rule. A candidate can be eligible only when every required
-non-class attribute is present. ``unscored`` stays on the row until a config-aware
-score exists. Nothing is auto-approved and nothing is inserted.
+Each candidate is scored with ``score_competitor_candidate`` and the saved
+config. ``eligible`` is true only when that score is present and the decision
+is auto or review. A missing score is not treated as a pass. Nothing is
+auto-approved and nothing is inserted.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
+from app.services.competition.matching import (
+    CompetitorCandidate,
+    InternalProductProfile,
+    score_competitor_candidate,
+)
 from app.services.listing_capture.web_discovery.gtin import normalize_gtin
 from app.services.listing_capture.web_discovery.page_facts import PageFacts, page_facts_from_html
 
@@ -44,6 +48,9 @@ class OwnProduct:
     category: str | None = None
     ean: str | None = None
     upc: str | None = None
+    attributes: Mapping[str, str] = field(default_factory=dict)
+    shelf_price: float | None = None
+    price_currency: str | None = None
 
 
 class StoreUnavailable(Exception):
@@ -198,6 +205,7 @@ def run_for_session(
             DimProduct.category,
             DimProduct.ean,
             DimProduct.upc,
+            DimProduct.specs_json,
         ).where(DimProduct.tenant_id == tenant_id, DimProduct.category.in_(labels))
     ).all()
     products = [
@@ -208,6 +216,7 @@ def run_for_session(
             category=None if row.category is None else str(row.category),
             ean=None if row.ean is None else str(row.ean),
             upc=None if row.upc is None else str(row.upc),
+            attributes=_catalogue_attributes(row.specs_json, config),
         )
         for row in rows
     ]
@@ -304,26 +313,55 @@ def _fetch_reason(fetched: Any, sites: set[str]) -> str | None:
     return None
 
 
+def _catalogue_attributes(specs: Any, config: Mapping[str, Any]) -> dict[str, str]:
+    """Values stored under the comparability attribute keys. Other keys are not read."""
+    if not isinstance(specs, dict):
+        return {}
+    wanted = {
+        str(attribute.get("key"))
+        for attribute in config.get("attributes") or []
+        if attribute.get("key") and attribute.get("key") != "price_band"
+    }
+    text: dict[str, str] = {}
+    for key in wanted:
+        value = specs.get(key)
+        if isinstance(value, bool) or value is None:
+            continue
+        if isinstance(value, (str, int, float)) and str(value).strip():
+            text[key] = str(value)
+    return text
+
+
 def _candidate(product: OwnProduct, facts: PageFacts, config: dict[str, Any]) -> dict[str, Any]:
-    names = {name for name, _value in facts.additional_properties}
-    flags = ["unscored", *facts.flags]
-    for attribute in config.get("attributes") or []:
-        if not attribute.get("required"):
-            continue
-        key = str(attribute.get("key") or "")
-        if attribute.get("match") == "class":
-            flags.append("class_comparison_held")
-            continue
-        if key == "price_band":
-            flags.append("price_uncompared")
-            continue
-        if key and key not in names:
-            flags.append("spec_missing")
     currency = facts.price_currency if _iso_currency(facts.price_currency) else None
+    page_attributes = {name: value for name, value in facts.additional_properties}
+    result = score_competitor_candidate(
+        InternalProductProfile(
+            title=product.name,
+            category=product.category,
+            form_factor=None,
+            spec_tokens=[],
+            internal_price=product.shelf_price,
+            attributes=product.attributes,
+            price_currency=product.price_currency,
+        ),
+        CompetitorCandidate(
+            title=facts.name or "",
+            category=None,
+            form_factor=None,
+            spec_tokens=[],
+            competitor_price=None if facts.price_amount is None else float(facts.price_amount),
+            attributes=page_attributes,
+            price_currency=currency,
+        ),
+        config,
+    )
+    flags = [*result.flags, *facts.flags]
     if facts.price_amount is not None and currency is None:
         flags.append("currency_unknown")
     ordered = tuple(dict.fromkeys(flags))
-    blocking = {"spec_missing", "class_comparison_held", "price_uncompared"}
+    # A boolean is not written into the score. No score means the row cannot be confirmed.
+    eligible = result.score is not None and result.decision in {"auto", "review"}
     return {
         "id": f"{product.product_id}|{facts.url}",
         "product_id": product.product_id,
@@ -333,8 +371,9 @@ def _candidate(product: OwnProduct, facts: PageFacts, config: dict[str, Any]) ->
         "name": facts.name,
         "price": None if facts.price_amount is None else str(facts.price_amount),
         "currency": currency,
-        "eligible": not blocking.intersection(ordered),
-        "score": None,
+        "eligible": eligible,
+        "score": result.score,
+        "decision": result.decision,
         "flags": ordered,
         "properties": list(facts.additional_properties),
     }

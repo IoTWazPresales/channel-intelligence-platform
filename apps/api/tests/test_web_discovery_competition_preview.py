@@ -120,12 +120,11 @@ def _page(*, gtin: str = "036000291452", ram: str | None = "16", currency: str |
     }}</script></head><body>Notebook</body></html>"""
 
 
-def test_preview_does_not_classify_or_use_the_no_config_scorer() -> None:
+def test_preview_scores_from_the_saved_config() -> None:
     import app.services.listing_capture.web_discovery.competition_preview as preview
 
     source = inspect.getsource(preview)
-    assert "normalise_class(" not in source
-    assert "score_competitor_candidate(" not in source
+    assert "score_competitor_candidate(" in source
 
 
 def test_missing_settings_do_not_search_or_fetch() -> None:
@@ -267,7 +266,7 @@ def test_a_missing_required_attribute_does_not_stop_the_complete_page() -> None:
     )
     plan = run_competition_preview(
         config=_config(ram_required=True),
-        products=(_product(),),
+        products=(_product(attributes={"ram_gb": "16"}),),
         search=Search([Hit(complete, HOST), Hit(incomplete, HOST)]),
         getter=getter,
     )
@@ -275,10 +274,13 @@ def test_a_missing_required_attribute_does_not_stop_the_complete_page() -> None:
     assert plan["status"] == "done"
     assert set(by_url) == {complete, incomplete}
     assert by_url[incomplete]["eligible"] is False
+    assert by_url[incomplete]["score"] is None
     assert "spec_missing" in by_url[incomplete]["flags"]
     assert "spec_missing" not in by_url[complete]["flags"]
+    assert by_url[complete]["score"] == 1.0
+    assert by_url[complete]["decision"] == "auto"
     assert by_url[complete]["eligible"] is True
-    assert by_url[complete]["score"] is None and "unscored" in by_url[complete]["flags"]
+    assert by_url[complete]["score"] is not by_url[complete]["eligible"]
     assert plan["mapping_rows"] == 0 and plan["price_rows"] == 0
 
 
@@ -308,7 +310,33 @@ def test_a_required_class_or_price_band_stays_ineligible() -> None:
     )
     row = plan["candidates"][0]
     assert plan["status"] == "done" and row["eligible"] is False and row["score"] is None
-    assert "class_comparison_held" in row["flags"] and "price_uncompared" in row["flags"]
+    assert "spec_missing" in row["flags"] and "price_uncompared" in row["flags"]
+    assert row["score"] is not row["eligible"]
+
+
+def test_a_cached_page_outside_the_allow_list_is_not_returned() -> None:
+    web = FakeWeb({PAGE: _page()})
+    getter = make_getter(web)
+    first = getter.get(PAGE, gate_key="competition", allowed_hosts=frozenset({HOST}))
+    assert first.status == 200 and first.from_cache is False
+    refused = getter.get(PAGE, gate_key="competition", allowed_hosts=frozenset({"other.example.test"}))
+    assert refused.refused == "host_not_allowed" and refused.from_cache is False
+    assert web.page_calls() == [PAGE]
+
+
+def test_a_redirect_onto_a_listed_but_excluded_host_is_not_fetched() -> None:
+    other = "https://other.example.test/p"
+    web = FakeWeb({PAGE: (301, "", other), other: _page()})
+    plan = run_competition_preview(
+        config=_config(sites=[HOST, "other.example.test"]),
+        products=(_product(),),
+        search=Search([Hit(PAGE, HOST)]),
+        getter=make_getter(web),
+        excluded_domains=["other.example.test"],
+    )
+    assert other not in web.calls
+    assert plan["candidates"] == []
+    assert plan["refusals"] == [{"url": PAGE, "reason": "host_not_allowed"}]
 
 
 def test_a_price_without_currency_is_not_stored() -> None:

@@ -1,9 +1,15 @@
-"""Deterministic competitor mapping scores with explainable factors."""
+"""Competitor scores from the saved comparability config.
+
+An unset config is not scored. There is no stand-in weight for a missing setting.
+``eligible`` is not a score.
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-import re
+from dataclasses import dataclass, field
+from typing import Any, Mapping
+
+from app.services.competition.comparability import normalise_class, parse_quantity
 
 
 @dataclass(frozen=True)
@@ -13,6 +19,8 @@ class InternalProductProfile:
     form_factor: str | None
     spec_tokens: list[str]
     internal_price: float | None
+    attributes: Mapping[str, str] = field(default_factory=dict)
+    price_currency: str | None = None
 
 
 @dataclass(frozen=True)
@@ -22,74 +30,140 @@ class CompetitorCandidate:
     form_factor: str | None
     spec_tokens: list[str]
     competitor_price: float | None
+    attributes: Mapping[str, str] = field(default_factory=dict)
+    price_currency: str | None = None
 
 
 @dataclass(frozen=True)
 class CompetitorMatchResult:
-    score: float
+    score: float | None
     explanation: str
     factors: dict
-
-
-def _tokenize(text: str) -> set[str]:
-    return {t for t in re.split(r"[^a-z0-9]+", text.lower()) if len(t) > 2}
-
-
-def _jaccard(a: set[str], b: set[str]) -> float:
-    if not a and not b:
-        return 1.0
-    if not a or not b:
-        return 0.0
-    inter = len(a & b)
-    union = len(a | b)
-    return inter / union if union else 0.0
-
-
-def _category_match(a: str | None, b: str | None) -> float:
-    if not a or not b:
-        return 0.5
-    return 1.0 if a.strip().lower() == b.strip().lower() else 0.0
-
-
-def _form_match(a: str | None, b: str | None) -> float:
-    if not a or not b:
-        return 0.5
-    return 1.0 if a.strip().lower() == b.strip().lower() else 0.0
-
-
-def _price_band_proximity(p1: float | None, p2: float | None) -> float:
-    if not p1 or not p2 or p1 <= 0 or p2 <= 0:
-        return 0.5
-    ratio = min(p1, p2) / max(p1, p2)
-    return float(ratio)
+    flags: tuple[str, ...] = ()
+    decision: str | None = None
 
 
 def score_competitor_candidate(
-    internal: InternalProductProfile, candidate: CompetitorCandidate
+    internal: InternalProductProfile,
+    candidate: CompetitorCandidate,
+    config: Mapping[str, Any] | None = None,
 ) -> CompetitorMatchResult:
-    cat = _category_match(internal.category, candidate.category)
-    form = _form_match(internal.form_factor, candidate.form_factor)
-    spec_sim = _jaccard(set(internal.spec_tokens), set(candidate.spec_tokens))
-    text_sim = _jaccard(_tokenize(internal.title), _tokenize(candidate.title))
-    price_sim = _price_band_proximity(internal.internal_price, candidate.competitor_price)
+    """Score one pair from the saved config.
 
-    score = (
-        0.25 * cat
-        + 0.15 * form
-        + 0.25 * spec_sim
-        + 0.25 * text_sim
-        + 0.10 * price_sim
+    ``config`` is None when the tenant has not saved comparability. That pair is
+    not scored. A required attribute that cannot be compared leaves the score
+    empty. Optional gaps are left out of the weight, and the compared weights
+    are scaled to 1. The decision is auto, review, or drop from the saved
+    thresholds. It is never copied from a boolean.
+    """
+    if not config:
+        return CompetitorMatchResult(
+            score=None,
+            explanation="Comparability is not saved, so this pair is not scored.",
+            factors={"state": "unset"},
+            flags=("unscored",),
+            decision=None,
+        )
+    corrections = config.get("class_corrections") or {}
+    factors: dict[str, Any] = {}
+    flags: list[str] = []
+    weighted: list[tuple[float, float]] = []
+    required_gap = False
+    for attribute in config.get("attributes") or []:
+        key = str(attribute.get("key") or "")
+        factor, flag = _factor(attribute, internal, candidate, corrections)
+        if factor is None:
+            # An optional gap is left out of the score. Only a required gap is named.
+            if attribute.get("required"):
+                required_gap = True
+                if flag:
+                    flags.append(flag)
+            continue
+        factors[key] = factor
+        weighted.append((float(attribute.get("weight") or 0), factor))
+    if required_gap or not weighted:
+        if "unscored" not in flags:
+            flags.append("unscored")
+        reason = ", ".join(dict.fromkeys(flags))
+        return CompetitorMatchResult(
+            score=None,
+            explanation=f"Not scored: {reason}.",
+            factors=factors,
+            flags=tuple(dict.fromkeys(flags)),
+            decision=None,
+        )
+    total = sum(weight for weight, _factor_value in weighted)
+    if total <= 0:
+        return CompetitorMatchResult(
+            score=None,
+            explanation="Not scored: the compared attributes have no weight.",
+            factors=factors,
+            flags=("unscored",),
+            decision=None,
+        )
+    score = round(sum(weight * value for weight, value in weighted) / total, 4)
+    approval = config.get("approval") or {}
+    auto_min = float(approval.get("auto_min"))
+    review_min = float(approval.get("review_min"))
+    if score >= auto_min:
+        decision = "auto"
+    elif score >= review_min:
+        decision = "review"
+    else:
+        decision = "drop"
+    named = ", ".join(f"{key} {value:.2f}" for key, value in factors.items())
+    return CompetitorMatchResult(
+        score=score,
+        explanation=f"Comparability {named} → score {score:.3f} ({decision}).",
+        factors=factors,
+        flags=tuple(dict.fromkeys(flags)),
+        decision=decision,
     )
 
-    factors = {
-        "category_match": cat,
-        "form_factor_match": form,
-        "spec_similarity": spec_sim,
-        "text_similarity": text_sim,
-        "price_proximity": price_sim,
-    }
-    explanation = (
-        f"Weighted blend: category {cat:.2f}, form {form:.2f}, specs {spec_sim:.2f}, "
-        f"title tokens {text_sim:.2f}, price proximity {price_sim:.2f} → score {score:.3f}."
-    )
-    return CompetitorMatchResult(score=round(score, 4), explanation=explanation, factors=factors)
+
+def _factor(
+    attribute: Mapping[str, Any],
+    internal: InternalProductProfile,
+    candidate: CompetitorCandidate,
+    corrections: Mapping[str, str],
+) -> tuple[float | None, str | None]:
+    key = str(attribute.get("key") or "")
+    match = attribute.get("match")
+    if match == "class":
+        ours = normalise_class(internal.attributes.get(key), corrections)
+        theirs = normalise_class(candidate.attributes.get(key), corrections)
+        if ours is None or theirs is None:
+            return None, "spec_missing"
+        return (1.0 if ours == theirs else 0.0), None
+    if match == "number_tolerance":
+        ours = parse_quantity(internal.attributes.get(key))
+        theirs = parse_quantity(candidate.attributes.get(key))
+        if ours is None or theirs is None:
+            return None, "spec_missing"
+        tolerance = float(attribute.get("tolerance") or 0)
+        return (1.0 if abs(ours - theirs) <= tolerance else 0.0), None
+    if match == "band":
+        return _price_band(attribute, internal, candidate)
+    return None, "spec_missing"
+
+
+def _price_band(
+    attribute: Mapping[str, Any],
+    internal: InternalProductProfile,
+    candidate: CompetitorCandidate,
+) -> tuple[float | None, str | None]:
+    """Same-retailer shelf prices in the saved currency, within the saved percent."""
+    ours = internal.internal_price
+    theirs = candidate.competitor_price
+    currency = str(attribute.get("currency") or "")
+    if (
+        ours is None
+        or theirs is None
+        or ours <= 0
+        or theirs <= 0
+        or (internal.price_currency or "") != currency
+        or (candidate.price_currency or "") != currency
+    ):
+        return None, "price_uncompared"
+    limit = float(attribute.get("tolerance_pct") or 0) / 100
+    return (1.0 if abs(ours - theirs) / ours <= limit else 0.0), None

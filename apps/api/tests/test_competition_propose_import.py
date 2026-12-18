@@ -14,40 +14,7 @@ from app.api.deps import get_db
 from app.db.session import engine
 from app.main import app
 from app.models.dimensions import DimCompetitorBrand, DimCompetitorProduct, DimProduct
-from app.services.competition.matching import (
-    CompetitorCandidate,
-    InternalProductProfile,
-    score_competitor_candidate,
-)
 from app.services.competition.propose import _candidate_profile, _internal_profile, _spec_tokens
-
-
-def test_score_competitor_candidate_prefers_matching_title_and_category():
-    internal = InternalProductProfile(
-        title="Acme Notebook 14 Pro",
-        category="notebook",
-        form_factor="clamshell",
-        spec_tokens=["14", "intel", "16gb"],
-        internal_price=1200.0,
-    )
-    good = CompetitorCandidate(
-        title="Acme Notebook 14 Pro Rival",
-        category="notebook",
-        form_factor="clamshell",
-        spec_tokens=["14", "intel", "16gb"],
-        competitor_price=1180.0,
-    )
-    bad = CompetitorCandidate(
-        title="Office Chair Mesh",
-        category="furniture",
-        form_factor="seat",
-        spec_tokens=["mesh"],
-        competitor_price=199.0,
-    )
-    good_score = score_competitor_candidate(internal, good).score
-    bad_score = score_competitor_candidate(internal, bad).score
-    assert good_score > bad_score
-    assert good_score >= 0.55
 
 
 def test_spec_tokens_flatten_lists_and_scalars():
@@ -137,14 +104,8 @@ async def test_propose_and_price_import_endpoints_on_cip_test():
                 )
                 assert r.status_code == 200, r.text
                 proposed = r.json()
-                assert proposed["created"] >= 1
-                assert proposed["considered_products"] >= 1
-
-                mappings = (await client.get("/api/v1/competition/mappings")).json()
-                mine = [m for m in mappings if m.get("internal_sku") == f"INT-{tag}"]
-                assert mine, mappings
-                assert mine[0]["approval_status"] == "pending"
-                assert mine[0]["score"] is not None
+                assert proposed["created"] == 0 and proposed["state"] == "unset"
+                assert proposed["requested_min_score"] == 0.4
 
                 r = await client.post(
                     "/api/v1/competition/prices/import",
@@ -173,7 +134,7 @@ async def test_propose_and_price_import_endpoints_on_cip_test():
                     json={"min_score": 0.4, "max_per_product": 3},
                 )
                 assert r.status_code == 200, r.text
-                assert r.json()["skipped_existing"] >= 1
+                assert r.json()["created"] == 0 and r.json()["state"] == "unset"
         finally:
             if previous is None:
                 app.dependency_overrides.pop(get_db, None)

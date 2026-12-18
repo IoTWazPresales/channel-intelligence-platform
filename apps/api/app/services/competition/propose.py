@@ -14,6 +14,18 @@ from app.services.competition.matching import (
 )
 
 
+def _attribute_text(specs: dict | None) -> dict[str, str]:
+    if not isinstance(specs, dict):
+        return {}
+    text: dict[str, str] = {}
+    for key, value in specs.items():
+        if isinstance(value, bool) or value is None:
+            continue
+        if isinstance(value, (str, int, float)) and str(value).strip():
+            text[str(key)] = str(value)
+    return text
+
+
 def _spec_tokens(specs: dict | None) -> list[str]:
     if not specs:
         return []
@@ -34,6 +46,7 @@ def _internal_profile(product: DimProduct) -> InternalProductProfile:
         form_factor=product.form_factor,
         spec_tokens=_spec_tokens(product.specs_json),
         internal_price=None,
+        attributes=_attribute_text(product.specs_json),
     )
 
 
@@ -49,6 +62,7 @@ def _candidate_profile(comp: DimCompetitorProduct) -> CompetitorCandidate:
         form_factor=form,
         spec_tokens=_spec_tokens(comp.specs_json),
         competitor_price=None,
+        attributes=_attribute_text(comp.specs_json),
     )
 
 
@@ -57,18 +71,30 @@ async def propose_competitor_mappings(
     *,
     min_score: float = 0.55,
     max_per_product: int = 3,
+    config: dict | None = None,
 ) -> dict:
     """Score every internal product against competitor products.
 
-    Creates `fact_competitor_mapping` rows with approval_status=pending for the
-    top matches above min_score that do not already exist. Never invents a second
-    scorer — always calls score_competitor_candidate.
+    Creates `fact_competitor_mapping` rows with approval_status=pending for
+    pairs the saved config places in auto or review. An unset config scores
+    nothing and inserts nothing. ``min_score`` is not the threshold: the saved
+    review minimum is. Never invents a second scorer.
 
     In-request dedupe uses an existing-pair set. A concurrent propose that
     commits the same pair raises IntegrityError from the unique constraint
     uq_fact_competitor_mapping_product_competitor. The endpoint does not
     turn that into a 409 yet.
     """
+    if not config:
+        return {
+            "created": 0,
+            "considered_products": 0,
+            "considered_competitors": 0,
+            "skipped_existing": 0,
+            "state": "unset",
+            "requested_min_score": min_score,
+        }
+    review_min = float(config["approval"]["review_min"])
     products = (await db.execute(select(DimProduct))).scalars().all()
     competitors = (await db.execute(select(DimCompetitorProduct))).scalars().all()
     existing = (await db.execute(select(FactCompetitorMapping))).scalars().all()
@@ -80,7 +106,9 @@ async def propose_competitor_mappings(
             "considered_products": len(products),
             "considered_competitors": len(competitors),
             "skipped_existing": 0,
-            "min_score": min_score,
+            "min_score": review_min,
+            "state": "scored",
+            "requested_min_score": min_score,
         }
 
     created = 0
@@ -89,9 +117,10 @@ async def propose_competitor_mappings(
         scored: list[tuple[float, DimCompetitorProduct, object]] = []
         internal = _internal_profile(product)
         for comp in competitors:
-            result = score_competitor_candidate(internal, _candidate_profile(comp))
-            if result.score >= min_score:
-                scored.append((result.score, comp, result))
+            result = score_competitor_candidate(internal, _candidate_profile(comp), config)
+            if result.score is None or result.decision not in {"auto", "review"}:
+                continue
+            scored.append((result.score, comp, result))
         scored.sort(key=lambda t: t[0], reverse=True)
         for score, comp, result in scored[:max_per_product]:
             pair = (product.id, comp.id)
@@ -117,5 +146,7 @@ async def propose_competitor_mappings(
         "considered_products": len(products),
         "considered_competitors": len(competitors),
         "skipped_existing": skipped_existing,
-        "min_score": min_score,
+        "min_score": review_min,
+        "state": "scored",
+        "requested_min_score": min_score,
     }

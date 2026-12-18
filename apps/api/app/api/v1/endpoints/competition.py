@@ -155,7 +155,12 @@ async def clear_comp_prices(body: ClearConfirmBody, db: AsyncSession = Depends(g
 
 @router.post("/mappings/propose")
 async def propose_mappings(body: ProposeBody | None = None, db: AsyncSession = Depends(get_db)):
-    """Score internal SKUs against competitor products and create pending mappings."""
+    """Create pending mappings from the saved comparability config.
+
+    This route has no tenant, so it cannot read ``competition.comparability``.
+    With no config the scorer inserts nothing. ``min_score`` is recorded and is
+    not the threshold.
+    """
     payload = body or ProposeBody()
     return await propose_competitor_mappings(
         db, min_score=payload.min_score, max_per_product=payload.max_per_product
