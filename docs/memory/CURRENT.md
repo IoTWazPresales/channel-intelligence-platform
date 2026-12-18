@@ -1,7 +1,13 @@
 # CURRENT state
 
-**Last updated:** 2026-12-18 (competition page facts committed, not deployed).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+**Last updated:** 2026-12-18 (competition preview committed, not deployed).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Preview `cfb306b6`, page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+
+## Competition preview (18 Dec, committed, not deployed)
+
+- `cfb306b6`. A preview reads pages and stores a plan. It writes no competitor brand, product, mapping, or price. Empty competitor brands, sites, or category labels refuse the run before search. A robots refusal is not parsed. A private address sends no request. A host outside the saved site list, including the target of a redirect, is not fetched. An excluded host is dropped even when it is also on the site list. Our own GTIN excludes the page. A missing required attribute flags `spec_missing` and stays ineligible; the run still finishes. `normalise_class` and `score_competitor_candidate` are not called. `eligible` means the required non-class evidence is present, and every row is `unscored`. A required class or price band stays ineligible (BACKLOG-319, BACKLOG-320).
+- The task `listing_capture.competition_preview` is on the default queue, not on beat. Live fetch off returns before a session. Not deployed. `cip` was not migrated.
+- Direct pytest: preview, robots, and comparability, 66 passed. No database. Opus FAIL on an excluded-host test that did not prove the check, then PASS WITH FINDINGS. Opus could not run the tests (its shell was closure-gated). A cached response can still skip the host allow-list (BACKLOG-319).
 
 ## Competition page facts (18 Dec, committed, not deployed)
 

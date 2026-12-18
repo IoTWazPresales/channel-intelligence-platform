@@ -4828,3 +4828,31 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **TRIGGER** — Before the competition scorer compares `additionalProperty` numbers.
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/C3-r2.md`.
+
+## BACKLOG-319 — A cached competition page can skip the host allow-list (open, 18 Dec 2026)
+
+**Idea** — `PoliteGetter.get` returns a cached response before it checks `allowed_hosts`. A later save that excludes that host can still parse the cached page. A redirect onto an excluded host is also untested.
+
+**Why** — Preview (`cfb306b6`) refuses a new request to a host outside the site list, and live fetch is off, so this does not fetch anything today. It will matter when `CIP_LISTING_LIVE_FETCH` is on and a previous run has cached a redirect.
+
+**What** — Check `allowed_hosts` before the cache return, and cover a redirect whose target is on both the site list and the excluded list.
+
+**Out of scope** — Changing discovery callers that do not pass `allowed_hosts`. Turning live fetch on.
+
+**TRIGGER** — Before `listing_capture.competition_preview` runs with live fetch enabled.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/C4-r2.md`.
+
+## BACKLOG-320 — Preview eligibility is not a score (open, 18 Dec 2026)
+
+**Idea** — A competition candidate can be `eligible` when its required non-class attributes are present. `score` is null and the row is flagged `unscored`. A required class flags `class_comparison_held` and is not compared. A required price band flags `price_uncompared`. Nothing is auto-approved.
+
+**Why** — `score_competitor_candidate` still uses the no-config weights, and `normalise_class` must not run on catalogue text until BACKLOG-315 is resolved. Confirming an `eligible` row would treat missing evidence as a pass.
+
+**What** — Score from the saved comparability config, without those no-config weights and without `normalise_class` until BACKLOG-315 is waived. Do not confirm a row from `eligible` alone.
+
+**Out of scope** — Baking weights, brands, or class tokens into code. Applying `20261218_0070` to `cip`.
+
+**TRIGGER** — Before a preview candidate is confirmed into a mapping (C5), or when BACKLOG-315 is resolved or waived.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/C4-r2.md`.
