@@ -1,7 +1,13 @@
 # CURRENT state
 
-**Last updated:** 2026-12-18 (competition writer committed, not deployed).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Writer `1efe0e2b`, prices `2f765b66`, apply `eb415998`, scorer `de4cc957`, class ids `b34fbf75`, preview `cfb306b6`, page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+**Last updated:** 2026-12-18 (competition matrix committed, not deployed).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Matrix `6ebdb5d2`, writer `1efe0e2b`, prices `2f765b66`, apply `eb415998`, scorer `de4cc957`, class ids `b34fbf75`, preview `cfb306b6`, page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+
+## Competition matrix (18 Dec, committed, not deployed)
+
+- `6ebdb5d2` (with `1a662ddd`). `GET /api/v1/competition/matrix` reads only. A row is one of our products. A column is a retailer host. Our price is the newest stored listing snapshot for that product and host, parsed again. Their price is the newest stored competitor price for that competitor product and host. Nothing is calculated from the other price. A cell with neither price nor competitor is left out. Visible mappings are `auto` or `approved`, and both the product and the competitor product belong to the signed-in tenant. A failed read returns `data_unavailable` and the page shows a load error.
+- The review queue is on Competitor mappings. It reads the latest preview and lists the review band. Confirm selected and Confirm each post the existing confirm route, which uses the same writer. A later confirm keeps the earlier candidate ids. A match that already exists leaves the queue. The buttons are shown to a steward or admin. Start points the queue at the new preview. The worker does not point it back at an older one. No new migration. `cip` was not written.
+- The matrix is `/competition?tab=matrix`. Direct pytest on the merged tree: apply and preview-start unit files, 12 passed, no database. Matrix cell vitest 2 passed. Market surface vitest 27 passed. `tsc --noEmit` exited 0. The matrix database test passed on `cip_test` and rolled back. `ALLOW_TESTS_ON_DEV_DB` was unset. Opus FAIL, then PASS WITH FINDINGS (`consults/c7.md`). Opus read the files and could not run pytest. Not deployed. Web on :3000 is still the 17 Dec build. This screen is not on the running page. A confirm that stores nothing does not say why (BACKLOG-328). A new preview clears the queue before it finishes (BACKLOG-329).
 
 ## Competition writer (18 Dec, committed, not deployed)
 

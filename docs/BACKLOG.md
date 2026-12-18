@@ -4970,3 +4970,73 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **TRIGGER** — Before a non-steward is expected to use Propose candidates, or before clear-all is treated as a steward action.
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/writer.md`.
+
+## BACKLOG-328 — A review confirm that stores nothing gives no reason (open, 18 Dec 2026)
+
+**Idea** — Confirm returns 200 when every selected row is skipped as incomplete, the wrong product, or not in review. The queue clears the selection and those rows stay, with no reason.
+
+**Why** — The steward thinks the click did nothing. The request itself did not fail, so the error line does not show.
+
+**What** — Show the skipped reasons on the review queue. Keep confirm on the existing writer.
+
+**Out of scope** — A second confirm path. Changing which scores are in review.
+
+**TRIGGER** — Before a steward is expected to see why a review row stayed after Confirm.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/c7.md`.
+
+## BACKLOG-329 — Propose candidates hides the previous review queue immediately (open, 18 Dec 2026)
+
+**Idea** — Start points the review queue at the new preview while that preview is still queued and empty. Unconfirmed rows from the previous preview leave the screen. They stay in the store until they expire.
+
+**Why** — The screen says nothing is waiting while the new crawl runs. The previous review list is not gone; it is no longer the latest pointer.
+
+**What** — Keep showing the previous review rows until the new plan is done, or show that a preview is running. Do not add a second writer.
+
+**Out of scope** — Lengthening the two-minute poll (BACKLOG-326).
+
+**TRIGGER** — Before Propose candidates is expected to keep the previous review list on screen until the new plan is done.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/c7.md`.
+
+## BACKLOG-330 — Competition matrix columns split one retailer (open, 18 Dec 2026)
+
+**Idea** — A stored price channel is only trimmed and lowercased. The page host also drops a trailing dot. A hand-imported channel that is not that host becomes its own column, and that column has no shelf price.
+
+**Why** — One retailer can show as two columns, one of them with our price missing.
+
+**What** — Use one host form for the page and for the price channel. Leave a channel that is not a host out of the matrix, or show it as not a retailer.
+
+**Out of scope** — A new price writer. Calculating one price from the other.
+
+**TRIGGER** — Before imported competitor prices and page hosts are expected to share a matrix column.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/c7.md`.
+
+## BACKLOG-331 — The competition matrix reads the shelf once per cell (open, 18 Dec 2026)
+
+**Idea** — Each product and host calls the shelf lookup, and that lookup loads every snapshot for the product before it keeps the host. The matrix also loads the full price history for every mapped competitor.
+
+**Why** — Fine while the tables are empty. It will get slow once many listings and prices are stored.
+
+**What** — Read the newest snapshot per product and host in one query, and the newest competitor price per product and host in one query.
+
+**Out of scope** — Storing a calculated price. A second mapping writer.
+
+**TRIGGER** — Before the matrix is opened for a tenant with a large listing or competitor-price history.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/c7.md`.
+
+## BACKLOG-332 — Two confirms, or two finished previews, can overwrite each other (open, 18 Dec 2026)
+
+**Idea** — Confirm loads the plan, adds the candidate ids, and saves the whole plan. Two confirms at once can drop one set of ids, and that row comes back. Confirming it again finds the mapping and clears it, so no second mapping is inserted. The worker reads the latest pointer and then writes it. A newer start in that gap can be overwritten by the older run.
+
+**Why** — One steward on one screen will not hit this. Two tabs, or two previews finishing together, can.
+
+**What** — Save the confirmed ids so a second save cannot drop the first. Point the queue at a preview only when it is still the latest.
+
+**Out of scope** — A second mapping writer.
+
+**TRIGGER** — Before two people confirm the same preview, or two previews can finish in the same moment.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/c7.md`.
