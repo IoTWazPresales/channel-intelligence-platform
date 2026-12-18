@@ -12,7 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
-- 2026-12-18 — Competition apply (`eb415998`): a scored preview writes auto mappings, queues review, and drops the rest. Undo removes rows still labelled auto. Not deployed. Proved on `cip_test` at `20261218_0070` and rolled back. Opus PASS WITH FINDINGS. BACKLOG-323. See CURRENT.
+- 2026-12-18 — Competition apply (`eb415998`, docs `64c1cf92`): a scored preview writes auto mappings, queues review, and drops the rest. Undo removes rows still labelled auto. Not deployed. Proved on `cip_test` at `20261218_0070` and rolled back. Opus PASS WITH FINDINGS. BACKLOG-323. See CURRENT.
 - 2026-12-18 — Competition scores (`de4cc957`, docs `b29111db`): a saved comparability config is the only score; an unset config scores nothing. The HTTP cache is checked after the host allow-list. Not deployed. Opus PASS WITH FINDINGS. BACKLOG-319 done. BACKLOG-320 scoring done. BACKLOG-322. See CURRENT.
 - 2026-12-18 — Class ids (`b34fbf75`, docs `0ba8c1c4`): spec noise is left out of `normalise_class` without a name list. Not deployed. Opus PASS WITH FINDINGS. BACKLOG-315 done. BACKLOG-321. See CURRENT.
 - 2026-12-18 — Competition preview (`cfb306b6`): read-only plan; empty brand, site, or category lists refuse before fetch. Not deployed. Opus PASS WITH FINDINGS. BACKLOG-319, BACKLOG-320. See CURRENT.
