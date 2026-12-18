@@ -4803,19 +4803,19 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/T1-r3.md`.
 
-## BACKLOG-317 — Competitor writes still fail unhandled on the new natural keys (open, 18 Dec 2026)
+## BACKLOG-317 — Competitor approve, reject, delete, and clear-all are not tenant-scoped (open, 18 Dec 2026)
 
-**Idea** — A repeated price import and a concurrent propose both commit into the new unique keys. Neither catches `IntegrityError`, so the request returns 500 and the whole batch rolls back. The price and propose reads still look across every tenant. `currency` is `varchar(3)` and stays null on new rows; the design's `char(3)` and "nullable only for rows already stored" were not adopted.
+**Idea** — The price upsert and the tenant filter on mapping and price lists, and on propose, shipped in `2f765b66`. Approve, reject, delete, and both clear-all routes still act without checking the caller's tenant. `prices/clear-all` deletes every tenant's prices.
 
-**Why** — Migration `20261218_0070` (`6b39d705`) is not on `cip`, and those four tables are empty there, so nothing collides today. The design's shared price writer is the place that should skip an existing observation. A 409 on the current loop would still reject a mixed batch. Tenant filters belong with that writer, before any apply of discovered products.
+**Why** — Those routes were already unscoped. Scoping the lists makes a clear-all from one tenant able to remove another tenant's rows. The tables are empty on `cip` until `20261218_0071` is applied.
 
-**What** — Skip an existing `(competitor_product_id, channel, observed_at)`, including a null channel. A concurrent propose should report the conflict instead of raising out of the commit. Brand, product, mapping, and price reads should use the caller's tenant.
+**What** — Limit approve, reject, delete, and both clear-all routes to the signed-in tenant. Do not delete another tenant's mappings or prices.
 
-**Out of scope** — Applying `20261218_0070` to `cip`. Row security, until those reads set a tenant.
+**Out of scope** — Applying `20261218_0070` or `20261218_0071` to `cip`. Row security. The price upsert and the list/propose filters, which are in `2f765b66`.
 
-**TRIGGER** — Before `20261218_0070` is applied to `cip`, or when the competition price writer (C6) lands.
+**TRIGGER** — Before `20261218_0071` is applied to `cip`.
 
-**Source** — `docs/.tmp/overnight/2026-12-18/consults/C2.md`.
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/C6.md`. The earlier write-path half is `docs/.tmp/overnight/2026-12-18/consults/C2.md`.
 
 ## BACKLOG-318 — Page-fact property values drop the unit (open, 18 Dec 2026)
 
@@ -4877,7 +4877,9 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/315.md`.
 
-## BACKLOG-322 — A live competition preview has no shelf price (open, 18 Dec 2026)
+## BACKLOG-322 — A live competition preview has no shelf price (done, 18 Dec 2026)
+
+**Status** — Done in `2f765b66`. `load_shelf_price` re-parses the stored listing snapshot for the same product and the same host. A was/now offer sets the current price and `on_promo`.
 
 **Idea** — `run_for_session` builds `OwnProduct` without `shelf_price` or `price_currency`. A required price band then leaves every live preview row unscored.
 
@@ -4891,7 +4893,9 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/320.md`.
 
-## BACKLOG-323 — Two competition applies can write two products for one page (open, 18 Dec 2026)
+## BACKLOG-323 — Two competition applies can write two products for one page (done, 18 Dec 2026)
+
+**Status** — Done in `2f765b66`. Migration `20261218_0071` adds a unique index on tenant and page address where the address is present. Apply uses `ON CONFLICT` and returns the existing product. A later apply keeps the earlier mapping ids for undo.
 
 **Idea** — Nothing makes `page_url` unique per tenant. Two applies of the same plan at the same time can each insert a competitor product and a mapping. A second apply also replaces `plan["applied"]`, so undo with no ids then has an empty list.
 
@@ -4904,3 +4908,31 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **TRIGGER** — Before two stewards can apply the same competition preview at the same time.
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/C5.md`.
+
+## BACKLOG-324 — A second competition apply stores another price for the same page read (open, 18 Dec 2026)
+
+**Idea** — The preview row has no `observed_at`. Apply and confirm use the time of the write. Applying the same preview again inserts a second price. If the newest listing snapshot has no ISO price, the shelf lookup uses an older snapshot that does.
+
+**Why** — The observation key includes the time, so two writes at two times are two rows. A plan can sit for a day. The database test sets `observed_at` itself, which the preview does not.
+
+**What** — Stamp the preview with the time the page was read, and use that time on apply so a repeat of the same plan updates the one price. Use the newest snapshot only, and leave the row unscored when that snapshot has no ISO price.
+
+**Out of scope** — Fetching the page again. Deleting older price rows.
+
+**TRIGGER** — Before two stewards apply one competition preview and expect one price for that page read.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/C6.md`.
+
+## BACKLOG-325 — The market propose button cannot score a required price band (open, 18 Dec 2026)
+
+**Idea** — `propose_competitor_mappings` builds both profiles with no price. When the saved config requires the price band, every pair is unscored and the button creates nothing.
+
+**Why** — The preview path now has a shelf price. This button is a second scorer over products already in the competitor catalogue, and those rows have no price loaded. The route is tenant-scoped. It is not the preview apply path.
+
+**What** — Load this tenant's latest competitor price and the same-retailer shelf price into the two profiles, or stop offering the button while the price band is required.
+
+**Out of scope** — A second scorer. Auto-approving from this button.
+
+**TRIGGER** — Before the market Propose button is expected to create mappings when the price band is required.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/C6.md`. The caller is `apps/web/src/features/market-listings/MarketSurface.tsx`.
