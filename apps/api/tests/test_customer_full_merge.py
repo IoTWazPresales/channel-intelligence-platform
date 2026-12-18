@@ -8,7 +8,7 @@ from datetime import date
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.core.config import get_settings
 from app.db.session_sync import SessionLocal
@@ -25,6 +25,19 @@ from app.services.customer_full_merge import (
 from app.services.customer_full_repoint import CustomerFullRepointAbortError
 from app.services.imports.dsi_customer_name_normalization import normalize_customer_name_for_similarity
 from app.services.seed_demo import _seed_import_core
+
+
+@pytest.fixture(autouse=True)
+def recompute_calls(monkeypatch):
+    """The post-merge recompute is the existing velocity enqueue; record it instead of running it."""
+    calls: list[tuple[int, int]] = []
+
+    def _record(job_id: int, *, distributor_id: int, detach_from_caller: bool = True):
+        calls.append((int(job_id), int(distributor_id)))
+        return f"test-recompute-{distributor_id}", True
+
+    monkeypatch.setattr("app.services.imports.dsi_velocity_enqueue.enqueue_dsi_velocity_compute", _record)
+    return calls
 
 
 def _sqlalchemy_db_name(url: str) -> str:
@@ -257,3 +270,173 @@ def test_products_and_distributors_not_in_merge_path() -> None:
                 survivor_id=int(dist.id),
                 audit_note="nope",
             )
+
+
+# --------------------------------------------------------------------------- derived rows and unique keys
+
+
+def _forecast(session, *, dist_id: int, prod_id: int, customer_id: int, period: date, units: float, override=False):
+    from app.models.fact_demand_forecast import FactDemandForecast
+
+    row = FactDemandForecast(
+        distributor_id=dist_id,
+        product_id=prod_id,
+        customer_id=customer_id,
+        period_start=period,
+        forecast_units=units,
+        method="manual" if override else "velocity",
+        confidence_level="low",
+        is_override=override,
+        source_key=f"test-fc-{secrets.token_hex(6)}",
+    )
+    session.add(row)
+    return row
+
+
+def _sellout(session, *, dist_id: int, prod_id: int, customer_id: int) -> str:
+    sk = f"test-full-merge-{secrets.token_hex(4)}"
+    session.add(
+        FactSalesSellout(
+            source_key=sk,
+            product_id=prod_id,
+            distributor_id=dist_id,
+            customer_id=customer_id,
+            period_start=date(2024, 3, 1),
+            transaction_date=date(2024, 3, 1),
+            invoice_no="INV-FM-D",
+            # Any existing import job: the recompute is stamped with the distributor's latest job.
+            source_import_job_id=session.scalar(text("SELECT max(id) FROM import_job")),
+            units=2,
+            revenue=20,
+        )
+    )
+    return sk
+
+
+def test_colliding_forecast_grain_is_replaced_and_recomputed(recompute_calls) -> None:
+    from app.models.fact_customer_velocity import FactCustomerVelocity
+    from app.models.fact_demand_forecast import FactDemandForecast
+
+    _require_disposable_or_opt_in_db()
+    with SessionLocal() as session:
+        _region, _channel, dist_id, prod_id = _seed_dims(session)
+        token = secrets.token_hex(4)
+        c1, c2, key = _seed_similar_pair(session, name_a=f"Forecast Grain {token}", name_b=f"Forecast Grain {token} Ltd")
+        period = date(2031, 1, 6)
+        _forecast(session, dist_id=dist_id, prod_id=prod_id, customer_id=c1, period=period, units=5)
+        _forecast(session, dist_id=dist_id, prod_id=prod_id, customer_id=c2, period=period, units=7)  # same grain
+        _forecast(session, dist_id=dist_id, prod_id=prod_id, customer_id=c2, period=date(2031, 1, 13), units=3, override=True)
+        session.add(
+            FactCustomerVelocity(
+                source_key=f"dsi-velocity:{dist_id}:{prod_id}:{c2}:{token}",
+                distributor_id=dist_id,
+                product_id=prod_id,
+                customer_id=c2,
+                computed_through_date=date(2030, 12, 31),
+                model_confidence="low",
+            )
+        )
+        sk = _sellout(session, dist_id=dist_id, prod_id=prod_id, customer_id=c2)
+        session.commit()
+
+        preview = preview_customer_full_merge(session, similarity_key=key, survivor_id=c1, audit_note="grain preview")
+        assert preview["blocked"] is False
+        (plan,) = preview["loser_plans"]
+        assert {d["table"]: d["rows"] for d in plan["derived_replaced"]} == {
+            "fact_customer_velocity": 1,
+            "fact_demand_forecast": 1,
+        }
+        assert plan["key_collisions"] == []
+        session.rollback()
+
+        out = confirm_customer_full_merge_sync(session, similarity_key=key, survivor_id=c1, audit_note="grain merge")
+        (stats,) = out["repoint_stats"]
+        assert stats["derived_deleted"] == {"fact_customer_velocity": 1, "fact_demand_forecast": 1}
+        # The keeper's forecast at that grain is untouched; the override moved; the loser has none left.
+        keeper_rows = {
+            (r.period_start, bool(r.is_override), float(r.forecast_units))
+            for r in session.scalars(select(FactDemandForecast).where(FactDemandForecast.customer_id == c1))
+        }
+        assert keeper_rows == {(period, False, 5.0), (date(2031, 1, 13), True, 3.0)}
+        assert session.scalar(select(FactDemandForecast.id).where(FactDemandForecast.customer_id == c2)) is None
+        assert session.scalar(select(FactCustomerVelocity.id).where(FactCustomerVelocity.customer_id == c2)) is None
+        assert session.scalar(select(FactSalesSellout.customer_id).where(FactSalesSellout.source_key == sk)) == c1
+        # The existing velocity recompute (which chains forecasting) is queued for that distributor.
+        if session.scalar(text("SELECT max(id) FROM import_job")) is None:
+            pytest.skip("cip_test has no import_job to stamp the recompute with")
+        assert [d for _job, d in recompute_calls] == [dist_id]
+        assert out["recompute"][0]["distributor_id"] == dist_id and out["recompute"][0]["status"] == "queued"
+
+
+def test_evidence_collision_blocks_in_preview_and_changes_nothing(recompute_calls) -> None:
+    from app.models.listing_capture import CustomerListing
+
+    _require_disposable_or_opt_in_db()
+    with SessionLocal() as session:
+        _seed_dims(session)
+        token = secrets.token_hex(4)
+        c1, c2, key = _seed_similar_pair(session, name_a=f"Listing Clash {token}", name_b=f"Listing Clash {token} Ltd")
+        url = f"https://shop.example.test/p/{token}"
+        session.add_all(
+            [
+                CustomerListing(customer_id=c1, url=url, marketplace="web"),
+                CustomerListing(customer_id=c2, url=url, marketplace="web"),
+            ]
+        )
+        session.commit()
+
+        preview = preview_customer_full_merge(session, similarity_key=key, survivor_id=c1, audit_note="clash preview")
+        assert preview["blocked"] is True
+        (collision,) = preview["loser_plans"][0]["key_collisions"]
+        assert collision["table"] == "customer_listing" and collision["rows"] == 1
+        assert collision["unique_key"] == "uq_customer_listing_customer_url"
+        assert "url" in collision["reason"] and "blocked" in collision["reason"]
+        session.rollback()
+
+        with pytest.raises(CustomerFullMergeError, match="Merge blocked, nothing changed"):
+            confirm_customer_full_merge_sync(session, similarity_key=key, survivor_id=c1, audit_note="clash merge")
+        session.rollback()
+        loser = session.get(DimCustomer, c2)
+        assert loser is not None and loser.merged_into_customer_id is None and loser.customer_status != "merged"
+        owners = sorted(session.scalars(select(CustomerListing.customer_id).where(CustomerListing.url == url)))
+        assert owners == sorted([c1, c2])
+        assert recompute_calls == []
+
+
+def test_a_colliding_forecast_override_is_evidence_and_blocks() -> None:
+    _require_disposable_or_opt_in_db()
+    with SessionLocal() as session:
+        _region, _channel, dist_id, prod_id = _seed_dims(session)
+        token = secrets.token_hex(4)
+        c1, c2, key = _seed_similar_pair(session, name_a=f"Override Clash {token}", name_b=f"Override Clash {token} Ltd")
+        period = date(2031, 2, 3)
+        _forecast(session, dist_id=dist_id, prod_id=prod_id, customer_id=c1, period=period, units=5)
+        _forecast(session, dist_id=dist_id, prod_id=prod_id, customer_id=c2, period=period, units=9, override=True)
+        session.commit()
+        preview = preview_customer_full_merge(session, similarity_key=key, survivor_id=c1, audit_note="override clash")
+        assert preview["blocked"] is True
+        assert [c["table"] for c in preview["loser_plans"][0]["key_collisions"]] == ["fact_demand_forecast"]
+
+
+def test_an_unexpected_unique_violation_rolls_back_with_a_plain_error() -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    _require_disposable_or_opt_in_db()
+    with SessionLocal() as session:
+        _seed_dims(session)
+        token = secrets.token_hex(4)
+        c1, c2, key = _seed_similar_pair(session, name_a=f"Integrity {token}", name_b=f"Integrity {token} Ltd")
+
+        class _Orig(Exception):
+            class diag:  # noqa: N801 - mimics psycopg's diag
+                constraint_name = "uq_example_grain"
+
+        with patch(
+            "app.services.customer_full_merge.repoint_customer_footprint_full",
+            side_effect=IntegrityError("UPDATE x", {}, _Orig()),
+        ):
+            with pytest.raises(CustomerFullMergeError, match="rolled back, nothing changed.*uq_example_grain"):
+                confirm_customer_full_merge_sync(session, similarity_key=key, survivor_id=c1, audit_note="integrity")
+        loser = session.get(DimCustomer, c2)
+        assert loser is not None and loser.merged_into_customer_id is None
+

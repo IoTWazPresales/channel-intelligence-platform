@@ -37,6 +37,9 @@ import { ModuleGridToolbar } from '@/components/ModuleGridToolbar';
 import { apiGet, apiPost } from '@/lib/api';
 import { toQueryError } from '@/lib/queryError';
 
+import { MergePreviewNotices, mergeBlocked, type MergePreviewBlock } from './MergePreviewNotices';
+import { MERGE_RESULT_UNKNOWN, mergeTaskPoll } from './mergeTaskPoll';
+
 type ReferenceCount = { label: string; count: number };
 
 type DuplicateMember = {
@@ -161,15 +164,20 @@ export function NameSimilarityMergeSection({
   });
 
   const pollMergeTask = useCallback(async (taskId: string) => {
-    for (let i = 0; i < 120; i++) {
-      const res = await apiGet<{ state: string; result?: Record<string, unknown>; error?: string }>(
-        `/api/v1/customers/duplicate-groups/merge-task/${taskId}`
-      );
+    for (let i = 0; i < mergeTaskPoll.attempts; i++) {
+      let res: { state: string; result?: Record<string, unknown>; error?: string };
+      try {
+        res = await apiGet<{ state: string; result?: Record<string, unknown>; error?: string }>(
+          `/api/v1/customers/duplicate-groups/merge-task/${taskId}`
+        );
+      } catch {
+        throw new Error(MERGE_RESULT_UNKNOWN);
+      }
       if (res.state === 'SUCCESS') return res;
       if (res.state === 'FAILURE') throw new Error(res.error || 'Merge failed');
-      await new Promise((r) => setTimeout(r, 1500));
+      await new Promise((r) => setTimeout(r, mergeTaskPoll.intervalMs));
     }
-    throw new Error('Merge timed out');
+    throw new Error(MERGE_RESULT_UNKNOWN);
   }, []);
 
   const runSingleMerge = useCallback(
@@ -181,10 +189,16 @@ export function NameSimilarityMergeSection({
     [confirmMutation, pollMergeTask]
   );
 
+  const [mergeError, setMergeError] = useState<string | null>(null);
+  const [mergeUnknown, setMergeUnknown] = useState<string | null>(null);
+
   const openMergeDialog = (group: DuplicateGroup) => {
     setMergeGroup(group);
     setAuditNote('');
     setPreview(null);
+    setMergeError(null);
+    setMergeUnknown(null);
+    previewMutation.reset();
   };
 
   const survivorForGroup = (group: DuplicateGroup): number | null =>
@@ -434,6 +448,22 @@ export function NameSimilarityMergeSection({
                 fullWidth
                 required
               />
+              {previewMutation.isError ? (
+                <Alert severity="error" data-testid="merge-preview-error">
+                  {toQueryError(previewMutation.error)?.message ?? 'Preview failed'}
+                </Alert>
+              ) : null}
+              {mergeUnknown ? (
+                <Alert severity="warning" data-testid="merge-confirm-unknown" onClose={() => setMergeUnknown(null)}>
+                  {mergeUnknown}
+                </Alert>
+              ) : null}
+              {mergeError ? (
+                <Alert severity="error" data-testid="merge-confirm-error" onClose={() => setMergeError(null)}>
+                  The merge did not run, nothing changed. {mergeError}
+                </Alert>
+              ) : null}
+              <MergePreviewNotices preview={preview as MergePreviewBlock | null} />
               {preview ? (
                 <Box
                   component="pre"
@@ -456,18 +486,24 @@ export function NameSimilarityMergeSection({
           </Button>
           <Button
             variant="contained"
-            disabled={!auditNote.trim() || !preview || confirmMutation.isPending}
+            disabled={
+              !auditNote.trim() || !preview || mergeBlocked(preview as MergePreviewBlock) || confirmMutation.isPending
+            }
             onClick={async () => {
               if (!mergeGroup || !mergeBody) return;
               const sid = survivorForGroup(mergeGroup);
               if (sid == null) return;
+              setMergeError(null);
+              setMergeUnknown(null);
               try {
                 await runSingleMerge(mergeGroup, sid, auditNote.trim());
                 setMergeGroup(null);
                 setPreview(null);
                 void queryClient.invalidateQueries({ queryKey: ['admin-customer-duplicate-groups'] });
               } catch (err) {
-                console.error(err);
+                const message = err instanceof Error ? err.message : 'Merge failed';
+                if (message === MERGE_RESULT_UNKNOWN) setMergeUnknown(message);
+                else setMergeError(message);
               }
             }}
           >
@@ -493,6 +529,13 @@ export function NameSimilarityMergeSection({
               fullWidth
               disabled={Boolean(bulkProgress)}
             />
+            {bulkPreview && (bulkPreview as { blocked?: boolean }).blocked ? (
+              <Alert severity="error" data-testid="bulk-merge-blocked">
+                Some groups are blocked: their rows would duplicate the keeper&apos;s rows. Nothing will change until
+                they are resolved. Blocked groups:{' '}
+                {((bulkPreview as { blocked_group_keys?: string[] }).blocked_group_keys ?? []).join(', ')}
+              </Alert>
+            ) : null}
             {bulkPreview ? (
               <Box
                 component="pre"
@@ -532,7 +575,12 @@ export function NameSimilarityMergeSection({
           </Button>
           <Button
             variant="contained"
-            disabled={!auditNote.trim() || !bulkPreview || Boolean(bulkProgress)}
+            disabled={
+              !auditNote.trim() ||
+              !bulkPreview ||
+              Boolean((bulkPreview as { blocked?: boolean }).blocked) ||
+              Boolean(bulkProgress)
+            }
             onClick={() => void runBulkMerge()}
           >
             Confirm merge all
