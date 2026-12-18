@@ -312,6 +312,13 @@ class FactBuyPlan(Base, TimestampMixin):
 
 class FactCompetitorMapping(Base, TimestampMixin):
     __tablename__ = "fact_competitor_mapping"
+    __table_args__ = (
+        UniqueConstraint(
+            "product_id",
+            "competitor_product_id",
+            name="uq_fact_competitor_mapping_product_competitor",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     product_id: Mapped[int] = mapped_column(ForeignKey("dim_product.id"), nullable=False)
@@ -325,6 +332,15 @@ class FactCompetitorMapping(Base, TimestampMixin):
 
 class FactCompetitorPrice(Base, TimestampMixin):
     __tablename__ = "fact_competitor_price"
+    __table_args__ = (
+        UniqueConstraint(
+            "competitor_product_id",
+            "channel",
+            "observed_at",
+            name="uq_fact_competitor_price_observation",
+            postgresql_nulls_not_distinct=True,
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     competitor_product_id: Mapped[int] = mapped_column(
@@ -332,6 +348,7 @@ class FactCompetitorPrice(Base, TimestampMixin):
     )
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     price: Mapped[float] = mapped_column(Numeric(18, 4), nullable=False)
+    currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
     channel: Mapped[str | None] = mapped_column(String(128), nullable=True)
     source_job_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("import_job.id"), nullable=True)
 

@@ -1,6 +1,17 @@
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -255,20 +266,30 @@ class DimPromotion(Base, TimestampMixin):
 
 class DimCompetitorBrand(Base, TimestampMixin):
     __tablename__ = "dim_competitor_brand"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "name", name="uq_dim_competitor_brand_tenant_name"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    name: Mapped[str] = mapped_column(String(256), unique=True, nullable=False)
+    tenant_id: Mapped[str] = mapped_column(
+        Text, nullable=False, default="default", server_default="default", index=True
+    )
+    name: Mapped[str] = mapped_column(String(256), nullable=False)
 
 
 class DimCompetitorProduct(Base, TimestampMixin):
     __tablename__ = "dim_competitor_product"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str] = mapped_column(
+        Text, nullable=False, default="default", server_default="default", index=True
+    )
     brand_id: Mapped[int] = mapped_column(ForeignKey("dim_competitor_brand.id"), nullable=False)
     sku: Mapped[str] = mapped_column(String(64), nullable=False)
     name: Mapped[str] = mapped_column(String(512), nullable=False)
     category: Mapped[str | None] = mapped_column(String(256), nullable=True)
     specs_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    page_url: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     brand: Mapped["DimCompetitorBrand"] = relationship()
 

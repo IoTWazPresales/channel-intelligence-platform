@@ -64,9 +64,10 @@ async def propose_competitor_mappings(
     top matches above min_score that do not already exist. Never invents a second
     scorer — always calls score_competitor_candidate.
 
-    In-request dedupe uses an existing-pair set. Concurrent proposes can still
-    create duplicate (product_id, competitor_product_id) rows until a unique
-    constraint migration lands (migrations are currently serial/HELD).
+    In-request dedupe uses an existing-pair set. A concurrent propose that
+    commits the same pair raises IntegrityError from the unique constraint
+    uq_fact_competitor_mapping_product_competitor. The endpoint does not
+    turn that into a 409 yet.
     """
     products = (await db.execute(select(DimProduct))).scalars().all()
     competitors = (await db.execute(select(DimCompetitorProduct))).scalars().all()
