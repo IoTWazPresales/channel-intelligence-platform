@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-18 — Merge clone halted: `SMOKE_ADMIN_PASSWORD` is unset. `pg_dump` is present. No dump was taken.
 - 2026-12-18 — Read-only on `cip`: no exact duplicate group, and none of 222 related-name default pairs are blocked by the merge collision rule. 5591→20 overlaps 20 on 494 derived forecast grains (0 overrides); the unmerged fix deletes those rows. Clone apply not run. See CURRENT.
 - 2026-12-18 — Competition comparability (`593fd2ea`): the setting stays absent until a steward saves it; a class id is the model span with memory sizes removed. Not deployed. Opus PASS WITH FINDINGS. BACKLOG-315. See CURRENT.
 - 2026-12-17 — Discover checked name guesses (D-0154; `1a539870`, `affec24b`, `323f2803`): guesses from the stored name × tenant endings, resolve first, kept only on a home page naming the customer, review only and never auto; merged-in customer names are name-search variants; BACKLOG-312..314.
