@@ -1,15 +1,23 @@
 # CURRENT state
 
-**Last updated:** 2026-12-18 (competition prices committed, not deployed).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Prices `2f765b66`, apply `eb415998`, scorer `de4cc957`, class ids `b34fbf75`, preview `cfb306b6`, page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+**Last updated:** 2026-12-18 (competition writer committed, not deployed).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Writer `1efe0e2b`, prices `2f765b66`, apply `eb415998`, scorer `de4cc957`, class ids `b34fbf75`, preview `cfb306b6`, page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+
+## Competition writer (18 Dec, committed, not deployed)
+
+- `1efe0e2b`. Approve, reject, delete, and both clear-all routes use the signed-in tenant. A mapping follows its product's tenant. A price follows its competitor product's tenant. Another tenant's row is left as it was. Clear-all still requires confirm. Proved on `cip_test` and rolled back. `cip` was not written.
+- The catalogue propose function and `POST /competition/mappings/propose` insert nothing. They return `state` `retired`. The only application insert of a mapping is `apply_competition_plan` (`_write_row`), which confirm also uses. `seed_demo.py` still builds demo rows and is not a request path.
+- Propose candidates starts `POST /listing-capture/competition/previews`, which queues the existing `listing_capture.competition_preview` task, then applies that plan when the status is done. Live fetch off returns 409 and queues nothing. The button polls for two minutes. A longer crawl is not applied from the button (BACKLOG-326). The start and apply routes require a steward or admin. The button is still shown to other roles (BACKLOG-327).
+- Each preview row carries the time that page was read. Rows from one read share it. Apply upserts the price on that time, so a second apply of the same plan updates the one price. The shelf lookup uses only the newest snapshot for that host. No ISO price on that snapshot leaves the row unscored. No new migration.
+- Direct pytest on this tree before the docs commit: unit and preview files, 37 passed, no database. Propose-button vitest, 2 passed. `tsc --noEmit` exited 0. The database files, 6 passed on `cip_test`, rolled back, including the cross-tenant actions. `ALLOW_TESTS_ON_DEV_DB` was unset. Opus PASS WITH FINDINGS (`consults/writer.md`). Opus read the files and could not run pytest. Not deployed. Web on :3000 is still the 17 Dec build. This button path is not on the running page.
 
 ## Competition prices (18 Dec, committed, not deployed)
 
 - `2f765b66`. A required price band reads the same-retailer shelf price from the latest stored listing snapshot whose URL host matches the candidate page. The snapshot is parsed again. Nothing is fetched. A sale price below a list price in the same currency is the current price, and `on_promo` is set. One price is not a promo. No snapshot, no ISO currency, or a different currency leaves the row unscored.
 - Apply upserts the brand on tenant and name, and the product on tenant and page address when the address is present. A price is written only with an ISO currency, on competitor product, host, and observed time, with the promo flag. The same key updates that row. Undo still removes only an `auto` mapping and keeps the product. A later apply keeps the earlier mapping ids.
-- The propose route stays. `MarketSurface.tsx` posts `/api/v1/competition/mappings/propose`. The route loads `competition.comparability` for the signed-in tenant and scores only that tenant's products. An unset config inserts nothing. Mapping and price lists use the same tenant. Approve, reject, delete, and clear-all do not (BACKLOG-317).
+- At this commit the propose route stayed and was tenant-scoped, and approve, reject, delete, and clear-all were not. `1efe0e2b` retired that insert and scoped those row actions. Mapping and price lists were already limited to the signed-in tenant.
 - Migration `20261218_0071` revises `20261218_0070`. It adds `fact_competitor_price.on_promo` and a unique index on `(tenant_id, page_url)` where `page_url` is not null. Proved upgrade, downgrade, upgrade on `cip_test`. `cip_test` was left at `20261218_0071`. `cip` was not migrated and is still `20261209_0069`. `ALLOW_TESTS_ON_DEV_DB` was unset.
-- Direct pytest on the merged tree: unit, page-fact, and preview files, 49 passed, no database. The database file, 2 passed on `cip_test`, rolled back. Opus PASS WITH FINDINGS (`consults/C6.md`). Opus read the files and could not run pytest. Not deployed. A preview does not stamp the time the page was read, so a second apply stores another price (BACKLOG-324). Propose still has no shelf price or competitor price, so a required price band creates no mapping from that button (BACKLOG-325).
+- Direct pytest on the merged tree: unit, page-fact, and preview files, 49 passed, no database. The database file, 2 passed on `cip_test`, rolled back. Opus PASS WITH FINDINGS (`consults/C6.md`). Opus read the files and could not run pytest. Not deployed. The page-read stamp and the single propose writer are in `1efe0e2b` (BACKLOG-324 and BACKLOG-325 done).
 
 ## Competition apply (18 Dec, committed, not deployed)
 

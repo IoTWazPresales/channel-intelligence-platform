@@ -4803,7 +4803,9 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/T1-r3.md`.
 
-## BACKLOG-317 — Competitor approve, reject, delete, and clear-all are not tenant-scoped (open, 18 Dec 2026)
+## BACKLOG-317 — Competitor approve, reject, delete, and clear-all are not tenant-scoped (done, 18 Dec 2026)
+
+**Status** — Done in `1efe0e2b`. Approve, reject, delete, and both clear-all routes use the signed-in tenant. A cross-tenant test on `cip_test` rolled back. Opus PASS WITH FINDINGS.
 
 **Idea** — The price upsert and the tenant filter on mapping and price lists, and on propose, shipped in `2f765b66`. Approve, reject, delete, and both clear-all routes still act without checking the caller's tenant. `prices/clear-all` deletes every tenant's prices.
 
@@ -4909,7 +4911,9 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/C5.md`.
 
-## BACKLOG-324 — A second competition apply stores another price for the same page read (open, 18 Dec 2026)
+## BACKLOG-324 — A second competition apply stores another price for the same page read (done, 18 Dec 2026)
+
+**Status** — Done in `1efe0e2b`. The preview stamps the page-read time on each row. Apply upserts the price on that time. The shelf lookup uses the newest matching snapshot only.
 
 **Idea** — The preview row has no `observed_at`. Apply and confirm use the time of the write. Applying the same preview again inserts a second price. If the newest listing snapshot has no ISO price, the shelf lookup uses an older snapshot that does.
 
@@ -4923,7 +4927,9 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/C6.md`.
 
-## BACKLOG-325 — The market propose button cannot score a required price band (open, 18 Dec 2026)
+## BACKLOG-325 — The market propose button cannot score a required price band (done, 18 Dec 2026)
+
+**Status** — Done in `1efe0e2b`. Propose candidates starts the scored preview and applies it with `apply_competition_plan`. `POST /competition/mappings/propose` inserts nothing.
 
 **Idea** — `propose_competitor_mappings` builds both profiles with no price. When the saved config requires the price band, every pair is unscored and the button creates nothing.
 
@@ -4936,3 +4942,31 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **TRIGGER** — Before the market Propose button is expected to create mappings when the price band is required.
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/C6.md`. The caller is `apps/web/src/features/market-listings/MarketSurface.tsx`.
+
+## BACKLOG-326 — Propose candidates stops after two minutes (open, 18 Dec 2026)
+
+**Idea** — The button polls the preview for 120 seconds. A longer crawl finishes in the worker and stores a plan, and the button does not apply it.
+
+**Why** — Polite fetches of many products can outlast two minutes. The plan stays in the competition store until it expires. The user is told the preview is still running.
+
+**What** — Keep polling until the plan is done or failed, or let the steward apply a finished preview that the button left behind. Do not add a second mapping writer.
+
+**Out of scope** — Turning live fetch on. A new scorer.
+
+**TRIGGER** — Before Propose candidates is expected to finish a crawl that takes more than two minutes.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/writer.md`.
+
+## BACKLOG-327 — Propose candidates is shown to roles that cannot start it (open, 18 Dec 2026)
+
+**Idea** — Starting a preview and applying it require a steward or admin. The button is still on the market screen for every role. Approve, reject, delete, and clear-all still have no role check.
+
+**Why** — A planner or viewer who clicks Propose gets a 403. A viewer who can open the page can still clear that tenant's mappings and prices.
+
+**What** — Show Propose only to a steward or admin. Decide whether clear-all stays available to every signed-in user of the tenant.
+
+**Out of scope** — Changing the apply writer's steward check.
+
+**TRIGGER** — Before a non-steward is expected to use Propose candidates, or before clear-all is treated as a steward action.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/writer.md`.
