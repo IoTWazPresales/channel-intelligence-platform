@@ -29,6 +29,7 @@ import { apiGet, apiPost } from '@/lib/api';
 import { toQueryError } from '@/lib/queryError';
 
 import { MergePreviewNotices, mergeBlocked, type MergePreviewBlock } from './MergePreviewNotices';
+import { MERGE_RESULT_UNKNOWN, mergeTaskPoll } from './mergeTaskPoll';
 
 type ReferenceCount = { label: string; count: number };
 
@@ -95,6 +96,7 @@ export function RelatedNameGroupsSection({
   const [running, setRunning] = useState(false);
   // A failed merge is shown in the dialog that ran it, not only above the page.
   const [dialogError, setDialogError] = useState<string | null>(null);
+  const [dialogUnknown, setDialogUnknown] = useState<string | null>(null);
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['admin-customer-related-groups', q, page, pageSize],
@@ -129,15 +131,24 @@ export function RelatedNameGroupsSection({
   const confirm = async (g: RelatedGroup) => {
     setRunning(true);
     setDialogError(null);
+    setDialogUnknown(null);
     try {
       const queued = await apiPost<{ task_id: string }>('/api/v1/customers/duplicate-groups/merge-confirm', body(g));
-      for (let i = 0; i < 120; i++) {
+      let finished = false;
+      for (let i = 0; i < mergeTaskPoll.attempts; i++) {
         const res = await apiGet<{ state: string; error?: string }>(
           `/api/v1/customers/duplicate-groups/merge-task/${queued.task_id}`
         );
-        if (res.state === 'SUCCESS') break;
+        if (res.state === 'SUCCESS') {
+          finished = true;
+          break;
+        }
         if (res.state === 'FAILURE') throw new Error(res.error || 'Merge failed');
-        await new Promise((r) => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, mergeTaskPoll.intervalMs));
+      }
+      if (!finished) {
+        setDialogUnknown(MERGE_RESULT_UNKNOWN);
+        return;
       }
       setStatus({ severity: 'success', text: 'Merged. The merged names now resolve to the keeper.' });
       setActive(null);
@@ -298,6 +309,11 @@ export function RelatedNameGroupsSection({
               {previewMutation.isError ? (
                 <Alert severity="error" data-testid="merge-preview-error">
                   {toQueryError(previewMutation.error)?.message ?? 'Preview failed'}
+                </Alert>
+              ) : null}
+              {dialogUnknown ? (
+                <Alert severity="warning" data-testid="merge-confirm-unknown" onClose={() => setDialogUnknown(null)}>
+                  {dialogUnknown}
                 </Alert>
               ) : null}
               {dialogError ? (

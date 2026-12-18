@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
 
+import { MERGE_RESULT_UNKNOWN, mergeTaskPoll } from './mergeTaskPoll';
 import { NameSimilarityMergeSection } from './NameSimilarityMergeSection';
 
 const apiGet = vi.fn();
@@ -91,6 +92,8 @@ async function openDialog() {
 
 describe('NameSimilarityMergeSection', () => {
   beforeEach(() => {
+    mergeTaskPoll.attempts = 120;
+    mergeTaskPoll.intervalMs = 1500;
     apiGet.mockReset();
     apiPost.mockReset();
     apiGet.mockResolvedValue({ items: [group], page: 1, page_size: 25, total: 1, customers_scanned: 12 });
@@ -134,5 +137,25 @@ describe('NameSimilarityMergeSection', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Preview aggregate' }));
     expect(await within(dialog).findByTestId('bulk-merge-blocked')).toHaveTextContent('compact:kappa');
     expect(within(dialog).getByRole('button', { name: 'Confirm merge all' })).toBeDisabled();
+  });
+
+  it('says the result is unknown when the merge task does not finish', async () => {
+    mergeTaskPoll.attempts = 1;
+    mergeTaskPoll.intervalMs = 0;
+    apiPost.mockImplementation(async (url: string) =>
+      String(url).endsWith('merge-preview') ? openPreview : { task_id: 't-wait', async_poll: true }
+    );
+    apiGet.mockImplementation(async (url: string) =>
+      String(url).includes('merge-task')
+        ? { state: 'PENDING' }
+        : { items: [group], page: 1, page_size: 25, total: 1, customers_scanned: 12 }
+    );
+    const dialog = await openDialog();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview FK repoint' }));
+    expect(await within(dialog).findByTestId('merge-preview-json')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm merge' }));
+    expect(await within(dialog).findByTestId('merge-confirm-unknown')).toHaveTextContent(MERGE_RESULT_UNKNOWN);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.queryByText(/nothing changed/)).not.toBeInTheDocument();
   });
 });

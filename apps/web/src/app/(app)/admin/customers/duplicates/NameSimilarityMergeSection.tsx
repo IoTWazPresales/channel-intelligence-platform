@@ -38,6 +38,7 @@ import { apiGet, apiPost } from '@/lib/api';
 import { toQueryError } from '@/lib/queryError';
 
 import { MergePreviewNotices, mergeBlocked, type MergePreviewBlock } from './MergePreviewNotices';
+import { MERGE_RESULT_UNKNOWN, mergeTaskPoll } from './mergeTaskPoll';
 
 type ReferenceCount = { label: string; count: number };
 
@@ -163,15 +164,15 @@ export function NameSimilarityMergeSection({
   });
 
   const pollMergeTask = useCallback(async (taskId: string) => {
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < mergeTaskPoll.attempts; i++) {
       const res = await apiGet<{ state: string; result?: Record<string, unknown>; error?: string }>(
         `/api/v1/customers/duplicate-groups/merge-task/${taskId}`
       );
       if (res.state === 'SUCCESS') return res;
       if (res.state === 'FAILURE') throw new Error(res.error || 'Merge failed');
-      await new Promise((r) => setTimeout(r, 1500));
+      await new Promise((r) => setTimeout(r, mergeTaskPoll.intervalMs));
     }
-    throw new Error('Merge timed out');
+    throw new Error(MERGE_RESULT_UNKNOWN);
   }, []);
 
   const runSingleMerge = useCallback(
@@ -184,6 +185,7 @@ export function NameSimilarityMergeSection({
   );
 
   const [mergeError, setMergeError] = useState<string | null>(null);
+  const [mergeUnknown, setMergeUnknown] = useState<string | null>(null);
 
   const openMergeDialog = (group: DuplicateGroup) => {
     setMergeGroup(group);
@@ -445,6 +447,11 @@ export function NameSimilarityMergeSection({
                   {toQueryError(previewMutation.error)?.message ?? 'Preview failed'}
                 </Alert>
               ) : null}
+              {mergeUnknown ? (
+                <Alert severity="warning" data-testid="merge-confirm-unknown" onClose={() => setMergeUnknown(null)}>
+                  {mergeUnknown}
+                </Alert>
+              ) : null}
               {mergeError ? (
                 <Alert severity="error" data-testid="merge-confirm-error" onClose={() => setMergeError(null)}>
                   The merge did not run, nothing changed. {mergeError}
@@ -481,13 +488,16 @@ export function NameSimilarityMergeSection({
               const sid = survivorForGroup(mergeGroup);
               if (sid == null) return;
               setMergeError(null);
+              setMergeUnknown(null);
               try {
                 await runSingleMerge(mergeGroup, sid, auditNote.trim());
                 setMergeGroup(null);
                 setPreview(null);
                 void queryClient.invalidateQueries({ queryKey: ['admin-customer-duplicate-groups'] });
               } catch (err) {
-                setMergeError(err instanceof Error ? err.message : 'Merge failed');
+                const message = err instanceof Error ? err.message : 'Merge failed';
+                if (message === MERGE_RESULT_UNKNOWN) setMergeUnknown(message);
+                else setMergeError(message);
               }
             }}
           >

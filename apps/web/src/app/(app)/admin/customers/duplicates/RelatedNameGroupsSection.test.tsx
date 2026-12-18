@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
 
+import { MERGE_RESULT_UNKNOWN, mergeTaskPoll } from './mergeTaskPoll';
 import { RelatedNameGroupsSection } from './RelatedNameGroupsSection';
 
 const apiGet = vi.fn();
@@ -36,6 +37,8 @@ function renderSection() {
 
 describe('RelatedNameGroupsSection', () => {
   beforeEach(() => {
+    mergeTaskPoll.attempts = 120;
+    mergeTaskPoll.intervalMs = 1500;
     apiGet.mockReset();
     apiPost.mockReset();
     apiGet.mockImplementation(async (url: string) =>
@@ -152,5 +155,40 @@ describe('RelatedNameGroupsSection', () => {
     );
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.queryByText(/Merged. The merged names now resolve to the keeper/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the dialog open when the merge result never arrives', async () => {
+    mergeTaskPoll.attempts = 1;
+    mergeTaskPoll.intervalMs = 0;
+    apiGet.mockImplementation(async (url: string) =>
+      url.includes('merge-task')
+        ? { state: 'PENDING' }
+        : { items: [group], total: 1, customers_scanned: 40, test_fixture_customers_excluded: 5 }
+    );
+    apiPost.mockImplementation(async (url: string) =>
+      url.endsWith('merge-preview')
+        ? {
+            blocked: false,
+            loser_ids: [1],
+            loser_plans: [{ customer_id: 1, customer_name: 'Kappa', fk_breakdown: [] }],
+            alias_seal_plan: { alias_seal_minted: [], alias_seal_conflicts: [] },
+          }
+        : { task_id: 't-wait' }
+    );
+    renderSection();
+    fireEvent.click(await screen.findByLabelText('Include Kappa'));
+    fireEvent.click(screen.getByLabelText('Include Kappa Commercial Services'));
+    fireEvent.click(screen.getByLabelText('Keep Kappa Commercial Services'));
+    fireEvent.click(screen.getByRole('button', { name: 'Merge ticked (2)' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: 'same business' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Preview' }));
+    const confirm = await within(dialog).findByRole('button', { name: 'Confirm merge' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
+    expect(await within(dialog).findByTestId('merge-confirm-unknown')).toHaveTextContent(MERGE_RESULT_UNKNOWN);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.queryByText(/Merged. The merged names now resolve to the keeper/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/nothing changed/)).not.toBeInTheDocument();
   });
 });

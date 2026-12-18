@@ -31,7 +31,11 @@ export function MergePreviewNotices({ preview }: { preview: MergePreviewBlock | 
   if (!preview) return null;
   const plans = preview.loser_plans ?? [];
   const collisions = plans.flatMap((p) =>
-    (p.key_collisions ?? []).map((c) => ({ ...c, customer: p.customer_name ?? String(p.customer_id) })),
+    (p.key_collisions ?? []).map((c) => ({
+      ...c,
+      customer: p.customer_name ?? String(p.customer_id),
+      customerId: p.customer_id,
+    })),
   );
   const derived = plans.flatMap((p) => p.derived_replaced ?? []);
   const derivedRows = derived.reduce((n, d) => n + (d.rows ?? 0), 0);
@@ -41,8 +45,8 @@ export function MergePreviewNotices({ preview }: { preview: MergePreviewBlock | 
         <Alert severity="error" data-testid="merge-blocked">
           <AlertTitle>This merge is blocked. Nothing will change.</AlertTitle>
           <Typography variant="body2" component="ul" sx={{ m: 0, pl: 2.5 }}>
-            {collisions.map((c) => (
-              <li key={`${c.customer}-${c.table}-${c.unique_key}`}>
+            {collisions.map((c, index) => (
+              <li key={`${c.customerId}-${c.table}-${c.unique_key}-${index}`}>
                 {c.customer}: {c.reason}
               </li>
             ))}
