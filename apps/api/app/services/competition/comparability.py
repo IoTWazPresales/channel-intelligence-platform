@@ -30,7 +30,15 @@ _QUANTITY = re.compile(
     re.IGNORECASE,
 )
 _CURRENCY = re.compile(r"^[A-Z]{3}$")
-_ALLOWED = {"attributes", "approval", "class_corrections", "excluded_brand_names"}
+_ALLOWED = {
+    "attributes",
+    "approval",
+    "class_corrections",
+    "excluded_brand_names",
+    "competitor_brand_names",
+    "sites",
+    "category_labels",
+}
 _MAX_CORRECTIONS = 500
 _MAX_EXCLUSIONS = 200
 
@@ -112,6 +120,11 @@ def validate_comparability(value: Any) -> Any:
         "approval": _approval(value["approval"]),
         "class_corrections": _corrections(value.get("class_corrections")),
         "excluded_brand_names": _excluded(value.get("excluded_brand_names")),
+        "competitor_brand_names": _name_list(
+            value.get("competitor_brand_names"), "competitor_brand_names", "competitor brand name"
+        ),
+        "sites": _sites(value.get("sites")),
+        "category_labels": _category_labels(value.get("category_labels")),
     }
 
 
@@ -243,21 +256,76 @@ def _corrections(value: Any) -> dict[str, str]:
 
 
 def _excluded(value: Any) -> list[str]:
+    return _name_list(value, "excluded_brand_names", "excluded brand name")
+
+
+def _name_list(value: Any, label: str, entry: str) -> list[str]:
     if value is None:
         return []
     if not isinstance(value, list):
-        raise ValueError("excluded_brand_names must be a list")
+        raise ValueError(f"{label} must be a list")
     if len(value) > _MAX_EXCLUSIONS:
-        raise ValueError("excluded_brand_names is too long")
+        raise ValueError(f"{label} is too long")
     seen: set[str] = set()
     clean: list[str] = []
     for item in value:
         if not isinstance(item, str) or not item.strip():
-            raise ValueError("an excluded brand name must be a non-empty string")
+            raise ValueError(f"an {entry} must be a non-empty string")
         name = " ".join(item.split())
         marker = name.casefold()
         if marker in seen:
             continue
         seen.add(marker)
         clean.append(name)
+    return clean
+
+
+def _sites(value: Any) -> list[str]:
+    """Host names only. An empty list is saved, and preview then refuses to fetch."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("sites must be a list")
+    if len(value) > _MAX_EXCLUSIONS:
+        raise ValueError("sites is too long")
+    seen: set[str] = set()
+    clean: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("a site must be a host name")
+        host = item.strip().casefold().rstrip(".")
+        if (
+            "://" in host
+            or "/" in host
+            or " " in host
+            or "@" in host
+            or host.startswith(".")
+            or "." not in host
+        ):
+            raise ValueError("a site must be a host name")
+        if host in seen:
+            continue
+        seen.add(host)
+        clean.append(host)
+    return clean
+
+
+def _category_labels(value: Any) -> list[str]:
+    """Exact catalogue category strings. Matching is not case-folded."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("category_labels must be a list")
+    if len(value) > _MAX_EXCLUSIONS:
+        raise ValueError("category_labels is too long")
+    seen: set[str] = set()
+    clean: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("a category label must be a non-empty string")
+        label = " ".join(item.split())
+        if label in seen:
+            continue
+        seen.add(label)
+        clean.append(label)
     return clean

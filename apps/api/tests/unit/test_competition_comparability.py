@@ -63,6 +63,9 @@ def test_comparability_saves_a_complete_object_and_clears():
     assert clean["attributes"][5]["currency"] == "ZAR"
     assert clean["class_corrections"] == {"plain chip 1": "plain:chip:1"}
     assert clean["excluded_brand_names"] == ["House Brand"]
+    assert clean["competitor_brand_names"] == []
+    assert clean["sites"] == []
+    assert clean["category_labels"] == []
     assert json.loads(session.calls[0]["v"])["approval"] == {"auto_min": 0.9, "review_min": 0.7}
     assert settings.set_setting(session, "tenant-a", settings.KEY_COMPETITION_COMPARABILITY, None, actor=None) is None
 
@@ -78,6 +81,7 @@ def test_comparability_saves_a_complete_object_and_clears():
         lambda cfg: cfg["attributes"][0].__setitem__("weight", float("nan")),
         lambda cfg: cfg["approval"].__setitem__("review_min", 0.95),
         lambda cfg: cfg["attributes"][5].__setitem__("basis", "landed_cost"),
+        lambda cfg: cfg.__setitem__("sites", ["https://shop.example.test/p"]),
     ],
 )
 def test_comparability_rejects_before_sql(mutate):

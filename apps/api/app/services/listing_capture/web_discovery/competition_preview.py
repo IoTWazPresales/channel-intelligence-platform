@@ -1,0 +1,344 @@
+"""Competitor preview. Reads pages and returns a plan. Writes no rows.
+
+Search, the host list, and the brand list are supplied by the caller. An empty
+comparability config, brand list, site list, or category list refuses the run
+before any fetch. A robots or private-address refusal is kept on that URL and
+the run still finishes.
+
+This module does not call ``normalise_class`` or ``score_competitor_candidate``.
+Class comparison is held (BACKLOG-315), and the scorer's no-config weights are
+not the live ranking rule. A candidate can be eligible only when every required
+non-class attribute is present. ``unscored`` stays on the row until a config-aware
+score exists. Nothing is auto-approved and nothing is inserted.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlsplit
+
+from app.services.listing_capture.web_discovery.gtin import normalize_gtin
+from app.services.listing_capture.web_discovery.page_facts import PageFacts, page_facts_from_html
+
+STATUS_DONE = "done"
+STATUS_FAILED = "failed"
+SETTINGS_MISSING = "settings_missing"
+BRANDS_MISSING = "brands_missing"
+SITES_MISSING = "sites_missing"
+CATEGORIES_MISSING = "categories_missing"
+SEARCH_UNAVAILABLE = "search_unavailable"
+PLAN_TTL_SECONDS = 24 * 60 * 60
+
+ParseHtml = Callable[..., PageFacts]
+SearchFn = Callable[[str], Any]
+
+
+@dataclass(frozen=True)
+class OwnProduct:
+    product_id: int
+    sku: str
+    name: str
+    category: str | None = None
+    ean: str | None = None
+    upc: str | None = None
+
+
+class StoreUnavailable(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class CompetitionPlanStore:
+    """Redis plans under a competition key. Shop discovery keys are not used."""
+
+    def __init__(self, client: Any, prefix: str) -> None:
+        self._client = client
+        self._prefix = prefix
+
+    def save(self, tenant_id: str, preview_id: str, plan: dict[str, Any]) -> None:
+        self._client.set(
+            self._key(tenant_id, preview_id),
+            json.dumps(plan, default=str),
+            ex=PLAN_TTL_SECONDS,
+        )
+
+    def load(self, tenant_id: str, preview_id: str) -> dict[str, Any] | None:
+        raw = self._client.get(self._key(tenant_id, preview_id))
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="replace")
+        if not raw:
+            return None
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def release(self, _tenant_id: str, _preview_id: str) -> None:
+        return None
+
+    def _key(self, tenant_id: str, preview_id: str) -> str:
+        return f"{self._prefix}wd:competition:{tenant_id}:{preview_id}"
+
+
+def default_plan_store() -> CompetitionPlanStore:
+    from app.services.listing_capture import site_pause
+
+    client = site_pause._redis_client()  # noqa: SLF001 - the one Redis client the app uses
+    try:
+        client.ping()
+    except Exception as exc:  # noqa: BLE001 - redis errors and a down socket
+        raise StoreUnavailable(type(exc).__name__) from exc
+    prefix = f"cip:web_discovery:{site_pause._database_name()}:"  # noqa: SLF001
+    return CompetitionPlanStore(client, prefix)
+
+
+def run_competition_preview(
+    *,
+    config: dict[str, Any] | None,
+    products: Sequence[OwnProduct],
+    search: SearchFn | None,
+    getter: Any,
+    excluded_domains: Sequence[str] = (),
+    parse_html: ParseHtml = page_facts_from_html,
+) -> dict[str, Any]:
+    """Build one preview plan. ``getter`` is the only way a page is fetched."""
+    refusal = _list_refusal(config)
+    if refusal is not None:
+        return _empty(refusal)
+    assert config is not None
+    if search is None:
+        return _empty(SEARCH_UNAVAILABLE)
+    sites = {_host(site) for site in config.get("sites") or []}
+    brands = [str(brand) for brand in config.get("competitor_brand_names") or []]
+    labels = {str(label) for label in config.get("category_labels") or []}
+    excluded = {_host(domain) for domain in excluded_domains}
+    allowed_hosts = frozenset(sites - excluded)
+    brand_keys = {brand.casefold() for brand in brands}
+    own_brand_keys = {str(name).casefold() for name in config.get("excluded_brand_names") or []}
+    in_scope = [product for product in products if product.category in labels]
+    hits = _search_hits(in_scope, brands, search)
+    candidates: list[dict[str, Any]] = []
+    refusals: list[dict[str, str]] = []
+    excluded_rows: list[dict[str, Any]] = []
+    seen_fetch: set[str] = set()
+    parsed: dict[str, PageFacts] = {}
+    for product, url, host in hits:
+        if host not in sites or host in excluded:
+            continue
+        if url not in seen_fetch:
+            seen_fetch.add(url)
+            fetched = getter.get(url, gate_key=f"host:{host}", allowed_hosts=allowed_hosts)
+            reason = _fetch_reason(fetched, sites)
+            if reason is not None:
+                refusals.append({"url": url, "reason": reason})
+                continue
+            parsed[url] = parse_html(fetched.body, fetched.final_url or url)
+        elif url not in parsed:
+            continue
+        facts = parsed[url]
+        own_ids = {normalize_gtin(product.ean), normalize_gtin(product.upc)} - {None}
+        page_ids = {normalize_gtin(claim) for claim in facts.barcode_gtins} - {None}
+        if own_ids and own_ids & page_ids:
+            excluded_rows.append(
+                {"url": url, "product_id": product.product_id, "sku": product.sku, "reason": "own_gtin"}
+            )
+            continue
+        page_brand = (facts.brand or "").casefold()
+        if page_brand in own_brand_keys or page_brand not in brand_keys:
+            excluded_rows.append(
+                {"url": url, "product_id": product.product_id, "sku": product.sku, "reason": "brand"}
+            )
+            continue
+        candidates.append(_candidate(product, facts, config))
+    return {
+        "status": STATUS_DONE,
+        "error": None,
+        "candidates": candidates,
+        "refusals": refusals,
+        "excluded": excluded_rows,
+        "mapping_rows": 0,
+        "price_rows": 0,
+    }
+
+
+def run_for_session(
+    session: Any,
+    *,
+    tenant_id: str,
+    search: SearchFn | None,
+    getter: Any,
+) -> dict[str, Any]:
+    """Load one tenant's saved lists and products. Does not commit."""
+    from sqlalchemy import select
+
+    from app.models.dimensions import DimProduct
+    from app.services.tenant_settings import (
+        KEY_COMPETITION_COMPARABILITY,
+        KEY_DISCOVERY_EXCLUDED_DOMAINS,
+        get_setting,
+    )
+
+    config = get_setting(session, tenant_id, KEY_COMPETITION_COMPARABILITY)
+    if not isinstance(config, dict):
+        return run_competition_preview(config=None, products=(), search=search, getter=getter)
+    if _list_refusal(config) is not None:
+        return run_competition_preview(config=config, products=(), search=search, getter=getter)
+    labels = [str(label) for label in config.get("category_labels") or []]
+    excluded = get_setting(session, tenant_id, KEY_DISCOVERY_EXCLUDED_DOMAINS) or []
+    rows = session.execute(
+        select(
+            DimProduct.id,
+            DimProduct.sku,
+            DimProduct.name,
+            DimProduct.category,
+            DimProduct.ean,
+            DimProduct.upc,
+        ).where(DimProduct.tenant_id == tenant_id, DimProduct.category.in_(labels))
+    ).all()
+    products = [
+        OwnProduct(
+            product_id=int(row.id),
+            sku=str(row.sku),
+            name=str(row.name),
+            category=None if row.category is None else str(row.category),
+            ean=None if row.ean is None else str(row.ean),
+            upc=None if row.upc is None else str(row.upc),
+        )
+        for row in rows
+    ]
+    return run_competition_preview(
+        config=config,
+        products=products,
+        search=search,
+        getter=getter,
+        excluded_domains=[str(domain) for domain in excluded],
+    )
+
+
+def _list_refusal(config: dict[str, Any] | None) -> str | None:
+    if not isinstance(config, dict):
+        return SETTINGS_MISSING
+    if not config.get("competitor_brand_names"):
+        return BRANDS_MISSING
+    if not config.get("sites"):
+        return SITES_MISSING
+    if not config.get("category_labels"):
+        return CATEGORIES_MISSING
+    return None
+
+
+def _empty(status: str) -> dict[str, Any]:
+    return {
+        "status": status,
+        "error": status,
+        "candidates": [],
+        "refusals": [],
+        "excluded": [],
+        "mapping_rows": 0,
+        "price_rows": 0,
+    }
+
+
+def _search_hits(
+    products: Sequence[OwnProduct], brands: Sequence[str], search: SearchFn
+) -> list[tuple[OwnProduct, str, str]]:
+    hits: list[tuple[OwnProduct, str, str]] = []
+    seen: set[tuple[int, str]] = set()
+    for product in products:
+        for brand in brands:
+            outcome = search(f"{brand} {product.name}".strip())
+            for row in _rows(outcome):
+                hit = _hit(row)
+                if hit is None:
+                    continue
+                url, host = hit
+                key = (product.product_id, url)
+                if key in seen:
+                    continue
+                seen.add(key)
+                hits.append((product, url, host))
+    return hits
+
+
+def _rows(outcome: Any) -> list[Any]:
+    if outcome is None:
+        return []
+    rows = getattr(outcome, "results", None)
+    if rows is None and isinstance(outcome, dict):
+        rows = outcome.get("results")
+    return list(rows or [])
+
+
+def _hit(row: Any) -> tuple[str, str] | None:
+    if isinstance(row, dict):
+        url = str(row.get("url") or "")
+        host = str(row.get("host") or "")
+    else:
+        url = str(getattr(row, "url", "") or "")
+        host = str(getattr(row, "host", "") or "")
+    if not url:
+        return None
+    if not host:
+        host = urlsplit(url).hostname or ""
+    return url, _host(host)
+
+
+def _host(value: str) -> str:
+    return value.strip().casefold().rstrip(".")
+
+
+def _fetch_reason(fetched: Any, sites: set[str]) -> str | None:
+    refused = getattr(fetched, "refused", None)
+    if refused:
+        return str(refused)
+    if int(getattr(fetched, "status", 0) or 0) != 200:
+        return f"http_{int(getattr(fetched, 'status', 0) or 0)}"
+    final = str(getattr(fetched, "final_url", "") or "")
+    if _host(urlsplit(final).hostname or "") not in sites:
+        return "host_not_allowed"
+    return None
+
+
+def _candidate(product: OwnProduct, facts: PageFacts, config: dict[str, Any]) -> dict[str, Any]:
+    names = {name for name, _value in facts.additional_properties}
+    flags = ["unscored", *facts.flags]
+    for attribute in config.get("attributes") or []:
+        if not attribute.get("required"):
+            continue
+        key = str(attribute.get("key") or "")
+        if attribute.get("match") == "class":
+            flags.append("class_comparison_held")
+            continue
+        if key == "price_band":
+            flags.append("price_uncompared")
+            continue
+        if key and key not in names:
+            flags.append("spec_missing")
+    currency = facts.price_currency if _iso_currency(facts.price_currency) else None
+    if facts.price_amount is not None and currency is None:
+        flags.append("currency_unknown")
+    ordered = tuple(dict.fromkeys(flags))
+    blocking = {"spec_missing", "class_comparison_held", "price_uncompared"}
+    return {
+        "id": f"{product.product_id}|{facts.url}",
+        "product_id": product.product_id,
+        "sku": product.sku,
+        "url": facts.url,
+        "brand": facts.brand,
+        "name": facts.name,
+        "price": None if facts.price_amount is None else str(facts.price_amount),
+        "currency": currency,
+        "eligible": not blocking.intersection(ordered),
+        "score": None,
+        "flags": ordered,
+        "properties": list(facts.additional_properties),
+    }
+
+
+def _iso_currency(value: str | None) -> bool:
+    return isinstance(value, str) and len(value) == 3 and value.isalpha() and value.isupper()

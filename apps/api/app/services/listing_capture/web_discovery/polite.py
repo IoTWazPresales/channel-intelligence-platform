@@ -57,6 +57,7 @@ REFUSED_ROBOTS_REDIRECT = "robots_after_redirect"
 REFUSED_PRIVATE = "private_address"
 REFUSED_BAD_URL = "bad_url"
 REFUSED_REDIRECTS = "too_many_redirects"
+REFUSED_HOST = "host_not_allowed"
 
 RawGet = Callable[[str], tuple[int, str, str | None]]
 Resolve = Callable[[str], list[str]]
@@ -230,7 +231,14 @@ class PoliteGetter:
             return GuardedCall(int(status or 0), refused=gate.stopped)
         return GuardedCall(int(status or 0), value)
 
-    def get(self, url: str, *, gate_key: str, spacing: float | None = None) -> Fetched:
+    def get(
+        self,
+        url: str,
+        *,
+        gate_key: str,
+        spacing: float | None = None,
+        allowed_hosts: frozenset[str] | None = None,
+    ) -> Fetched:
         cached = self.cache.get_response(url)
         if cached is not None:
             status, body, final_url = cached
@@ -247,6 +255,8 @@ class PoliteGetter:
                 port = -1
             if parts.scheme not in ("http", "https") or not host or port not in _ALLOWED_PORTS:
                 return Fetched(0, "", current, refused=REFUSED_BAD_URL)
+            if allowed_hosts is not None and host not in allowed_hosts:
+                return Fetched(0, "", current, refused=REFUSED_HOST)
             key = gate_key if host == first_host else f"host:{host}"
             if not self._host_is_public(host):
                 return Fetched(0, "", current, refused=REFUSED_PRIVATE)

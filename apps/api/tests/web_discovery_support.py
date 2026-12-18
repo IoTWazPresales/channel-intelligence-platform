@@ -119,7 +119,14 @@ class FakeGetter:
         self.calls: list[tuple[str, str]] = []
         self.policy = None
 
-    def get(self, url: str, *, gate_key: str, spacing: float | None = None) -> Fetched:
+    def get(
+        self,
+        url: str,
+        *,
+        gate_key: str,
+        spacing: float | None = None,
+        allowed_hosts: object = None,
+    ) -> Fetched:
         self.calls.append((url, gate_key))
         return self.answers.get(url, Fetched(404, "", url))
 
