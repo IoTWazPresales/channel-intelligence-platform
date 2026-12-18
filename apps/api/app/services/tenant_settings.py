@@ -44,6 +44,8 @@ KEY_DISCOVERY_MATRIX_CUSTOMERS = "discovery.matrix_customer_ids"
 KEY_TENANT_LOCALE = "tenant.locale"
 KEY_LISTING_SCOPE = "listing_scope.settings"
 KEY_DASHBOARD_JOB_DEFAULTS = "dashboard.job_defaults"
+# Absent until a steward saves it. No weights, brands, or class tokens are seeded.
+KEY_COMPETITION_COMPARABILITY = "competition.comparability"
 
 # Keep ddg_lite readable for existing configurations. The adapter reports it unsupported:
 # ddgs has one DuckDuckGo HTML backend, not an independent Lite fallback.
@@ -350,6 +352,12 @@ def _as_dashboard_job_defaults(value: Any) -> dict[str, str]:
     return clean
 
 
+def _validate_competition_comparability(value: Any) -> Any:
+    from app.services.competition.comparability import validate_comparability
+
+    return validate_comparability(value)
+
+
 # No map defaults or provider URLs are stored or supplied here.
 # PMTiles is deliberately not registered until a client protocol implementation exists.
 SETTING_VALIDATORS: dict[str, Callable[[Any], Any]] = {
@@ -370,6 +378,7 @@ SETTING_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     KEY_TENANT_LOCALE: _as_locale,
     KEY_LISTING_SCOPE: _as_listing_scope,
     KEY_DASHBOARD_JOB_DEFAULTS: _as_dashboard_job_defaults,
+    KEY_COMPETITION_COMPARABILITY: _validate_competition_comparability,
 }
 
 
