@@ -10,9 +10,13 @@ from app.api.v1.endpoints import competition_discovery as endpoint
 class _Store:
     def __init__(self) -> None:
         self.saved: list[tuple[str, str, dict]] = []
+        self.remembered: list[tuple[str, str]] = []
 
     def save(self, tenant_id: str, preview_id: str, plan: dict) -> None:
         self.saved.append((tenant_id, preview_id, plan))
+
+    def remember(self, tenant_id: str, preview_id: str) -> None:
+        self.remembered.append((tenant_id, preview_id))
 
     def load(self, tenant_id: str, preview_id: str) -> dict | None:
         for saved_tenant, saved_id, plan in reversed(self.saved):
@@ -59,6 +63,7 @@ def test_start_queues_the_existing_task_and_does_not_apply(monkeypatch) -> None:
     assert sent == [("tenant-a", body["preview_id"])]
     assert store.saved[0][2]["status"] == "queued"
     assert store.saved[0][2]["candidates"] == []
+    assert store.remembered == [("tenant-a", body["preview_id"])]
 
 
 def test_dispatch_names_the_existing_preview_task(monkeypatch) -> None:

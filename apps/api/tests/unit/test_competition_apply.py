@@ -152,6 +152,20 @@ def test_apply_writes_only_an_auto_score_and_queues_review(session, lookups):
     assert any(isinstance(row, StewardAuditEvent) and row.action == "competition_mapping_auto" for row in session.added)
 
 
+def test_review_rows_are_only_the_review_tier():
+    plan = _plan(
+        _row(id="auto", score=0.95),
+        _row(id="review", score=0.8, url="https://shop.example.test/p"),
+        _row(id="drop", score=0.2),
+    )
+    rows = apply.review_rows(plan)
+    assert [row["id"] for row in rows] == ["review"]
+    assert rows[0]["url"] == "https://shop.example.test/p"
+    assert apply.review_rows({"candidates": [_row()]}) == []
+    plan["confirmed"] = {"candidate_ids": ["review"]}
+    assert apply.review_rows(plan) == []
+
+
 def test_an_unset_plan_writes_nothing(session):
     result = apply.apply_competition_plan(session, {"candidates": [_row()]}, tenant_id="tenant-a", user=None)
     assert result["state"] == "unset" and result["auto"] == 0
@@ -169,6 +183,7 @@ def test_confirm_writes_a_review_row_and_refuses_an_auto_row(session, lookups):
     )
     mappings = [row for row in session.added if isinstance(row, FactCompetitorMapping)]
     assert result["confirmed"] == 1
+    assert result["candidate_ids"] == ["review"]
     assert mappings[0].approval_status == "approved"
     assert {"id": "auto", "reason": "not_review"} in result["skipped"]
 

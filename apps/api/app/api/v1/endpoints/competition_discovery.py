@@ -21,6 +21,7 @@ from app.services.listing_capture.observation import listing_live_fetch_enabled
 from app.services.listing_capture.web_discovery.competition_apply import (
     apply_competition_plan,
     confirm_competition_rows,
+    review_rows,
     undo_auto_mappings,
 )
 from app.services.listing_capture.web_discovery.competition_preview import (
@@ -72,6 +73,7 @@ def post_preview(user: dict = Depends(require_roles(Role.STEWARD))):
     plan = queued_plan(preview_id)
     try:
         store.save(tenant_id, preview_id, plan)
+        store.remember(tenant_id, preview_id)
         dispatch_competition_preview(tenant_id, preview_id)
     except Exception:  # noqa: BLE001 - the response is a code, and the log has the traceback
         logger.exception("competition preview could not be queued")
@@ -83,6 +85,20 @@ def post_preview(user: dict = Depends(require_roles(Role.STEWARD))):
             logger.warning("competition preview %s: could not record the dispatch failure", preview_id)
         return _error(503, "dispatch_failed", "The preview could not be queued. Try again shortly.")
     return JSONResponse(status_code=202, content={"preview_id": preview_id, "status": "queued"})
+
+
+@router.get("/current")
+def get_current(user: dict = Depends(get_current_user)):
+    """The tenant's latest preview, and the rows still in review. Writes nothing."""
+    tenant_id = tenant_id_from_user(user)
+    try:
+        store = default_plan_store()
+    except StoreUnavailable:
+        return _error(503, "store_unavailable", "The preview store is not reachable. Try again shortly.")
+    preview_id = store.latest(tenant_id)
+    plan = store.load(tenant_id, preview_id) if preview_id else None
+    status = plan.get("status") if isinstance(plan, dict) else None
+    return {"preview_id": preview_id, "status": status, "review": review_rows(plan if isinstance(plan, dict) else None)}
 
 
 @router.get("/previews/{preview_id}")

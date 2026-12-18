@@ -32,6 +32,42 @@ AUTO = "auto"
 APPROVED = "approved"
 
 
+def review_rows(plan: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Review-tier candidates from one plan. Nothing is written."""
+    if not isinstance(plan, dict) or not isinstance(plan.get("approval"), dict):
+        return []
+    confirmed = plan.get("confirmed")
+    done = (
+        {str(item) for item in confirmed.get("candidate_ids") or []}
+        if isinstance(confirmed, dict)
+        else set()
+    )
+    kept: list[dict[str, Any]] = []
+    for row in plan.get("candidates") or []:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("id")) in done:
+            continue
+        if decision_for(row.get("score"), plan["approval"]) != "review":
+            continue
+        kept.append(
+            {
+                "id": row.get("id"),
+                "product_id": row.get("product_id"),
+                "sku": row.get("sku"),
+                "name": row.get("name"),
+                "url": row.get("url"),
+                "brand": row.get("brand"),
+                "price": row.get("price"),
+                "currency": row.get("currency"),
+                "on_promo": row.get("on_promo"),
+                "score": row.get("score"),
+                "observed_at": row.get("observed_at"),
+            }
+        )
+    return kept
+
+
 def decision_for(score: Any, approval: dict[str, Any] | None) -> str | None:
     """Return auto, review, or drop from the saved thresholds.
 
@@ -120,8 +156,9 @@ def confirm_competition_rows(
 ) -> dict[str, Any]:
     """Confirm selected review rows. An id that is not in review is not written."""
     if not plan or not isinstance(plan.get("approval"), dict):
-        return {"state": "unset", "confirmed": 0, "mapping_ids": [], "skipped": []}
+        return {"state": "unset", "confirmed": 0, "mapping_ids": [], "candidate_ids": [], "skipped": []}
     confirmed: list[int] = []
+    confirmed_ids: list[str] = []
     skipped: list[dict[str, Any]] = []
     wanted = {str(item) for item in candidate_ids}
     for row in plan.get("candidates") or []:
@@ -139,6 +176,7 @@ def confirm_competition_rows(
         )
         if isinstance(written, int):
             confirmed.append(written)
+            confirmed_ids.append(str(row.get("id")))
         else:
             skipped.append({"id": row.get("id"), "reason": written})
     if confirmed:
@@ -154,6 +192,7 @@ def confirm_competition_rows(
         "state": "confirmed",
         "confirmed": len(confirmed),
         "mapping_ids": confirmed,
+        "candidate_ids": confirmed_ids,
         "skipped": skipped,
     }
 

@@ -283,6 +283,13 @@ export const navGroups: NavGroup[] = [
         what: 'Our SKU against a competitor SKU, with the stored score and an approve or reject step. Propose candidates runs the scored preview and stores the matches.',
       },
       {
+        label: 'Competition matrix',
+        href: '/competition?tab=matrix',
+        roles: ALL,
+        status: 'live',
+        what: 'Our products against each retailer: our shelf price, the matched competitor products, their stored prices, promo flags, and observed dates.',
+      },
+      {
         label: 'Competitor prices',
         href: '/competition?tab=prices',
         roles: ALL,

@@ -92,8 +92,22 @@ class CompetitionPlanStore:
     def release(self, _tenant_id: str, _preview_id: str) -> None:
         return None
 
+    def remember(self, tenant_id: str, preview_id: str) -> None:
+        """Point this tenant's review queue at this preview. Does not write rows."""
+        self._client.set(self._latest_key(tenant_id), preview_id, ex=PLAN_TTL_SECONDS)
+
+    def latest(self, tenant_id: str) -> str | None:
+        raw = self._client.get(self._latest_key(tenant_id))
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="replace")
+        text = str(raw).strip() if raw else ""
+        return text or None
+
     def _key(self, tenant_id: str, preview_id: str) -> str:
         return f"{self._prefix}wd:competition:{tenant_id}:{preview_id}"
+
+    def _latest_key(self, tenant_id: str) -> str:
+        return f"{self._prefix}wd:competition:{tenant_id}:latest"
 
 
 def queued_plan(preview_id: str) -> dict[str, Any]:

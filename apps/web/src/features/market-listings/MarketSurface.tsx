@@ -35,6 +35,8 @@ import { COMPETITION_CAPABILITIES, LISTING_CAPABILITIES } from '@/features/marke
 import { DiscoverLinkLens, discoverSectionFromSearch } from '@/features/market-listings/DiscoverLinkLens';
 import { useSiteCandidates } from '@/features/market-listings/discoveryApi';
 import { MarketChrome, marketLensFromLocation, type MarketLens } from '@/features/market-listings/MarketChrome';
+import { CompetitionMatrixLens } from '@/features/market-listings/CompetitionMatrixLens';
+import { CompetitionReviewQueue } from '@/features/market-listings/CompetitionReviewQueue';
 import { PriceMatrixLens } from '@/features/market-listings/PriceMatrixLens';
 import { proposeFromPreview } from '@/features/market-listings/proposeFromPreview';
 import { SiteConfirmBar } from '@/features/market-listings/SiteConfirmBar';
@@ -1471,8 +1473,11 @@ export function MarketSurface() {
           </Stack>
         ) : null}
 
+        {lens === 'competition-matrix' ? <CompetitionMatrixLens /> : null}
+
         {lens === 'competition' ? (
           <Stack spacing={2} sx={{ mt: 2 }} data-testid="market-competition-lens">
+            <CompetitionReviewQueue />
             <HeadlineStrip columns={4}>
               <HeadlineFigure
                 label="Approved mappings"

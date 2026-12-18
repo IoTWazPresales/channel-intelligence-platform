@@ -20,6 +20,7 @@ export type MarketLens =
   | 'activation'
   | 'proposals'
   | 'competition'
+  | 'competition-matrix'
   | 'competitor-prices'
   | 'competitor-listings'
   | 'quality'
@@ -31,6 +32,7 @@ const LENSES: { value: MarketLens; label: string; href: string }[] = [
   { value: 'activation', label: 'Promotion activation', href: '/listing-capture?tab=intelligence' },
   { value: 'proposals', label: 'Feed proposals', href: '/listing-capture?tab=proposals' },
   { value: 'competition', label: 'Competitor mappings', href: '/competition?tab=mappings' },
+  { value: 'competition-matrix', label: 'Competition matrix', href: '/competition?tab=matrix' },
   { value: 'competitor-prices', label: 'Competitor prices', href: '/competition?tab=prices' },
   { value: 'competitor-listings', label: 'Competitor listings', href: '/competition?tab=competitor-listings' },
   { value: 'quality', label: 'Listing quality / SEO', href: '/listing-capture?tab=quality' },
@@ -41,6 +43,7 @@ export function marketLensFromLocation(pathname: string, search: URLSearchParams
   const tab = (search.get('tab') || '').toLowerCase();
   if (pathname.startsWith('/competition')) {
     if (tab === 'prices') return 'competitor-prices';
+    if (tab === 'matrix') return 'competition-matrix';
     if (tab === 'competitor-listings') return 'competitor-listings';
     return 'competition';
   }

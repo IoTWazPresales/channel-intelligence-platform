@@ -1073,6 +1073,13 @@ def listing_capture_competition_preview_task(tenant_id: str, preview_id: str) ->
             finally:
                 session.rollback()
         store.save(tenant_id, preview_id, plan)
+        try:
+            # Start already points the queue at this preview. A later preview must not be
+            # replaced when this older run finishes.
+            if store.latest(tenant_id) in (None, preview_id):
+                store.remember(tenant_id, preview_id)
+        except Exception:  # noqa: BLE001 - the plan is already stored
+            log.warning("competition preview %s: could not remember the preview", preview_id)
         log.info("competition preview %s finished status=%s", preview_id, plan.get("status"))
         return {"status": plan.get("status"), "error": plan.get("error")}
     except Exception as exc:  # noqa: BLE001 - the plan records the class name, never the message

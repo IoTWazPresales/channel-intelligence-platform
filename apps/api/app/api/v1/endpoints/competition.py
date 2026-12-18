@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -9,9 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db
 from app.core.security import get_current_user
 from app.core.tenant_scope import tenant_id_from_user
+from app.db.session_sync import SessionLocal
 from app.models.dimensions import DimCompetitorBrand, DimCompetitorProduct, DimProduct
 from app.models.facts import FactCompetitorMapping, FactCompetitorPrice
 from app.services.competition.prices import iso_currency, price_upsert_stmt
+from app.services.listing_capture.web_discovery.competition_matrix import build_competition_matrix
 
 router = APIRouter()
 
@@ -79,6 +82,19 @@ def _price_ids_for_tenant(tenant_id: str):
         )
         .where(DimCompetitorProduct.tenant_id == tenant_id)
     )
+
+
+@router.get("/matrix")
+def get_competition_matrix(user: dict = Depends(get_current_user)):
+    """Our products against competitor prices. Reads only."""
+    tenant_id = tenant_id_from_user(user)
+    with SessionLocal() as session:
+        try:
+            return build_competition_matrix(session, tenant_id=tenant_id)
+        except Exception:
+            session.rollback()
+            logging.getLogger(__name__).exception("competition matrix failed")
+            return {"data_unavailable": True, "products": [], "retailers": [], "cells": []}
 
 
 @router.get("/mappings")
