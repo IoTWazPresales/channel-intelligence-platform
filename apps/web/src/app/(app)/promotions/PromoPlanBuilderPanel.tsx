@@ -5,6 +5,7 @@ import {
   Box,
   Button,
   IconButton,
+  MenuItem,
   Popover,
   Stack,
   TextField,
@@ -12,7 +13,7 @@ import {
 } from '@mui/material';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { CellValueChangedEvent, ColDef, ICellRendererParams } from 'ag-grid-community';
 import { useCallback, useMemo, useState } from 'react';
 
@@ -20,6 +21,7 @@ import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
 import { invalidateAfterCaseWrite } from '@/features/promotions-funding/calendarClashKeys';
 import { useLineIdentifierPreference } from '@/features/tenant/useLineIdentifierPreference';
+import { TenantConfigNotice, userFacingError } from '@/features/workbench-ui/TenantConfigNotice';
 import { apiGet, apiPost } from '@/lib/api';
 
 import {
@@ -103,10 +105,38 @@ function MacExplainCell(params: ICellRendererParams<PlannerRow>) {
 
 type CustomerPick = { id: number; customer_code: string; customer_name: string };
 
+type TenantVocab = {
+  cpor_channels?: string[];
+  cpor_promotion_types?: string[];
+};
+
 export function PromoPlanBuilderPanel() {
   const qc = useQueryClient();
   const lineId = useLineIdentifierPreference();
   const [customer, setCustomer] = useState<CustomerPick | null>(null);
+  const [channelPicked, setChannelPicked] = useState<string | null>(null);
+  const [typePicked, setTypePicked] = useState<string | null>(null);
+  const vocabQuery = useQuery({
+    queryKey: ['auth', 'tenant-commercial-profile'],
+    queryFn: ({ signal }) => apiGet<TenantVocab>('/api/v1/auth/tenant-commercial-profile', { signal }),
+  });
+  const channelOptions = vocabQuery.data?.cpor_channels ?? [];
+  const typeOptions = vocabQuery.data?.cpor_promotion_types ?? [];
+  const channel =
+    channelPicked != null && channelOptions.includes(channelPicked)
+      ? channelPicked
+      : channelOptions.length === 1
+        ? channelOptions[0]
+        : '';
+  const promotionType =
+    typePicked != null && typeOptions.includes(typePicked)
+      ? typePicked
+      : typeOptions.length === 1
+        ? typeOptions[0]
+        : '';
+  const channelMissing = vocabQuery.isSuccess && Array.isArray(vocabQuery.data?.cpor_channels) && channelOptions.length === 0;
+  const typeMissing =
+    vocabQuery.isSuccess && Array.isArray(vocabQuery.data?.cpor_promotion_types) && typeOptions.length === 0;
   const [seedCaseId, setSeedCaseId] = useState('');
   const [periodLabel, setPeriodLabel] = useState('2026Q2');
   const [addProductId, setAddProductId] = useState('');
@@ -129,7 +159,11 @@ export function PromoPlanBuilderPanel() {
     });
   }, []);
 
-  const canCompose = Boolean(customer?.id) || /^\d+$/.test(seedCaseId);
+  const seedKeepsOwn = /^\d+$/.test(seedCaseId.trim());
+  const canCompose = Boolean(customer?.id) || seedKeepsOwn;
+  const choiceMissing =
+    !seedKeepsOwn &&
+    ((channelOptions.length > 1 && channel === '') || (typeOptions.length > 1 && promotionType === ''));
 
   const loadDraft = useCallback(
     async (mode: 'replace' | 'merge', extra?: PlannerRow[]) => {
@@ -169,6 +203,8 @@ export function PromoPlanBuilderPanel() {
       apiPost<Record<string, unknown>>('/api/v1/cpor/intelligence/promo-plan-draft/create-case', {
         ...( /^\d+$/.test(seedCaseId) ? { seed_case_id: Number(seedCaseId) } : {}),
         ...(customer?.id ? { customer_id: customer.id } : {}),
+        ...(channel ? { channel } : {}),
+        ...(promotionType ? { promotion_type: promotionType } : {}),
         period_label: periodLabel.trim() || null,
         confirm_over_budget: true,
         lines: toCreateLines(rows),
@@ -183,7 +219,7 @@ export function PromoPlanBuilderPanel() {
     },
     onError: (err) => {
       setCreateIsError(true);
-      setCreateMsg(err instanceof Error ? err.message : String(err));
+      setCreateMsg(userFacingError(err));
     },
   });
 
@@ -324,6 +360,19 @@ export function PromoPlanBuilderPanel() {
         carry shows as not available yet. The Evidence column shows customer cover, and the suggested quantity
         comes from the sell-through run rate and the cover target. Flags do not block.
       </Typography>
+      {channelMissing || typeMissing ? (
+        <TenantConfigNotice
+          codes={[
+            ...(channelMissing ? ['channel_not_configured'] : []),
+            ...(typeMissing ? ['promotion_type_not_configured'] : []),
+          ]}
+        />
+      ) : null}
+      {seedKeepsOwn ? (
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }} data-testid="b4-seed-keeps-channel">
+          A seed case keeps its own channel and type.
+        </Typography>
+      ) : null}
       <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }} flexWrap="wrap" useFlexGap>
         <Box sx={{ minWidth: 280, flex: 1 }}>
           <EntitySearchAutocomplete<CustomerPick>
@@ -357,6 +406,40 @@ export function PromoPlanBuilderPanel() {
           inputProps={{ 'data-testid': 'b4-seed-case-id' }}
           sx={{ width: 180 }}
         />
+        <TextField
+          select
+          size="small"
+          label="Channel"
+          value={channel}
+          onChange={(e) => setChannelPicked(e.target.value)}
+          disabled={channelOptions.length === 0}
+          sx={{ width: 180 }}
+          inputProps={{ 'data-testid': 'b4-channel' }}
+        >
+          {channel === '' ? <MenuItem value="">Choose a channel</MenuItem> : null}
+          {channelOptions.map((name) => (
+            <MenuItem key={name} value={name}>
+              {name}
+            </MenuItem>
+          ))}
+        </TextField>
+        <TextField
+          select
+          size="small"
+          label="Promotion type"
+          value={promotionType}
+          onChange={(e) => setTypePicked(e.target.value)}
+          disabled={typeOptions.length === 0}
+          sx={{ width: 200 }}
+          inputProps={{ 'data-testid': 'b4-promotion-type' }}
+        >
+          {promotionType === '' ? <MenuItem value="">Choose a promotion type</MenuItem> : null}
+          {typeOptions.map((name) => (
+            <MenuItem key={name} value={name}>
+              {name}
+            </MenuItem>
+          ))}
+        </TextField>
         <Button
           size="small"
           data-testid="b4-build-draft"
@@ -377,7 +460,7 @@ export function PromoPlanBuilderPanel() {
           size="small"
           variant="contained"
           data-testid="b4-create-case"
-          disabled={rows.length === 0 || createFromDraft.isPending || !canCompose}
+          disabled={rows.length === 0 || createFromDraft.isPending || !canCompose || choiceMissing}
           onClick={() => {
             const over = Boolean(budgetCheck?.over_budget_warn);
             if (

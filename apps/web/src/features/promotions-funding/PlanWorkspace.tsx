@@ -237,7 +237,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
       apiPost<{ lines?: CipQtyLine[]; blocks?: boolean }>(`/api/v1/cpor/cases/${caseId}/cip-quantities`, {}),
     onSuccess: async (res) => {
       const n = res?.lines?.length ?? 0;
-      setToast(`Filled ${n} line${n === 1 ? '' : 's'} from cover, forecast and this customer's history. Flags do not block.`);
+      setToast(`Filled ${n} line${n === 1 ? '' : 's'} from the sell-through run rate and cover. Flags do not block.`);
       await qc.invalidateQueries({ queryKey: ['cpor', 'case', caseId] });
       await qc.invalidateQueries({ queryKey: ['cpor', 'cip-quantities', caseId] });
       await refetch();
@@ -655,7 +655,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
             <Tooltip
               title={
                 editable
-                  ? "Fills each line from cover, forecast and this customer's history. Flags do not block."
+                  ? 'Fills each line from the sell-through run rate and cover. Flags do not block.'
                   : 'Line quantities can be filled in draft or rejected only.'
               }
               arrow
@@ -1125,8 +1125,20 @@ function LineEvidencePanel({
             <KeyValueList
               items={[
                 { k: 'Suggested units', v: suggestion?.suggested_estimate_qty ?? '—' },
-                { k: 'Forecast', v: suggestion?.quantity_evidence?.forecast_units ?? '—' },
-                { k: 'This customer’s history', v: suggestion?.quantity_evidence?.history_units ?? '—' },
+                {
+                  k: 'Sell-through run rate × horizon',
+                  v: suggestion?.quantity_evidence?.forecast_units ?? '—',
+                },
+                // The server sends no history today. The row stays for a payload that does.
+                ...(suggestion?.quantity_evidence?.history_units == null &&
+                (suggestion?.quantity_evidence?.history_line_count ?? 0) === 0
+                  ? []
+                  : [
+                      {
+                        k: 'This customer’s history',
+                        v: suggestion?.quantity_evidence?.history_units ?? '—',
+                      },
+                    ]),
                 { k: 'Cover surplus', v: suggestion?.quantity_evidence?.cover_surplus_units ?? '—' },
                 {
                   k: 'Blocks a save',

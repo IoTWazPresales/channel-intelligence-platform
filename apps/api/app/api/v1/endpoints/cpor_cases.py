@@ -2104,6 +2104,7 @@ class PromoPlanCreateFromDraftBody(BaseModel):
     seed_case_id: int | None = Field(default=None, ge=1)
     customer_id: int | None = None
     promotion_type: str | None = None
+    channel: str | None = None
     product_id: int | None = None
     period_label: str | None = None
     planned_support_usd: float | None = Field(default=None, ge=0)
@@ -2145,6 +2146,7 @@ def cpor_promo_plan_create_case(
                 seed_case_id=body.seed_case_id,
                 customer_id=body.customer_id,
                 promotion_type=body.promotion_type,
+                channel=body.channel,
                 tenant_id=tenant_id_from_user(user),
                 product_id=body.product_id,
                 period_label=body.period_label,
