@@ -4821,17 +4821,19 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 **Idea** — `additionalProperty` values that are a QuantitativeValue keep the number and drop `unitText` / `unitCode`. "16 GB" and "16 TB" can both arrive as `"16"`.
 
-**Why** — Page facts (`8dd5e358`) compare nothing yet. The design matches a number only when the property name equals the tenant attribute key, so the unit is not needed for this unit. It will matter when a scorer treats two different units as the same quantity.
+**Why** — The scorer (`de4cc957`) compares the stored number. A QuantitativeValue still arrives without its unit, so "16 GB" and "16 TB" can score as the same quantity. Do not confirm a page number into a mapping until the unit is kept or the value is refused.
 
 **What** — Keep the unit with the value, or refuse a QuantitativeValue that has a unit the attribute does not name. Do not guess a unit from the property name.
 
 **Out of scope** — A second HTML parser. Class-id spelling (BACKLOG-315).
 
-**TRIGGER** — Before the competition scorer compares `additionalProperty` numbers.
+**TRIGGER** — Before a scored page number is confirmed into a mapping (C5). The original "before the scorer compares" point has passed.
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/C3-r2.md`.
 
-## BACKLOG-319 — A cached competition page can skip the host allow-list (open, 18 Dec 2026)
+## BACKLOG-319 — A cached competition page can skip the host allow-list (done, 18 Dec 2026)
+
+**Status** — Done in `de4cc957`. `PoliteGetter.get` refuses a host outside `allowed_hosts` before it reads the cache, and it withholds a cached body whose final host is outside that list. A redirect onto a host that is both listed and excluded is not fetched. The cache test is stopped by the requested-host check, so the final-host branch is not the branch that test hits. Opus PASS WITH FINDINGS.
 
 **Idea** — `PoliteGetter.get` returns a cached response before it checks `allowed_hosts`. A later save that excludes that host can still parse the cached page. A redirect onto an excluded host is also untested.
 
@@ -4845,7 +4847,9 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/C4-r2.md`.
 
-## BACKLOG-320 — Preview eligibility is not a score (open, 18 Dec 2026)
+## BACKLOG-320 — Preview eligibility is not a score (scoring done, 18 Dec 2026)
+
+**Status** — Scoring done in `de4cc957`. An unset config is not a score. `eligible` is true only when the score is present and the decision is auto or review. The propose route inserts nothing because it has no tenant and does not load the setting. Confirming a row is C5, and it must use a scored auto or review row. Opus PASS WITH FINDINGS.
 
 **Idea** — A competition candidate can be `eligible` when its required non-class attributes are present. `score` is null and the row is flagged `unscored`. A required class flags `class_comparison_held` and is not compared. A required price band flags `price_uncompared`. Nothing is auto-approved.
 
@@ -4872,3 +4876,17 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **TRIGGER** — Before `normalise_class` is used on catalogue text that includes an integrated GPU whose model number is a memory amount, a joined series token, or a bare 6.
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/315.md`.
+
+## BACKLOG-322 — A live competition preview has no shelf price (open, 18 Dec 2026)
+
+**Idea** — `run_for_session` builds `OwnProduct` without `shelf_price` or `price_currency`. A required price band then leaves every live preview row unscored.
+
+**Why** — The scorer (`de4cc957`) compares shelf prices only when both sides have a price and the saved currency. Missing prices fail safe. There is no column to guess.
+
+**What** — Pass an existing shelf price and its currency into `OwnProduct`. Do not add a price column and do not read a price from a title.
+
+**Out of scope** — Seeding the comparability weights. Scoring from `eligible`. Applying `20261218_0070` to `cip`.
+
+**TRIGGER** — Before a live preview is expected to score a required price band.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/320.md`.

@@ -1,7 +1,14 @@
 # CURRENT state
 
-**Last updated:** 2026-12-18 (class-id rule committed, not deployed).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Class ids `b34fbf75`, preview `cfb306b6`, page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+**Last updated:** 2026-12-18 (competitor scorer committed, not deployed).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Scorer `de4cc957`, class ids `b34fbf75`, preview `cfb306b6`, page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+
+## Competition scores (18 Dec, committed, not deployed)
+
+- `de4cc957`. `score_competitor_candidate` scores only from the comparability config it is given. An unset config returns score None, decision None, and `unscored`. There is no stand-in weight. Classes use `normalise_class` on the text stored under that attribute key. Numbers use `parse_quantity` and the saved tolerance. The price band compares two shelf prices in the saved currency, within the saved percent of the internal price. A required gap leaves the score empty. Optional gaps are left out and the remaining weights are scaled to 1. The decision is auto, review, or drop from the saved thresholds. `eligible` is not a score.
+- Preview sets `eligible` only when the score is present and the decision is auto or review. It still writes no mapping and no price. `propose_competitor_mappings` with no config returns created 0 and does not query. The propose route has no tenant and does not load the setting, so the live button inserts nothing. `PoliteGetter.get` checks `allowed_hosts` before the cache and withholds a cached body whose final host is outside that list.
+- Direct pytest on the merged tree: scorer unit file and preview file, 24 passed. No database. No web file changed. Opus PASS WITH FINDINGS (`consults/320.md`). Opus could not run git or pytest (`SESSION_PUSH_REQUIRED`).
+- Not deployed. Live `run_for_session` does not set a shelf price, so a required price band stays unscored (BACKLOG-322). A page number still drops its unit (BACKLOG-318). Propose must not be given a config until its reads are tenant-scoped (BACKLOG-317). The cached final-host branch is in the getter and is not the branch the cache test hits.
 
 ## Class ids (18 Dec, committed, not deployed)
 
@@ -10,9 +17,9 @@
 
 ## Competition preview (18 Dec, committed, not deployed)
 
-- `cfb306b6`. A preview reads pages and stores a plan. It writes no competitor brand, product, mapping, or price. Empty competitor brands, sites, or category labels refuse the run before search. A robots refusal is not parsed. A private address sends no request. A host outside the saved site list, including the target of a redirect, is not fetched. An excluded host is dropped even when it is also on the site list. Our own GTIN excludes the page. A missing required attribute flags `spec_missing` and stays ineligible; the run still finishes. `normalise_class` and `score_competitor_candidate` are not called. `eligible` means the required non-class evidence is present, and every row is `unscored`. A required class or price band stays ineligible (BACKLOG-319, BACKLOG-320).
+- `cfb306b6`. A preview reads pages and stores a plan. It writes no competitor brand, product, mapping, or price. Empty competitor brands, sites, or category labels refuse the run before search. A robots refusal is not parsed. A private address sends no request. A host outside the saved site list, including the target of a redirect, is not fetched. An excluded host is dropped even when it is also on the site list. Our own GTIN excludes the page. A missing required attribute flags `spec_missing` and stays ineligible; the run still finishes. Scoring and the cache allow-list check are in `de4cc957`, above. At this commit the preview did not call `normalise_class` or `score_competitor_candidate`.
 - The task `listing_capture.competition_preview` is on the default queue, not on beat. Live fetch off returns before a session. Not deployed. `cip` was not migrated.
-- Direct pytest: preview, robots, and comparability, 66 passed. No database. Opus FAIL on an excluded-host test that did not prove the check, then PASS WITH FINDINGS. Opus could not run the tests (its shell was closure-gated). A cached response can still skip the host allow-list (BACKLOG-319).
+- Direct pytest: preview, robots, and comparability, 66 passed. No database. Opus FAIL on an excluded-host test that did not prove the check, then PASS WITH FINDINGS. Opus could not run the tests (its shell was closure-gated). The cache allow-list gap was closed in `de4cc957` (BACKLOG-319).
 
 ## Competition page facts (18 Dec, committed, not deployed)
 

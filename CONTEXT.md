@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-18 — Competition scores (`de4cc957`): a saved comparability config is the only score; an unset config scores nothing. The HTTP cache is checked after the host allow-list. Not deployed. Opus PASS WITH FINDINGS. BACKLOG-319 done. BACKLOG-320 scoring done. BACKLOG-322. See CURRENT.
 - 2026-12-18 — Class ids (`b34fbf75`, docs `0ba8c1c4`): spec noise is left out of `normalise_class` without a name list. Not deployed. Opus PASS WITH FINDINGS. BACKLOG-315 done. BACKLOG-321. See CURRENT.
 - 2026-12-18 — Competition preview (`cfb306b6`): read-only plan; empty brand, site, or category lists refuse before fetch. Not deployed. Opus PASS WITH FINDINGS. BACKLOG-319, BACKLOG-320. See CURRENT.
 - 2026-12-18 — Competition page facts (`8dd5e358`): additionalProperty pairs kept; a wrong GTIN check digit is not a barcode. Not deployed. Opus PASS WITH FINDINGS. BACKLOG-318. See CURRENT.
