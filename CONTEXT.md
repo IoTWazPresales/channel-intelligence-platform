@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-18 — Competition page facts (`8dd5e358`): additionalProperty pairs kept; a wrong GTIN check digit is not a barcode. Not deployed. Opus PASS WITH FINDINGS. BACKLOG-318. See CURRENT.
 - 2026-12-18 — Competition tenant scope (`6b39d705`): migration `20261218_0070` proved upgrade/downgrade/upgrade on `cip_test` and was not applied to `cip`. Opus PASS WITH FINDINGS. BACKLOG-317. See CURRENT.
 - 2026-12-18 — Customer merge fix merged (`5bf73722`, not deployed). Dialog vitest 15 passed, tsc 0, merge pytest 11 passed on `cip_test`. A status check that fails says the result is unknown. Clone apply still halted. BACKLOG-316. See CURRENT.
 - 2026-12-18 — Merge clone halted: `SMOKE_ADMIN_PASSWORD` is unset. `pg_dump` is present. No dump was taken.

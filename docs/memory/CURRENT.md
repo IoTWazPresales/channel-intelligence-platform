@@ -1,7 +1,12 @@
 # CURRENT state
 
-**Last updated:** 2026-12-18 (competitor tenant scope committed, not applied to cip).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+**Last updated:** 2026-12-18 (competition page facts committed, not deployed).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Deployed `faa7e34e`. Confirm HEAD with `git rev-parse`. Page facts `8dd5e358`, competitor migration `6b39d705`, comparability `593fd2ea`, and the merge fix are committed and not deployed.
+
+## Competition page facts (18 Dec, committed, not deployed)
+
+- `8dd5e358`. The existing extruct parse now keeps `additionalProperty` name/value pairs from the first product. A complete GTIN with a wrong check digit stays on the raw evidence and is not a barcode. An 11-digit UPC that lost its leading zero still matches by digits. A bad check digit in the page JSON does not get a second chance from embedded JSON.
+- Direct pytest: page-facts, GTIN, and linking, 83 passed. Linking was pointed at `cip_test`. The page-fact tests open no session. Opus PASS WITH FINDINGS, then PASS WITH FINDINGS after the two medium findings were closed. A `QuantitativeValue` drops its unit text (BACKLOG-318). Not deployed.
 
 ## Competition tenant scope (18 Dec, committed, not applied to cip)
 

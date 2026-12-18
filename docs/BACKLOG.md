@@ -4814,3 +4814,17 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **TRIGGER** — Before `20261218_0070` is applied to `cip`, or when the competition price writer (C6) lands.
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/C2.md`.
+
+## BACKLOG-318 — Page-fact property values drop the unit (open, 18 Dec 2026)
+
+**Idea** — `additionalProperty` values that are a QuantitativeValue keep the number and drop `unitText` / `unitCode`. "16 GB" and "16 TB" can both arrive as `"16"`.
+
+**Why** — Page facts (`8dd5e358`) compare nothing yet. The design matches a number only when the property name equals the tenant attribute key, so the unit is not needed for this unit. It will matter when a scorer treats two different units as the same quantity.
+
+**What** — Keep the unit with the value, or refuse a QuantitativeValue that has a unit the attribute does not name. Do not guess a unit from the property name.
+
+**Out of scope** — A second HTML parser. Class-id spelling (BACKLOG-315).
+
+**TRIGGER** — Before the competition scorer compares `additionalProperty` numbers.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/C3-r2.md`.
