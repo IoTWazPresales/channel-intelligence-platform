@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-20 — Competition preview ledger (`85155c6b`): the preview task no longer dies on `int("default")`. The same mapper now covers the other tasks whose first argument is not an integer. API and worker restarted. Opus PASS WITH FINDINGS. BACKLOG-335. See CURRENT.
 - 2026-12-18 — Planner channel and ledger (`8da03b8e`, docs `8bc8b9d7`): a seed case keeps its channel and type, and the evidence note matches the drawer. Not deployed. No migration. Opus PASS WITH FINDINGS. BACKLOG-333, BACKLOG-334. See CURRENT.
 - 2026-12-18 — Competition matrix (`6ebdb5d2`, docs `6c499a94`): our shelf price and their stored price on one grid. The review queue confirms through the same writer. Not deployed. Proved on `cip_test` and rolled back. Opus PASS WITH FINDINGS. See CURRENT.
 - 2026-12-18 — Competition writer (`1efe0e2b`, docs `f2f9d822`): one mapping writer. Propose candidates runs the scored preview and apply. Row actions stay in the signed-in tenant. A preview stamps the page-read time so a second apply updates that price. Not deployed. Proved on `cip_test` and rolled back. Opus PASS WITH FINDINGS. BACKLOG-317, BACKLOG-324, and BACKLOG-325 done. See CURRENT.

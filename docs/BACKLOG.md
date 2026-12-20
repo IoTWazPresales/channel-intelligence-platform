@@ -5068,3 +5068,17 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **TRIGGER** — Before a steward is expected to understand a rejected channel or type without reading the code, or before the ledger and the drawer are expected to use the same cost words.
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/laneC-finish.md`.
+
+## BACKLOG-335 — An unknown task with a text first argument still crashes the ledger (open, 20 Dec 2026)
+
+**Idea** — `entity_from_task_args` ends with `int(args[0])`. A new task whose first argument is text, and that has no branch, raises before the ledger `try`. The run gets no ledger row and no failure alert. The walk test fails if such a task is registered, so CI catches it. A crash at dispatch is still silent.
+
+**Why** — The competition preview died this way. The next task with the same shape would too, until someone adds a branch.
+
+**What** — If the first argument is not an integer, record the run with entity id 0 instead of raising. Keep the walk test.
+
+**Out of scope** — Changing task signatures. A new ledger table.
+
+**TRIGGER** — Before a new Celery task is added whose first argument is not an integer, or before a ledger crash with no failure alert is acceptable.
+
+**Source** — `docs/.tmp/overnight/2026-12-18/consults/ledger-hotfix.md`.
