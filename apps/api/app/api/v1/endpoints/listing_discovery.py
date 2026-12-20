@@ -53,8 +53,10 @@ def dispatch_preview(tenant_id: str, preview_id: str, request: dict[str, Any]) -
     celery_app.send_task(TASK_NAME, args=[tenant_id, preview_id, request], ignore_result=True)
 
 
-def dispatch_autoconfigure(tenant_id: str) -> None:
-    """After a site is confirmed, ask for one on-demand autoconfigure run so its reader gets set.
+def dispatch_autoconfigure(
+    tenant_id: str, customer_id: int | None = None, site_key: str | None = None
+) -> None:
+    """After a site is confirmed, ask for one on-demand autoconfigure run for that pair.
 
     The confirm is already committed; a queueing failure is logged and never fails the request.
     The scheduled beat stays off while discovery.schedule_enabled is unset, so this on-demand
@@ -62,7 +64,7 @@ def dispatch_autoconfigure(tenant_id: str) -> None:
     """
     from app.services.listing_capture.autoconfig_schedule import request_autoconfigure_after_confirm
 
-    request_autoconfigure_after_confirm(tenant_id)
+    request_autoconfigure_after_confirm(tenant_id, customer_id=customer_id, site_key=site_key)
 
 
 def _error(status_code: int, code: str, message: str = "", **extra: Any) -> JSONResponse:
@@ -249,7 +251,12 @@ def post_apply(preview_id: str, user: dict = Depends(require_roles(Role.STEWARD)
                 session.rollback()
                 raise
         if int(applied.get("sites_confirmed") or 0) > 0:
-            dispatch_autoconfigure(tenant_id)
+            for pair in applied.get("confirmed_pairs") or []:
+                dispatch_autoconfigure(
+                    tenant_id,
+                    customer_id=int(pair["customer_id"]),
+                    site_key=str(pair["site_key"]),
+                )
         return applied
     except web_apply.ApplyError as exc:
         return _error(exc.status_code, exc.code, str(exc))
@@ -324,6 +331,17 @@ def post_site_candidate(
         except Exception:
             session.rollback()
             raise
-    if body.action == "confirm" and result.get("status") == WEB_SITE_CONFIRMED:
-        dispatch_autoconfigure(tenant_id)
+    customer_id = result.pop("customer_id", None)
+    site_key = result.pop("site_key", None)
+    if (
+        body.action == "confirm"
+        and result.get("status") == WEB_SITE_CONFIRMED
+        and customer_id is not None
+        and site_key
+    ):
+        dispatch_autoconfigure(
+            tenant_id,
+            customer_id=int(customer_id),
+            site_key=str(site_key),
+        )
     return result

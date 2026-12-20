@@ -874,6 +874,8 @@ def listing_capture_autoconfigure_sites_task(
     on_demand: bool = False,
     tenant_ids: list[str] | None = None,
     startup: bool = False,
+    customer_id: int | None = None,
+    site_key: str | None = None,
 ) -> dict:
     """Beat task: fill empty listing-site rows for reporting customers. Idempotent.
 
@@ -934,6 +936,8 @@ def listing_capture_autoconfigure_sites_task(
             tenant_id=tenant_id,
             tenant_ids=scheduled_tenants,
             http_get=default_http_hop if live else None,
+            customer_id=customer_id,
+            site_key=site_key,
         )
         session.commit()
     if on_demand and live:

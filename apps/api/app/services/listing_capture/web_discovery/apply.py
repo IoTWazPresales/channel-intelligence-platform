@@ -94,6 +94,7 @@ def empty_counts() -> dict[str, Any]:
         "listings_queued": 0,
         "auto_links": [],
         "skipped": [],
+        "confirmed_pairs": [],
     }
 
 
@@ -304,6 +305,14 @@ def _apply_candidate(
                     return
                 counts["sites_confirmed"] += 1
                 counts["sites_created"] += 1 if created else 0
+                site = session.get(ListingSite, int(row.site_id)) if row.site_id is not None else None
+                if site is not None:
+                    counts["confirmed_pairs"].append(
+                        {
+                            "customer_id": int(customer.id),
+                            "site_key": str(site.site_key),
+                        }
+                    )
             elif derived in (OUTCOME_AUTO, OUTCOME_QUEUE):
                 if existing is not None and existing.status != WEB_SITE_PROPOSED:
                     counts["skipped"].append({"item_id": item_id, "reason": SKIP_CHANGED})
@@ -547,7 +556,14 @@ def decide_site_candidate(
         )
         if confirmed is None:
             raise ApplyError("site_key_invalid", 422, "No valid site key can be made from this domain.")
-        result = {"id": int(row.id), "status": WEB_SITE_CONFIRMED, "site_created": created}
+        site = session.get(ListingSite, int(confirmed.site_id)) if confirmed.site_id is not None else None
+        result = {
+            "id": int(row.id),
+            "status": WEB_SITE_CONFIRMED,
+            "site_created": created,
+            "customer_id": int(row.customer_id),
+            "site_key": str(site.site_key) if site is not None else None,
+        }
     elif action == "reject":
         if row.status not in (WEB_SITE_PROPOSED, WEB_SITE_CONFIRMED):
             raise ApplyError("not_rejectable", 409, "Only a proposed or confirmed site can be rejected.")

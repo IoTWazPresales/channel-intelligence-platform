@@ -169,6 +169,7 @@ def test_apply_saves_the_confirmed_site_and_the_review_queue_and_nothing_else(
         "listings_queued": 0,
         "auto_links": [],
         "skipped": [],
+        "confirmed_pairs": [],
     }
     confirmed = _row(session, world, ALPHA_HOST)
     assert confirmed is not None and confirmed.status == WEB_SITE_PROPOSED and confirmed.source == "auto"

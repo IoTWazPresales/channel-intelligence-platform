@@ -17,13 +17,25 @@ def test_unset_confirm_wait_queues_the_on_demand_run() -> None:
     store = MemorySitePauseStore()
     out = autoconfig_schedule.request_autoconfigure_after_confirm(
         "default",
+        customer_id=18,
+        site_key="computermania-co-za",
         enqueue=enqueue,
         store=store,
         now=datetime(2026, 12, 20, 10, 0, tzinfo=UTC),
         coalesce_seconds=0,
     )
     assert out["queued"] is True
-    assert queued == [{"kwargs": {"tenant_id": "default", "on_demand": True}, "countdown": 0}]
+    assert queued == [
+        {
+            "kwargs": {
+                "tenant_id": "default",
+                "on_demand": True,
+                "customer_id": 18,
+                "site_key": "computermania-co-za",
+            },
+            "countdown": 0,
+        }
+    ]
 
 
 def test_missing_confirm_wait_reads_as_start_at_once(monkeypatch) -> None:

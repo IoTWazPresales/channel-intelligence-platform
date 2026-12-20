@@ -127,6 +127,8 @@ def autoconfigure_sites(
     http_get: _HttpGet | None = None,
     run_store=None,
     time_limit_seconds: float | None = None,
+    customer_id: int | None = None,
+    site_key: str | None = None,
 ) -> dict[str, Any]:
     """Discover product pages and fill listing sites under one advisory lock.
 
@@ -143,7 +145,8 @@ def autoconfigure_sites(
     Every request (discovery and the reader probe) goes through the shared per-site fetch
     policy: site spacing across customers, the 403/429 pause, and a time budget per phase
     (``time_limit_seconds``; default the 10-minute run budget, the steward POST passes a
-    short one). Work cut short resumes on the next run.
+    short one). Work cut short resumes on the next run. ``customer_id`` and ``site_key``
+    limit a confirm run to that pair, which then keeps the whole budget.
     """
     from app.services.listing_capture import discovery as discovery_module
 
@@ -200,14 +203,26 @@ def autoconfigure_sites(
                 session.rollback()
             _advisory_lock(session)
         found = discover_reporting_customers(
-            session, tenant_id=tid, http_get=fetch_get, run_store=run_store, fetch_policy=policy
+            session,
+            tenant_id=tid,
+            http_get=fetch_get,
+            run_store=run_store,
+            fetch_policy=policy,
+            only_customer_id=customer_id,
+            only_site_key=site_key,
         )
         found_by_tenant[tid] = found["customers"]
         if any(discovery_module._time_limited(row) for row in found["customers"]):
             cut_short.append(tid)
         probe_policy = policy.fork() if policy is not None else None
         entries_by_tenant[tid] = _configure_tenant(
-            session, tid, http_get=fetch_get, policy=probe_policy
+            session,
+            tid,
+            http_get=fetch_get,
+            policy=probe_policy,
+            run_store=run_store,
+            only_customer_id=customer_id,
+            only_site_key=site_key,
         )
     if rotate_tenants:
         save_run_state(
@@ -504,27 +519,34 @@ def _configure_tenant(
     http_get: _HttpGet | None,
     apply: bool = True,
     policy: Any = None,
+    run_store: Any = None,
+    only_customer_id: int | None = None,
+    only_site_key: str | None = None,
 ) -> list[dict[str, Any]]:
-    from app.services.listing_capture.discovery import _ROBOTS, _ROBOTS_BLOCKED
+    from app.services.listing_capture.discovery import (
+        _ROBOTS,
+        _ROBOTS_BLOCKED,
+        _pair_floor_seconds,
+        _pair_share_seconds,
+    )
 
     entries: list[dict[str, Any]] = []
     robots_token = _ROBOTS.set({})
     blocked_token = _ROBOTS_BLOCKED.set({"blocked": False})
     try:
+        scoped = only_customer_id is not None or bool(only_site_key)
+        pairs: list[tuple[DimCustomer, dict[str, Any], str]] = []
         for config, customer in _reporting_customers(session, tenant_id):
             if str(customer.tenant_id) != tenant_id:
                 continue
+            if only_customer_id is not None and int(customer.id) != int(only_customer_id):
+                continue
             try:
-                with session.begin_nested():
-                    customer_entries = _configure_customer(
-                        session,
-                        tenant_id=tenant_id,
-                        customer=customer,
-                        seed=_seed(config),
-                        http_get=http_get,
-                        apply=apply,
-                        policy=policy,
-                    )
+                seed = _seed(config)
+                _seed_seller(seed)
+                keys = _site_keys(
+                    session, tenant_id=tenant_id, customer_id=int(customer.id), seed=seed
+                )
             except SellerSeedError as exc:
                 logger.info(
                     "listing autoconfigure: customer %s rejected seller seed: %s", customer.id, exc
@@ -553,11 +575,140 @@ def _configure_tenant(
                     )
                 )
                 continue
-            entries.extend(customer_entries)
+            if only_site_key:
+                keys = [key for key in keys if key == only_site_key]
+            if not keys:
+                entries.append(
+                    _entry(
+                        customer_id=int(customer.id),
+                        tenant_id=tenant_id,
+                        site_key=None,
+                        outcome=OUTCOME_EXCLUDED,
+                        reason=REASON_NO_SITE_KEY,
+                        reasons=[REASON_NO_SITE_KEY],
+                    )
+                )
+                continue
+            pairs.extend((customer, seed, key) for key in keys)
+        rotate = apply and policy is not None and not scoped and bool(pairs)
+        rotation_key = f"autoconfig:{tenant_id}:probe-rotation"
+        if rotate:
+            pairs = _rotate_probe_pairs(
+                pairs, load_run_state(rotation_key, store=run_store) or {}
+            )
+        unreached: dict[str, Any] | None = None
+        cut_short: dict[str, Any] | None = None
+        started: tuple[int, str] | None = None
+        for position, (customer, seed, key) in enumerate(pairs):
+            if started is None:
+                started = (int(customer.id), key)
+            pair_policy = policy
+            share = None
+            floor = None
+            if policy is not None and not scoped:
+                remaining_keys = [later_key for _customer, _seed, later_key in pairs[position:]]
+                share = _pair_share_seconds(
+                    policy,
+                    remaining_keys=remaining_keys,
+                    session=session,
+                    tenant_id=tenant_id,
+                )
+                floor = _pair_floor_seconds(session, tenant_id, key)
+                pair_policy = policy.fork()
+                pair_policy.time_limit_seconds = share
+            try:
+                with session.begin_nested():
+                    entry = _configure_site(
+                        session,
+                        tenant_id=tenant_id,
+                        customer=customer,
+                        site_key=key,
+                        seed=seed,
+                        http_get=http_get,
+                        apply=apply,
+                        policy=pair_policy,
+                    )
+            except SellerSeedError as exc:
+                logger.info(
+                    "listing autoconfigure: customer %s rejected seller seed: %s", customer.id, exc
+                )
+                entries.append(
+                    _entry(
+                        customer_id=int(customer.id),
+                        tenant_id=tenant_id,
+                        site_key=key,
+                        outcome=OUTCOME_EXCLUDED,
+                        reason=REASON_SELLER_SEED,
+                        reasons=[REASON_SELLER_SEED],
+                    )
+                )
+                continue
+            except Exception:
+                logger.exception("listing autoconfigure: customer %s failed", customer.id)
+                entries.append(
+                    _entry(
+                        customer_id=int(customer.id),
+                        tenant_id=tenant_id,
+                        site_key=key,
+                        outcome=OUTCOME_EXCLUDED,
+                        reason=REASON_FAILED,
+                        reasons=[REASON_FAILED],
+                    )
+                )
+                continue
+            entries.append(entry)
+            probe = entry.get("probe") if isinstance(entry.get("probe"), dict) else {}
+            timed = str(probe.get("reason") or "") == PROBE_TIME_LIMIT
+            underserved = share is not None and floor is not None and share < floor
+            if unreached is None and (underserved or (timed and share == 0)):
+                unreached = {"customer_id": int(customer.id), "site_key": key}
+            elif cut_short is None and timed:
+                cut_short = {"customer_id": int(customer.id), "site_key": key}
+        if rotate:
+            save_run_state(
+                rotation_key,
+                _next_probe_rotation(pairs, started, unreached, cut_short),
+                store=run_store,
+            )
         return entries
     finally:
         _ROBOTS.reset(robots_token)
         _ROBOTS_BLOCKED.reset(blocked_token)
+
+
+def _rotate_probe_pairs(
+    pairs: list[tuple[DimCustomer, dict[str, Any], str]], state: dict[str, Any]
+) -> list[tuple[DimCustomer, dict[str, Any], str]]:
+    start_customer = int(state.get("customer_id") or 0)
+    start_key = str(state.get("site_key") or "")
+    if start_customer <= 0 or not pairs:
+        return pairs
+    for position, (customer, _seed, key) in enumerate(pairs):
+        if int(customer.id) == start_customer and key == start_key:
+            return pairs[position:] + pairs[:position]
+    for position, (customer, _seed, _key) in enumerate(pairs):
+        if int(customer.id) > start_customer:
+            return pairs[position:] + pairs[:position]
+    return pairs
+
+
+def _next_probe_rotation(
+    pairs: list[tuple[DimCustomer, dict[str, Any], str]],
+    started: tuple[int, str] | None,
+    unreached: dict[str, Any] | None,
+    cut_short: dict[str, Any] | None,
+) -> dict[str, Any]:
+    chosen = unreached or cut_short
+    if chosen is None or started is None:
+        return {"customer_id": 0, "site_key": ""}
+    if (
+        int(chosen["customer_id"]) == started[0]
+        and str(chosen["site_key"]) == started[1]
+        and len(pairs) > 1
+    ):
+        customer, _seed, key = pairs[1]
+        return {"customer_id": int(customer.id), "site_key": key}
+    return chosen
 
 
 def _reporting_customers(session: Session, tenant_id: str) -> list[tuple[CustomerReportConfig, DimCustomer]]:
@@ -571,45 +722,6 @@ def _reporting_customers(session: Session, tenant_id: str) -> list[tuple[Custome
         .order_by(DimCustomer.id)
     ).all()
     return [(cfg, cust) for cfg, cust in rows if isinstance(cust, DimCustomer)]
-
-
-def _configure_customer(
-    session: Session,
-    *,
-    tenant_id: str,
-    customer: DimCustomer,
-    seed: dict[str, Any],
-    http_get: _HttpGet | None,
-    apply: bool,
-    policy: Any = None,
-) -> list[dict[str, Any]]:
-    keys = _site_keys(session, tenant_id=tenant_id, customer_id=int(customer.id), seed=seed)
-    if not keys:
-        return [
-            _entry(
-                customer_id=int(customer.id),
-                tenant_id=tenant_id,
-                site_key=None,
-                outcome=OUTCOME_EXCLUDED,
-                reason=REASON_NO_SITE_KEY,
-                reasons=[REASON_NO_SITE_KEY],
-            )
-        ]
-    entries: list[dict[str, Any]] = []
-    for key in keys:
-        entries.append(
-            _configure_site(
-                session,
-                tenant_id=tenant_id,
-                customer=customer,
-                site_key=key,
-                seed=seed,
-                http_get=http_get,
-                apply=apply,
-                policy=policy,
-            )
-        )
-    return entries
 
 
 def _configure_site(

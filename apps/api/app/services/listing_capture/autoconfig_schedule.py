@@ -11,8 +11,9 @@ Two triggers, both thin and both honouring the gates that already exist:
   is skipped. Nothing is filled in.
 * **After a site is confirmed** (``request_autoconfigure_after_confirm``). A confirmed
   ``customer_web_site`` is only a site key until autoconfigure has searched it and set its reader,
-  so a confirm asks for an on-demand run for that tenant. Confirmations that arrive together share
-  one run. The wait is ``discovery.confirm_coalesce_seconds``. When it is unset, the run is queued
+  so a confirm asks for an on-demand run for that (customer, site) pair only. A second confirm
+  of the same pair inside ``discovery.confirm_coalesce_seconds`` shares that pair's run. A
+  confirm of a different pair queues its own run. When the wait is unset, the run is queued
   at once. The scheduled beat still needs the schedule switch and both saved timings.
 
 Nothing here names a site, a customer or a domain, and nothing here confirms or links anything.
@@ -202,17 +203,22 @@ def _startup(
 def request_autoconfigure_after_confirm(
     tenant_id: str,
     *,
+    customer_id: int | None = None,
+    site_key: str | None = None,
     enqueue: Enqueue | None = None,
     store: SitePauseStore | None = None,
     now: datetime | None = None,
     coalesce_seconds: int | None = None,
 ) -> dict[str, Any]:
-    """Queue an on-demand autoconfigure run for ``tenant_id`` after a site was confirmed.
+    """Queue an on-demand autoconfigure run for one confirmed (customer, site) pair.
 
     Never raises.
     """
     moment = now or _now()
-    key = f"{CONFIRM_REQUEST_KEY_PREFIX}{tenant_id}"
+    pair = ""
+    if customer_id is not None and site_key:
+        pair = f":{int(customer_id)}:{site_key}"
+    key = f"{CONFIRM_REQUEST_KEY_PREFIX}{tenant_id}{pair}"
     try:
         seconds = (
             coalesce_seconds if coalesce_seconds is not None else coalesce_seconds_for(tenant_id)
@@ -220,9 +226,12 @@ def request_autoconfigure_after_confirm(
         due = _parse((load_run_state(key, store=store) or {}).get("run_at"))
         if due is not None and due > moment:
             return {"queued": False, "reason": "coalesced", "run_at": due.isoformat()}
-        (enqueue or _send_task)(
-            kwargs={"tenant_id": tenant_id, "on_demand": True}, countdown=int(seconds)
-        )
+        kwargs: dict[str, Any] = {"tenant_id": tenant_id, "on_demand": True}
+        if customer_id is not None:
+            kwargs["customer_id"] = int(customer_id)
+        if site_key:
+            kwargs["site_key"] = str(site_key)
+        (enqueue or _send_task)(kwargs=kwargs, countdown=int(seconds))
         run_at = moment + timedelta(seconds=int(seconds))
         save_run_state(key, {"run_at": run_at.isoformat()}, store=store)
         return {"queued": True, "run_at": run_at.isoformat()}

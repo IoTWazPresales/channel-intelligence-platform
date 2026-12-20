@@ -22,14 +22,16 @@ request to a site paused by an earlier 403/429, a 403/429 pauses the site and en
 search for this run (the product being searched is rolled back and searched again next
 run), and a run stops starting requests after the shared time budget.
 
-The budget is shared by every (customer, site) pair of a tenant, so a run does not always
-start with the lowest customer id. The pairs form one fixed cycle (customer id, then the
-customer's site order); when the budget cuts a pair short, the next run starts at that
-pair and carries on round the cycle (``discovery:<tenant>:rotation`` in the run-state
-store). Pairs before it in the cycle wait until the cycle comes back round, so a customer
-or site that uses most of the budget every run cannot starve the pairs after it. A dry
+A bulk run gives each (customer, site) pair a share of the discovery budget, keeping a
+search floor for every later pair, so one slow pair cannot leave a later pair with no
+time. The pairs still form one fixed cycle (customer id, then the customer's site
+order). A pair whose share was below its floor, or that got no request, is the next
+run's start; otherwise the first pair the budget cut short. When that start is the pair
+this run began with, the next run moves on one pair, so a pair cut short every time
+cannot keep first place (``discovery:<tenant>:rotation`` in the run-state store). A dry
 run (``apply=False``) does not move the rotation. ``autoconfigure_sites`` rotates the
-tenants of a scheduled run the same way.
+tenants of a scheduled run the same way. A confirm run names one customer and one site
+and gives that pair the whole budget.
 
 An empty adapter is set to the general HTML reader after a corroborated page. Price,
 stock, the page seller, and the buy box are stored on the proposal for the steward.
@@ -106,6 +108,9 @@ REASON_ROBOTS = "robots_blocked"
 _PATTERN_FIELDS = ("search_url_pattern", "product_url_pattern", "details_url_pattern")
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _MAX_REDIRECT_HOPS = 5
+# One product search needs a few spaced requests. A bulk share below this cannot
+# finish a product, so the cursor never moves.
+_PAIR_SEARCH_FLOOR_SECONDS = 8.0
 
 _HttpGet = Callable[[str], tuple[int, str]]
 _SELLER_NAME = re.compile(
@@ -153,11 +158,14 @@ def discover_reporting_customers(
     product_limit: int = 25,
     run_store=None,
     fetch_policy: FetchPolicy | None = None,
+    only_customer_id: int | None = None,
+    only_site_key: str | None = None,
 ) -> dict[str, Any]:
     """Propose listings for reporting customers. ``apply=False`` does not write.
 
-    ``fetch_policy`` carries the pause store, clock, sleep and time budget shared by
-    every site in this run (default: the app pause store, real time, 10 min).
+    ``fetch_policy`` carries the pause store, clock, sleep and time budget for this run
+    (default: the app pause store, real time, 10 min). A bulk run splits that budget
+    across pairs. ``only_customer_id`` and ``only_site_key`` limit the run to one pair.
     """
     if product_limit < 1:
         raise ValueError("product_limit must be positive")
@@ -178,6 +186,8 @@ def discover_reporting_customers(
                 product_limit=product_limit,
                 run_store=run_store,
                 policy=policy,
+                only_customer_id=only_customer_id,
+                only_site_key=only_site_key,
             )
         finally:
             _PRICE_LOCALE.reset(locale_token)
@@ -195,6 +205,8 @@ def _discover_tenant(
     product_limit: int,
     run_store: Any,
     policy: FetchPolicy | None,
+    only_customer_id: int | None = None,
+    only_site_key: str | None = None,
 ) -> None:
     pairs = [
         (config, customer)
@@ -204,7 +216,14 @@ def _discover_tenant(
     pairs.extend(
         _matrix_extra_pairs(session, tid, {int(customer.id) for _config, customer in pairs})
     )
-    rotate = apply and policy is not None
+    if only_customer_id is not None:
+        pairs = [
+            (config, customer)
+            for config, customer in pairs
+            if int(customer.id) == int(only_customer_id)
+        ]
+    scoped = only_customer_id is not None or bool(only_site_key)
+    rotate = apply and policy is not None and not scoped
     rotation_key = f"discovery:{tid}:rotation"
     plans: list[dict[str, Any]] = []
     units: list[tuple[int, str]] = []
@@ -218,9 +237,12 @@ def _discover_tenant(
             "entry": None,
         }
         try:
-            plan["keys"] = _site_keys(
+            keys = _site_keys(
                 session, tenant_id=tid, customer_id=int(customer.id), seed=seed
             )
+            if only_site_key:
+                keys = [key for key in keys if key == only_site_key]
+            plan["keys"] = keys
         except Exception as exc:
             plan["entry"] = _failed_entry(customer, tid, exc)
         if plan["entry"] is None and not plan["keys"]:
@@ -238,34 +260,68 @@ def _discover_tenant(
     if rotate:
         units = _rotated_units(units, plans, load_run_state(rotation_key, store=run_store) or {})
     cut_short: dict[str, Any] | None = None
-    for index, key in units:
+    unreached: dict[str, Any] | None = None
+    started: tuple[int, str] | None = None
+    for position, (index, key) in enumerate(units):
         plan = plans[index]
         if plan["entry"] is not None:
             continue
         customer = plan["customer"]
-        try:
-            with session.begin_nested():
-                site_row = _discover_site(
-                    session,
-                    customer=customer,
-                    site_key=key,
-                    seed=plan["seed"],
-                    own_site=plan["own_site"],
-                    http_get=http_get,
-                    apply=apply,
-                    product_limit=product_limit,
-                    run_store=run_store,
-                    policy=policy,
-                )
-        except Exception as exc:
-            plan["entry"] = _failed_entry(customer, tid, exc)
-            continue
+        if started is None:
+            started = (int(customer.id), key)
+        pair_policy = policy
+        share = None
+        floor = None
+        if policy is not None and not scoped:
+            remaining_keys = [
+                later_key
+                for later_index, later_key in units[position:]
+                if plans[later_index]["entry"] is None
+            ]
+            share = _pair_share_seconds(
+                policy, remaining_keys=remaining_keys, session=session, tenant_id=tid
+            )
+            floor = _pair_floor_seconds(session, tid, key)
+            pair_policy = policy.fork()
+            pair_policy.time_limit_seconds = share
+        if share is not None and share <= 0:
+            site_row = _site_entry(
+                key,
+                reason=REASON_TIME_LIMIT,
+                fetch={"stopped": REASON_TIME_LIMIT, "requests": 0},
+            )
+        else:
+            try:
+                with session.begin_nested():
+                    site_row = _discover_site(
+                        session,
+                        customer=customer,
+                        site_key=key,
+                        seed=plan["seed"],
+                        own_site=plan["own_site"],
+                        http_get=http_get,
+                        apply=apply,
+                        product_limit=product_limit,
+                        run_store=run_store,
+                        policy=pair_policy,
+                    )
+            except Exception as exc:
+                plan["entry"] = _failed_entry(customer, tid, exc)
+                continue
         plan["sites"][key] = site_row
-        if cut_short is None and _site_time_limited(site_row):
+        requests = int(((site_row.get("fetch") or {}).get("requests") or 0))
+        underserved = share is not None and floor is not None and share < floor
+        if unreached is None and (
+            underserved or (_site_time_limited(site_row) and requests == 0)
+        ):
+            unreached = {"customer_id": int(customer.id), "site_key": key}
+        elif cut_short is None and _site_time_limited(site_row):
             cut_short = {"customer_id": int(customer.id), "site_key": key}
     if rotate:
         save_run_state(
-            rotation_key, cut_short or {"customer_id": 0, "site_key": ""}, store=run_store
+            rotation_key,
+            _next_rotation_pair(units, plans, started, unreached, cut_short),
+            store=run_store,
         )
     for plan in plans:
         if plan["entry"] is None:
@@ -283,6 +339,61 @@ def _failed_entry(customer: DimCustomer, tenant_id: str, exc: Exception) -> dict
         reason="discovery_failed",
         detail=type(exc).__name__,
     )
+
+
+def _pair_floor_seconds(session: Session, tenant_id: str, site_key: str) -> float:
+    row = _load_site(session, tenant_id, site_key)
+    spacing = site_spacing_seconds(
+        getattr(row, "rate_limit_seconds", None) if row is not None else None
+    )
+    return max(spacing * 4.0, _PAIR_SEARCH_FLOOR_SECONDS)
+
+
+def _pair_share_seconds(
+    policy: FetchPolicy,
+    *,
+    remaining_keys: list[str],
+    session: Session,
+    tenant_id: str,
+) -> float:
+    """Unused time carries forward. Each remaining pair keeps its own search floor."""
+    left = max(float(policy.time_left()), 0.0)
+    if len(remaining_keys) <= 1:
+        return left
+    floors = [_pair_floor_seconds(session, tenant_id, key) for key in remaining_keys]
+    my_floor = floors[0]
+    reserve = sum(floors[1:])
+    if left >= my_floor + reserve:
+        fair = left / len(floors)
+        return min(max(fair, my_floor), left - reserve)
+    if left >= my_floor:
+        return my_floor
+    return left
+
+
+def _next_rotation_pair(
+    units: list[tuple[int, str]],
+    plans: list[dict[str, Any]],
+    started: tuple[int, str] | None,
+    unreached: dict[str, Any] | None,
+    cut_short: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The pair the next bulk run starts at.
+
+    Prefer a pair that got no search floor. When that pair is the one this run started
+    with, move on one pair so it cannot keep first place.
+    """
+    chosen = unreached or cut_short
+    if chosen is None or started is None:
+        return {"customer_id": 0, "site_key": ""}
+    if (
+        int(chosen["customer_id"]) == started[0]
+        and str(chosen["site_key"]) == started[1]
+        and len(units) > 1
+    ):
+        index, key = units[1]
+        return {"customer_id": int(plans[index]["customer"].id), "site_key": key}
+    return chosen
 
 
 def _rotated_units(
