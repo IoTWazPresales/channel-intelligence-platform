@@ -19,7 +19,10 @@ const ROW = {
   customer_name: 'Account Three',
   product_id: 81,
   sku: 'SKU-81',
-  product_name: 'Item 81',
+  product_name: 'AS E1504G long description',
+  part_number: '90NB0ZT2-M026A0',
+  sales_model_name: 'E1504GA-N82B0W',
+  model_name: 'E1504GA',
   stock_on_hand: 12,
   stock_as_of: '2026-11-09',
   coverage: 'not_searched',
@@ -83,7 +86,8 @@ describe('StockNotListedWorklist', () => {
     renderList();
     const row = await screen.findByTestId('stock-not-listed-row-3-81');
     expect(row).toHaveTextContent('Account Three');
-    expect(row).toHaveTextContent('SKU-81');
+    expect(row).toHaveTextContent('E1504GA-N82B0W · 90NB0ZT2-M026A0');
+    expect(row).not.toHaveTextContent('long description');
     expect(row).toHaveTextContent('Not searched');
     expect(row).toHaveTextContent('2026-11-09');
     expect(within(row).getByRole('cell', { name: '12' })).toBeInTheDocument();

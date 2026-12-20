@@ -55,6 +55,9 @@ class OwnProduct:
     attributes: Mapping[str, str] = field(default_factory=dict)
     shelf_price: float | None = None
     price_currency: str | None = None
+    part_number: str | None = None
+    sales_model_name: str | None = None
+    model_name: str | None = None
 
 
 class StoreUnavailable(Exception):
@@ -256,6 +259,9 @@ def run_for_session(
             DimProduct.ean,
             DimProduct.upc,
             DimProduct.specs_json,
+            DimProduct.part_number,
+            DimProduct.sales_model_name,
+            DimProduct.model_name,
         ).where(DimProduct.tenant_id == tenant_id, DimProduct.category.in_(labels))
     ).all()
     products = [
@@ -267,6 +273,9 @@ def run_for_session(
             ean=None if row.ean is None else str(row.ean),
             upc=None if row.upc is None else str(row.upc),
             attributes=_catalogue_attributes(row.specs_json, config),
+            part_number=None if row.part_number is None else str(row.part_number),
+            sales_model_name=None if row.sales_model_name is None else str(row.sales_model_name),
+            model_name=None if row.model_name is None else str(row.model_name),
         )
         for row in rows
     ]
@@ -307,24 +316,42 @@ def _empty(status: str) -> dict[str, Any]:
     }
 
 
+def product_search_terms(product: OwnProduct) -> list[str]:
+    """Sales model, then model, then part number. The description is not a search term."""
+    terms: list[str] = []
+    seen: set[str] = set()
+    for raw in (product.sales_model_name, product.model_name, product.part_number):
+        value = (raw or "").strip()
+        key = value.casefold()
+        if not value or key in seen:
+            continue
+        seen.add(key)
+        terms.append(value)
+    return terms
+
+
 def _search_hits(
     products: Sequence[OwnProduct], brands: Sequence[str], search: SearchFn
 ) -> list[tuple[OwnProduct, str, str]]:
     hits: list[tuple[OwnProduct, str, str]] = []
     seen: set[tuple[int, str]] = set()
     for product in products:
+        terms = product_search_terms(product)
+        if not terms:
+            continue
         for brand in brands:
-            outcome = search(f"{brand} {product.name}".strip())
-            for row in _rows(outcome):
-                hit = _hit(row)
-                if hit is None:
-                    continue
-                url, host = hit
-                key = (product.product_id, url)
-                if key in seen:
-                    continue
-                seen.add(key)
-                hits.append((product, url, host))
+            for term in terms:
+                outcome = search(f"{brand} {term}".strip())
+                for row in _rows(outcome):
+                    hit = _hit(row)
+                    if hit is None:
+                        continue
+                    url, host = hit
+                    key = (product.product_id, url)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    hits.append((product, url, host))
     return hits
 
 

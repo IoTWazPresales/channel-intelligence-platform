@@ -58,7 +58,9 @@ def _product(**over: object) -> OwnProduct:
     values: dict[str, object] = {
         "product_id": 7,
         "sku": "SKU-KEEP",
-        "name": "Notebook 14",
+        "name": "Notebook 14 long description",
+        "part_number": "PN-14",
+        "sales_model_name": "MODEL-14",
         "category": "Notebook",
         "ean": None,
         "upc": None,
@@ -165,6 +167,41 @@ def test_empty_brand_site_and_category_lists_refuse_in_that_order() -> None:
     assert sites["status"] == SITES_MISSING
     assert categories["status"] == CATEGORIES_MISSING
     assert search.queries == [] and getter.calls == []
+
+
+def test_search_uses_model_and_part_never_the_description() -> None:
+    search = Search()
+    run_competition_preview(
+        config=_config(),
+        products=(
+            _product(
+                name="AS E1504G N100 long description",
+                sales_model_name="E1504GA-N82B0W",
+                model_name="E1504GA",
+                part_number="90NB0ZT2-M026A0",
+            ),
+        ),
+        search=search,
+        getter=FakeGetter(),
+    )
+    assert search.queries == [
+        "Example Brand E1504GA-N82B0W",
+        "Example Brand E1504GA",
+        "Example Brand 90NB0ZT2-M026A0",
+    ]
+    assert all("long description" not in query for query in search.queries)
+
+
+def test_search_skips_a_product_that_has_only_a_description() -> None:
+    search = Search([Hit(PAGE, HOST)])
+    plan = run_competition_preview(
+        config=_config(),
+        products=(_product(sales_model_name=None, model_name=None, part_number=None),),
+        search=search,
+        getter=FakeGetter(),
+    )
+    assert search.queries == []
+    assert plan["candidates"] == []
 
 
 def test_search_off_returns_no_candidates() -> None:

@@ -77,7 +77,15 @@ def _customer(session: Session, tenant: str, *, reporting: bool = True) -> DimCu
 
 def _product(session: Session, tenant: str) -> DimProduct:
     tag = uuid.uuid4().hex[:8]
-    row = DimProduct(tenant_id=tenant, sku=f"sku-{tag}", name=f"Item {tag}", is_active=True)
+    row = DimProduct(
+        tenant_id=tenant,
+        sku=f"sku-{tag}",
+        name=f"Item {tag} long description",
+        part_number=f"PN-{tag}",
+        sales_model_name=f"MODEL-{tag}",
+        model_name=f"M-{tag}",
+        is_active=True,
+    )
     session.add(row)
     session.flush()
     return row
@@ -175,6 +183,11 @@ def test_lists_stocked_products_that_are_not_watched_with_the_reason(db_session:
     assert by_product[p["sites"].id]["stock_on_hand"] == 5.0
     assert by_product[p["sites"].id]["stock_as_of"] == LATEST.isoformat()
     assert all(row["customer_id"] == customer.id for row in out["rows"])
+    bare = by_product[p["bare"].id]
+    assert bare["part_number"] == p["bare"].part_number
+    assert bare["sales_model_name"] == p["bare"].sales_model_name
+    assert bare["model_name"] == p["bare"].model_name
+    assert "long description" in bare["product_name"]
     assert out["watched_excluded"] == 1
     assert out["total"] == 4 and out["truncated"] is False
     assert out["by_coverage"] == {"not_searched": 2, "failing": 1, "awaiting_steward": 1}

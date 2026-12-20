@@ -97,15 +97,26 @@ def _worklist(
     stock = _latest_stock(session, tenant_id, sorted(customers))
     buckets = product_buckets(session, tenant_id, set(stock))
     open_keys = [key for key in stock if buckets.get(key, "not_searched") != "watched"]
-    products: dict[int, tuple[str, str]] = {}
+    products: dict[int, tuple[str, str, str, str, str]] = {}
     pids = sorted({pid for _cid, pid in open_keys})
     for start in range(0, len(pids), 5000):
-        for pid, sku, name in session.execute(
-            select(DimProduct.id, DimProduct.sku, DimProduct.name).where(
-                DimProduct.id.in_(pids[start : start + 5000])
-            )
+        for pid, sku, name, part_number, sales_model_name, model_name in session.execute(
+            select(
+                DimProduct.id,
+                DimProduct.sku,
+                DimProduct.name,
+                DimProduct.part_number,
+                DimProduct.sales_model_name,
+                DimProduct.model_name,
+            ).where(DimProduct.id.in_(pids[start : start + 5000]))
         ):
-            products[int(pid)] = (str(sku or ""), str(name or ""))
+            products[int(pid)] = (
+                str(sku or ""),
+                str(name or ""),
+                str(part_number or ""),
+                str(sales_model_name or ""),
+                str(model_name or ""),
+            )
     by_bucket: dict[str, int] = defaultdict(int)
     rows: list[dict[str, Any]] = []
     for cid, pid in open_keys:
@@ -113,7 +124,9 @@ def _worklist(
         bucket = buckets.get((cid, pid), "not_searched")
         by_bucket[bucket] += 1
         code, cname = customers.get(cid, ("", ""))
-        sku, pname = products.get(pid, ("", ""))
+        sku, pname, part_number, sales_model_name, model_name = products.get(
+            pid, ("", "", "", "", "")
+        )
         rows.append(
             {
                 "customer_id": cid,
@@ -122,6 +135,9 @@ def _worklist(
                 "product_id": pid,
                 "sku": sku,
                 "product_name": pname,
+                "part_number": part_number or None,
+                "sales_model_name": sales_model_name or None,
+                "model_name": model_name or None,
                 "stock_on_hand": units,
                 "stock_as_of": as_of.isoformat() if hasattr(as_of, "isoformat") else as_of,
                 "coverage": bucket,

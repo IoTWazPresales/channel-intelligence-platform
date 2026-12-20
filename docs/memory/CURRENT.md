@@ -1,7 +1,14 @@
 # CURRENT state
 
-**Last updated:** 2026-12-20 (competition preview ledger hotfix deployed).
+**Last updated:** 2026-12-20 (product search term and worklist label).
 **Branch:** `feat/cpor-import-centre-20261211` (live checkout). Confirm HEAD with `git rev-parse`. Ledger hotfix `85155c6b` is pushed. API and worker were restarted through the supervisor on 20 Dec. Web was rebuilt on 18 Dec at `c952926f` (build `8ZQrgsc_KO-YtTpjMhsJ8`) and was not restarted for this hotfix.
+
+## Product search term (20 Dec, committed)
+
+- Discover product search already queries `sales_model_name` and `part_number` only (`candidates.product_queries`). Site listing discovery queries barcode, then `part_number`, `model_name`, and `sales_model_name` (`discovery._identity_queries`, `identity.product_models`). Neither path searches `dim_product.name`.
+- Competitor preview previously searched `"{brand} {product.name}"`, which is the long description. It now searches brand plus sales model, then model, then part number, and skips a product that has none of those. Scoring still uses `product.name` as the title. That is scoring, not the search query.
+- The "In stock, not watched" product column now shows sales model or model, then part number or sku. It does not show the description. The API still returns `product_name` for other readers.
+- Direct pytest: competition preview and candidates, 51 passed, no database. Worklist files 11 passed on `cip_test`, rolled back. `ALLOW_TESTS_ON_DEV_DB` was unset. Worklist vitest 9 passed. `tsc --noEmit` exited 0. No migration. `cip` was not written. Not deployed until API and web restart.
 
 ## Competition preview ledger (20 Dec, deployed)
 

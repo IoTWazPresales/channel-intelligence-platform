@@ -18,6 +18,9 @@ type StockNotListedRow = {
   product_id: number;
   sku: string;
   product_name: string;
+  part_number?: string | null;
+  sales_model_name?: string | null;
+  model_name?: string | null;
   stock_on_hand: number;
   stock_as_of: string | null;
   coverage: string;
@@ -30,6 +33,12 @@ type StockNotListed = {
   truncated?: boolean;
   rows?: StockNotListedRow[];
 };
+
+function productLabel(row: StockNotListedRow): string {
+  const model = (row.sales_model_name || row.model_name || '').trim();
+  const part = (row.part_number || row.sku || '').trim();
+  return [model, part].filter(Boolean).join(' · ') || String(row.product_id);
+}
 
 const COVERAGE_LABEL: Record<string, string> = {
   awaiting_steward: 'Awaiting steward',
@@ -111,7 +120,7 @@ export function StockNotListedWorklist() {
                   data-testid={`stock-not-listed-row-${row.customer_id}-${row.product_id}`}
                 >
                   <TableCell>{row.customer_name || row.customer_code || row.customer_id}</TableCell>
-                  <TableCell>{[row.sku, row.product_name].filter(Boolean).join(' · ') || row.product_id}</TableCell>
+                  <TableCell>{productLabel(row)}</TableCell>
                   <TableCell align="right">{row.stock_on_hand}</TableCell>
                   <TableCell>{row.stock_as_of ?? '—'}</TableCell>
                   <TableCell>{COVERAGE_LABEL[row.coverage] ?? row.coverage}</TableCell>
