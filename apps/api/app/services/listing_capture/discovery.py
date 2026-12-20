@@ -102,6 +102,10 @@ REASON_READER = "reader_not_configured"
 REASON_NO_IDENTITY = "no_barcode_or_model"
 REASON_PAUSED = "site_paused"
 REASON_TIME_LIMIT = "time_limit"
+REASON_ROBOTS = "robots_blocked"
+_PATTERN_FIELDS = ("search_url_pattern", "product_url_pattern", "details_url_pattern")
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_MAX_REDIRECT_HOPS = 5
 
 _HttpGet = Callable[[str], tuple[int, str]]
 _SELLER_NAME = re.compile(
@@ -133,6 +137,11 @@ _IDENTITY_SEARCH_DONE: ContextVar[bool] = ContextVar("cip_discovery_identity_don
 # Robots Sitemap: lines considered, plus /sitemap.xml when it is not already one of them.
 _SITEMAP_SEEDS = 2
 _SITEMAP_INDEX_CHILDREN = 2
+# Set when a hop or a stored pattern is refused by robots.txt. A mutable box, same reason
+# as ``_FETCH_CUT_SHORT``: the page fetch can run in a worker thread.
+_ROBOTS_BLOCKED: ContextVar[dict[str, bool] | None] = ContextVar(
+    "cip_discovery_robots_blocked", default=None
+)
 
 
 def discover_reporting_customers(
@@ -368,8 +377,49 @@ def _discover_site(
             fields={"display_name": display},
             actor=ACTOR,
         )
+    if row is None:
+        return _site_entry(site_key, reason=REASON_NO_SITE_KEY)
+    gate = None
+    gated_get = http_get
+    if http_get is not None:
+        gate = SiteFetchGate(
+            site_key=site_key,
+            spacing_seconds=site_spacing_seconds(row.rate_limit_seconds),
+            policy=policy if policy is not None else default_fetch_policy(),
+        )
+        if gate.check_pause():
+            if apply:
+                _copy_seed_fields(session, row, seed, http_get=None, skip_patterns=True)
+                row = _load_site(session, tenant_id, site_key) or row
+            return _site_entry(
+                site_key,
+                reason=REASON_PAUSED,
+                reader=_reader_name(row),
+                reader_ready=_reader_ready(row),
+                fetch=gate.summary(),
+            )
+        _ROBOTS_BLOCKED.set({"blocked": False})
+        _FETCH_CUT_SHORT.set({"cut": False})
+        raw_get = http_get
+        bound_get = gate.bind(raw_get)
+
+        def gated_get(url: str, headers: dict[str, str] | None = None):
+            before_requests = gate.requests
+            before_stopped = gate.stopped
+            result = bound_get(url, headers) if headers else bound_get(url)
+            # Refused before send: the request was not made. A 403/429 increments requests first.
+            if (
+                gate.stopped is not None
+                and gate.stopped != before_stopped
+                and gate.requests == before_requests
+            ):
+                box = _FETCH_CUT_SHORT.get()
+                if box is not None:
+                    box["cut"] = True
+            return result
+
     if row is not None and apply:
-        _copy_seed_fields(session, row, seed)
+        _copy_seed_fields(session, row, seed, http_get=gated_get)
         if (
             own_site
             and _blank(row.first_party_seller)
@@ -377,8 +427,6 @@ def _discover_site(
         ):
             _safe_update(session, row, {"first_party_seller": str(customer.name or "").strip()})
         row = _load_site(session, tenant_id, site_key) or row
-    if row is None:
-        return _site_entry(site_key, reason=REASON_NO_SITE_KEY)
     product_ids = _catalogue_product_ids(session, tenant_id=tenant_id, customer_id=int(customer.id))
     if not product_ids:
         return _site_entry(
@@ -394,36 +442,7 @@ def _discover_site(
             reader=_reader_name(row),
             reader_ready=_reader_ready(row),
         )
-    gate = SiteFetchGate(
-        site_key=site_key,
-        spacing_seconds=site_spacing_seconds(row.rate_limit_seconds),
-        policy=policy if policy is not None else default_fetch_policy(),
-    )
-    if gate.check_pause():
-        return _site_entry(
-            site_key,
-            reason=REASON_PAUSED,
-            reader=_reader_name(row),
-            reader_ready=_reader_ready(row),
-            fetch=gate.summary(),
-        )
-    raw_get = http_get
-    bound_get = gate.bind(raw_get)
-
-    def http_get(url: str, headers: dict[str, str] | None = None):  # type: ignore[no-redef]
-        before_requests = gate.requests
-        before_stopped = gate.stopped
-        result = bound_get(url, headers) if headers else bound_get(url)
-        # Refused before send: the request was not made. A 403/429 increments requests first.
-        if (
-            gate.stopped is not None
-            and gate.stopped != before_stopped
-            and gate.requests == before_requests
-        ):
-            box = _FETCH_CUT_SHORT.get()
-            if box is not None:
-                box["cut"] = True
-        return result
+    http_get = gated_get
 
     proposed = 0
     created = 0
@@ -505,6 +524,8 @@ def _discover_site(
             proposed += 1
         elif outcome["reason"]:
             reasons.append(str(outcome["reason"]))
+        elif _robots_were_blocked():
+            reasons.append(REASON_ROBOTS)
         if gate.stopped is not None:
             break
     next_after = last_product_id if last_product_id < remaining[-1] else 0
@@ -516,7 +537,11 @@ def _discover_site(
         reason = REASON_PAUSED
     elif proposed + watched == 0:
         fallback = REASON_TIME_LIMIT if gate.stopped else REASON_NOT_FOUND
+        if not reasons and _robots_were_blocked() and gate.stopped is None:
+            fallback = REASON_ROBOTS
         reason = reasons[0] if reasons else fallback
+        if REASON_ROBOTS in reasons and gate.stopped is None:
+            reason = REASON_ROBOTS
     elif not ready:
         reason = REASON_READER
     return _site_entry(
@@ -571,14 +596,20 @@ def _find_and_propose(
         )
         return {"created": created, "proposed": True, "reason": None}
 
-    search_pattern = (row.search_url_pattern or "").strip() or _discover_search_pattern(
-        config, seed, http_get
-    )
+    stored_search = (row.search_url_pattern or "").strip()
+    search_pattern = stored_search or _discover_search_pattern(config, seed, http_get)
+    if search_pattern and _pattern_blocked_by_robots(http_get, search_pattern):
+        if _fetch_cut_short():
+            return {"created": False, "proposed": False, "reason": None}
+        _mark_robots_blocked()
+        return {"created": False, "proposed": False, "reason": REASON_ROBOTS}
     if search_pattern and apply and _blank(row.search_url_pattern):
         _safe_update(session, row, {"search_url_pattern": search_pattern})
         row = _load_site(session, str(row.tenant_id), str(row.site_key)) or row
         config = site_config_from_row(row).for_customer(int(customer.id))
     candidates = _search_candidates(config, product, search_pattern, seed, http_get)
+    if not candidates and _robots_were_blocked():
+        return {"created": False, "proposed": False, "reason": REASON_ROBOTS}
     if not candidates and not search_pattern:
         return {"created": False, "proposed": False, "reason": REASON_NO_SEARCH}
     corroborated = [item for item in candidates if item.get("corroboration")]
@@ -627,7 +658,11 @@ def _find_and_propose(
         return {"created": False, "proposed": False, "reason": "capture_incomplete"}
     if apply and _blank(row.adapter_key):
         fields: dict[str, Any] = {"adapter_key": HTML_PAGE_ADAPTER}
-        fields.update(_patterns_for(found["url"], str(found.get("token") or "")))
+        fields.update(
+            _patterns_allowed(
+                http_get, _patterns_for(found["url"], str(found.get("token") or ""))
+            )
+        )
         _safe_update(session, row, fields)
         row = _load_site(session, str(row.tenant_id), str(row.site_key)) or row
     created = _store_proposal(
@@ -888,6 +923,10 @@ def _discover_search_pattern(config: Any, seed: dict[str, Any], http_get: _HttpG
     pattern = parts._replace(query=query).geturl()
     if "{query}" not in pattern:
         return None
+    if _pattern_blocked_by_robots(http_get, pattern):
+        if not _fetch_cut_short():
+            _mark_robots_blocked()
+        return None
     return pattern
 
 
@@ -1010,13 +1049,28 @@ def _catalogue_product_ids(session: Session, *, tenant_id: str, customer_id: int
     return [int(row) for row in rows if row is not None]
 
 
-def _copy_seed_fields(session: Session, row: ListingSite, seed: dict[str, Any]) -> None:
+def _copy_seed_fields(
+    session: Session,
+    row: ListingSite,
+    seed: dict[str, Any],
+    *,
+    http_get: _HttpGet | None = None,
+    skip_patterns: bool = False,
+) -> None:
     site = seed.get("site") if isinstance(seed.get("site"), dict) else {}
     fields: dict[str, Any] = {}
     for name in _COPY_FIELDS:
         if name not in site or not _blank(getattr(row, name, None)):
             continue
-        fields[name] = site.get(name)
+        value = site.get(name)
+        if name in _PATTERN_FIELDS and skip_patterns:
+            continue
+        if name in _PATTERN_FIELDS and http_get is not None:
+            if _pattern_blocked_by_robots(http_get, str(value or "")):
+                if not _fetch_cut_short():
+                    _mark_robots_blocked()
+                continue
+        fields[name] = value
     if fields:
         _safe_update(session, row, fields)
 
@@ -1404,53 +1458,71 @@ def _seller_names(body: str) -> list[str]:
     return names
 
 
-class _BoundGetter:
-    """The shape Crawlee's gated client calls. Pacing stays inside the bound ``http_get``."""
-
-    def __init__(self, http_get: _HttpGet) -> None:
-        self._http_get = http_get
-
-    def get(self, url: str, *, gate_key: str | None = None, spacing: float | None = None) -> Any:
-        del gate_key, spacing
-        status, body = _call_http(self._http_get, url)
-        return type(
-            "Fetched", (), {"status": status, "body": body, "final_url": url, "refused": None}
-        )()
-
-
-def _call_http(http_get: _HttpGet, url: str) -> tuple[int, str]:
+def _call_hop(http_get: _HttpGet, url: str) -> tuple[int, str, str | None]:
     try:
         result = http_get(url)
     except (OSError, ValueError, RuntimeError, TypeError):
-        return 0, ""
+        return 0, "", None
     if not isinstance(result, tuple) or len(result) < 2:
-        return 0, ""
+        return 0, "", None
     status, body = result[0], result[1]
+    location = result[2] if len(result) > 2 else None
     if isinstance(body, bytes):
         body = body.decode("utf-8", errors="replace")
     try:
         code = int(status or 0)
     except (TypeError, ValueError):
         code = 0
-    return code, body if isinstance(body, str) else ""
+    hop = str(location).strip() if location else None
+    return code, body if isinstance(body, str) else "", hop or None
+
+
+def _robots_cache() -> dict[str, Any]:
+    cache = _ROBOTS.get()
+    if isinstance(cache, dict):
+        return cache
+    cache = {}
+    _ROBOTS.set(cache)
+    return cache
 
 
 def _robots_for(http_get: _HttpGet, url: str) -> Any:
-    from urllib.parse import urlsplit
+    from urllib.parse import urljoin, urlsplit
 
     from app.services.listing_capture.web_discovery.robots import RobotsRules, rules_from_response
 
     parts = urlsplit(url)
     host = (parts.netloc or "").lower()
-    cache = _ROBOTS.get()
-    if not isinstance(cache, dict) or not host:
+    cache = _robots_cache()
+    if not host:
         return RobotsRules(mode="allow_all")
     cached = cache.get(host)
     if cached is not None:
         return cached
-    status, body = _call_http(http_get, f"{parts.scheme}://{host}/robots.txt")
+    current = f"{parts.scheme}://{host}/robots.txt"
+    status, body = 0, ""
+    for _ in range(_MAX_REDIRECT_HOPS + 1):
+        status, body, location = _call_hop(http_get, current)
+        if status in _REDIRECT_STATUSES and location:
+            current = urljoin(current, location)
+            continue
+        break
+    else:
+        status, body = 0, ""
+    code = int(status or 0)
+    # A gate refusal is not a robots answer. Time limit returns status 0. After a 403/429
+    # the gate returns that status with an empty body, which must not be read as robots
+    # "4xx means allow everything" and must not be cached.
+    unread = (not body) and (code == 0 or code in (403, 429))
+    if unread:
+        from app.services.listing_capture.web_discovery.robots import MODE_DISALLOW_ALL
+
+        return RobotsRules(mode=MODE_DISALLOW_ALL)
     rules = rules_from_response(status, body)
     cache[host] = rules
+    final_host = (urlsplit(current).netloc or "").lower()
+    if final_host:
+        cache[final_host] = rules
     return rules
 
 
@@ -1464,27 +1536,67 @@ def _configured_locale(session: Session, tenant_id: str) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
+def _mark_robots_blocked() -> None:
+    box = _ROBOTS_BLOCKED.get()
+    if box is not None:
+        box["blocked"] = True
+
+
+def _robots_were_blocked() -> bool:
+    box = _ROBOTS_BLOCKED.get()
+    return bool(box and box.get("blocked"))
+
+
+def pattern_sample_url(pattern: str) -> str:
+    """Fill ``{query}`` / ``{page_id}`` so robots can judge the path the pattern names."""
+    text = (pattern or "").strip()
+    return text.replace("{query}", "q").replace("{page_id}", "1")
+
+
+def _pattern_blocked_by_robots(http_get: _HttpGet, pattern: str) -> bool:
+    sample = pattern_sample_url(pattern)
+    if not sample or "://" not in sample:
+        return False
+    return not _robots_for(http_get, sample).allowed(sample)
+
+
+def _patterns_allowed(http_get: _HttpGet, fields: dict[str, str]) -> dict[str, str]:
+    kept: dict[str, str] = {}
+    for name, value in fields.items():
+        if name in _PATTERN_FIELDS and _pattern_blocked_by_robots(http_get, value):
+            if not _fetch_cut_short():
+                _mark_robots_blocked()
+            continue
+        kept[name] = value
+    return kept
+
+
+def fetch_with_robots(http_get: _HttpGet, url: str) -> tuple[int, str]:
+    """GET ``url``, checking robots.txt on every redirect hop. A refused hop stops."""
+    from urllib.parse import urljoin, urlsplit
+
+    current = url
+    hops = 0
+    while True:
+        path = (urlsplit(current).path or "").lower()
+        if not path.endswith("/robots.txt") and not _robots_for(http_get, current).allowed(current):
+            # A pause or a spent time budget returns status 0 for robots.txt. That is not a
+            # robots refusal; the gate stop is the reason the Discover row should show.
+            if not _fetch_cut_short():
+                _mark_robots_blocked()
+            return 0, ""
+        status, body, location = _call_hop(http_get, current)
+        if status in _REDIRECT_STATUSES and location:
+            hops += 1
+            if hops > _MAX_REDIRECT_HOPS:
+                return 0, ""
+            current = urljoin(current, location)
+            continue
+        return status, body
+
+
 def _http(http_get: _HttpGet, url: str) -> tuple[int, str]:
-    from urllib.parse import urlsplit
-
-    from app.services.listing_capture.web_discovery.crawl import fetch_pages
-
-    path = (urlsplit(url).path or "").lower()
-    if not path.endswith("/robots.txt") and not _robots_for(http_get, url).allowed(url):
-        return 0, ""
-    pages = fetch_pages(
-        [url],
-        _BoundGetter(http_get),
-        gate_key_for=lambda item: (urlsplit(item).netloc or "").lower(),
-        # Robots was already applied above. A second fetch would spend the budget and
-        # treat a non-robots body as a disallow.
-        respect_robots=False,
-    )
-    page = pages.get(url)
-    if page is None:
-        return 0, ""
-    body = page.body if isinstance(page.body, str) else ""
-    return int(page.status or 0), body
+    return fetch_with_robots(http_get, url)
 
 
 def _first_reason(rows: list[dict[str, Any]]) -> str:

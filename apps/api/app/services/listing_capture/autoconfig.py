@@ -264,6 +264,7 @@ SETUP_REASON = {
     "ambiguous": "More than one product page matched",
     "no_barcode_or_model": "Product has no barcode or model to search",
     "time_limit": "The search ran out of time",
+    "robots_blocked": "robots.txt blocks this path",
     "fetch_error": "The page could not be read",
     "empty_body": "The page could not be read",
     "product_not_found": "The linked product is missing",
@@ -504,49 +505,59 @@ def _configure_tenant(
     apply: bool = True,
     policy: Any = None,
 ) -> list[dict[str, Any]]:
+    from app.services.listing_capture.discovery import _ROBOTS, _ROBOTS_BLOCKED
+
     entries: list[dict[str, Any]] = []
-    for config, customer in _reporting_customers(session, tenant_id):
-        if str(customer.tenant_id) != tenant_id:
-            continue
-        try:
-            with session.begin_nested():
-                customer_entries = _configure_customer(
-                    session,
-                    tenant_id=tenant_id,
-                    customer=customer,
-                    seed=_seed(config),
-                    http_get=http_get,
-                    apply=apply,
-                    policy=policy,
+    robots_token = _ROBOTS.set({})
+    blocked_token = _ROBOTS_BLOCKED.set({"blocked": False})
+    try:
+        for config, customer in _reporting_customers(session, tenant_id):
+            if str(customer.tenant_id) != tenant_id:
+                continue
+            try:
+                with session.begin_nested():
+                    customer_entries = _configure_customer(
+                        session,
+                        tenant_id=tenant_id,
+                        customer=customer,
+                        seed=_seed(config),
+                        http_get=http_get,
+                        apply=apply,
+                        policy=policy,
+                    )
+            except SellerSeedError as exc:
+                logger.info(
+                    "listing autoconfigure: customer %s rejected seller seed: %s", customer.id, exc
                 )
-        except SellerSeedError as exc:
-            logger.info("listing autoconfigure: customer %s rejected seller seed: %s", customer.id, exc)
-            entries.append(
-                _entry(
-                    customer_id=int(customer.id),
-                    tenant_id=tenant_id,
-                    site_key=None,
-                    outcome=OUTCOME_EXCLUDED,
-                    reason=REASON_SELLER_SEED,
-                    reasons=[REASON_SELLER_SEED],
+                entries.append(
+                    _entry(
+                        customer_id=int(customer.id),
+                        tenant_id=tenant_id,
+                        site_key=None,
+                        outcome=OUTCOME_EXCLUDED,
+                        reason=REASON_SELLER_SEED,
+                        reasons=[REASON_SELLER_SEED],
+                    )
                 )
-            )
-            continue
-        except Exception:
-            logger.exception("listing autoconfigure: customer %s failed", customer.id)
-            entries.append(
-                _entry(
-                    customer_id=int(customer.id),
-                    tenant_id=tenant_id,
-                    site_key=None,
-                    outcome=OUTCOME_EXCLUDED,
-                    reason=REASON_FAILED,
-                    reasons=[REASON_FAILED],
+                continue
+            except Exception:
+                logger.exception("listing autoconfigure: customer %s failed", customer.id)
+                entries.append(
+                    _entry(
+                        customer_id=int(customer.id),
+                        tenant_id=tenant_id,
+                        site_key=None,
+                        outcome=OUTCOME_EXCLUDED,
+                        reason=REASON_FAILED,
+                        reasons=[REASON_FAILED],
+                    )
                 )
-            )
-            continue
-        entries.extend(customer_entries)
-    return entries
+                continue
+            entries.extend(customer_entries)
+        return entries
+    finally:
+        _ROBOTS.reset(robots_token)
+        _ROBOTS_BLOCKED.reset(blocked_token)
 
 
 def _reporting_customers(session: Session, tenant_id: str) -> list[tuple[CustomerReportConfig, DimCustomer]]:
@@ -650,7 +661,19 @@ def _configure_site(
                 policy=policy,
             )
             probe_ok = bool(probe["corroborated"])
-            fill = _fill_fields(row, seed=seed, derived=derived, probe_ok=probe_ok)
+            fill_get = http_get
+            if http_get is not None and policy is not None:
+                from app.services.listing_capture.site_fetch import SiteFetchGate, site_spacing_seconds
+
+                fill_gate = SiteFetchGate(
+                    site_key=site_key,
+                    spacing_seconds=site_spacing_seconds(getattr(row, "rate_limit_seconds", None)),
+                    policy=policy,
+                )
+                fill_get = fill_gate.bind(http_get)
+            fill = _fill_fields(
+                row, seed=seed, derived=derived, probe_ok=probe_ok, http_get=fill_get
+            )
             _apply_fill(session, row, fill)
             _ensure_seller(session, row, customer=customer, seed=seed)
             session.refresh(row)
@@ -724,6 +747,7 @@ PROBE_EMPTY_BODY = "empty_body"
 PROBE_NO_MATCH = "no_barcode_or_model_match"
 PROBE_SITE_PAUSED = "site_paused"
 PROBE_TIME_LIMIT = "time_limit"
+PROBE_ROBOTS = "robots_blocked"
 
 
 def _gated_probe(
@@ -769,11 +793,18 @@ def _gated_probe(
         http_get=gate.bind(http_get),
         adapter_blank=adapter_blank,
     )
-    if gate.requests == 0 and gate.stopped is not None:
-        # Nothing was sent: the site is paused or the phase budget is spent. A 403/429 the
-        # probe itself received stays reported as that HTTP status (and pauses the site).
-        reason = PROBE_SITE_PAUSED if gate.stopped == STOP_PAUSED else PROBE_TIME_LIMIT
-        return _probe(reason, status=gate.refused_status, listing_id=probe.get("listing_id"))
+    if gate.stopped == STOP_PAUSED:
+        # A 403/429 on robots.txt or the listing pauses the site. Report the status the
+        # site returned, the same way a refused listing read did before robots ran first.
+        if gate.refused_status:
+            return _probe(
+                PROBE_HTTP_STATUS,
+                status=gate.refused_status,
+                listing_id=probe.get("listing_id"),
+            )
+        return _probe(PROBE_SITE_PAUSED, status=gate.refused_status, listing_id=probe.get("listing_id"))
+    if gate.stopped is not None and not probe.get("corroborated"):
+        return _probe(PROBE_TIME_LIMIT, status=gate.refused_status, listing_id=probe.get("listing_id"))
     return probe
 
 
@@ -827,12 +858,24 @@ def _html_probe(
     )
     if not isinstance(product, DimProduct):
         return _probe(PROBE_NO_PRODUCT, listing_id=lid)
+    from app.services.listing_capture.discovery import (
+        _FETCH_CUT_SHORT,
+        _ROBOTS_BLOCKED,
+        fetch_with_robots,
+    )
+
+    _ROBOTS_BLOCKED.set({"blocked": False})
+    _FETCH_CUT_SHORT.set({"cut": False})
     try:
-        status, body = http_get(str(listing.url))
+        status, body = fetch_with_robots(http_get, str(listing.url))
     except (OSError, ValueError, RuntimeError) as exc:
         return _probe(PROBE_FETCH_ERROR, listing_id=lid, detail=type(exc).__name__)
     code = int(status or 0)
+    from app.services.listing_capture.discovery import _robots_were_blocked
+
     if code != 200:
+        if _robots_were_blocked():
+            return _probe(PROBE_ROBOTS, status=code, listing_id=lid)
         return _probe(PROBE_HTTP_STATUS, status=code, listing_id=lid)
     if not body:
         return _probe(PROBE_EMPTY_BODY, status=code, listing_id=lid)
@@ -847,6 +890,7 @@ def _fill_fields(
     seed: dict[str, Any],
     derived: Any,
     probe_ok: bool,
+    http_get: _HttpGet | None = None,
 ) -> dict[str, Any]:
     curated = seed.get("site") if isinstance(seed.get("site"), dict) else {}
     fill: dict[str, Any] = {}
@@ -856,6 +900,21 @@ def _fill_fields(
             return
         if value is None or (isinstance(value, str) and not value.strip()):
             return
+        if (
+            http_get is not None
+            and name in ("search_url_pattern", "product_url_pattern", "details_url_pattern")
+        ):
+            from app.services.listing_capture.discovery import _pattern_blocked_by_robots
+
+            if _pattern_blocked_by_robots(http_get, str(value)):
+                from app.services.listing_capture.discovery import (
+                    _fetch_cut_short,
+                    _mark_robots_blocked,
+                )
+
+                if not _fetch_cut_short():
+                    _mark_robots_blocked()
+                return
         fill[name] = value.strip() if isinstance(value, str) else value
 
     for name in _FILLABLE:

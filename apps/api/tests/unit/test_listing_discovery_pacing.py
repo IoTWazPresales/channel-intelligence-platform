@@ -610,7 +610,8 @@ def test_autoconfigure_probe_refusal_pauses_the_site(monkeypatch, refusal):
         http_get=http,
         policy=policy,
     )
-    assert http.call_count == 1
+    # robots.txt is read before the listing. A 403/429 on that first hop pauses the site.
+    assert http.call_count >= 1
     # Reported as the HTTP status it got (capture health shows it), and the site is paused
     # for the poll and discovery too.
     assert probe["reason"] == autoconfig.PROBE_HTTP_STATUS
@@ -634,10 +635,17 @@ def test_autoconfigure_probe_waits_the_site_spacing_after_discovery(monkeypatch)
         site_key=SITE_KEY,
         row=row,
         listings=listings,
-        http_get=lambda url, headers=None: (200, "<html></html>"),
+        http_get=lambda url, headers=None: (
+            (200, "User-agent: *\nAllow: /\n")
+            if str(url).endswith("/robots.txt")
+            else (200, "<html></html>")
+        ),
         policy=policy.fork(),
     )
-    assert clock.sleeps == [2.0]
+    # The probe still waits the site spacing after discovery's last request.
+    assert clock.sleeps
+    assert clock.sleeps[0] == 2.0
+    assert all(wait == 2.0 for wait in clock.sleeps)
 
 
 def test_autoconfigure_probe_stops_when_the_budget_is_spent(monkeypatch):

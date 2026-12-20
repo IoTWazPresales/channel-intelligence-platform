@@ -93,6 +93,7 @@ def test_autoconfigure_entry_points_run_discovery(monkeypatch, trigger, live):
 
     http = MagicMock(side_effect=_answer)
     monkeypatch.setattr(observation, "default_http_get", http)
+    monkeypatch.setattr(observation, "default_http_hop", http)
     factory = MagicMock()
     factory.return_value.__enter__.return_value = session
     if trigger == "scheduled":

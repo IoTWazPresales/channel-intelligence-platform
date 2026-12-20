@@ -145,19 +145,23 @@ def test_schedule_on_requires_saved_timings(monkeypatch) -> None:
     tenant_settings._check_schedule_timings(object(), "t", False)
 
 
-def test_http_does_not_fetch_again_when_crawlee_returns_nothing(monkeypatch) -> None:
+def test_http_checks_robots_then_returns_the_page_status() -> None:
     calls: list[str] = []
 
     def http_get(url: str):
         calls.append(url)
+        if url.endswith("/robots.txt"):
+            return 404, ""
         return 404, ""
 
-    monkeypatch.setattr(
-        "app.services.listing_capture.web_discovery.crawl.fetch_pages", lambda *_a, **_k: {}
-    )
     token = discovery._ROBOTS.set({})
+    blocked = discovery._ROBOTS_BLOCKED.set({"blocked": False})
     try:
-        assert discovery._http(http_get, "https://catalogue.example.test/p/1") == (0, "")
+        assert discovery._http(http_get, "https://catalogue.example.test/p/1") == (404, "")
     finally:
         discovery._ROBOTS.reset(token)
-    assert calls == ["https://catalogue.example.test/robots.txt"]
+        discovery._ROBOTS_BLOCKED.reset(blocked)
+    assert calls == [
+        "https://catalogue.example.test/robots.txt",
+        "https://catalogue.example.test/p/1",
+    ]

@@ -243,6 +243,20 @@ def listing_live_fetch_enabled() -> bool:
     return bool(get_settings().cip_listing_live_fetch)
 
 
+def default_http_hop(
+    url: str, *, headers: dict[str, str] | None = None
+) -> tuple[int, str, str | None]:
+    """One live GET that does not follow redirects.
+
+    Discovery and autoconfigure use this so each hop can be checked against robots.txt
+    before the next URL is requested. The listing poll keeps ``default_http_get``.
+    """
+    from app.services.listing_capture.web_discovery.polite import fetch_hop
+
+    del headers
+    return fetch_hop(url)
+
+
 def default_http_get(url: str, *, headers: dict[str, str] | None = None) -> tuple[int, str]:
     """Live HTTP fetch — only invoked when the caller explicitly enables live fetch (P5).
 

@@ -174,6 +174,17 @@ def test_setup_reason_names_the_step_that_stopped() -> None:
     )
     assert (
         autoconfig._setup_reason_for(
+            configured=False,
+            listings_due=0,
+            discovery_reasons=["robots_blocked"],
+            probes=[],
+            proposed_listings=0,
+            ran=True,
+        )
+        == "robots.txt blocks this path"
+    )
+    assert (
+        autoconfig._setup_reason_for(
             configured=True,
             listings_due=4,
             discovery_reasons=[],

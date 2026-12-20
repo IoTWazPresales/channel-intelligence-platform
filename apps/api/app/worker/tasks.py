@@ -886,7 +886,7 @@ def listing_capture_autoconfigure_sites_task(
 
     from app.db.session_sync import SessionLocal
     from app.services.listing_capture.autoconfig import autoconfigure_sites
-    from app.services.listing_capture.observation import default_http_get
+    from app.services.listing_capture.observation import default_http_hop
     from app.worker.celery_queues import dev_beat_disabled
 
     log = logging.getLogger(__name__)
@@ -933,7 +933,7 @@ def listing_capture_autoconfigure_sites_task(
             session,
             tenant_id=tenant_id,
             tenant_ids=scheduled_tenants,
-            http_get=default_http_get if live else None,
+            http_get=default_http_hop if live else None,
         )
         session.commit()
     if on_demand and live:
