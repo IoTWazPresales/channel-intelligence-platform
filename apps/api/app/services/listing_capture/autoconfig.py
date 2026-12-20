@@ -287,6 +287,11 @@ SETUP_REASON = {
     "needs_details_pattern": "The page reader still needs a details pattern",
     "seller_seed_invalid": "The saved seller could not be read",
     "discovery_failed": "The site search failed",
+    "rendered_page_only": "The rendered page matched, but prices need details JSON the reader can poll",
+    "details_json_unreadable": "The details JSON could not be read by the buy-box reader",
+    "details_json_not_on_two_listings": "Details JSON did not match two listings",
+    "details_json_ambiguous": "More than one details JSON pattern matched",
+    "needs_browser": "A browser is needed to read this site's product pages",
 }
 
 
@@ -784,7 +789,7 @@ def _configure_site(
                 )
                 fill_get = fill_gate.bind(http_get)
             fill = _fill_fields(
-                row, seed=seed, derived=derived, probe_ok=probe_ok, http_get=fill_get
+                row, seed=seed, derived=derived, probe_ok=probe_ok, http_get=fill_get, probe=probe
             )
             _apply_fill(session, row, fill)
             _ensure_seller(session, row, customer=customer, seed=seed)
@@ -860,6 +865,11 @@ PROBE_NO_MATCH = "no_barcode_or_model_match"
 PROBE_SITE_PAUSED = "site_paused"
 PROBE_TIME_LIMIT = "time_limit"
 PROBE_ROBOTS = "robots_blocked"
+PROBE_RENDERED_ONLY = "rendered_page_only"
+PROBE_JSON_UNREADABLE = "details_json_unreadable"
+PROBE_JSON_NOT_TWO = "details_json_not_on_two_listings"
+PROBE_JSON_AMBIGUOUS = "details_json_ambiguous"
+PROBE_NEEDS_BROWSER = "needs_browser"
 
 
 def _gated_probe(
@@ -886,25 +896,45 @@ def _gated_probe(
 
     adapter_blank = _is_blank(row.adapter_key)
     if http_get is None or policy is None:
-        return _html_probe(
+        probe = _html_probe(
             session,
             tenant_id=tenant_id,
             listings=listings,
             http_get=http_get,
             adapter_blank=adapter_blank,
         )
+        if probe.get("reason") == PROBE_NO_MATCH:
+            return _json_details_probe(
+                session,
+                tenant_id=tenant_id,
+                row=row,
+                listings=listings,
+                http_get=http_get,
+                html_probe=probe,
+            )
+        return probe
     gate = SiteFetchGate(
         site_key=site_key,
         spacing_seconds=site_spacing_seconds(getattr(row, "rate_limit_seconds", None)),
         policy=policy,
     )
+    bound = gate.bind(http_get)
     probe = _html_probe(
         session,
         tenant_id=tenant_id,
         listings=listings,
-        http_get=gate.bind(http_get),
+        http_get=bound,
         adapter_blank=adapter_blank,
     )
+    if probe.get("reason") == PROBE_NO_MATCH:
+        probe = _json_details_probe(
+            session,
+            tenant_id=tenant_id,
+            row=row,
+            listings=listings,
+            http_get=bound,
+            html_probe=probe,
+        )
     if gate.stopped == STOP_PAUSED:
         # A 403/429 on robots.txt or the listing pauses the site. Report the status the
         # site returned, the same way a refused listing read did before robots ran first.
@@ -926,6 +956,7 @@ def _probe(
     status: int | None = None,
     listing_id: int | None = None,
     detail: str | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
         "corroborated": reason == PROBE_CORROBORATED,
@@ -935,6 +966,8 @@ def _probe(
     }
     if detail:
         out["detail"] = detail[:200]
+    if extra:
+        out.update(extra)
     return out
 
 
@@ -996,6 +1029,137 @@ def _html_probe(
     return _probe(PROBE_NO_MATCH, status=code, listing_id=lid)
 
 
+def render_listing_page(url: str, http_get: _HttpGet) -> Any:
+    """Render one listing through the same robots-checked getter the probe uses."""
+    from app.services.listing_capture.discovery import _robots_were_blocked, fetch_with_robots
+    from app.services.listing_capture.web_discovery import crawl
+    from app.services.listing_capture.web_discovery.polite import Fetched
+
+    class _Getter:
+        policy = None
+
+        def get(self, target: str, *, gate_key: str, spacing: float | None = None) -> Any:
+            del gate_key, spacing
+            status, body = fetch_with_robots(http_get, target)
+            refused = "robots" if int(status or 0) == 0 and _robots_were_blocked() else None
+            return Fetched(int(status or 0), body or "", target, refused=refused)
+
+    if not crawl.browser_available():
+        return None
+    pages = crawl.render_pages([url], _Getter(), gate_key_for=lambda _u: "autoconfig")
+    return pages.get(url)
+
+
+def _product_for_listing(session: Session, tenant_id: str, listing: CustomerListing) -> DimProduct | None:
+    if not listing.product_id:
+        return None
+    product = session.scalar(
+        select(DimProduct).where(
+            DimProduct.id == int(listing.product_id),
+            DimProduct.tenant_id == tenant_id,
+        )
+    )
+    return product if isinstance(product, DimProduct) else None
+
+
+def _json_details_probe(
+    session: Session,
+    *,
+    tenant_id: str,
+    row: ListingSite,
+    listings: list[CustomerListing],
+    http_get: _HttpGet | None,
+    html_probe: dict[str, Any],
+) -> dict[str, Any]:
+    """When raw HTML has no identity, render one listing and learn a details JSON pattern."""
+    from app.services.listing_capture.adapters.rest_buybox import ADAPTER_KEY as REST_ADAPTER
+    from app.services.listing_capture.details_json import (
+        REASON_AMBIGUOUS,
+        REASON_UNREADABLE,
+        derived_pattern,
+        details_body_ok,
+        fill_details_url,
+        learn_details_pattern,
+        page_id_for,
+    )
+    from app.services.listing_capture.discovery import (
+        _FETCH_CUT_SHORT,
+        _ROBOTS_BLOCKED,
+        _pattern_blocked_by_robots,
+        _robots_were_blocked,
+        fetch_with_robots,
+    )
+    from app.services.listing_capture.identity import corroboration, page_facts_from_html
+    from app.services.listing_capture.web_discovery import crawl
+
+    lid = html_probe.get("listing_id")
+    status = html_probe.get("status")
+    linked = [item for item in listings if item.product_id and str(item.url or "").strip()]
+    if http_get is None or len(linked) < 2:
+        return html_probe
+    derived = derived_pattern(linked)
+    first, second = linked[0], linked[1]
+    first_id = page_id_for(str(first.url), derived, getattr(row, "page_id_pattern", None))
+    second_id = page_id_for(str(second.url), derived, getattr(row, "page_id_pattern", None))
+    if not first_id or not second_id or derived is None or first_id == second_id:
+        return html_probe
+    first_product = _product_for_listing(session, tenant_id, first)
+    second_product = _product_for_listing(session, tenant_id, second)
+    if first_product is None or second_product is None:
+        return html_probe
+    _ROBOTS_BLOCKED.set({"blocked": False})
+    _FETCH_CUT_SHORT.set({"cut": False})
+    rendered = render_listing_page(str(first.url), http_get)
+    if rendered is None:
+        if not crawl.browser_available():
+            return _probe(PROBE_NEEDS_BROWSER, status=status, listing_id=lid)
+        return html_probe
+    if getattr(rendered, "refused", None) in {"robots", "robots_after_redirect"} or _robots_were_blocked():
+        return _probe(PROBE_ROBOTS, status=status, listing_id=lid)
+    captures = tuple(getattr(rendered, "json_captures", ()) or ())
+    learned = learn_details_pattern(captures, page_id=first_id, product=first_product)
+    rendered_html_ok = corroboration(
+        page_facts_from_html(getattr(rendered, "body", "") or ""), first_product
+    ) in {"barcode", "model"}
+    if learned.get("reason") == REASON_UNREADABLE:
+        return _probe(PROBE_JSON_UNREADABLE, status=status, listing_id=lid)
+    if learned.get("reason") == REASON_AMBIGUOUS:
+        return _probe(PROBE_JSON_AMBIGUOUS, status=status, listing_id=lid)
+    pattern = learned.get("pattern")
+    if not pattern:
+        if rendered_html_ok:
+            return _probe(PROBE_RENDERED_ONLY, status=status, listing_id=lid)
+        return html_probe
+    if _pattern_blocked_by_robots(http_get, pattern):
+        return _probe(PROBE_ROBOTS, status=status, listing_id=lid)
+
+    def _read(page_id: str, product: DimProduct) -> bool:
+        _ROBOTS_BLOCKED.set({"blocked": False})
+        _FETCH_CUT_SHORT.set({"cut": False})
+        try:
+            code, body = fetch_with_robots(http_get, fill_details_url(pattern, page_id))
+        except (OSError, ValueError, RuntimeError):
+            return False
+        if int(code or 0) != 200 or not body:
+            return False
+        return details_body_ok(body, product)
+
+    if not _read(first_id, first_product):
+        if _robots_were_blocked():
+            return _probe(PROBE_ROBOTS, status=status, listing_id=lid)
+        return _probe(PROBE_JSON_NOT_TWO, status=status, listing_id=lid)
+    if not _read(second_id, second_product):
+        if _robots_were_blocked():
+            return _probe(PROBE_ROBOTS, status=status, listing_id=lid)
+        return _probe(PROBE_JSON_NOT_TWO, status=status, listing_id=lid)
+    return _probe(
+        PROBE_CORROBORATED,
+        status=status,
+        listing_id=lid,
+        extra={"adapter_key": REST_ADAPTER, "details_url_pattern": pattern},
+    )
+
+
 def _fill_fields(
     row: ListingSite,
     *,
@@ -1003,6 +1167,7 @@ def _fill_fields(
     derived: Any,
     probe_ok: bool,
     http_get: _HttpGet | None = None,
+    probe: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     curated = seed.get("site") if isinstance(seed.get("site"), dict) else {}
     fill: dict[str, Any] = {}
@@ -1037,8 +1202,28 @@ def _fill_fields(
     if derived is not None:
         take("product_url_pattern", derived.product_url_pattern)
         take("page_id_pattern", derived.page_id_pattern)
+    learned_details = None
+    learned_adapter = None
+    if isinstance(probe, dict):
+        learned_details = probe.get("details_url_pattern")
+        learned_adapter = probe.get("adapter_key")
+    if learned_details:
+        take("details_url_pattern", learned_details)
     if _is_blank(row.adapter_key):
-        if probe_ok:
+        if probe_ok and learned_adapter:
+            stored_details = fill.get("details_url_pattern")
+            if stored_details is None:
+                stored_details = getattr(row, "details_url_pattern", None)
+            # The JSON reader may be set only on the address this probe checked.
+            if (
+                learned_details
+                and str(stored_details or "").strip() == str(learned_details).strip()
+            ):
+                trial = dict(fill)
+                trial["adapter_key"] = str(learned_adapter).strip()
+                if _configured_after(row, trial):
+                    take("adapter_key", learned_adapter)
+        elif probe_ok:
             take("adapter_key", HTML_PAGE_ADAPTER)
         else:
             curated_adapter = curated.get("adapter_key")

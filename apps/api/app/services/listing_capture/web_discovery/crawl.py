@@ -39,6 +39,11 @@ NETWORK_IDLE_SECONDS = 10
 STABLE_POLLS = 8          # at most this many 1 s checks for the link count to settle
 SCROLL_STEPS = 2          # bounded scrolls for results that load as the page scrolls
 MAX_JSON_PAYLOADS = 20
+# Autoconfigure learns a details URL from the JSON a listing page fetched. That
+# document can arrive after the first twenty bodies, so the renderer keeps more
+# captures, each with its response URL. Search still reads ``data`` (the first
+# MAX_JSON_PAYLOADS bodies).
+MAX_JSON_CAPTURES = 80
 MAX_JSON_BYTES = 1_000_000
 MAX_PAGES_PER_CALL = 40
 _SKIPPED_RESOURCES = frozenset({"image", "media", "font"})
@@ -54,6 +59,8 @@ class PageResult:
     rendered: bool = False
     # JSON bodies the page itself fetched (XHR/fetch) while it rendered, parsed.
     data: tuple[Any, ...] = field(default=(), compare=False)
+    # The same captures with the response URL kept, so a details pattern can be learned.
+    json_captures: tuple[tuple[str, Any], ...] = field(default=(), compare=False)
 
 
 GateKeyFor = Callable[[str], str]
@@ -337,7 +344,7 @@ async def _render(urls: list[str], getter: Any, gate_key_for: GateKeyFor,
             try:
                 if response.request.resource_type in ("xhr", "fetch"):
                     kept = responses.setdefault(target, [])
-                    if len(kept) < MAX_JSON_PAYLOADS * 2:
+                    if len(kept) < MAX_JSON_CAPTURES:
                         kept.append(response)
             except Exception:  # noqa: BLE001
                 return
@@ -355,11 +362,12 @@ async def _render(urls: list[str], getter: Any, gate_key_for: GateKeyFor,
             pass
         await _settle(page)
         html = await page.content()
-        payloads = await _json_payloads(responses.get(context.request.url, []))
+        captures = await _json_captures(responses.get(context.request.url, []))
+        payloads = tuple(payload for _url, payload in captures[:MAX_JSON_PAYLOADS])
         out[url] = PageResult(url=url, status=int(getattr(fetched, "status", 0) or 0), body=html,
                               final_url=page.url or url,
                               refused=getattr(fetched, "refused", None), rendered=True,
-                              data=tuple(payloads))
+                              data=payloads, json_captures=tuple(captures))
 
     @crawler.failed_request_handler
     async def failed(context: Any, _error: Exception) -> None:
@@ -402,10 +410,10 @@ async def _settle(page: Any) -> None:
             break
 
 
-async def _json_payloads(kept: list[Any]) -> list[Any]:
-    out: list[Any] = []
+async def _json_captures(kept: list[Any]) -> list[tuple[str, Any]]:
+    out: list[tuple[str, Any]] = []
     for response in kept:
-        if len(out) >= MAX_JSON_PAYLOADS:
+        if len(out) >= MAX_JSON_CAPTURES:
             break
         try:
             kind = (response.headers or {}).get("content-type", "")
@@ -414,10 +422,18 @@ async def _json_payloads(kept: list[Any]) -> list[Any]:
             body = await response.body()
             if not body or len(body) > MAX_JSON_BYTES:
                 continue
-            out.append(json.loads(body.decode("utf-8", errors="replace")))
+            url = str(getattr(response, "url", "") or "").strip()
+            if not url:
+                continue
+            out.append((url, json.loads(body.decode("utf-8", errors="replace"))))
         except Exception:  # noqa: BLE001 - an unreadable response is skipped
             continue
     return out
+
+
+async def _json_payloads(kept: list[Any]) -> list[Any]:
+    """Parsed JSON bodies only. Kept for callers that do not need the response URL."""
+    return [payload for _url, payload in await _json_captures(kept)]
 
 
 def render_pages(urls: Iterable[str], getter: Any, *, gate_key_for: GateKeyFor,

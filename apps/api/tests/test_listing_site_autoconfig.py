@@ -51,6 +51,15 @@ def _sync_url() -> str:
     return parsed.render_as_string(hide_password=False)
 
 
+@pytest.fixture(autouse=True)
+def _stub_listing_render(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Existing HTML-probe cases must not launch Chromium when the page has no identity."""
+    monkeypatch.setattr(
+        "app.services.listing_capture.autoconfig.render_listing_page",
+        lambda *args, **kwargs: None,
+    )
+
+
 @pytest.fixture()
 def db_session():
     url = _sync_url()
