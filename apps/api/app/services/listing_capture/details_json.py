@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Any, Callable
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from app.services.listing_capture.adapters import SiteConfig
 from app.services.listing_capture.adapters.rest_buybox import parse as parse_buybox
@@ -44,6 +44,52 @@ def listing_urls(listings: list[Any]) -> list[str]:
 def derived_pattern(listings: list[Any]) -> ListingUrlPattern | None:
     urls = listing_urls(listings)
     return derive_listing_url_pattern(urls) if len(urls) >= 2 else None
+
+
+def listings_sharing_page_ids(
+    listings: list[Any],
+    stored_page_id_pattern: str | None = None,
+) -> tuple[list[Any], ListingUrlPattern | None]:
+    """Listings whose URLs share one page-id pattern.
+
+    Confirmed URLs can mix shapes (a slug path and a bare id path). The site-wide
+    deriver then returns nothing. The details learner still needs two listings
+    whose page ids can be read, from the stored pattern or from the largest
+    group that does share one shape.
+    """
+    linked = [
+        row
+        for row in listings
+        if getattr(row, "product_id", None) and str(getattr(row, "url", "") or "").strip()
+    ]
+    derived = derived_pattern(linked)
+    if derived is not None:
+        usable = [
+            row
+            for row in linked
+            if page_id_for(str(row.url), derived, stored_page_id_pattern)
+        ]
+        return usable, derived
+    stored = (stored_page_id_pattern or "").strip() or None
+    if stored:
+        matching = [row for row in linked if page_id_for(str(row.url), None, stored)]
+        if len(matching) >= 2:
+            return matching, derived_pattern(matching)
+    groups: dict[tuple[str, str, int], list[Any]] = {}
+    for row in linked:
+        parts = urlsplit(str(row.url).strip())
+        segments = tuple(segment for segment in parts.path.split("/") if segment)
+        groups.setdefault((parts.scheme, parts.netloc.lower(), len(segments)), []).append(row)
+    best: list[Any] = []
+    best_derived: ListingUrlPattern | None = None
+    for group in groups.values():
+        candidate = derived_pattern(group)
+        if candidate is not None and len(group) > len(best):
+            best = group
+            best_derived = candidate
+    if len(best) >= 2:
+        return best, best_derived
+    return linked, None
 
 
 def page_id_for(url: str, derived: ListingUrlPattern | None, stored_pattern: str | None) -> str | None:

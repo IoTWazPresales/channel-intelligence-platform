@@ -385,9 +385,8 @@ def test_same_page_id_on_two_listings_does_not_learn(monkeypatch) -> None:
         listings=[
             _listing(1, LISTING_A, 1),
             _listing(2, LISTING_A, 1),
-            _listing(3, listing_c, 1),
         ],
-        http_get=_http({LISTING_A: (200, EMPTY_HTML), listing_c: (200, EMPTY_HTML)}),
+        http_get=_http({LISTING_A: (200, EMPTY_HTML)}),
         policy=None,
     )
     assert probe["reason"] == autoconfig.PROBE_NO_MATCH
@@ -410,6 +409,201 @@ def test_stored_details_pattern_that_differs_from_the_learned_one_does_not_set_t
     )
     assert "details_url_pattern" not in fill
     assert fill.get("adapter_key") != "rest_buybox_json"
+
+
+def test_mixed_listing_shapes_still_learn_from_the_stored_page_id_pattern(monkeypatch) -> None:
+    monkeypatch.setenv("CIP_LISTING_LIVE_FETCH", "1")
+    products = {1: _product(1, EAN), 2: _product(2, EAN_B)}
+    session = _session(products)
+    rendered = {"n": 0}
+
+    def render(url, http_get):
+        del http_get
+        rendered["n"] += 1
+        assert url == LISTING_A
+        return PageResult(
+            url=url,
+            status=200,
+            body=EMPTY_HTML,
+            final_url=url,
+            rendered=True,
+            json_captures=((DETAILS_A, _details("111", EAN)),),
+        )
+
+    monkeypatch.setattr(autoconfig, "render_listing_page", render)
+    row = _site()
+    row.page_id_pattern = r"^https://shop\.example\.test/item/sku/(\d+)$"
+    row.product_url_pattern = "https://shop.example.test/item/sku/{page_id}"
+    mixed = "https://shop.example.test/sku/333"
+    pages = {
+        LISTING_A: (200, EMPTY_HTML),
+        LISTING_B: (200, EMPTY_HTML),
+        mixed: (200, EMPTY_HTML),
+        DETAILS_A: (200, json.dumps(_details("111", EAN))),
+        DETAILS_B: (200, json.dumps(_details("222", EAN_B))),
+    }
+    probe = autoconfig._gated_probe(
+        session,
+        tenant_id=TENANT,
+        site_key="shop-example",
+        row=row,
+        listings=[
+            _listing(1, LISTING_A, 1),
+            _listing(2, mixed, 2),
+            _listing(3, LISTING_B, 2),
+        ],
+        http_get=_http(pages),
+        policy=None,
+    )
+    assert rendered["n"] == 1
+    assert probe["corroborated"] is True
+    assert probe["adapter_key"] == "rest_buybox_json"
+    assert probe["details_url_pattern"] == PATTERN
+
+
+def test_duplicate_page_id_uses_a_later_listing_with_a_different_id(monkeypatch) -> None:
+    monkeypatch.setenv("CIP_LISTING_LIVE_FETCH", "1")
+    products = {1: _product(1, EAN), 2: _product(2, EAN_B)}
+    session = _session(products)
+    listing_c = "https://shop.example.test/item/sku/333"
+    details_c = "https://api.example.test/details/333?view=full"
+    rendered = {"url": None}
+
+    def render(url, http_get):
+        del http_get
+        rendered["url"] = url
+        return PageResult(
+            url=url,
+            status=200,
+            body=EMPTY_HTML,
+            final_url=url,
+            rendered=True,
+            json_captures=((DETAILS_A, _details("111", EAN)),),
+        )
+
+    monkeypatch.setattr(autoconfig, "render_listing_page", render)
+    pages = {
+        LISTING_A: (200, EMPTY_HTML),
+        listing_c: (200, EMPTY_HTML),
+        DETAILS_A: (200, json.dumps(_details("111", EAN))),
+        details_c: (200, json.dumps(_details("333", EAN_B))),
+    }
+    probe = autoconfig._gated_probe(
+        session,
+        tenant_id=TENANT,
+        site_key="shop-example",
+        row=_site(),
+        listings=[
+            _listing(1, LISTING_A, 1),
+            _listing(2, LISTING_A, 1),
+            _listing(3, listing_c, 2),
+        ],
+        http_get=_http(pages),
+        policy=None,
+    )
+    assert rendered["url"] == LISTING_A
+    assert probe["corroborated"] is True
+    assert probe["listing_id"] == 1
+    assert probe["details_url_pattern"] == PATTERN
+
+
+def test_mixed_shapes_without_a_stored_pattern_use_the_largest_group(monkeypatch) -> None:
+    monkeypatch.setenv("CIP_LISTING_LIVE_FETCH", "1")
+    products = {1: _product(1, EAN), 2: _product(2, EAN_B)}
+    session = _session(products)
+    listing_c = "https://shop.example.test/item/sku/333"
+    details_c = "https://api.example.test/details/333?view=full"
+    mixed = "https://shop.example.test/sku/444"
+    rendered = {"n": 0}
+
+    def render(url, http_get):
+        del http_get
+        rendered["n"] += 1
+        assert url == LISTING_A
+        return PageResult(
+            url=url,
+            status=200,
+            body=EMPTY_HTML,
+            final_url=url,
+            rendered=True,
+            json_captures=((DETAILS_A, _details("111", EAN)),),
+        )
+
+    monkeypatch.setattr(autoconfig, "render_listing_page", render)
+    pages = {
+        LISTING_A: (200, EMPTY_HTML),
+        LISTING_B: (200, EMPTY_HTML),
+        listing_c: (200, EMPTY_HTML),
+        mixed: (200, EMPTY_HTML),
+        DETAILS_A: (200, json.dumps(_details("111", EAN))),
+        DETAILS_B: (200, json.dumps(_details("222", EAN_B))),
+        details_c: (200, json.dumps(_details("333", EAN_B))),
+    }
+    probe = autoconfig._gated_probe(
+        session,
+        tenant_id=TENANT,
+        site_key="shop-example",
+        row=_site(),
+        listings=[
+            _listing(1, LISTING_A, 1),
+            _listing(2, mixed, 2),
+            _listing(3, LISTING_B, 2),
+            _listing(4, listing_c, 2),
+        ],
+        http_get=_http(pages),
+        policy=None,
+    )
+    assert rendered["n"] == 1
+    assert probe["corroborated"] is True
+    assert probe["listing_id"] == 1
+    assert probe["details_url_pattern"] == PATTERN
+
+
+def test_probe_records_the_listing_that_was_rendered(monkeypatch) -> None:
+    monkeypatch.setenv("CIP_LISTING_LIVE_FETCH", "1")
+    products = {1: _product(1, EAN), 2: _product(2, EAN_B)}
+    session = _session(products)
+    mixed = "https://shop.example.test/sku/444"
+    rendered = {"url": None}
+
+    def render(url, http_get):
+        del http_get
+        rendered["url"] = url
+        return PageResult(
+            url=url,
+            status=200,
+            body=EMPTY_HTML,
+            final_url=url,
+            rendered=True,
+            json_captures=((DETAILS_A, _details("111", EAN)),),
+        )
+
+    monkeypatch.setattr(autoconfig, "render_listing_page", render)
+    row = _site()
+    row.page_id_pattern = r"^https://shop\.example\.test/item/sku/(\d+)$"
+    pages = {
+        mixed: (200, EMPTY_HTML),
+        LISTING_A: (200, EMPTY_HTML),
+        LISTING_B: (200, EMPTY_HTML),
+        DETAILS_A: (200, json.dumps(_details("111", EAN))),
+        DETAILS_B: (200, json.dumps(_details("222", EAN_B))),
+    }
+    probe = autoconfig._gated_probe(
+        session,
+        tenant_id=TENANT,
+        site_key="shop-example",
+        row=row,
+        listings=[
+            _listing(9, mixed, 2),
+            _listing(1, LISTING_A, 1),
+            _listing(3, LISTING_B, 2),
+        ],
+        http_get=_http(pages),
+        policy=None,
+    )
+    assert rendered["url"] == LISTING_A
+    assert probe["listing_id"] == 1
+    assert probe["corroborated"] is True
 
 
 def test_learner_module_names_no_site() -> None:

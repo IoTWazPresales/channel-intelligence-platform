@@ -1471,10 +1471,10 @@ def _json_details_probe(
     from app.services.listing_capture.details_json import (
         REASON_AMBIGUOUS,
         REASON_UNREADABLE,
-        derived_pattern,
         details_body_ok,
         fill_details_url,
         learn_details_pattern,
+        listings_sharing_page_ids,
         page_id_for,
     )
     from app.services.listing_capture.discovery import (
@@ -1489,14 +1489,26 @@ def _json_details_probe(
 
     lid = html_probe.get("listing_id")
     status = html_probe.get("status")
-    linked = [item for item in listings if item.product_id and str(item.url or "").strip()]
+    stored_page_id = getattr(row, "page_id_pattern", None)
+    linked, derived = listings_sharing_page_ids(listings, stored_page_id)
     if http_get is None or len(linked) < 2:
         return html_probe
-    derived = derived_pattern(linked)
-    first, second = linked[0], linked[1]
-    first_id = page_id_for(str(first.url), derived, getattr(row, "page_id_pattern", None))
-    second_id = page_id_for(str(second.url), derived, getattr(row, "page_id_pattern", None))
-    if not first_id or not second_id or derived is None or first_id == second_id:
+    ordered = list(linked)
+    if lid is not None:
+        ordered.sort(key=lambda item: 0 if int(getattr(item, "id", 0) or 0) == int(lid) else 1)
+    first = ordered[0]
+    if first.id is not None:
+        lid = int(first.id)
+    first_id = page_id_for(str(first.url), derived, stored_page_id)
+    second = None
+    second_id = None
+    for item in ordered[1:]:
+        candidate_id = page_id_for(str(item.url), derived, stored_page_id)
+        if candidate_id and first_id and candidate_id != first_id:
+            second = item
+            second_id = candidate_id
+            break
+    if not first_id or not second_id or second is None or (derived is None and not str(stored_page_id or "").strip()):
         return html_probe
     first_product = _product_for_listing(session, tenant_id, first)
     second_product = _product_for_listing(session, tenant_id, second)
