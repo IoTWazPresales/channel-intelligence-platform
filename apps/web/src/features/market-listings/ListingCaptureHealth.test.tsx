@@ -28,6 +28,7 @@ const healthPayload = {
       listings_due: 2,
       skipped_not_configured: 2,
       newest_observation: null,
+      setup_reason: 'No search page found',
     },
   ],
   configured: [
@@ -102,6 +103,7 @@ describe('ListingCaptureHealth', () => {
     expect(screen.getByTestId('listing-capture-health-site-shop-a')).toHaveTextContent('ok');
     expect(screen.getByTestId('listing-capture-health-site-shop-a')).toHaveTextContent('199');
     expect(screen.getByTestId('listing-capture-health-site-shop-b')).toHaveTextContent('Not configured');
+    expect(screen.getByTestId('listing-capture-health-reason-shop-b')).toHaveTextContent('No search page found');
     expect(screen.getByTestId('listing-capture-health-site-shop-b')).toHaveTextContent('not yet');
     expect(screen.getByTestId('listing-capture-health-discovery-11-shop-a')).toHaveTextContent('One link pattern');
     expect(screen.getByTestId('listing-capture-health-discovery-12-shop-b')).toHaveTextContent(

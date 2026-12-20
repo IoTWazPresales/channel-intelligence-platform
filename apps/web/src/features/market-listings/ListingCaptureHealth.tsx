@@ -25,6 +25,7 @@ type SiteHealth = {
   newest_observation: NewestObservation | null;
   listings_due: number;
   skipped_not_configured: number;
+  setup_reason?: string | null;
 };
 
 type DiscoveryRow = {
@@ -134,6 +135,11 @@ export function ReaderHealthTable() {
                     label={site.configured ? 'Configured' : 'Not configured'}
                     tone={site.configured ? 'success' : 'warning'}
                   />
+                  {!site.configured && site.setup_reason ? (
+                    <Typography variant="caption" display="block" data-testid={`listing-capture-health-reason-${site.site_key}`}>
+                      {site.setup_reason}
+                    </Typography>
+                  ) : null}
                 </TableCell>
                 <TableCell align="right">{dashPlaceholder ? '—' : site.listings_due}</TableCell>
                 <TableCell align="right">{dashPlaceholder ? '—' : site.skipped_not_configured}</TableCell>

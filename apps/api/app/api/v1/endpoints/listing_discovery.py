@@ -56,8 +56,9 @@ def dispatch_preview(tenant_id: str, preview_id: str, request: dict[str, Any]) -
 def dispatch_autoconfigure(tenant_id: str) -> None:
     """After a site is confirmed, ask for one on-demand autoconfigure run so its reader gets set.
 
-    The confirm is already committed; a queueing failure is logged and never fails the request
-    (the daily run still configures the site). Tests replace this.
+    The confirm is already committed; a queueing failure is logged and never fails the request.
+    The scheduled beat stays off while discovery.schedule_enabled is unset, so this on-demand
+    run is the path that configures the reader after confirm. Tests replace this.
     """
     from app.services.listing_capture.autoconfig_schedule import request_autoconfigure_after_confirm
 

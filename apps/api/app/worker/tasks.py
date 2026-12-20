@@ -936,6 +936,11 @@ def listing_capture_autoconfigure_sites_task(
             http_get=default_http_get if live else None,
         )
         session.commit()
+    if on_demand and live:
+        try:
+            celery_app.send_task("listing_capture.poll_listings", kwargs={}, ignore_result=True)
+        except Exception:
+            log.exception("listing capture: could not queue a price poll after autoconfigure")
     log.info(
         "listing capture autoconfigure: configured=%s excluded=%s needs_pattern=%s not_polled=%s",
         len(report["configured"]),

@@ -12,7 +12,8 @@ Two triggers, both thin and both honouring the gates that already exist:
 * **After a site is confirmed** (``request_autoconfigure_after_confirm``). A confirmed
   ``customer_web_site`` is only a site key until autoconfigure has searched it and set its reader,
   so a confirm asks for an on-demand run for that tenant. Confirmations that arrive together share
-  one run. The wait is ``discovery.confirm_coalesce_seconds``. When it is unset, nothing is queued.
+  one run. The wait is ``discovery.confirm_coalesce_seconds``. When it is unset, the run is queued
+  at once. The scheduled beat still needs the schedule switch and both saved timings.
 
 Nothing here names a site, a customer or a domain, and nothing here confirms or links anything.
 """
@@ -128,19 +129,22 @@ def due_scheduled_tenants(
     return due, skipped
 
 
-def coalesce_seconds_for(tenant_id: str) -> int | None:
-    """The tenant's confirm wait, or None when it is not saved."""
+def coalesce_seconds_for(tenant_id: str) -> int:
+    """The tenant's confirm wait. Unset means start the on-demand run at once."""
     from app.db.session_sync import SessionLocal
+    from app.services.tenant_settings import KEY_DISCOVERY_CONFIRM_COALESCE_SECONDS, get_setting
 
     try:
         with SessionLocal() as session:
-            timing = _timing(session, tenant_id)
-    except Exception:  # noqa: BLE001 - a missing setting reads as not configured
+            seconds = get_setting(session, tenant_id, KEY_DISCOVERY_CONFIRM_COALESCE_SECONDS)
+    except Exception:  # noqa: BLE001 - a missing setting still queues the confirm run
         logger.exception("listing capture: could not read the confirm wait")
-        return None
-    if timing is None:
-        return None
-    return timing[1]
+        return 0
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        return 0
+    if int(seconds) != float(seconds) or int(seconds) < 0:
+        return 0
+    return int(seconds)
 
 
 def run_startup_autoconfigure(
@@ -213,8 +217,6 @@ def request_autoconfigure_after_confirm(
         seconds = (
             coalesce_seconds if coalesce_seconds is not None else coalesce_seconds_for(tenant_id)
         )
-        if seconds is None:
-            return {"queued": False, "reason": "confirm_coalesce_not_configured"}
         due = _parse((load_run_state(key, store=store) or {}).get("run_at"))
         if due is not None and due > moment:
             return {"queued": False, "reason": "coalesced", "run_at": due.isoformat()}
@@ -224,6 +226,7 @@ def request_autoconfigure_after_confirm(
         run_at = moment + timedelta(seconds=int(seconds))
         save_run_state(key, {"run_at": run_at.isoformat()}, store=store)
         return {"queued": True, "run_at": run_at.isoformat()}
-    except Exception:  # noqa: BLE001 - the confirm is already saved; the daily run still configures it
+    except Exception:  # noqa: BLE001 - the confirm is already saved; a later confirm can queue setup again
         logger.exception("listing capture: could not queue autoconfigure after a site confirm")
         return {"queued": False, "reason": "enqueue_failed"}
+

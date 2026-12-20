@@ -225,7 +225,7 @@ def autoconfigure_sites(
     # A dict, not a top-level list: the top-level lists are the customer buckets.
     report["run"] = {"sites": []}
     for tid in tenants:
-        summary = _site_run_summary(session, tid, entries)
+        summary = _site_run_summary(session, tid, entries, found_by_tenant.get(tid, []))
         report["run"]["sites"].extend(summary)
         _warn_unconfigured(summary)
         save_run_state(
@@ -248,8 +248,43 @@ def run_state_key_autoconfigure(tenant_id: str) -> str:
     return f"{RUN_AUTOCONFIGURE}:{tenant_id}"
 
 
+SETUP_REASON = {
+    "no_search_url": "No search page found",
+    "no_site_key": "No site key for this customer",
+    "not_found_on_site": "No product pages found",
+    "no_barcode_or_model_match": "Page did not match the product",
+    "site_paused": "Site blocks automated checks",
+    "http_status_not_200": "Site blocks automated checks",
+    "no_listing_with_product_and_url": "Listings are not linked to products",
+    "no_catalogue_products": "No stocked products to search",
+    "no_live_fetch": "Live page reads are off",
+    "reader_not_configured": "Page reader is not set yet",
+    "capture_incomplete": "Page read but no price",
+    "no_price": "Page read but no price",
+    "ambiguous": "More than one product page matched",
+    "no_barcode_or_model": "Product has no barcode or model to search",
+    "time_limit": "The search ran out of time",
+    "fetch_error": "The page could not be read",
+    "empty_body": "The page could not be read",
+    "product_not_found": "The linked product is missing",
+    "no_seller_data": "No seller is saved for this site",
+    "needs_details_pattern": "The page reader still needs a details pattern",
+    "seller_seed_invalid": "The saved seller could not be read",
+    "discovery_failed": "The site search failed",
+}
+
+
+def setup_reason_text(code: str | None) -> str | None:
+    if not code:
+        return None
+    return SETUP_REASON.get(str(code), str(code).replace("_", " "))
+
+
 def _site_run_summary(
-    session: Session, tenant_id: str, entries: list[dict[str, Any]]
+    session: Session,
+    tenant_id: str,
+    entries: list[dict[str, Any]],
+    discovery: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Per site after this run: configured, unpolled listings, missing columns, probe outcomes."""
     probes: dict[str, list[dict[str, Any]]] = {}
@@ -260,10 +295,80 @@ def _site_run_summary(
             continue
         found = {"customer_id": entry["customer_id"], **entry["probe"]}
         probes.setdefault(str(entry["site_key"]), []).append(found)
-    return [
-        {"tenant_id": tenant_id, **row, "probes": probes.get(row["site_key"], [])}
-        for row in _site_health(session, tenant_id)
-    ]
+    discovery_reasons: dict[str, list[str]] = {}
+    proposed: dict[str, int] = {}
+    for customer in discovery or []:
+        for site in customer.get("sites") or []:
+            key = str(site.get("site_key") or "")
+            if not key:
+                continue
+            if site.get("reason"):
+                discovery_reasons.setdefault(key, []).append(str(site["reason"]))
+            proposed[key] = proposed.get(key, 0) + int(site.get("proposed_listings") or 0)
+    rows = []
+    for row in _site_health(session, tenant_id):
+        key = row["site_key"]
+        rows.append(
+            {
+                "tenant_id": tenant_id,
+                **row,
+                "probes": probes.get(key, []),
+                "discovery_reasons": discovery_reasons.get(key, []),
+                "proposed_listings": proposed.get(key, 0),
+                "setup_reason": _setup_reason_for(
+                    configured=bool(row["configured"]),
+                    listings_due=int(row["listings_due"]),
+                    discovery_reasons=discovery_reasons.get(key, []),
+                    probes=probes.get(key, []),
+                    proposed_listings=proposed.get(key, 0),
+                    ran=True,
+                ),
+            }
+        )
+    return rows
+
+
+def _setup_reason_for(
+    *,
+    configured: bool,
+    listings_due: int,
+    discovery_reasons: list[str],
+    probes: list[dict[str, Any]],
+    proposed_listings: int,
+    ran: bool,
+) -> str | None:
+    if configured:
+        return None
+    if not ran:
+        return "Reader setup has not run yet"
+    if proposed_listings > 0 and listings_due <= 0:
+        return "Product pages found. Confirm the links to start reading prices."
+    # Linked listings make the reader probe the step that stopped. Prefer that over a
+    # discovery miss, which can say no pages were found while unlinked rows already exist.
+    if listings_due > 0:
+        probe_text = _first_probe_reason(probes)
+        if probe_text:
+            return probe_text
+    for code in discovery_reasons:
+        if code == "reader_not_configured" and listings_due > 0:
+            continue
+        text = setup_reason_text(code)
+        if text:
+            return text
+    probe_text = _first_probe_reason(probes)
+    if probe_text:
+        return probe_text
+    if listings_due <= 0:
+        return "No product pages found"
+    return "Page reader is not set yet"
+
+
+def _first_probe_reason(probes: list[dict[str, Any]]) -> str | None:
+    for probe in probes:
+        reason = str(probe.get("reason") or "")
+        if reason and reason not in {"adapter_already_set", "corroborated"}:
+            return setup_reason_text(reason)
+    return None
 
 
 def _probe_text(probe: dict[str, Any]) -> str:
@@ -308,7 +413,22 @@ def capture_health(session: Session, *, tenant_id: str, run_store=None) -> dict[
     }
     last_poll = _last_poll_run(tid, run_store)
     last_auto = _last_autoconfigure_run(tid, run_store)
-    probes = {s["site_key"]: s.get("probes") or [] for s in (last_auto or {}).get("sites") or []}
+    last_sites = {s["site_key"]: s for s in (last_auto or {}).get("sites") or []}
+    probes = {key: site.get("probes") or [] for key, site in last_sites.items()}
+    sites = [
+        {
+            **row,
+            "setup_reason": _setup_reason_for(
+                configured=bool(row["configured"]),
+                listings_due=int(row["listings_due"]),
+                discovery_reasons=list((last_sites.get(row["site_key"]) or {}).get("discovery_reasons") or []),
+                probes=probes.get(row["site_key"], []),
+                proposed_listings=int((last_sites.get(row["site_key"]) or {}).get("proposed_listings") or 0),
+                ran=last_auto is not None and row["site_key"] in last_sites,
+            ),
+        }
+        for row in sites
+    ]
     not_polled = [
         {
             "site_key": row["site_key"],

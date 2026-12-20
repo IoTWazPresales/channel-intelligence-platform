@@ -343,6 +343,17 @@ def _discover_site(
     from app.services.listing_capture.autoconfig import _seed_seller, _seller_present
 
     tenant_id = str(customer.tenant_id)
+    seed_marketplace = str(seed.get("marketplace") or "").strip()
+    confirmed_domain = _confirmed_domain(
+        session, tenant_id=tenant_id, customer_id=int(customer.id), site_key=site_key
+    )
+    seed = _seed_with_confirmed_domain(
+        session, tenant_id=tenant_id, customer_id=int(customer.id), site_key=site_key, seed=seed
+    )
+    # Own-site is per site key. A confirmed shop must not mark this customer's other
+    # sites as own, or the customer name would be saved as that other site's seller.
+    if not own_site and confirmed_domain and not seed_marketplace:
+        own_site = True
     row = _load_site(session, tenant_id, site_key)
     # Reject malformed seller data before discovery writes in its own savepoint.
     # Autoconfiguration keeps an existing customer seller without re-reading the seed.
@@ -1241,6 +1252,58 @@ def _seed(config: CustomerReportConfig) -> dict[str, Any]:
     profile = config.feed_profile_json if isinstance(config.feed_profile_json, dict) else {}
     seed = profile.get("listing_seed") if isinstance(profile, dict) else None
     return seed if isinstance(seed, dict) else {}
+
+
+def _confirmed_domain(
+    session: Session, *, tenant_id: str, customer_id: int, site_key: str
+) -> str | None:
+    """The confirmed web-site domain for this customer and site key, or None."""
+    from app.models.customer_web_site import WEB_SITE_CONFIRMED, CustomerWebSite
+
+    try:
+        with session.begin_nested():
+            domain = session.scalar(
+                select(CustomerWebSite.domain)
+                .join(ListingSite, ListingSite.id == CustomerWebSite.site_id)
+                .where(
+                    CustomerWebSite.tenant_id == tenant_id,
+                    CustomerWebSite.customer_id == int(customer_id),
+                    CustomerWebSite.status == WEB_SITE_CONFIRMED,
+                    ListingSite.tenant_id == tenant_id,
+                    ListingSite.site_key == site_key,
+                )
+                .limit(1)
+            )
+    except Exception:  # noqa: BLE001 - a database without the web-site table has no confirmed domain
+        return None
+    if not isinstance(domain, str):
+        return None
+    text = domain.strip().lower()
+    if not text or "://" in text or "/" in text or " " in text:
+        return None
+    return text
+
+
+def _seed_with_confirmed_domain(
+    session: Session,
+    *,
+    tenant_id: str,
+    customer_id: int,
+    site_key: str,
+    seed: dict[str, Any],
+) -> dict[str, Any]:
+    """Use the confirmed domain when the seed names no origin."""
+    if _seed_origin(seed):
+        return seed
+    domain = _confirmed_domain(
+        session, tenant_id=tenant_id, customer_id=customer_id, site_key=site_key
+    )
+    origin = _seed_origin(seed, domain)
+    if not origin:
+        return seed
+    site = dict(seed.get("site") or {}) if isinstance(seed.get("site"), dict) else {}
+    site["domain"] = domain
+    return {**seed, "site": site}
 
 
 def _seed_origin(seed: dict[str, Any], fallback_domain: str | None = None) -> str | None:
