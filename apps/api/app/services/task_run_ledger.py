@@ -22,6 +22,11 @@ ENTITY_CUSTOMER_ALIAS_SCOPE_MERGE = "customer_alias_scope_merge"
 ENTITY_CUSTOMER_FULL_MERGE = "customer_full_merge"
 ENTITY_DISTRIBUTOR_FULL_MERGE = "distributor_full_merge"
 ENTITY_DISCOVERY_PREVIEW = "discovery_preview"
+ENTITY_COMPETITION_PREVIEW = "competition_preview"
+ENTITY_REPORT_FANOUT = "report_fanout"
+ENTITY_LISTING_AUTOCONFIGURE = "listing_autoconfigure"
+ENTITY_LISTING_POLL = "listing_poll"
+ENTITY_LISTING_FETCH = "listing_fetch"
 
 TRANSPORT_BROKER = "broker"
 TRANSPORT_IN_PROCESS_THREAD = "in_process_thread"
@@ -115,6 +120,27 @@ def entity_from_task_args(task_name: str, args: tuple[Any, ...]) -> tuple[str, i
     if task_name == "listing_capture.discovery_preview":
         # args are (tenant_id, preview_id, request); the preview id is text, not a row id.
         return ENTITY_DISCOVERY_PREVIEW, 0
+    if task_name == "listing_capture.competition_preview":
+        # args are (tenant_id, preview_id); the tenant id is text, not a row id.
+        return ENTITY_COMPETITION_PREVIEW, 0
+    if task_name == "reports.fanout_import_complete":
+        # args are (tenant_id,); the tenant id is text, not a row id.
+        return ENTITY_REPORT_FANOUT, 0
+    if task_name == "listing_capture.autoconfigure_sites":
+        # First arg is an optional tenant id, or the beat call passes no args.
+        return ENTITY_LISTING_AUTOCONFIGURE, 0
+    if task_name == "listing_capture.poll_listings":
+        # First arg is the run record, or the beat call passes no args.
+        return ENTITY_LISTING_POLL, 0
+    if task_name == "listing_capture.fetch_now":
+        # args are (listing_ids,). The ledger stores the first listing id when one is present.
+        first = 0
+        if args and isinstance(args[0], (list, tuple)) and args[0]:
+            try:
+                first = int(args[0][0])
+            except (TypeError, ValueError):
+                first = 0
+        return ENTITY_LISTING_FETCH, first
     if task_name == "commercial_planner.parse_lineup_case":
         if len(args) > 3:
             return ENTITY_IMPORT_JOB, int(args[3])
