@@ -254,3 +254,15 @@ def load_run_state(name: str, *, store: SitePauseStore | None = None) -> dict[st
     except Exception:  # noqa: BLE001
         logger.warning("listing capture: could not read the %s run record", name, exc_info=True)
         return None
+
+
+def try_load_run_state(
+    name: str, *, store: SitePauseStore | None = None
+) -> tuple[bool, dict[str, Any] | None]:
+    """Like ``load_run_state``, but a failed read is distinct from a missing record."""
+    try:
+        target = store if store is not None else default_run_state_store()
+        return True, target.get(name)
+    except Exception:  # noqa: BLE001
+        logger.warning("listing capture: could not read the %s run record", name, exc_info=True)
+        return False, None

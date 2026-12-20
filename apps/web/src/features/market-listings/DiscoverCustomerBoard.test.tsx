@@ -1,4 +1,4 @@
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -27,16 +27,49 @@ vi.mock('./ListingLinksLens', () => ({
   ),
 }));
 
+const { apiPost } = vi.hoisted(() => ({
+  apiPost: vi.fn(async (_path: string, _body?: unknown) => ({ queued: true, run_at: '2026-12-20T20:00:00Z' })),
+}));
+
 vi.mock('@/lib/api', () => ({
   apiGet: async (url: string) => {
     if (url.includes('/customers')) {
-      return { items: [{ id: 18, customer_name: 'Computer Mania', customer_code: 'CM' }] };
+      return {
+        items: [
+          { id: 18, customer_name: 'Computer Mania', customer_code: 'CM' },
+          { id: 20, customer_name: 'Takealot', customer_code: 'TAL' },
+        ],
+      };
     }
     if (url.includes('/capture-health')) {
       return {
-        sites: [{ site_key: 'computermania-co-za', configured: false, setup_reason: 'The search ran out of time' }],
-        exclusions: [{ customer_id: 18, site_key: 'computermania-co-za' }],
+        sites: [
+          { site_key: 'computermania-co-za', configured: false, setup_reason: 'The search ran out of time' },
+          { site_key: 'takealot', configured: false, setup_reason: 'Page reader is not set yet' },
+        ],
+        exclusions: [
+          { customer_id: 18, site_key: 'computermania-co-za' },
+          { customer_id: 20, site_key: 'takealot' },
+        ],
         configured: [],
+        pair_setup: [
+          {
+            customer_id: 18,
+            site_key: 'computermania-co-za',
+            configured: false,
+            setup_reason: 'The search ran out of time',
+            next_action: 'Set up the reader again so the search can continue.',
+            finished_at: '2026-12-20T19:00:00Z',
+          },
+          {
+            customer_id: 20,
+            site_key: 'takealot',
+            configured: false,
+            setup_reason: 'Page did not match the product',
+            next_action: 'Open the listing and check that the page is the right product.',
+            finished_at: '2026-12-20T19:00:00Z',
+          },
+        ],
       };
     }
     if (url.includes('status=confirmed')) {
@@ -49,6 +82,8 @@ vi.mock('@/lib/api', () => ({
     if (url.includes('/discovery/current')) return { run: null };
     return {};
   },
+  apiPost: (path: string, body?: unknown) => apiPost(path, body),
+  safeDisplayError: (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.'),
 }));
 
 describe('Discover customer board', () => {
@@ -76,5 +111,27 @@ describe('Discover customer board', () => {
     expect(await screen.findByTestId('discover-customer-detail-18')).toBeInTheDocument();
     expect(screen.getByTestId('queue-18')).toBeInTheDocument();
     expect(screen.getByTestId('links-18')).toBeInTheDocument();
+  });
+
+  it('shows the stored pair reason and next action, and can queue reader setup', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={client}>
+        <DiscoverCustomerBoard />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId('discover-customer-status-20')).toHaveTextContent(
+      'Page did not match the product',
+    );
+    expect(screen.getByTestId('discover-customer-next-20')).toHaveTextContent(
+      'Open the listing and check that the page is the right product.',
+    );
+    fireEvent.click(screen.getByTestId('discover-customer-setup-20'));
+    await waitFor(() => {
+      expect(apiPost).toHaveBeenCalledWith('/api/v1/listing-capture/sites/setup', {
+        customer_id: 20,
+        site_key: 'takealot',
+      });
+    });
   });
 });

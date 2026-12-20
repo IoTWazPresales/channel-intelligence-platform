@@ -256,6 +256,54 @@ def post_autoconfigure_sites(user: dict = Depends(require_roles(Role.STEWARD))):
         return {**report, "data_unavailable": False}
 
 
+class SiteSetupBody(BaseModel):
+    customer_id: int
+    site_key: str = Field(min_length=1)
+
+
+@router.post("/sites/setup")
+def post_setup_site(body: SiteSetupBody, user: dict = Depends(require_roles(Role.STEWARD))):
+    """Queue reader setup for one known (customer, site). Steward only.
+
+    Confirm still works only on a proposed Discover candidate. This path covers a
+    customer whose site key is already known from the listing seed or listings.
+    """
+    from app.services.listing_capture.autoconfig import site_keys_for_customer
+    from app.services.listing_capture.autoconfig_schedule import request_autoconfigure_after_confirm
+
+    tenant_id = tenant_id_from_user(user)
+    site_key = body.site_key.strip().lower()
+    with SessionLocal() as session:
+        keys = site_keys_for_customer(
+            session, tenant_id=tenant_id, customer_id=int(body.customer_id)
+        )
+        session.rollback()
+    if site_key not in keys:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "This customer has no such site to set up.",
+                "customer_id": int(body.customer_id),
+                "site_key": site_key,
+            },
+        )
+    queued = request_autoconfigure_after_confirm(
+        tenant_id, customer_id=int(body.customer_id), site_key=site_key
+    )
+    if not queued.get("queued") and queued.get("reason") == "enqueue_failed":
+        raise HTTPException(
+            status_code=503,
+            detail={"message": "Reader setup could not be queued. Try again shortly."},
+        )
+    return {
+        "customer_id": int(body.customer_id),
+        "site_key": site_key,
+        "queued": bool(queued.get("queued")),
+        "reason": queued.get("reason"),
+        "run_at": queued.get("run_at"),
+    }
+
+
 @router.get("/price-matrix")
 def get_price_matrix(
     customer_id: list[int] | None = Query(default=None),
@@ -299,6 +347,8 @@ def get_capture_health(user: dict = Depends(get_current_user)):
                 "not_polled": [],
                 "last_poll_run": None,
                 "last_autoconfigure_run": None,
+                "pair_setup": [],
+                "pair_setup_unavailable": True,
                 "exclusions": [],
                 "configured": [],
             }

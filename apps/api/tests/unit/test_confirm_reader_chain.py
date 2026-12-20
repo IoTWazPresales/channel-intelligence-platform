@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from app.services.listing_capture import autoconfig, autoconfig_schedule, discovery
-from app.services.listing_capture.site_pause import MemorySitePauseStore
+from app.services.listing_capture.site_pause import MemorySitePauseStore, save_run_state
 
 
 def test_unset_confirm_wait_queues_the_on_demand_run() -> None:
@@ -206,6 +206,17 @@ def test_setup_reason_names_the_step_that_stopped() -> None:
         )
         is None
     )
+    assert (
+        autoconfig._setup_reason_for(
+            configured=False,
+            listings_due=0,
+            discovery_reasons=["seller_seed_invalid"],
+            probes=[],
+            proposed_listings=0,
+            ran=True,
+        )
+        == "The saved seller could not be read"
+    )
 
 
 def test_capture_health_does_not_invent_a_reason_for_a_site_the_last_run_missed(monkeypatch) -> None:
@@ -234,3 +245,253 @@ def test_capture_health_does_not_invent_a_reason_for_a_site_the_last_run_missed(
     )
     health = autoconfig.capture_health(object(), tenant_id="default", run_store=object())
     assert health["sites"][0]["setup_reason"] == "Reader setup has not run yet"
+    assert health["pair_setup"] == []
+
+
+def test_pair_setup_keeps_each_customer_site_reason() -> None:
+    store = MemorySitePauseStore()
+    autoconfig._save_pair_setup(
+        "default",
+        [{"site_key": "computermania-co-za", "configured": False, "listings_due": 0, "probes": []}],
+        [{"tenant_id": "default", "customer_id": 18, "site_key": "computermania-co-za"}],
+        [{"customer_id": 18, "sites": [{"site_key": "computermania-co-za", "reason": "site_paused"}]}],
+        store,
+    )
+    autoconfig._save_pair_setup(
+        "default",
+        [{"site_key": "game-co-za", "configured": False, "listings_due": 0, "probes": []}],
+        [{"tenant_id": "default", "customer_id": 57, "site_key": "game-co-za"}],
+        [{"customer_id": 57, "sites": [{"site_key": "game-co-za", "reason": "no_search_url"}]}],
+        store,
+    )
+    pairs = autoconfig._load_pair_setup("default", store)
+    assert pairs is not None
+    mania = pairs["18:computermania-co-za"]
+    game = pairs["57:game-co-za"]
+    assert mania["setup_reason"] == "Site blocks automated checks"
+    assert mania["next_action"] == "Wait until the pause ends, then set up the reader again."
+    assert game["setup_reason"] == "No search page found"
+    assert game["next_action"] == "Set up the reader again, or add listing URLs for this site."
+
+
+def test_scoped_run_keeps_the_untouched_site_reason() -> None:
+    store = MemorySitePauseStore()
+    save_run_state(
+        autoconfig.run_state_key_autoconfigure("default"),
+        {
+            "tenant_id": "default",
+            "sites": [
+                {
+                    "site_key": "computermania-co-za",
+                    "configured": False,
+                    "listings_due": 0,
+                    "ran": True,
+                    "discovery_reasons": ["site_paused"],
+                    "setup_reason": "Site blocks automated checks",
+                    "next_action": "Wait until the pause ends, then set up the reader again.",
+                }
+            ],
+        },
+        store=store,
+    )
+    merged = autoconfig._merge_site_run_summary(
+        "default",
+        [
+            {
+                "site_key": "computermania-co-za",
+                "configured": False,
+                "listings_due": 0,
+                "ran": False,
+                "setup_reason": "Reader setup has not run yet",
+            },
+            {
+                "site_key": "game-co-za",
+                "configured": False,
+                "listings_due": 0,
+                "ran": True,
+                "discovery_reasons": ["no_search_url"],
+                "setup_reason": "No search page found",
+            },
+        ],
+        [{"tenant_id": "default", "customer_id": 57, "site_key": "game-co-za"}],
+        [{"customer_id": 57, "sites": [{"site_key": "game-co-za", "reason": "no_search_url"}]}],
+        store,
+    )
+    assert merged is not None
+    by_key = {row["site_key"]: row for row in merged}
+    assert by_key["computermania-co-za"]["setup_reason"] == "Site blocks automated checks"
+    assert by_key["game-co-za"]["setup_reason"] == "No search page found"
+
+
+def test_setup_endpoint_queues_one_known_pair(monkeypatch) -> None:
+    from app.api.v1.endpoints import listing_capture as endpoint
+
+    queued: list[dict[str, object]] = []
+
+    class _Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def rollback(self) -> None:
+            return None
+
+    monkeypatch.setattr(endpoint, "SessionLocal", lambda: _Session())
+    monkeypatch.setattr(endpoint, "tenant_id_from_user", lambda _user: "default")
+    monkeypatch.setattr(
+        "app.services.listing_capture.autoconfig.site_keys_for_customer",
+        lambda *_a, **_k: ["takealot"],
+    )
+    monkeypatch.setattr(
+        "app.services.listing_capture.autoconfig_schedule.request_autoconfigure_after_confirm",
+        lambda tenant_id, customer_id=None, site_key=None: queued.append(
+            {"tenant_id": tenant_id, "customer_id": customer_id, "site_key": site_key}
+        )
+        or {"queued": True, "run_at": "2026-12-20T20:00:00+00:00"},
+    )
+    body = endpoint.post_setup_site(
+        endpoint.SiteSetupBody(customer_id=20, site_key="Takealot"),
+        user={"role": "steward", "tenant_id": "default"},
+    )
+    assert body["queued"] is True
+    assert body["site_key"] == "takealot"
+    assert queued == [{"tenant_id": "default", "customer_id": 20, "site_key": "takealot"}]
+
+
+def test_failed_pair_read_does_not_wipe_other_sites() -> None:
+    class _Flaky(MemorySitePauseStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail = False
+
+        def get(self, marketplace: str):
+            if self.fail:
+                raise RuntimeError("store unavailable")
+            return super().get(marketplace)
+
+    store = _Flaky()
+    autoconfig._save_pair_setup(
+        "default",
+        [{"site_key": "computermania-co-za", "configured": False, "listings_due": 0, "probes": []}],
+        [{"tenant_id": "default", "customer_id": 18, "site_key": "computermania-co-za"}],
+        [{"customer_id": 18, "sites": [{"site_key": "computermania-co-za", "reason": "site_paused"}]}],
+        store,
+    )
+    store.fail = True
+    saved = autoconfig._save_pair_setup(
+        "default",
+        [{"site_key": "game-co-za", "configured": False, "listings_due": 0, "probes": []}],
+        [{"tenant_id": "default", "customer_id": 57, "site_key": "game-co-za"}],
+        [{"customer_id": 57, "sites": [{"site_key": "game-co-za", "reason": "no_search_url"}]}],
+        store,
+    )
+    store.fail = False
+    pairs = autoconfig._load_pair_setup("default", store)
+    assert saved is False
+    assert pairs is not None
+    assert "18:computermania-co-za" in pairs
+    assert "57:game-co-za" not in pairs
+
+
+def test_setup_endpoint_refuses_a_site_the_customer_does_not_own(monkeypatch) -> None:
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints import listing_capture as endpoint
+
+    class _Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def rollback(self) -> None:
+            return None
+
+    monkeypatch.setattr(endpoint, "SessionLocal", lambda: _Session())
+    monkeypatch.setattr(endpoint, "tenant_id_from_user", lambda _user: "default")
+    monkeypatch.setattr(
+        "app.services.listing_capture.autoconfig.site_keys_for_customer",
+        lambda *_a, **_k: ["takealot"],
+    )
+    try:
+        endpoint.post_setup_site(
+            endpoint.SiteSetupBody(customer_id=20, site_key="game-co-za"),
+            user={"role": "steward", "tenant_id": "default"},
+        )
+    except HTTPException as exc:
+        assert exc.status_code == 422
+    else:
+        raise AssertionError("expected 422")
+
+
+def test_capture_health_returns_saved_pair_setup(monkeypatch) -> None:
+    store = MemorySitePauseStore()
+    autoconfig._save_pair_setup(
+        "default",
+        [{"site_key": "takealot", "configured": False, "listings_due": 57, "probes": []}],
+        [{"tenant_id": "default", "customer_id": 20, "site_key": "takealot"}],
+        [{"customer_id": 20, "sites": [{"site_key": "takealot", "reason": "reader_not_configured"}]}],
+        store,
+    )
+    monkeypatch.setattr(autoconfig, "_configure_tenant", lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        autoconfig,
+        "_site_health",
+        lambda *_a, **_k: [
+            {
+                "site_key": "takealot",
+                "configured": True,
+                "listings_due": 57,
+                "skipped_not_configured": 0,
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        "app.services.listing_capture.coverage.customer_coverage",
+        lambda *_a, **_k: {},
+    )
+    monkeypatch.setattr(autoconfig, "_last_poll_run", lambda *_a, **_k: None)
+    monkeypatch.setattr(autoconfig, "_last_autoconfigure_run", lambda *_a, **_k: None)
+    health = autoconfig.capture_health(object(), tenant_id="default", run_store=store)
+    assert health["pair_setup"][0]["customer_id"] == 20
+    assert health["pair_setup"][0]["site_key"] == "takealot"
+    assert health["pair_setup"][0]["configured"] is True
+    assert health["sites"][0]["configured"] is True
+    assert health["sites"][0]["setup_reason"] is None
+    assert health["pair_setup"][0]["setup_reason"] is None
+    assert health["pair_setup"][0]["next_action"] is None
+    assert health["pair_setup_unavailable"] is False
+
+
+def test_capture_health_marks_pair_setup_unavailable_when_the_store_fails(monkeypatch) -> None:
+    class _Flaky(MemorySitePauseStore):
+        def get(self, marketplace: str):
+            raise RuntimeError("store unavailable")
+
+    monkeypatch.setattr(autoconfig, "_configure_tenant", lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        autoconfig,
+        "_site_health",
+        lambda *_a, **_k: [
+            {
+                "site_id": 1,
+                "site_key": "takealot",
+                "configured": False,
+                "listings_due": 57,
+                "skipped_not_configured": 57,
+                "missing_fields": ["adapter_key"],
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        "app.services.listing_capture.coverage.customer_coverage",
+        lambda *_a, **_k: {},
+    )
+    monkeypatch.setattr(autoconfig, "_last_poll_run", lambda *_a, **_k: None)
+    monkeypatch.setattr(autoconfig, "_last_autoconfigure_run", lambda *_a, **_k: None)
+    health = autoconfig.capture_health(object(), tenant_id="default", run_store=_Flaky())
+    assert health["pair_setup"] == []
+    assert health["pair_setup_unavailable"] is True

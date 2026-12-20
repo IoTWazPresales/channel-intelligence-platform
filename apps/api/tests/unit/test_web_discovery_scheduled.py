@@ -81,6 +81,7 @@ def test_autoconfigure_calls_scheduled_web_discovery_on_beat_path(monkeypatch) -
     monkeypatch.setattr(autoconfig, "_configure_tenant", lambda *_a, **_k: [])
     monkeypatch.setattr(autoconfig, "save_run_state", lambda *_a, **_k: None)
     monkeypatch.setattr(autoconfig, "load_run_state", lambda *_a, **_k: None)
+    monkeypatch.setattr(autoconfig, "try_load_run_state", lambda *_a, **_k: (True, None))
     monkeypatch.setattr(
         "app.services.listing_capture.autoconfig_schedule.note_scheduled_run",
         lambda *_a, **_k: None,

@@ -67,6 +67,7 @@ from app.services.listing_capture.site_pause import (
     RUN_POLL,
     load_run_state,
     save_run_state,
+    try_load_run_state,
 )
 from app.services.listing_capture.sites import (
     INFERRED_SELLER_ACTOR,
@@ -241,15 +242,31 @@ def autoconfigure_sites(
     report["run"] = {"sites": []}
     for tid in tenants:
         summary = _site_run_summary(session, tid, entries, found_by_tenant.get(tid, []))
-        report["run"]["sites"].extend(summary)
+        merged = _merge_site_run_summary(tid, summary, entries, found_by_tenant.get(tid, []), run_store)
+        report["run"]["sites"].extend(merged if merged is not None else summary)
         _warn_unconfigured(summary)
+        if merged is None:
+            logger.warning(
+                "listing autoconfigure: kept the previous run records for tenant %s because they could not be read",
+                tid,
+            )
+            continue
+        saved_pairs = _save_pair_setup(
+            tid, summary, entries, found_by_tenant.get(tid, []), run_store, session=session
+        )
+        if not saved_pairs:
+            logger.warning(
+                "listing autoconfigure: kept the previous pair setup records for tenant %s because they could not be read",
+                tid,
+            )
+            continue
         save_run_state(
             run_state_key_autoconfigure(tid),
             {
                 "finished_at": datetime.now(UTC).isoformat(),
                 "tenant_id": tid,
                 "live_fetch_disabled": not live,
-                "sites": summary,
+                "sites": merged,
             },
             store=run_store,
         )
@@ -292,6 +309,42 @@ SETUP_REASON = {
     "details_json_not_on_two_listings": "Details JSON did not match two listings",
     "details_json_ambiguous": "More than one details JSON pattern matched",
     "needs_browser": "A browser is needed to read this site's product pages",
+    "reader_setup_not_run": "Reader setup has not run yet",
+    "links_need_confirm": "Product pages found. Confirm the links to start reading prices.",
+    "seller_seed_invalid": "The saved seller could not be read",
+}
+
+SETUP_NEXT_ACTION = {
+    "no_search_url": "Set up the reader again, or add listing URLs for this site.",
+    "no_site_key": "Confirm a site for this customer.",
+    "not_found_on_site": "Set up the reader again, or add the product page URL by hand.",
+    "no_barcode_or_model_match": "Open the listing and check that the page is the right product.",
+    "site_paused": "Wait until the pause ends, then set up the reader again.",
+    "http_status_not_200": "Wait until the site answers again, then set up the reader again.",
+    "no_listing_with_product_and_url": "Link each listing to a product, then set up the reader again.",
+    "no_catalogue_products": "Load stock for this customer, then set up the reader again.",
+    "no_live_fetch": "Turn live page reads on, then set up the reader again.",
+    "reader_not_configured": "Set up the reader.",
+    "capture_incomplete": "Open the product page and check that price, seller and stock are shown.",
+    "no_price": "Open the product page and check that a price is shown.",
+    "ambiguous": "Review the matching product pages and keep one.",
+    "no_barcode_or_model": "Add a barcode or model on the product, then set up the reader again.",
+    "time_limit": "Set up the reader again so the search can continue.",
+    "robots_blocked": "robots.txt blocks the path CIP needs. CIP will not fetch it.",
+    "fetch_error": "Set up the reader again after the page can be read.",
+    "empty_body": "Set up the reader again after the page can be read.",
+    "product_not_found": "Link the listing to a product that is still in the catalogue.",
+    "no_seller_data": "Save the seller for this site, then set up the reader again.",
+    "needs_details_pattern": "Set up the reader again so the details pattern can be learned.",
+    "seller_seed_invalid": "Correct the saved seller, then set up the reader again.",
+    "discovery_failed": "Set up the reader again.",
+    "rendered_page_only": "This site needs a details feed the reader can poll. CIP cannot poll a rendered page.",
+    "details_json_unreadable": "Set up the reader again after the details JSON can be read.",
+    "details_json_not_on_two_listings": "Link a second listing, then set up the reader again.",
+    "details_json_ambiguous": "Review the details JSON matches and keep one pattern.",
+    "needs_browser": "A browser is needed to read this site. Set up the reader again on a host that can render pages.",
+    "reader_setup_not_run": "Set up the reader.",
+    "links_need_confirm": "Confirm the product-page links to start reading prices.",
 }
 
 
@@ -299,6 +352,20 @@ def setup_reason_text(code: str | None) -> str | None:
     if not code:
         return None
     return SETUP_REASON.get(str(code), str(code).replace("_", " "))
+
+
+def setup_next_action(code: str | None) -> str | None:
+    if not code:
+        return None
+    return SETUP_NEXT_ACTION.get(str(code), "Set up the reader again.")
+
+
+def pair_setup_index_key(tenant_id: str) -> str:
+    return f"{run_state_key_autoconfigure(tenant_id)}:pairs"
+
+
+def pair_setup_id(customer_id: int, site_key: str) -> str:
+    return f"{int(customer_id)}:{site_key}"
 
 
 def _site_run_summary(
@@ -327,8 +394,26 @@ def _site_run_summary(
                 discovery_reasons.setdefault(key, []).append(str(site["reason"]))
             proposed[key] = proposed.get(key, 0) + int(site.get("proposed_listings") or 0)
     rows = []
+    touched = set(probes) | set(discovery_reasons) | set(proposed)
+    for entry in entries:
+        if entry.get("tenant_id") == tenant_id and entry.get("site_key"):
+            touched.add(str(entry["site_key"]))
+    for customer in discovery or []:
+        for site in customer.get("sites") or []:
+            key = str(site.get("site_key") or "")
+            if key:
+                touched.add(key)
     for row in _site_health(session, tenant_id):
         key = row["site_key"]
+        ran = key in touched
+        reason_code = _setup_reason_code_for(
+            configured=bool(row["configured"]),
+            listings_due=int(row["listings_due"]),
+            discovery_reasons=discovery_reasons.get(key, []),
+            probes=probes.get(key, []),
+            proposed_listings=proposed.get(key, 0),
+            ran=ran,
+        )
         rows.append(
             {
                 "tenant_id": tenant_id,
@@ -336,17 +421,49 @@ def _site_run_summary(
                 "probes": probes.get(key, []),
                 "discovery_reasons": discovery_reasons.get(key, []),
                 "proposed_listings": proposed.get(key, 0),
-                "setup_reason": _setup_reason_for(
-                    configured=bool(row["configured"]),
-                    listings_due=int(row["listings_due"]),
-                    discovery_reasons=discovery_reasons.get(key, []),
-                    probes=probes.get(key, []),
-                    proposed_listings=proposed.get(key, 0),
-                    ran=True,
-                ),
+                "ran": ran,
+                "setup_reason_code": reason_code,
+                "setup_reason": setup_reason_text(reason_code) if reason_code else None,
+                "next_action": setup_next_action(reason_code) if reason_code else None,
             }
         )
     return rows
+
+
+def _setup_reason_code_for(
+    *,
+    configured: bool,
+    listings_due: int,
+    discovery_reasons: list[str],
+    probes: list[dict[str, Any]],
+    proposed_listings: int,
+    ran: bool,
+) -> str | None:
+    if configured:
+        return None
+    if "seller_seed_invalid" in discovery_reasons:
+        return "seller_seed_invalid"
+    if not ran:
+        return "reader_setup_not_run"
+    if proposed_listings > 0 and listings_due <= 0:
+        return "links_need_confirm"
+    if listings_due > 0:
+        for probe in probes:
+            reason = str(probe.get("reason") or "")
+            if reason and reason not in {"adapter_already_set", "corroborated"}:
+                return reason
+    for code in discovery_reasons:
+        if code == "reader_not_configured" and listings_due > 0:
+            continue
+        if code:
+            return str(code)
+    for probe in probes:
+        reason = str(probe.get("reason") or "")
+        if reason and reason not in {"adapter_already_set", "corroborated"}:
+            return reason
+    if listings_due <= 0:
+        return "not_found_on_site"
+    return "reader_not_configured"
 
 
 def _setup_reason_for(
@@ -358,30 +475,15 @@ def _setup_reason_for(
     proposed_listings: int,
     ran: bool,
 ) -> str | None:
-    if configured:
-        return None
-    if not ran:
-        return "Reader setup has not run yet"
-    if proposed_listings > 0 and listings_due <= 0:
-        return "Product pages found. Confirm the links to start reading prices."
-    # Linked listings make the reader probe the step that stopped. Prefer that over a
-    # discovery miss, which can say no pages were found while unlinked rows already exist.
-    if listings_due > 0:
-        probe_text = _first_probe_reason(probes)
-        if probe_text:
-            return probe_text
-    for code in discovery_reasons:
-        if code == "reader_not_configured" and listings_due > 0:
-            continue
-        text = setup_reason_text(code)
-        if text:
-            return text
-    probe_text = _first_probe_reason(probes)
-    if probe_text:
-        return probe_text
-    if listings_due <= 0:
-        return "No product pages found"
-    return "Page reader is not set yet"
+    code = _setup_reason_code_for(
+        configured=configured,
+        listings_due=listings_due,
+        discovery_reasons=discovery_reasons,
+        probes=probes,
+        proposed_listings=proposed_listings,
+        ran=ran,
+    )
+    return setup_reason_text(code) if code else None
 
 
 def _first_probe_reason(probes: list[dict[str, Any]]) -> str | None:
@@ -435,19 +537,16 @@ def capture_health(session: Session, *, tenant_id: str, run_store=None) -> dict[
     last_poll = _last_poll_run(tid, run_store)
     last_auto = _last_autoconfigure_run(tid, run_store)
     last_sites = {s["site_key"]: s for s in (last_auto or {}).get("sites") or []}
+    loaded_pairs = _load_pair_setup(tid, run_store)
+    pair_setup = loaded_pairs or {}
     probes = {key: site.get("probes") or [] for key, site in last_sites.items()}
     sites = [
-        {
-            **row,
-            "setup_reason": _setup_reason_for(
-                configured=bool(row["configured"]),
-                listings_due=int(row["listings_due"]),
-                discovery_reasons=list((last_sites.get(row["site_key"]) or {}).get("discovery_reasons") or []),
-                probes=probes.get(row["site_key"], []),
-                proposed_listings=int((last_sites.get(row["site_key"]) or {}).get("proposed_listings") or 0),
-                ran=last_auto is not None and row["site_key"] in last_sites,
-            ),
-        }
+        _health_site_setup(
+            row,
+            last_site=last_sites.get(row["site_key"]),
+            last_auto=last_auto,
+            probes=probes.get(row["site_key"], []),
+        )
         for row in sites
     ]
     not_polled = [
@@ -471,6 +570,10 @@ def capture_health(session: Session, *, tenant_id: str, run_store=None) -> dict[
         "not_polled": not_polled,
         "last_poll_run": last_poll,
         "last_autoconfigure_run": last_auto,
+        "pair_setup": [
+            _pair_health_row(pair, sites) for pair in pair_setup.values()
+        ],
+        "pair_setup_unavailable": loaded_pairs is None,
         "exclusions": [entry for entry in entries if entry["outcome"] != OUTCOME_CONFIGURED],
         "configured": [entry for entry in entries if entry["outcome"] == OUTCOME_CONFIGURED],
         "coverage": coverage,
@@ -496,6 +599,274 @@ def _last_autoconfigure_run(tenant_id: str, run_store) -> dict[str, Any] | None:
     if not record or record.get("tenant_id") != tenant_id:
         return None
     return record
+
+
+def _load_pair_setup(tenant_id: str, run_store) -> dict[str, dict[str, Any]] | None:
+    ok, record = try_load_run_state(pair_setup_index_key(tenant_id), store=run_store)
+    if not ok:
+        return None
+    pairs = record.get("pairs") if isinstance(record, dict) else None
+    if not isinstance(pairs, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for key, value in pairs.items():
+        if isinstance(value, dict):
+            out[str(key)] = value
+    return out
+
+
+def _touched_site_keys(
+    tenant_id: str,
+    entries: list[dict[str, Any]],
+    discovery: list[dict[str, Any]] | None,
+) -> set[str]:
+    touched: set[str] = set()
+    for entry in entries:
+        if entry.get("tenant_id") == tenant_id and entry.get("site_key"):
+            touched.add(str(entry["site_key"]))
+    for customer in discovery or []:
+        if customer.get("tenant_id") not in (None, tenant_id):
+            continue
+        for site in customer.get("sites") or []:
+            key = str(site.get("site_key") or "")
+            if key:
+                touched.add(key)
+    return touched
+
+
+def _merge_site_run_summary(
+    tenant_id: str,
+    summary: list[dict[str, Any]],
+    entries: list[dict[str, Any]],
+    discovery: list[dict[str, Any]] | None,
+    run_store,
+) -> list[dict[str, Any]] | None:
+    ok, previous_record = try_load_run_state(
+        run_state_key_autoconfigure(tenant_id), store=run_store
+    )
+    if not ok:
+        return None
+    if previous_record and previous_record.get("tenant_id") != tenant_id:
+        previous_record = None
+    previous = {
+        str(site.get("site_key")): site
+        for site in ((previous_record or {}).get("sites") or [])
+        if site.get("site_key")
+    }
+    touched = _touched_site_keys(tenant_id, entries, discovery)
+    live_fields = (
+        "tenant_id",
+        "site_key",
+        "site_id",
+        "configured",
+        "listings_due",
+        "skipped_not_configured",
+        "missing_fields",
+        "newest_observation",
+    )
+    merged: list[dict[str, Any]] = []
+    for site in summary:
+        key = str(site.get("site_key") or "")
+        if key in touched or key not in previous:
+            merged.append(site)
+            continue
+        kept = dict(previous[key])
+        for field in live_fields:
+            if field in site:
+                kept[field] = site[field]
+        if kept.get("configured"):
+            kept["setup_reason_code"] = None
+            kept["setup_reason"] = None
+            kept["next_action"] = None
+        merged.append(kept)
+    return merged
+
+
+def _pair_health_row(pair: dict[str, Any], sites: list[dict[str, Any]]) -> dict[str, Any]:
+    configured = bool(
+        next(
+            (row["configured"] for row in sites if row["site_key"] == pair.get("site_key")),
+            pair.get("configured"),
+        )
+    )
+    row = {**pair, "configured": configured}
+    if configured:
+        row["setup_reason_code"] = None
+        row["setup_reason"] = None
+        row["next_action"] = None
+    return row
+
+
+def _pair_listings_due(
+    session: Session | None, *, tenant_id: str, customer_id: int, site_key: str, fallback: int
+) -> int:
+    if session is None:
+        return fallback
+    status_params = {
+        f"status_{index}": status for index, status in enumerate(POLLED_LISTING_STATUSES)
+    }
+    status_sql = ", ".join(f":status_{index}" for index in range(len(POLLED_LISTING_STATUSES)))
+    count = session.execute(
+        text(
+            f"""
+            SELECT count(*)
+            FROM customer_listing l
+            JOIN dim_customer c ON c.id = l.customer_id
+            WHERE c.tenant_id = :tenant_id
+              AND l.customer_id = :customer_id
+              AND lower(trim(l.marketplace)) = :site_key
+              AND l.status IN ({status_sql})
+            """
+            + _LISTING_LINE_VISIBLE_SQL
+        ),
+        {
+            "tenant_id": tenant_id,
+            "customer_id": int(customer_id),
+            "site_key": site_key,
+            **status_params,
+        },
+    ).scalar()
+    return int(count or 0)
+
+
+def _save_pair_setup(
+    tenant_id: str,
+    summary: list[dict[str, Any]],
+    entries: list[dict[str, Any]],
+    discovery: list[dict[str, Any]] | None,
+    run_store,
+    session: Session | None = None,
+) -> bool:
+    pairs = _load_pair_setup(tenant_id, run_store)
+    if pairs is None:
+        return False
+    by_site = {str(site.get("site_key")): site for site in summary if site.get("site_key")}
+    finished = datetime.now(UTC).isoformat()
+    customers_by_site: dict[str, set[int]] = {}
+    for entry in entries:
+        if entry.get("tenant_id") != tenant_id or not entry.get("site_key"):
+            continue
+        customers_by_site.setdefault(str(entry["site_key"]), set()).add(int(entry["customer_id"]))
+    for customer in discovery or []:
+        customer_id = customer.get("customer_id")
+        if customer_id is None:
+            continue
+        for site in customer.get("sites") or []:
+            key = str(site.get("site_key") or "")
+            if key:
+                customers_by_site.setdefault(key, set()).add(int(customer_id))
+    for site_key, customer_ids in customers_by_site.items():
+        site = by_site.get(site_key) or {}
+        for customer_id in customer_ids:
+            discovery_reasons = []
+            proposed = 0
+            for entry in entries:
+                if (
+                    entry.get("tenant_id") == tenant_id
+                    and int(entry.get("customer_id") or 0) == int(customer_id)
+                    and str(entry.get("site_key") or "") == site_key
+                    and entry.get("reason")
+                ):
+                    discovery_reasons.append(str(entry["reason"]))
+            for customer in discovery or []:
+                if int(customer.get("customer_id") or 0) != int(customer_id):
+                    continue
+                for row in customer.get("sites") or []:
+                    if str(row.get("site_key") or "") != site_key:
+                        continue
+                    if row.get("reason"):
+                        discovery_reasons.append(str(row["reason"]))
+                    proposed += int(row.get("proposed_listings") or 0)
+            probes = [
+                probe
+                for probe in (site.get("probes") or [])
+                if int(probe.get("customer_id") or 0) in (0, int(customer_id))
+            ]
+            listings_due = _pair_listings_due(
+                session,
+                tenant_id=tenant_id,
+                customer_id=int(customer_id),
+                site_key=site_key,
+                fallback=int(site.get("listings_due") or 0),
+            )
+            reason_code = _setup_reason_code_for(
+                configured=bool(site.get("configured")),
+                listings_due=listings_due,
+                discovery_reasons=discovery_reasons,
+                probes=probes,
+                proposed_listings=proposed,
+                ran=True,
+            )
+            pairs[pair_setup_id(customer_id, site_key)] = {
+                "tenant_id": tenant_id,
+                "customer_id": int(customer_id),
+                "site_key": site_key,
+                "finished_at": finished,
+                "configured": bool(site.get("configured")),
+                "listings_due": listings_due,
+                "discovery_reasons": discovery_reasons,
+                "probes": probes,
+                "proposed_listings": proposed,
+                "setup_reason_code": reason_code,
+                "setup_reason": setup_reason_text(reason_code) if reason_code else None,
+                "next_action": setup_next_action(reason_code) if reason_code else None,
+            }
+    save_run_state(
+        pair_setup_index_key(tenant_id),
+        {"tenant_id": tenant_id, "pairs": pairs},
+        store=run_store,
+    )
+    return True
+
+
+def _health_site_setup(
+    row: dict[str, Any],
+    *,
+    last_site: dict[str, Any] | None,
+    last_auto: dict[str, Any] | None,
+    probes: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if bool(row["configured"]):
+        return {**row, "setup_reason_code": None, "setup_reason": None, "next_action": None}
+    if last_auto is None or last_site is None or last_site.get("ran") is False:
+        reason_code = "reader_setup_not_run"
+        return {
+            **row,
+            "setup_reason_code": reason_code,
+            "setup_reason": setup_reason_text(reason_code),
+            "next_action": setup_next_action(reason_code),
+        }
+    stored = last_site.get("setup_reason_code")
+    reason_code = str(stored) if stored else _setup_reason_code_for(
+        configured=False,
+        listings_due=int(row["listings_due"]),
+        discovery_reasons=list(last_site.get("discovery_reasons") or []),
+        probes=probes,
+        proposed_listings=int(last_site.get("proposed_listings") or 0),
+        ran=True,
+    )
+    return {
+        **row,
+        "setup_reason_code": reason_code,
+        "setup_reason": last_site.get("setup_reason") or setup_reason_text(reason_code),
+        "next_action": last_site.get("next_action") or setup_next_action(reason_code),
+    }
+
+
+def site_keys_for_customer(session: Session, *, tenant_id: str, customer_id: int) -> list[str]:
+    """Site keys autoconfigure would walk for one reporting customer. Empty when unknown."""
+    for config, customer in _reporting_customers(session, tenant_id):
+        if int(customer.id) != int(customer_id):
+            continue
+        seed = _seed(config)
+        try:
+            _seed_seller(seed)
+        except SellerSeedError:
+            pass
+        return _site_keys(
+            session, tenant_id=tenant_id, customer_id=int(customer.id), seed=seed
+        )
+    return []
 
 
 def _advisory_lock(session: Session) -> None:
@@ -546,6 +917,7 @@ def _configure_tenant(
                 continue
             if only_customer_id is not None and int(customer.id) != int(only_customer_id):
                 continue
+            seed: dict[str, Any] | None = None
             try:
                 seed = _seed(config)
                 _seed_seller(seed)
@@ -556,16 +928,39 @@ def _configure_tenant(
                 logger.info(
                     "listing autoconfigure: customer %s rejected seller seed: %s", customer.id, exc
                 )
-                entries.append(
-                    _entry(
-                        customer_id=int(customer.id),
-                        tenant_id=tenant_id,
-                        site_key=None,
-                        outcome=OUTCOME_EXCLUDED,
-                        reason=REASON_SELLER_SEED,
-                        reasons=[REASON_SELLER_SEED],
+                keys = []
+                if isinstance(seed, dict):
+                    try:
+                        keys = _site_keys(
+                            session, tenant_id=tenant_id, customer_id=int(customer.id), seed=seed
+                        )
+                    except Exception:
+                        keys = []
+                if only_site_key:
+                    keys = [key for key in keys if key == only_site_key]
+                if not keys:
+                    entries.append(
+                        _entry(
+                            customer_id=int(customer.id),
+                            tenant_id=tenant_id,
+                            site_key=None,
+                            outcome=OUTCOME_EXCLUDED,
+                            reason=REASON_SELLER_SEED,
+                            reasons=[REASON_SELLER_SEED],
+                        )
                     )
-                )
+                else:
+                    for key in keys:
+                        entries.append(
+                            _entry(
+                                customer_id=int(customer.id),
+                                tenant_id=tenant_id,
+                                site_key=key,
+                                outcome=OUTCOME_EXCLUDED,
+                                reason=REASON_SELLER_SEED,
+                                reasons=[REASON_SELLER_SEED],
+                            )
+                        )
                 continue
             except Exception:
                 logger.exception("listing autoconfigure: customer %s failed", customer.id)

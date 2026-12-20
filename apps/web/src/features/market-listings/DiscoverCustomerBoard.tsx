@@ -1,14 +1,15 @@
 'use client';
 
 import {
-  Accordion, AccordionDetails, AccordionSummary, Box, Link, Stack, Table, TableBody,
+  Accordion, AccordionDetails, AccordionSummary, Box, Button, Link, Stack, Table, TableBody,
   TableCell, TableHead, TableRow, Typography,
 } from '@mui/material';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import NextLink from 'next/link';
 import { Fragment, useMemo, useState } from 'react';
 
-import { apiGet } from '@/lib/api';
+import { apiGet, apiPost, safeDisplayError } from '@/lib/api';
+import { useCurrentUser } from '@/features/shell/useCurrentUser';
 import { Panel } from '@/features/workbench-ui/Panel';
 import { StatusChip } from '@/features/workbench-ui/controls';
 
@@ -25,6 +26,16 @@ type SiteHealth = {
   site_key: string;
   configured: boolean;
   setup_reason?: string | null;
+  next_action?: string | null;
+};
+
+type PairSetup = {
+  customer_id: number;
+  site_key: string;
+  configured?: boolean;
+  setup_reason?: string | null;
+  next_action?: string | null;
+  finished_at?: string | null;
 };
 
 type DiscoveryRow = {
@@ -36,6 +47,9 @@ type CaptureHealth = {
   sites?: SiteHealth[];
   exclusions?: DiscoveryRow[];
   configured?: DiscoveryRow[];
+  pair_setup?: PairSetup[];
+  pair_setup_unavailable?: boolean;
+  data_unavailable?: boolean;
 };
 
 type LinkQueue = {
@@ -47,13 +61,30 @@ function siteHref(domain: string): string {
 }
 
 export function DiscoverCustomerBoard() {
+  const me = useCurrentUser();
+  const canEdit = me.data?.role === 'admin' || me.data?.role === 'steward';
+  const queryClient = useQueryClient();
+  const [openId, setOpenId] = useState<number | null>(null);
+  const [setupWatchUntil, setSetupWatchUntil] = useState<number | null>(null);
   const customers = useQuery({
     queryKey: ['listing-capture', 'reporting-customers'],
     queryFn: ({ signal }) => fetchReportingCustomers(signal),
   });
+  const setup = useMutation({
+    mutationFn: ({ customer_id, site_key }: { customer_id: number; site_key: string }) =>
+      apiPost<{ queued: boolean; run_at?: string | null }>('/api/v1/listing-capture/sites/setup', {
+        customer_id,
+        site_key,
+      }),
+    onSuccess: async () => {
+      setSetupWatchUntil(Date.now() + 10 * 60 * 1000);
+      await queryClient.invalidateQueries({ queryKey: ['listing-capture', 'capture-health'] });
+    },
+  });
   const health = useQuery({
     queryKey: ['listing-capture', 'capture-health'],
     queryFn: ({ signal }) => apiGet<CaptureHealth>('/api/v1/listing-capture/capture-health', { signal }),
+    refetchInterval: () => (setupWatchUntil != null && Date.now() < setupWatchUntil ? 4000 : false),
   });
   const proposed = useSiteCandidates('proposed');
   const confirmed = useSiteCandidates('confirmed');
@@ -61,8 +92,6 @@ export function DiscoverCustomerBoard() {
     queryKey: ['listing-capture', 'link-queue'],
     queryFn: ({ signal }) => apiGet<LinkQueue>('/api/v1/listing-capture/link-queue', { signal }),
   });
-  const [openId, setOpenId] = useState<number | null>(null);
-
   const siteByCustomer = useMemo(() => {
     const map = new Map<number, string>();
     for (const row of [...(health.data?.configured ?? []), ...(health.data?.exclusions ?? [])]) {
@@ -73,6 +102,13 @@ export function DiscoverCustomerBoard() {
   const healthBySite = useMemo(() => {
     const map = new Map<string, SiteHealth>();
     for (const site of health.data?.sites ?? []) map.set(site.site_key, site);
+    return map;
+  }, [health.data]);
+  const pairByCustomerSite = useMemo(() => {
+    const map = new Map<string, PairSetup>();
+    for (const pair of health.data?.pair_setup ?? []) {
+      map.set(`${pair.customer_id}:${pair.site_key}`, pair);
+    }
     return map;
   }, [health.data]);
   const domainByCustomer = useMemo(() => {
@@ -106,23 +142,43 @@ export function DiscoverCustomerBoard() {
             </TableHead>
             <TableBody>
               {rows.map((customer) => {
+                const healthFailed = health.isError || health.data?.data_unavailable === true;
                 const siteKey = siteByCustomer.get(customer.id) ?? null;
                 const domain = domainByCustomer.get(customer.id) ?? null;
                 const site = siteKey ? healthBySite.get(siteKey) : undefined;
+                const pair = siteKey ? pairByCustomerSite.get(`${customer.id}:${siteKey}`) : undefined;
+                const configured = Boolean(site?.configured);
+                const reason = configured
+                  ? 'Configured'
+                  : health.data?.pair_setup_unavailable
+                    ? 'Setup reasons could not be loaded'
+                    : (pair?.setup_reason || 'Reader setup has not run yet');
+                const nextAction = configured
+                  ? 'None'
+                  : health.data?.pair_setup_unavailable
+                    ? 'Refresh this page. If it stays, set up the reader again.'
+                    : (pair?.next_action || 'Set up the reader.');
                 const review = (proposed.data?.items ?? []).filter((item) => item.customer_id === customer.id).length
                   + (links.data?.items ?? []).filter((item) => item.customer_id === customer.id).length;
-                const status = !siteKey
-                  ? 'No site yet'
-                  : site?.configured
-                    ? 'Configured'
-                    : (site?.setup_reason || 'Reader setup has not run yet');
-                const next = review > 0
-                  ? `Review ${review}`
+                const status = healthFailed
+                  ? 'Setup reasons could not be loaded'
                   : !siteKey
-                    ? 'Confirm a site'
-                    : site?.configured
-                      ? 'None'
-                      : (site?.setup_reason || 'Reader setup has not run yet');
+                    ? 'No site yet'
+                    : configured
+                      ? 'Configured'
+                      : reason;
+                const next = healthFailed
+                  ? 'Refresh this page. If it stays, set up the reader again.'
+                  : review > 0
+                    ? `Review ${review}`
+                    : !siteKey
+                      ? 'Confirm a site'
+                      : configured
+                        ? 'None'
+                        : nextAction;
+                const settingUp = setup.isPending
+                  && setup.variables?.customer_id === customer.id
+                  && setup.variables?.site_key === siteKey;
                 const open = openId === customer.id;
                 return (
                   <Fragment key={customer.id}>
@@ -150,15 +206,39 @@ export function DiscoverCustomerBoard() {
                       </TableCell>
                       <TableCell>
                         <StatusChip
-                          label={site?.configured ? 'Configured' : 'Not configured'}
-                          tone={site?.configured ? 'success' : 'warning'}
+                          label={configured ? 'Configured' : 'Not configured'}
+                          tone={configured ? 'success' : 'warning'}
                         />
                         <Typography variant="caption" display="block" data-testid={`discover-customer-status-${customer.id}`}>
                           {status}
                         </Typography>
                       </TableCell>
                       <TableCell align="right">{review}</TableCell>
-                      <TableCell data-testid={`discover-customer-next-${customer.id}`}>{next}</TableCell>
+                      <TableCell data-testid={`discover-customer-next-${customer.id}`}>
+                        <Stack spacing={0.5} alignItems="flex-start">
+                          <Typography variant="body2">{next}</Typography>
+                          {canEdit && siteKey && !configured && !healthFailed ? (
+                            <Button
+                              size="small"
+                              data-testid={`discover-customer-setup-${customer.id}`}
+                              disabled={settingUp}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setup.mutate({ customer_id: customer.id, site_key: siteKey });
+                              }}
+                            >
+                              {settingUp ? 'Setting up…' : 'Set up reader'}
+                            </Button>
+                          ) : null}
+                          {setup.isError
+                            && setup.variables?.customer_id === customer.id
+                            && setup.variables?.site_key === siteKey ? (
+                            <Typography variant="caption" color="error" data-testid={`discover-customer-setup-error-${customer.id}`}>
+                              {safeDisplayError(setup.error) || 'Reader setup could not be started.'}
+                            </Typography>
+                          ) : null}
+                        </Stack>
+                      </TableCell>
                     </TableRow>
                     {open ? (
                       <TableRow data-testid={`discover-customer-detail-${customer.id}`}>
@@ -167,6 +247,7 @@ export function DiscoverCustomerBoard() {
                             <Typography variant="body2">
                               {domain ? `Own site ${domain}. ` : 'No confirmed own site. '}
                               {status}
+                              {!configured && siteKey ? ` ${nextAction}` : ''}
                             </Typography>
                             <SiteCandidatesQueue customerId={customer.id} />
                             <ListingLinksLens customerId={customer.id} />
