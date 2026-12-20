@@ -1,15 +1,30 @@
 # CURRENT state
 
-**Last updated:** 2026-12-20 (robots hops, confirm one site, Takealot details JSON learner).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Confirm HEAD with `git rev-parse`. Latest committed units: robots hops `341cb42a`, confirm one site `102e20cd`, details JSON learner `1de8fa9b`. Not pushed. Discover UX `d1154a83` is pushed. API pid 32204, worker pid 55280, and web pid 49552 were last restarted for Discover UX. The running API and worker do not yet contain `341cb42a`, `102e20cd`, or `1de8fa9b`. Web build `JXHE0mFzKwWNDXxWjG2VL`.
-**Database:** read-only 20 Dec, `current_database=cip`, alembic `20261218_0071`. This session did not write `cip`.
-**Deploy note:** web build `8ZQrgsc_KO-YtTpjMhsJ8` at `c952926f` was deployed on 18 Dec. Units at or before that pin are on the running app. Later builds replaced that id.
+**Last updated:** 2026-12-20 (confirm-path autoconfigure for Computer Mania and Game; Takealot stopped).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Confirm HEAD with `git rev-parse`. Latest committed units: robots hops `341cb42a`, confirm one site `102e20cd`, details JSON learner `1de8fa9b`. Those units and docs pin `c25e30b7` are pushed. Discover UX `d1154a83` is pushed. API pid 21552 and worker wrapper pid 2688 were restarted through the supervisor and loaded `c25e30b7`. Worker log pin `sha=c25e30b7`. `/health/ready` 200. Web pid 49552. Web build `JXHE0mFzKwWNDXxWjG2VL`.
+**Database:** `current_database=cip`, alembic `20261218_0071`. Confirm-path autoconfigure wrote `cip` after `current_database()` was printed. `adapter_key` was not hand-set. `restore_listing_site_readers.py` was not run.
+**Deploy note:** web build `8ZQrgsc_KO-YtTpjMhsJ8` at `c952926f` was deployed on 18 Dec. Units at or before that pin are on the running app. Later builds replaced that id. The API and worker now run `c25e30b7`. The web build was not rebuilt for the 20 Dec reader units.
 
-## Robots hops, confirm one site, details JSON (20 Dec, committed, not deployed)
+## Confirm-path live run (20 Dec, API and worker on `c25e30b7`)
+
+- Computer Mania, customer 18, candidate 5, site `computermania-co-za`. Confirm path queued task `bdc51084-e6e3-4d86-908b-8c66b7570271`. Elapsed 13.688 s. Adapter after: empty. Patterns filled: none. Listings / linked: 0 / 0. The site answered HTTP 429 and was paused 1 h until 2026-12-20T20:19:31Z. Probe: `no_listing_with_product_and_url`.
+- Game, customer 57, candidate 8, site `game-co-za`. Confirm path queued task `00099f78-6247-4aa0-b740-7dd7c7adc107`. Elapsed 428.797 s. Adapter after: empty. Patterns filled: none. Listings / linked: 0 / 0. Reason: `no_search_url` / No search page found. The run kept fetching `game-automotive-sitemap.xml`, `game-baby-sitemap.xml`, and `https://game.co.za/sitemap.xml`. The apex sitemap failed: unexpected non-standard XML DOCTYPE.
+- Takealot: STOP. Customer 20 has no Discover confirm row. Steward `POST /sites/autoconfigure` is tenant-wide and takes no `site_key`. Confirm HTTP cannot run without a proposed candidate. No per-site steward path exists.
+- No site got a reader, so the two-listing price check was not run.
+- Incredible, read-only. B3 searched 25 products and left cursor 4495. Three of those searches: product 71 `https://www.incredible.co.za/catalogsearch/result/?q=4711387780091`, product 3331 `...?q=4711636051835`, product 4495 `...?q=4711636359399`. `robots.txt` HTTP 200, `Disallow: /catalogsearch/`. The search GET was not sent. No search body came back. No product page could match on the current hop path.
+- Discover & link `/listing-capture?tab=discovery`: Incredible Connection `No product pages found`; Computer Mania `No product pages found`; Takealot `Page reader is not set yet`; Game `No search page found`. After the Game run, the tenant-wide last autoconfigure record no longer carries Computer Mania's 429 reason, so Discover shows the empty-listings fallback.
+
+| Site | Listings | Linked | Adapter after | Patterns filled | Reason | Elapsed |
+|---|---:|---:|---|---|---|---|
+| Computer Mania | 0 | 0 | empty | none | HTTP 429. Site paused 1 h. Probe found no listing with product and URL. | 13.688 s |
+| Game | 0 | 0 | empty | none | No search page found. Apex sitemap DOCTYPE parse failed. | 428.797 s |
+| Takealot | 79 | 57 | empty | product pattern only | STOP. No per-site steward autoconfigure path. | not run |
+
+## Robots hops, confirm one site, details JSON (20 Dec, committed, pushed, API and worker restarted)
 
 - `341cb42a`. Discovery checks robots.txt on every redirect hop. A refused hop stops that request. A search, product, or details pattern whose path robots refuse is not stored. The Discover row shows `robots.txt blocks this path`. Makro's stored `https://makro.co.za/search?q={query}` surfaces as refused. Fixture test: a redirect onto a disallowed path. No bot-check bypass. Opus PASS WITH FINDINGS.
-- `102e20cd`. A confirm runs discovery and the reader probe for that `(customer, site)` only, with its own budget. A bulk run gives each pair a fair share and resumes from a cursor so a later pair is not starved. Unit tests cover confirm scope, fair share, and probe rotation. Opus PASS WITH FINDINGS. Computer Mania and Game were not rerun on `cip`: that write waits for Warren, after `current_database()` is printed.
-- `1de8fa9b`. When the raw HTML probe finds no identity, autoconfigure renders one listing, learns `details_url_pattern` from captured JSON URLs, and sets `rest_buybox_json` only after that JSON corroborates barcode or model on two listings. No Takealot host, path, or field is hardcoded. If the buy-box reader cannot read the JSON, or only the rendered page carries identity, setup stops. Polling does not render. Named unit tests 56 passed, database forbidden. Opus PASS WITH FINDINGS, then PASS WITH FINDINGS, then PASS. Takealot autoconfigure on `cip` waits for Warren.
+- `102e20cd`. A confirm runs discovery and the reader probe for that `(customer, site)` only, with its own budget. A bulk run gives each pair a fair share and resumes from a cursor so a later pair is not starved. Unit tests cover confirm scope, fair share, and probe rotation. Opus PASS WITH FINDINGS. Computer Mania and Game were rerun on `cip` through the confirm path after `current_database()` was printed. Neither site configured.
+- `1de8fa9b`. When the raw HTML probe finds no identity, autoconfigure renders one listing, learns `details_url_pattern` from captured JSON URLs, and sets `rest_buybox_json` only after that JSON corroborates barcode or model on two listings. No Takealot host, path, or field is hardcoded. If the buy-box reader cannot read the JSON, or only the rendered page carries identity, setup stops. Polling does not render. Named unit tests 56 passed, database forbidden. Opus PASS WITH FINDINGS, then PASS WITH FINDINGS, then PASS. Takealot has no per-site steward autoconfigure path, so that live run stopped.
 - Measure only, listing 52: rendered HTML contains EAN `4711387767535` and model `MB169CK`. Product JSON `https://api.takealot.com/rest/v-1-19-0/product-details/PLID98174082?platform=desktop` generalises to `{page_id}` and `rest_buybox.parse` reads it. `adapter_key` was not hand-set. `restore_listing_site_readers.py` was not run.
 
 ## Discover and competitor UX (20 Dec, deployed)
