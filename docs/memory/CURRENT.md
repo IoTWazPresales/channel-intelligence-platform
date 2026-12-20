@@ -1,9 +1,16 @@
 # CURRENT state
 
-**Last updated:** 2026-12-20 (docs finish: 18 Dec units marked deployed; Propose polling as `d1154a83`).
-**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Confirm HEAD with `git rev-parse`. Discover UX `d1154a83` is pushed. API pid 32204, worker pid 55280, and web pid 49552 were restarted through the supervisor. Web build `JXHE0mFzKwWNDXxWjG2VL`.
-**Database:** read-only 20 Dec, `current_database=cip`, alembic `20261218_0071`.
+**Last updated:** 2026-12-20 (robots hops, confirm one site, Takealot details JSON learner).
+**Branch:** `feat/cpor-import-centre-20261211` (live checkout). Confirm HEAD with `git rev-parse`. Latest committed units: robots hops `341cb42a`, confirm one site `102e20cd`, details JSON learner `1de8fa9b`. Not pushed. Discover UX `d1154a83` is pushed. API pid 32204, worker pid 55280, and web pid 49552 were last restarted for Discover UX. The running API and worker do not yet contain `341cb42a`, `102e20cd`, or `1de8fa9b`. Web build `JXHE0mFzKwWNDXxWjG2VL`.
+**Database:** read-only 20 Dec, `current_database=cip`, alembic `20261218_0071`. This session did not write `cip`.
 **Deploy note:** web build `8ZQrgsc_KO-YtTpjMhsJ8` at `c952926f` was deployed on 18 Dec. Units at or before that pin are on the running app. Later builds replaced that id.
+
+## Robots hops, confirm one site, details JSON (20 Dec, committed, not deployed)
+
+- `341cb42a`. Discovery checks robots.txt on every redirect hop. A refused hop stops that request. A search, product, or details pattern whose path robots refuse is not stored. The Discover row shows `robots.txt blocks this path`. Makro's stored `https://makro.co.za/search?q={query}` surfaces as refused. Fixture test: a redirect onto a disallowed path. No bot-check bypass. Opus PASS WITH FINDINGS.
+- `102e20cd`. A confirm runs discovery and the reader probe for that `(customer, site)` only, with its own budget. A bulk run gives each pair a fair share and resumes from a cursor so a later pair is not starved. Unit tests cover confirm scope, fair share, and probe rotation. Opus PASS WITH FINDINGS. Computer Mania and Game were not rerun on `cip`: that write waits for Warren, after `current_database()` is printed.
+- `1de8fa9b`. When the raw HTML probe finds no identity, autoconfigure renders one listing, learns `details_url_pattern` from captured JSON URLs, and sets `rest_buybox_json` only after that JSON corroborates barcode or model on two listings. No Takealot host, path, or field is hardcoded. If the buy-box reader cannot read the JSON, or only the rendered page carries identity, setup stops. Polling does not render. Named unit tests 56 passed, database forbidden. Opus PASS WITH FINDINGS, then PASS WITH FINDINGS, then PASS. Takealot autoconfigure on `cip` waits for Warren.
+- Measure only, listing 52: rendered HTML contains EAN `4711387767535` and model `MB169CK`. Product JSON `https://api.takealot.com/rest/v-1-19-0/product-details/PLID98174082?platform=desktop` generalises to `{page_id}` and `rest_buybox.parse` reads it. `adapter_key` was not hand-set. `restore_listing_site_readers.py` was not run.
 
 ## Discover and competitor UX (20 Dec, deployed)
 

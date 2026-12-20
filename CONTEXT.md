@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-20 — Robots hops, confirm one site, details JSON (`341cb42a`, `102e20cd`, `1de8fa9b`): discovery checks robots on every redirect hop; a confirm runs one site with its own budget; empty HTML can learn a details JSON reader after two listings corroborate. Not deployed. `cip` was not written. Computer Mania, Game, and Takealot autoconfigure wait for Warren. See CURRENT.
 - 2026-12-20 — Docs finish (`90d47283`): CURRENT records the 18 Dec units as deployed at `c952926f`, `cip` at `20261218_0071`, and Propose polling as `d1154a83` left it. Confirm-to-reader `d384b887` and Discover UX `d1154a83` are on the running app. See CURRENT.
 - 2026-12-20 — Product search term (`78401b57`, pin `b1cc7cca`): competitor preview searches sales model, model, and part number, never the description. Discover search already did. The in-stock worklist shows model and part number. Deployed. Opus PASS WITH FINDINGS. See CURRENT.
 - 2026-12-20 — Competition preview ledger (`85155c6b`, docs `da27b5fd`): the preview task no longer dies on `int("default")`. The same mapper now covers the other tasks whose first argument is not an integer. API and worker restarted. Opus PASS WITH FINDINGS. BACKLOG-335. See CURRENT.
