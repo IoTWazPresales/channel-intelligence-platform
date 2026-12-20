@@ -25,6 +25,7 @@ type QueueItem = {
   site_id: number;
   product_id: number | null;
   product_label?: string | null;
+  customer_id?: number | null;
   customer_name?: string | null;
   listing_id: number | null;
   listing_url?: string | null;
@@ -80,7 +81,7 @@ function ProductActions({ item, pending, decide }: {
   );
 }
 
-export function ListingLinksLens() {
+export function ListingLinksLens({ customerId }: { customerId?: number }) {
   const qc = useQueryClient();
   const me = useCurrentUser();
   const canEdit = me.data?.role === 'admin' || me.data?.role === 'steward';
@@ -99,7 +100,9 @@ export function ListingLinksLens() {
       await qc.invalidateQueries({ queryKey: ['listing-capture'] });
     },
   });
-  const items = queue.data?.items ?? [];
+  const items = (queue.data?.items ?? []).filter(
+    (item) => customerId == null || item.customer_id === customerId,
+  );
 
   return (
     <Stack spacing={2} sx={{ mt: 2 }} data-testid="listing-links-lens">

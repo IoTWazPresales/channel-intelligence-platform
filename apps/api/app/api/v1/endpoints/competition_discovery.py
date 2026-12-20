@@ -108,11 +108,18 @@ def get_preview(preview_id: str, user: dict = Depends(get_current_user)):
     if isinstance(loaded, JSONResponse):
         return loaded
     _store, plan, _tenant_id = loaded
+    progress = plan.get("progress") if isinstance(plan.get("progress"), dict) else {}
     return {
         "preview_id": preview_id,
         "status": plan.get("status"),
         "error": plan.get("error"),
         "candidates": len(plan.get("candidates") or []),
+        "started_at": plan.get("started_at"),
+        "progress": {
+            "done": int(progress.get("done") or 0),
+            "total": int(progress.get("total") or 0),
+            "phase": progress.get("phase") or plan.get("status"),
+        },
     }
 
 

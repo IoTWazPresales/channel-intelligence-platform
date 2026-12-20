@@ -1063,6 +1063,32 @@ def listing_capture_competition_preview_task(tenant_id: str, preview_id: str) ->
         return {"status": "failed", "error": "store_unavailable"}
     try:
         log.info("competition preview %s started", preview_id)
+        started = store.load(tenant_id, preview_id)
+        running = (
+            started
+            if isinstance(started, dict)
+            else {"preview_id": preview_id, "candidates": []}
+        )
+        running["status"] = "running"
+        running["error"] = None
+        running.setdefault("started_at", None)
+        if not running.get("started_at"):
+            from datetime import UTC, datetime
+
+            running["started_at"] = datetime.now(UTC).isoformat()
+        running["progress"] = {"done": 0, "total": 0, "phase": "starting"}
+        store.save(tenant_id, preview_id, running)
+
+        def on_progress(done: int, total: int, phase: str) -> None:
+            try:
+                current = store.load(tenant_id, preview_id)
+                plan_now = current if isinstance(current, dict) else dict(running)
+                plan_now["status"] = "running"
+                plan_now["progress"] = {"done": int(done), "total": int(total), "phase": phase}
+                store.save(tenant_id, preview_id, plan_now)
+            except Exception:  # noqa: BLE001 - progress is display only
+                log.warning("competition preview %s: could not save progress", preview_id)
+
         getter = PoliteGetter(
             FetchPolicy(time_limit_seconds=POLL_RUN_TIME_LIMIT_SECONDS),
             HttpCache(),
@@ -1074,7 +1100,29 @@ def listing_capture_competition_preview_task(tenant_id: str, preview_id: str) ->
                 session.execute(text("SET TRANSACTION READ ONLY"))
                 discovery_settings = settings_from_values(list_settings(session, tenant_id))
                 search = web_preview.default_search_fn(discovery_settings, getter, SearchCache())
-                plan = run_for_session(session, tenant_id=tenant_id, search=search, getter=getter)
+                plan = run_for_session(
+                    session,
+                    tenant_id=tenant_id,
+                    search=search,
+                    getter=getter,
+                    on_progress=on_progress,
+                )
+                try:
+                    latest = store.load(tenant_id, preview_id)
+                except Exception:  # noqa: BLE001 - the finished plan still saves below
+                    latest = None
+                    log.warning("competition preview %s: could not read the last progress", preview_id)
+                latest_progress = (
+                    latest.get("progress")
+                    if isinstance(latest, dict) and isinstance(latest.get("progress"), dict)
+                    else {}
+                )
+                plan["started_at"] = running.get("started_at")
+                plan["progress"] = {
+                    "done": int(latest_progress.get("done") or 0),
+                    "total": int(latest_progress.get("total") or 0),
+                    "phase": "done",
+                }
             finally:
                 session.rollback()
         store.save(tenant_id, preview_id, plan)

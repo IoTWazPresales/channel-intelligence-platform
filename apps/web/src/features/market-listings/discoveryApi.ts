@@ -455,7 +455,7 @@ export function useApplyDiscoveryPreview(previewId: string) {
   });
 }
 
-export function useSiteCandidates(status: 'proposed' | 'rejected' = 'proposed') {
+export function useSiteCandidates(status: 'proposed' | 'rejected' | 'confirmed' = 'proposed') {
   const keys = useDiscoveryKeys();
   return useQuery({
     queryKey: [...keys.root, 'site-candidates', status],

@@ -124,6 +124,8 @@ def queued_plan(preview_id: str) -> dict[str, Any]:
         "excluded": [],
         "mapping_rows": 0,
         "price_rows": 0,
+        "started_at": datetime.now(UTC).isoformat(),
+        "progress": {"done": 0, "total": 0, "phase": "queued"},
     }
 
 
@@ -158,6 +160,7 @@ def run_competition_preview(
     parse_html: ParseHtml = page_facts_from_html,
     shelf_for: ShelfFn | None = None,
     clock: Callable[[], datetime] | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Build one preview plan. ``getter`` is the only way a page is fetched."""
     refusal = _list_refusal(config)
@@ -174,7 +177,7 @@ def run_competition_preview(
     brand_keys = {brand.casefold() for brand in brands}
     own_brand_keys = {str(name).casefold() for name in config.get("excluded_brand_names") or []}
     in_scope = [product for product in products if product.category in labels]
-    hits = _search_hits(in_scope, brands, search)
+    hits = _search_hits(in_scope, brands, search, on_progress=on_progress)
     candidates: list[dict[str, Any]] = []
     refusals: list[dict[str, str]] = []
     excluded_rows: list[dict[str, Any]] = []
@@ -182,12 +185,22 @@ def run_competition_preview(
     parsed: dict[str, PageFacts] = {}
     read_at: dict[str, str] = {}
     read_clock = clock or (lambda: datetime.now(UTC))
+    readable = {
+        url for _product, url, host in hits if host in sites and host not in excluded
+    }
+    read_total = len(readable)
+    read_done = 0
+    if on_progress is not None:
+        on_progress(0, read_total, "reading")
     for product, url, host in hits:
         if host not in sites or host in excluded:
             continue
         if url not in seen_fetch:
             seen_fetch.add(url)
             fetched = getter.get(url, gate_key=f"host:{host}", allowed_hosts=allowed_hosts)
+            read_done += 1
+            if on_progress is not None:
+                on_progress(read_done, read_total, "reading")
             reason = _fetch_reason(fetched, sites)
             if reason is not None:
                 refusals.append({"url": url, "reason": reason})
@@ -232,6 +245,7 @@ def run_for_session(
     tenant_id: str,
     search: SearchFn | None,
     getter: Any,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Load one tenant's saved lists and products. Does not commit."""
     from sqlalchemy import select
@@ -289,6 +303,7 @@ def run_for_session(
         getter=getter,
         excluded_domains=[str(domain) for domain in excluded],
         shelf_for=shelf_for,
+        on_progress=on_progress,
     )
 
 
@@ -331,10 +346,21 @@ def product_search_terms(product: OwnProduct) -> list[str]:
 
 
 def _search_hits(
-    products: Sequence[OwnProduct], brands: Sequence[str], search: SearchFn
+    products: Sequence[OwnProduct],
+    brands: Sequence[str],
+    search: SearchFn,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> list[tuple[OwnProduct, str, str]]:
     hits: list[tuple[OwnProduct, str, str]] = []
     seen: set[tuple[int, str]] = set()
+    planned = 0
+    for product in products:
+        terms = product_search_terms(product)
+        if terms:
+            planned += len(brands) * len(terms)
+    done = 0
+    if on_progress is not None:
+        on_progress(0, planned, "searching")
     for product in products:
         terms = product_search_terms(product)
         if not terms:
@@ -342,6 +368,9 @@ def _search_hits(
         for brand in brands:
             for term in terms:
                 outcome = search(f"{brand} {term}".strip())
+                done += 1
+                if on_progress is not None:
+                    on_progress(done, planned, "searching")
                 for row in _rows(outcome):
                     hit = _hit(row)
                     if hit is None:

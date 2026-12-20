@@ -35,6 +35,10 @@ vi.mock('next/navigation', () => ({
 }));
 
 vi.mock('./DiscoveryLens', () => ({ DiscoveryLens: () => <div data-testid="discovery-lens" /> }));
+vi.mock('./DiscoverCustomerBoard', () => ({
+  DiscoverCustomerBoard: () => <div data-testid="discover-customer-board" />,
+  DiscoverDroppedRows: () => <div data-testid="not-usable-rows" />,
+}));
 vi.mock('./ListingLinksLens', () => ({ ListingLinksLens: () => <div data-testid="listing-links-lens" /> }));
 vi.mock('./ListingSitesLens', () => ({ ListingSitesLens: () => <div data-testid="listing-sites-lens" /> }));
 vi.mock('./ListingCoverageLens', () => ({ ListingCoverageLens: () => <div data-testid="listing-coverage-lens" /> }));
@@ -73,6 +77,7 @@ describe('Discover & link', () => {
     const root = screen.getByTestId('discover-link-lens');
     const ids = [
       'discover-section-run',
+      'discover-section-customers',
       'discover-section-queue',
       'discover-section-links',
       'discover-section-other',

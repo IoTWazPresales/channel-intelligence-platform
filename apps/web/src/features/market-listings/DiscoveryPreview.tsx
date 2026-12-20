@@ -9,9 +9,13 @@ import { useState } from 'react';
 
 import { Panel } from '@/features/workbench-ui/Panel';
 
+import { useQuery } from '@tanstack/react-query';
+
+import { apiGet } from '@/lib/api';
+
 import {
   discoveryError, discoveryReason, type DiscoveryPage, type DiscoveryProvider,
-  useApplyDiscoveryPreview, useDiscoveryPreview, webUrl,
+  useApplyDiscoveryPreview, useDiscoveryPreview, useSiteCandidates, webUrl,
 } from './discoveryApi';
 import { DiscoveryEvidence } from './SiteCandidatesQueue';
 
@@ -102,18 +106,30 @@ export function DiscoveryPreview({
 }) {
   const preview = useDiscoveryPreview(previewId);
   const apply = useApplyDiscoveryPreview(previewId);
+  const waitingSites = useSiteCandidates('proposed');
+  const waitingLinks = useQuery({
+    queryKey: ['listing-capture', 'link-queue'],
+    queryFn: ({ signal }) => apiGet<{ items?: unknown[] }>('/api/v1/listing-capture/link-queue', { signal }),
+    enabled: Boolean(apply.data ?? preview.data?.applied),
+  });
   const [confirm, setConfirm] = useState(false);
+  const [showAppliedDetail, setShowAppliedDetail] = useState(false);
   const plan = preview.data;
   const result = plan?.result;
   const applied = apply.data ?? plan?.applied;
   const running = plan?.status === 'queued' || plan?.status === 'running';
   const totals = result?.totals;
   const reviewCount = totals ? totals.sites_review + totals.pages_review + totals.listings_review : 0;
+  const queuesReady = !waitingSites.isPending && !waitingLinks.isPending;
+  const queueNow = (waitingSites.data?.items?.length ?? 0) + (waitingLinks.data?.items?.length ?? 0);
   const providerLabel = (id: string | null) => providers.find((p) => p.id === id)?.label || 'Search provider';
   const searchUnavailable = result?.search.status === 'unavailable' || result?.search.status === 'off';
 
   return (
-    <Panel title="Discovery preview" subtitle="Review what will be saved, then choose Apply.">
+    <Panel
+      title="Discovery preview"
+      subtitle={applied ? 'Saved. The counts below are what was applied and what is waiting now.' : 'Review what will be saved, then choose Apply.'}
+    >
       <Stack spacing={2} data-testid="discovery-preview" sx={{ minWidth: 0 }}>
         {!applied ? <Alert severity="info">Nothing saved yet. Preview only checks sites and pages. Apply saves the results you reviewed.</Alert> : null}
         {preview.isPending ? <LinearProgress aria-label="Loading preview" /> : null}
@@ -145,15 +161,20 @@ export function DiscoveryPreview({
         {apply.isError ? <Alert severity="error">{discoveryError(apply.error)} Retry Apply to check the saved result, or start a new preview if requested.</Alert> : null}
         {applied ? (
           <Alert severity="success" data-testid="discovery-applied">
-            Saved: {applied.sites_confirmed} sites confirmed ({applied.sites_created} new), {applied.pages_linked} pages linked,
-            {' '}{applied.listings_linked} listings linked, {applied.proposals_created} listing proposals created.
-            {' '}Queued for review: {applied.sites_queued} sites, {applied.pages_queued} pages, {applied.listings_queued} listings.
+            Added: {applied.sites_confirmed} sites confirmed ({applied.sites_created} new), {applied.pages_linked} pages, {applied.listings_linked} listings.
+            {' '}Sent to review: {applied.sites_queued} sites, {applied.pages_queued} pages, {applied.listings_queued} listings.
+            {' '}Waiting now: {queuesReady ? queueNow : 'checking'}.
             {applied.skipped.map((item) => (
               <Typography key={item.item_id} variant="body2">Skipped {item.item_id}: {discoveryReason(item.reason)}</Typography>
             ))}
           </Alert>
         ) : null}
-        {result ? (
+        {applied ? (
+          <Button size="small" onClick={() => setShowAppliedDetail((open) => !open)}>
+            {showAppliedDetail ? 'Hide applied detail' : 'Show applied detail'}
+          </Button>
+        ) : null}
+        {result && (!applied || showAppliedDetail) ? (
           <>
             <Typography variant="body2" color="text.secondary">
               Country: {result.settings.country?.name || 'Not set'} · Domain endings: {result.settings.domain_endings.join(', ') || 'Not set'}
@@ -228,7 +249,7 @@ export function DiscoveryPreview({
                 {result.listings.length === 0 ? <Typography variant="body2">No listings need a product link.</Typography> : null}
               </Stack>
             ) : null}
-            {totals ? (
+            {totals && !applied ? (
               <Typography variant="body2" data-testid="discovery-preview-totals">
                 After Apply: {totals.sites_auto} sites added, {totals.pages_auto} pages linked,
                 {' '}{totals.listings_auto} listings linked, {reviewCount} items sent for review.

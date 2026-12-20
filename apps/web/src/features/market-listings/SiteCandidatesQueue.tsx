@@ -70,13 +70,18 @@ export function DiscoveryEvidence({ evidence }: { evidence: SiteEvidence }) {
   );
 }
 
-export function SiteCandidatesQueue() {
+export function SiteCandidatesQueue({ customerId }: { customerId?: number }) {
   const me = useCurrentUser();
   const canEdit = me.data?.role === 'admin' || me.data?.role === 'steward';
   const queue = useSiteCandidates();
   const decide = useDecideSiteCandidate();
   const [confirmReject, setConfirmReject] = useState(false);
-  const stale = queue.data?.no_longer_qualifies ?? [];
+  const stale = (queue.data?.no_longer_qualifies ?? []).filter(
+    (item) => customerId == null || item.customer_id === customerId,
+  );
+  const items = (queue.data?.items ?? []).filter(
+    (item) => customerId == null || item.customer_id === customerId,
+  );
   const rejectStale = async () => {
     for (const item of stale) {
       await decide.mutateAsync({ id: item.id, action: 'reject' });
@@ -94,7 +99,7 @@ export function SiteCandidatesQueue() {
         ) : null}
         {decide.isError ? <Alert severity="error">{discoveryError(decide.error)}</Alert> : null}
         {decide.isSuccess ? <Alert severity="success">Decision saved.</Alert> : null}
-        {queue.isSuccess && queue.data.items.length === 0 ? (
+        {queue.isSuccess && items.length === 0 ? (
           <Typography variant="body2">No sites waiting for review.</Typography>
         ) : null}
         {stale.length > 0 ? (
@@ -132,7 +137,7 @@ export function SiteCandidatesQueue() {
             </Button>
           </DialogActions>
         </Dialog>
-        {(queue.data?.items ?? []).map((item) => (
+        {items.map((item) => (
           <Stack key={item.id} spacing={1} data-testid={`site-candidate-${item.id}`}
             sx={{ border: 1, borderColor: 'divider', borderRadius: 1, p: 1.5, minWidth: 0 }}>
             <Typography variant="subtitle2" sx={{ overflowWrap: 'anywhere' }}>

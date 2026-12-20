@@ -35,6 +35,48 @@ describe('proposeFromPreview', () => {
     expect(calls.join(' ')).not.toContain('/competition/mappings/propose');
   });
 
+  it('keeps polling after two minutes and then applies', async () => {
+    let polls = 0;
+    const progress: string[] = [];
+    const result = await proposeFromPreview(
+      {
+        post: async <T>(path: string) => {
+          if (path.endsWith('/previews')) return { preview_id: 'p3', status: 'queued' } as T;
+          return { auto: 1, queued: [], prices: 1, dropped: 0 } as T;
+        },
+        get: async <T>() => {
+          polls += 1;
+          return (polls < 3
+            ? { status: 'running', error: null, progress: { done: polls, total: 4, phase: 'reading' } }
+            : { status: 'done', error: null, progress: { done: 4, total: 4, phase: 'done' } }) as T;
+        },
+        wait: async () => {},
+        now: () => 10_000,
+      },
+      { waitMs: 0, onProgress: (update) => progress.push(`${update.phase}:${update.done}/${update.total}`) },
+    );
+    expect(result.auto).toBe(1);
+    expect(polls).toBe(3);
+    expect(progress).toContain('reading:1/4');
+  });
+
+  it('shows a stall when progress stops changing', async () => {
+    let now = 0;
+    await expect(
+      proposeFromPreview(
+        {
+          post: async <T>() => ({ preview_id: 'p4', status: 'queued' }) as T,
+          get: async <T>() => ({ status: 'queued', progress: { done: 0, total: 0, phase: 'queued' } }) as T,
+          wait: async () => {
+            now += 1000;
+          },
+          now: () => now,
+        },
+        { waitMs: 0, stallMs: 2000 },
+      ),
+    ).rejects.toThrow('stopped reporting progress');
+  });
+
   it('does not apply when the preview fails', async () => {
     const calls: string[] = [];
     await expect(

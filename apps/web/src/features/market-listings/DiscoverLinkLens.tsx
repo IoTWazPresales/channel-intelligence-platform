@@ -22,6 +22,7 @@ import { ListingCoverageLens } from './ListingCoverageLens';
 import { ReaderHealthTable } from './ListingCaptureHealth';
 import { ListingLinksLens } from './ListingLinksLens';
 import { ListingSitesLens } from './ListingSitesLens';
+import { DiscoverCustomerBoard, DiscoverDroppedRows } from './DiscoverCustomerBoard';
 import { DiscoveryEvidence, SiteCandidatesQueue } from './SiteCandidatesQueue';
 
 export type DiscoverSection = 'discovery' | 'sites' | 'links' | 'coverage';
@@ -155,32 +156,59 @@ export function DiscoverLinkLens({ section }: { section: DiscoverSection }) {
   }, [section]);
 
   return (
-    <Stack spacing={3} data-testid="discover-link-lens">
+    <Stack spacing={2} data-testid="discover-link-lens">
       <Box id="discover-section-discovery" data-testid="discover-section-run">
         <Typography variant="h6">Run discovery</Typography>
         <DiscoveryLens includeQueue={false} />
       </Box>
+      <Box id="discover-section-customers" data-testid="discover-section-customers">
+        <DiscoverCustomerBoard />
+      </Box>
       <Box id="discover-section-queue" data-testid="discover-section-queue">
-        <SiteCandidatesQueue />
+        <Accordion disableGutters>
+          <AccordionSummary expandIcon={<Box component="span">⌄</Box>}>
+            <Typography variant="subtitle2">Sites waiting for review</Typography>
+          </AccordionSummary>
+          <AccordionDetails>
+            <SiteCandidatesQueue />
+          </AccordionDetails>
+        </Accordion>
       </Box>
       <Box id="discover-section-links" data-testid="discover-section-links">
-        <Typography variant="h6">Product pages waiting</Typography>
-        <ListingLinksLens />
+        <Accordion disableGutters defaultExpanded={section === 'links'}>
+          <AccordionSummary expandIcon={<Box component="span">⌄</Box>}>
+            <Typography variant="subtitle2">Product pages waiting</Typography>
+          </AccordionSummary>
+          <AccordionDetails>
+            <ListingLinksLens />
+          </AccordionDetails>
+        </Accordion>
       </Box>
       <Box id="discover-section-other" data-testid="discover-section-other">
+        <DiscoverDroppedRows />
         <OtherSellers />
       </Box>
       <Box id="discover-section-sites" data-testid="discover-section-sites">
-        <Typography variant="h6">Sites & sellers</Typography>
-        <ListingSitesLens />
-        <ReaderHealthTable />
+        <Accordion disableGutters defaultExpanded={section === 'sites'}>
+          <AccordionSummary expandIcon={<Box component="span">⌄</Box>}>
+            <Typography variant="subtitle2">Sites & sellers</Typography>
+          </AccordionSummary>
+          <AccordionDetails>
+            <ListingSitesLens />
+            <ReaderHealthTable />
+          </AccordionDetails>
+        </Accordion>
       </Box>
       <Box id="discover-section-coverage" data-testid="discover-section-coverage">
-        <Typography variant="h6">Coverage</Typography>
-        <ListingCoverageLens />
+        <Accordion disableGutters defaultExpanded={section === 'coverage'}>
+          <AccordionSummary expandIcon={<Box component="span">⌄</Box>}>
+            <Typography variant="subtitle2">Coverage</Typography>
+          </AccordionSummary>
+          <AccordionDetails>
+            <ListingCoverageLens />
+          </AccordionDetails>
+        </Accordion>
       </Box>
-      {/* Lets the last section reach the top of the page scroller. */}
-      <Box aria-hidden sx={{ height: '80vh', flexShrink: 0 }} />
     </Stack>
   );
 }

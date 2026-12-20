@@ -115,7 +115,11 @@ describe('DiscoveryPreview', () => {
     expect(within(dialog).getByText(/Save 1 sites, link 1 pages/)).toBeInTheDocument();
     expect(apiPost).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save results' }));
-    expect(await screen.findByTestId('discovery-applied')).toHaveTextContent('1 pages linked');
+    expect(await screen.findByTestId('discovery-applied')).toHaveTextContent('1 sites confirmed');
+    expect(screen.getByTestId('discovery-applied')).toHaveTextContent('1 pages');
+    expect(screen.getByTestId('discovery-applied')).toHaveTextContent('Waiting now:');
+    expect(screen.queryByText(/items sent for review/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Will be added')).not.toBeInTheDocument();
     expect(apiPost).toHaveBeenCalledTimes(1);
     expect(apiPost).toHaveBeenCalledWith('/api/v1/listing-capture/discovery/previews/preview-one/apply');
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['listing-capture'] });

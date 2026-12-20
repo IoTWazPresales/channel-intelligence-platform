@@ -38,7 +38,12 @@ import { MarketChrome, marketLensFromLocation, type MarketLens } from '@/feature
 import { CompetitionMatrixLens } from '@/features/market-listings/CompetitionMatrixLens';
 import { CompetitionReviewQueue } from '@/features/market-listings/CompetitionReviewQueue';
 import { PriceMatrixLens } from '@/features/market-listings/PriceMatrixLens';
-import { proposeFromPreview } from '@/features/market-listings/proposeFromPreview';
+import {
+  formatElapsed,
+  previewPhaseLabel,
+  proposeFromPreview,
+  type PreviewProgressUpdate,
+} from '@/features/market-listings/proposeFromPreview';
 import { SiteConfirmBar } from '@/features/market-listings/SiteConfirmBar';
 import { customersListUrl } from '@/features/market-listings/listingCustomerScope';
 import { type IntelligenceRow, useListingIntelligence } from '@/features/market-listings/listingIntelligence';
@@ -616,22 +621,37 @@ export function MarketSurface() {
       void qc.invalidateQueries({ queryKey: ['competition-mappings'] });
     },
   });
+  const [proposeProgress, setProposeProgress] = useState<PreviewProgressUpdate | null>(null);
+  const [proposeOutcome, setProposeOutcome] = useState<string | null>(null);
   const proposeMaps = useMutation({
-    mutationFn: () =>
-      proposeFromPreview({
+    mutationFn: () => {
+      setProposeOutcome(null);
+      setProposeProgress({
+        status: 'queued',
+        phase: 'queued',
+        done: 0,
+        total: 0,
+        elapsedMs: 0,
+      });
+      return proposeFromPreview({
         post: apiPost,
         get: (path) => apiGet(path),
         wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-      }),
+      }, { onProgress: setProposeProgress });
+    },
     onSuccess: (res) => {
       const queued = res?.queued?.length ?? 0;
-      setToast(
-        `Applied ${res?.auto ?? 0} match(es). ${queued} waiting for review. ${res?.prices ?? 0} price(s) stored.`,
-      );
+      const outcome = `Applied ${res?.auto ?? 0} match(es). ${queued} waiting for review. ${res?.prices ?? 0} price(s) stored.`;
+      setProposeOutcome(outcome);
+      setToast(outcome);
       void qc.invalidateQueries({ queryKey: ["competition-mappings"] });
       void qc.invalidateQueries({ queryKey: ["competition-prices"] });
     },
-    onError: (err) => setToast(String((err as Error)?.message ?? "Propose failed")),
+    onError: (err) => {
+      const outcome = String((err as Error)?.message ?? "Propose failed");
+      setProposeOutcome(outcome);
+      setToast(outcome);
+    },
   });
   const [priceImportText, setPriceImportText] = useState("[]");
   const importPrices = useMutation({
@@ -1543,6 +1563,30 @@ export function MarketSurface() {
                     </Button>
                   }
                 />
+                {proposeMaps.isPending || proposeProgress || proposeOutcome ? (
+                  <Alert
+                    severity={proposeMaps.isError ? 'error' : proposeMaps.isSuccess ? 'success' : 'info'}
+                    data-testid="propose-progress"
+                  >
+                    {proposeMaps.isPending && proposeProgress ? (
+                      <Stack spacing={0.5}>
+                        <Typography variant="body2">{previewPhaseLabel(proposeProgress.phase)}</Typography>
+                        <Typography variant="body2">
+                          Checked {proposeProgress.done} of {proposeProgress.total}
+                          {' · '}
+                          {formatElapsed(proposeProgress.elapsedMs)}
+                        </Typography>
+                        <LinearProgress
+                          variant={proposeProgress.total > 0 ? 'determinate' : 'indeterminate'}
+                          value={proposeProgress.total > 0 ? Math.min(100, (proposeProgress.done / proposeProgress.total) * 100) : undefined}
+                          aria-label="Propose candidates progress"
+                        />
+                      </Stack>
+                    ) : (
+                      <Typography variant="body2">{proposeOutcome}</Typography>
+                    )}
+                  </Alert>
+                ) : null}
                 <ModuleDataSection
                   isLoading={mappingsLoading}
                   isError={mappingsIsError}
