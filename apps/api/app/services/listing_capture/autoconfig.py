@@ -469,7 +469,10 @@ def _setup_reason_code_for(
     unlinked_only = bool(probe_reasons) and all(
         reason == "no_listing_with_product_and_url" for reason in probe_reasons
     )
-    if discovery_stop and (not probe_reasons or unlinked_only):
+    # Listing URLs already exist. A missing search page is not the step a person must take.
+    if listings_due > 0 and unlinked_only:
+        return "no_listing_with_product_and_url"
+    if discovery_stop and not probe_reasons:
         return discovery_stop
     if listings_due > 0:
         for reason in probe_reasons:
