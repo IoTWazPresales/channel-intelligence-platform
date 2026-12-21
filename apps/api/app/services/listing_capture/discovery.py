@@ -761,6 +761,13 @@ def _discover_site(
             reason = REASON_BOT_CHECK
         elif REASON_SCRIPT_PAGE in reasons and reason in {None, REASON_NOT_FOUND, REASON_NO_SEARCH}:
             reason = REASON_SCRIPT_PAGE
+        if (
+            _robots_were_blocked()
+            and gate.stopped is None
+            and reason in {None, REASON_NOT_FOUND, REASON_NO_SEARCH}
+            and _readable_page_count() == 0
+        ):
+            reason = REASON_ROBOTS
     elif not ready:
         reason = REASON_READER
     return _site_entry(
@@ -2271,8 +2278,20 @@ def _unread_site_reason() -> str | None:
     return None
 
 
+def _readable_page_count() -> int:
+    box = _unread_box()
+    if box is None:
+        return 0
+    return int(box.get("readable_pages") or 0)
+
+
 def _unread_or_not_found() -> str:
-    return _unread_site_reason() or REASON_NOT_FOUND
+    unread = _unread_site_reason()
+    if unread:
+        return unread
+    if _robots_were_blocked() and _readable_page_count() == 0:
+        return REASON_ROBOTS
+    return REASON_NOT_FOUND
 
 
 def pattern_sample_url(pattern: str) -> str:

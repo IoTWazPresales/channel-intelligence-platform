@@ -278,3 +278,38 @@ def test_robots_cache_does_not_survive_a_reset() -> None:
         assert not discovery._robots_for(deny, f"{HOST}/start").allowed(f"{HOST}/start")
     finally:
         discovery._ROBOTS.reset(token)
+
+
+def test_sitemap_product_redirect_to_blocked_path_stays_robots_blocked(monkeypatch) -> None:
+    row = _site(search_url_pattern=f"{HOST}/search?q={{query}}")
+    session = _mock(monkeypatch, row)
+    seen: list[str] = []
+    robots = ROBOTS + "\nSitemap: https://shop.example.test/sitemap.xml\n"
+    sitemap = "<urlset><url><loc>https://shop.example.test/p/OTHER</loc></url></urlset>"
+
+    def http(url: str, headers=None):
+        seen.append(url)
+        if url.rstrip("/").endswith("/robots.txt"):
+            return 200, robots
+        if "/search?" in url:
+            raise AssertionError("fetched a robots-disallowed search")
+        if "sitemap" in url:
+            return 200, sitemap
+        if url.rstrip("/").endswith("/p/OTHER"):
+            return 302, "", f"{HOST}/blocked"
+        if url.rstrip("/").endswith("/blocked"):
+            raise AssertionError("fetched a robots-disallowed hop")
+        return 404, ""
+
+    report = discovery.discover_reporting_customers(
+        session,
+        tenant_id=TENANT,
+        http_get=http,
+        apply=False,
+        run_store=MemorySitePauseStore(),
+        fetch_policy=_policy(),
+    )
+    site = report["customers"][0]["sites"][0]
+    assert site["reason"] == discovery.REASON_ROBOTS
+    assert not any(url.rstrip("/").endswith("/blocked") for url in seen)
+    assert any(url.rstrip("/").endswith("/p/OTHER") for url in seen)
