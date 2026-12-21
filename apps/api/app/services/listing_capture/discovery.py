@@ -813,6 +813,12 @@ def _find_and_propose(
             origin_hint=origin_hint,
             search_blocked=search_blocked,
             allow_fallback=allow_fallback,
+            known_urls=_known_listing_urls(
+                session,
+                customer_id=int(customer.id),
+                site_key=str(row.site_key),
+                site_id=int(row.id),
+            ),
         )
     finally:
         _SITEMAP_READ.reset(sitemap_token)
@@ -971,6 +977,7 @@ def _search_candidates(
     origin_hint: str | None = None,
     search_blocked: bool = False,
     allow_fallback: bool = True,
+    known_urls: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     queries = _identity_queries(product)
     found: list[dict[str, Any]] = []
@@ -1019,6 +1026,7 @@ def _search_candidates(
                 page_id_pattern=getattr(config, "page_id_pattern", None),
                 product_id=int(product.id),
                 allow_fallback=allow_fallback,
+                known_urls=known_urls,
             )
             if origin and tokens
             else []
@@ -1479,6 +1487,36 @@ def _sitemap_token_hit_ids_from_locs(
     return hits
 
 
+_SLUG_TOKEN_MIN_FREQ = 2
+_SLUG_TOKEN_MAX_FREQ = 200
+
+
+def _slug_tokens(url: str) -> list[str]:
+    path = urlsplit(url).path or ""
+    slug = path.strip("/").split("/")[-1].lower()
+    return [part for part in slug.split("-") if len(part) >= _SITEMAP_TOKEN_MIN]
+
+
+def _preferred_fallback_urls(fallback: list[str], known_urls: list[str]) -> list[str]:
+    """Sitemap pages that share a distinctive slug token with a page already found.
+
+    Retailer URLs often omit the barcode and model. After one corroborated page,
+    its slug family is a better fallback pool than the whole sitemap.
+    """
+    tokens = list(dict.fromkeys(token for url in known_urls for token in _slug_tokens(url)))
+    if not tokens or not fallback:
+        return []
+    freq = {token: sum(1 for loc in fallback if token in loc.lower()) for token in tokens}
+    keep = [
+        token
+        for token, count in freq.items()
+        if _SLUG_TOKEN_MIN_FREQ <= count <= _SLUG_TOKEN_MAX_FREQ
+    ]
+    if not keep:
+        return []
+    return [loc for loc in fallback if any(token in loc.lower() for token in keep)]
+
+
 def _sitemap_urls(
     origin: str,
     tokens: list[str],
@@ -1487,6 +1525,7 @@ def _sitemap_urls(
     page_id_pattern: str | None = None,
     product_id: int | None = None,
     allow_fallback: bool = True,
+    known_urls: list[str] | None = None,
 ) -> list[str]:
     locs = _sitemap_locs(origin, http_get)
     wanted = [token for token in tokens if token and len(token) >= _SITEMAP_TOKEN_MIN]
@@ -1507,10 +1546,12 @@ def _sitemap_urls(
         and _same_site(loc, origin)
         and _product_like_url(loc, page_id_pattern)
     ]
-    if fallback and product_id:
-        start = int(product_id) % len(fallback)
-        fallback = fallback[start:] + fallback[:start]
-    for loc in fallback:
+    preferred = _preferred_fallback_urls(fallback, known_urls or [])
+    pool = preferred or fallback
+    if pool and product_id:
+        start = int(product_id) % len(pool)
+        pool = pool[start:] + pool[:start]
+    for loc in pool:
         matched.append(loc)
         if len(matched) >= _SITEMAP_CORROBORATE:
             break
@@ -1830,6 +1871,44 @@ def _queue_exists(session: Session, *, site_id: int, product_id: int) -> bool:
         .limit(1)
     )
     return found is not None
+
+
+def _known_listing_urls(
+    session: Session, *, customer_id: int, site_key: str, site_id: int
+) -> list[str]:
+    """Product-page URLs already proposed or confirmed for this customer and site."""
+    urls: list[str] = []
+    try:
+        seeds = session.scalars(
+            select(CstListingSeed).where(
+                CstListingSeed.customer_id == int(customer_id),
+                CstListingSeed.marketplace == site_key,
+                CstListingSeed.status == "proposed",
+            )
+        ).all()
+    except Exception:
+        seeds = []
+    if isinstance(seeds, list):
+        for seed in seeds:
+            if not isinstance(seed, CstListingSeed):
+                continue
+            url = str((seed.raw_json or {}).get("url") or "").strip()
+            if url:
+                urls.append(url)
+    try:
+        links = session.scalars(
+            select(ListingLink.url).where(
+                ListingLink.site_id == int(site_id),
+                ListingLink.status == LINK_CONFIRMED,
+            )
+        ).all()
+    except Exception:
+        links = []
+    if isinstance(links, list):
+        for url in links:
+            if isinstance(url, str) and url.strip():
+                urls.append(url.strip())
+    return list(dict.fromkeys(urls))
 
 
 def _proposed_seed(

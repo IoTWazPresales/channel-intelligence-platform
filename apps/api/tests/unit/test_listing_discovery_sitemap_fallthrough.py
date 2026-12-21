@@ -971,6 +971,53 @@ def test_cached_sitemap_page_can_propose_another_product(monkeypatch) -> None:
     assert seen.count("https://shop.example.test/p/PAGE2") == 1
 
 
+def test_known_page_slug_prefers_the_same_sitemap_family() -> None:
+    fallback = [
+        "https://shop.example.test/brand-alpha-laptop-one",
+        "https://shop.example.test/other-fridge",
+        "https://shop.example.test/brand-alpha-laptop-two",
+        "https://shop.example.test/brand-alpha-credit",
+        "https://shop.example.test/random-cable",
+    ]
+    preferred = discovery._preferred_fallback_urls(
+        fallback,
+        ["https://shop.example.test/brand-alpha-monitor-mb169"],
+    )
+    assert preferred == [
+        "https://shop.example.test/brand-alpha-laptop-one",
+        "https://shop.example.test/brand-alpha-laptop-two",
+        "https://shop.example.test/brand-alpha-credit",
+    ]
+
+
+def test_fallback_uses_known_page_family_before_the_whole_sitemap() -> None:
+    locs = [
+        "https://shop.example.test/other-fridge",
+        "https://shop.example.test/brand-alpha-laptop-one",
+        "https://shop.example.test/random-cable",
+        "https://shop.example.test/brand-alpha-laptop-two",
+        "https://shop.example.test/brand-alpha-credit",
+    ]
+    token = discovery._ROBOTS.set({})
+    try:
+        found = discovery._sitemap_urls(
+            HOST,
+            ["MODEL1X"],
+            lambda url: (200, "User-agent: *\nAllow: /\n")
+            if url.endswith("/robots.txt")
+            else (200, "<urlset>" + "".join(f"<url><loc>{item}</loc></url>" for item in locs) + "</urlset>")
+            if "sitemap" in url
+            else (404, ""),
+            product_id=1,
+            known_urls=["https://shop.example.test/brand-alpha-monitor-mb169"],
+        )
+    finally:
+        discovery._ROBOTS.reset(token)
+    assert found
+    assert all("brand-alpha-" in url for url in found)
+    assert "https://shop.example.test/other-fridge" not in found
+
+
 def test_gzip_sitemap_larger_than_five_mib_still_decodes() -> None:
     from app.services.listing_capture.web_discovery.polite import MAX_BODY_BYTES, decode_http_body
 
