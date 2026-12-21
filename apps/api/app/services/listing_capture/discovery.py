@@ -2229,7 +2229,8 @@ def fetch_with_robots(http_get: _HttpGet, url: str) -> tuple[int, str]:
         return status, body
 
 
-_PAGE_CACHE_MAX_CHARS = 512_000
+# Keep any page the fetch hop already accepted, so a later product can reuse it.
+_PAGE_CACHE_MAX_CHARS = 8 * 1024 * 1024
 
 
 def _sitemap_page_http(http_get: _HttpGet, url: str) -> tuple[int, str]:

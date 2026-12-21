@@ -971,6 +971,58 @@ def test_cached_sitemap_page_can_propose_another_product(monkeypatch) -> None:
     assert seen.count("https://shop.example.test/p/PAGE2") == 1
 
 
+def test_large_cached_sitemap_page_can_propose_another_product(monkeypatch) -> None:
+    row = _site()
+    session = _mock(monkeypatch, row)
+    products = {
+        1: DimProduct(id=1, tenant_id=TENANT, sku="sku-1", name="MODEL1X", model_name="MODEL1X"),
+        2: DimProduct(id=2, tenant_id=TENANT, sku="sku-2", name="MODEL2X", model_name="MODEL2X"),
+    }
+    session.get.side_effect = lambda model, pid: products.get(pid)
+    monkeypatch.setattr(discovery, "_catalogue_product_ids", lambda *args, **kwargs: [1, 2])
+    sitemap = (
+        "<urlset>"
+        "<url><loc>https://shop.example.test/p/OTHER</loc></url>"
+        "<url><loc>https://shop.example.test/p/PAGE2</loc></url>"
+        "</urlset>"
+    )
+    seen: list[str] = []
+    large_page = (
+        '<script type="application/ld+json">'
+        '{"model":"MODEL2X","offers":{"priceCurrency":"ZAR","price":249,'
+        '"availability":"https://schema.org/InStock","seller":{"name":"Counter"}}}'
+        "</script>"
+        + ("<!-- pad -->" * 50_000)
+    )
+    assert len(large_page) > 512_000
+
+    def http(url: str, headers=None):
+        seen.append(url)
+        if url.rstrip("/").endswith("/robots.txt"):
+            return 200, ROBOTS
+        if "/search?" in url:
+            raise AssertionError("fetched a robots-disallowed search")
+        if "sitemap" in url:
+            return 200, sitemap
+        if url.endswith("/p/OTHER"):
+            return 200, "<html>no identity</html>"
+        if url.endswith("/p/PAGE2"):
+            return 200, large_page
+        return 404, ""
+
+    report = discovery.discover_reporting_customers(
+        session,
+        tenant_id=TENANT,
+        http_get=http,
+        apply=False,
+        product_limit=1,
+        run_store=MemorySitePauseStore(),
+        fetch_policy=_policy(),
+    )
+    assert report["customers"][0]["sites"][0].get("proposed_listings") == 1
+    assert seen.count("https://shop.example.test/p/PAGE2") == 1
+
+
 def test_known_page_slug_prefers_the_same_sitemap_family() -> None:
     fallback = [
         "https://shop.example.test/brand-alpha-laptop-one",
