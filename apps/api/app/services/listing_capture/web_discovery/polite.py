@@ -50,7 +50,7 @@ from app.services.listing_capture.web_discovery.robots import (
 
 DEFAULT_SPACING_SECONDS = float(DEFAULT_RATE_LIMIT_SECONDS)
 MAX_REDIRECT_HOPS = 5
-MAX_BODY_BYTES = 5 * 1024 * 1024
+MAX_BODY_BYTES = 8 * 1024 * 1024
 DNS_TIMEOUT_SECONDS = 3.0
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _ALLOWED_PORTS = frozenset({None, 80, 443})
@@ -105,7 +105,7 @@ def decode_http_body(raw: bytes) -> str:
 
 
 def fetch_hop(url: str) -> tuple[int, str, str | None]:
-    """One GET with the shared User-Agent, no redirect following and a 5 MB body cap."""
+    """One GET with the shared User-Agent, no redirect following and an 8 MB body cap."""
     request = urllib.request.Request(
         url,
         headers={

@@ -1168,15 +1168,30 @@ def _sitemap_fetch(http_get: _HttpGet, url: str) -> tuple[int, str]:
     if (
         status == 200
         and _sitemap_body_complete(body or "")
-        and len(body or "") <= MAX_SITEMAP_CHARS
+        and len((body or "").encode("utf-8")) <= MAX_SITEMAP_CHARS
     ):
         _mark_sitemap_read()
     return status, body
 
 
+def _same_site(url: str, origin: str) -> bool:
+    """True when both URLs share a host, ignoring a leading www."""
+    left = _domain(url)
+    right = _domain(origin)
+    return bool(left and right and left == right)
+
+
+def _token_in_url(token: str, url: str) -> bool:
+    needle = (token or "").strip().lower()
+    return bool(needle) and needle in (url or "").lower()
+
+
 def _product_like_url(url: str, page_id_pattern: str | None) -> bool:
     path = urlsplit(url).path or ""
     if _PRODUCT_PATH.search(path):
+        return True
+    parts = [part for part in path.split("/") if part]
+    if len(parts) == 1 and "-" in parts[0]:
         return True
     if page_id_pattern:
         try:
@@ -1211,6 +1226,10 @@ def _sitemap_urls(
         default = origin.rstrip("/") + "/sitemap.xml"
         if default not in seeds:
             seeds.append(default)
+        seeds = sorted(
+            seeds,
+            key=lambda item: 0 if "product" in (urlsplit(item).path or "").lower() else 1,
+        )
         read_box = {"read": False}
         read_token = _SITEMAP_READ.set(read_box)
         fetches = {"n": 0}
@@ -1238,7 +1257,7 @@ def _sitemap_urls(
         hits = [
             loc
             for loc in locs
-            if urlsplit(loc).netloc.lower() == host and token in loc and loc not in matched
+            if _same_site(loc, origin) and _token_in_url(token, loc) and loc not in matched
         ]
         matched.extend(hits[:3])
     if len(matched) < _SITEMAP_CORROBORATE:
@@ -1246,7 +1265,7 @@ def _sitemap_urls(
             loc
             for loc in locs
             if loc not in matched
-            and urlsplit(loc).netloc.lower() == host
+            and _same_site(loc, origin)
             and _product_like_url(loc, page_id_pattern)
         ]
         if fallback and product_id:

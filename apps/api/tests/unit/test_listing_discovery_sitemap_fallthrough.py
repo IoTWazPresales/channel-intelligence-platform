@@ -695,3 +695,89 @@ def test_truncated_plain_text_sitemap_is_not_read() -> None:
     line = "https://shop.example.test/p/A\n"
     body = (line * ((MAX_SITEMAP_CHARS // len(line)) + 2))[:MAX_SITEMAP_CHARS]
     assert discovery._sitemap_body_complete(body) is False
+
+
+def test_www_sitemap_loc_matches_apex_origin() -> None:
+    sitemap = (
+        "<urlset><url><loc>https://www.shop.example.test/p/model1x-notebook</loc></url></urlset>"
+    )
+    token = discovery._ROBOTS.set({})
+    cache = discovery._SITEMAP_CACHE.set({})
+    try:
+        found = discovery._sitemap_urls(
+            "https://shop.example.test",
+            ["MODEL1X"],
+            lambda url: (200, "User-agent: *\nAllow: /\nSitemap: https://www.shop.example.test/sitemap.xml\n")
+            if url.endswith("/robots.txt")
+            else (200, sitemap)
+            if "sitemap" in url
+            else (404, ""),
+        )
+    finally:
+        discovery._SITEMAP_CACHE.reset(cache)
+        discovery._ROBOTS.reset(token)
+    assert found == ["https://www.shop.example.test/p/model1x-notebook"]
+
+
+def test_sitemap_token_match_ignores_case() -> None:
+    sitemap = "<urlset><url><loc>https://shop.example.test/asus-mb169ck-monitor</loc></url></urlset>"
+    token = discovery._ROBOTS.set({})
+    cache = discovery._SITEMAP_CACHE.set({})
+    try:
+        found = discovery._sitemap_urls(
+            HOST,
+            ["MB169CK"],
+            lambda url: (200, "User-agent: *\nAllow: /\n")
+            if url.endswith("/robots.txt")
+            else (200, sitemap)
+            if "sitemap" in url
+            else (404, ""),
+        )
+    finally:
+        discovery._SITEMAP_CACHE.reset(cache)
+        discovery._ROBOTS.reset(token)
+    assert found == ["https://shop.example.test/asus-mb169ck-monitor"]
+
+
+def test_product_sitemap_seed_is_fetched_before_browse_sitemaps() -> None:
+    robots = (
+        "User-agent: *\nAllow: /\n"
+        "Sitemap: https://shop.example.test/sitemap-browse-a.xml\n"
+        "Sitemap: https://shop.example.test/sitemap-browse-b.xml\n"
+        "Sitemap: https://shop.example.test/sitemap-product.xml\n"
+    )
+    product = "<urlset><url><loc>https://shop.example.test/p/MODEL1X</loc></url></urlset>"
+    browse = "<urlset><url><loc>https://shop.example.test/browse/a</loc></url></urlset>"
+    seen: list[str] = []
+
+    def http(url: str) -> tuple[int, str]:
+        seen.append(url)
+        if url.endswith("/robots.txt"):
+            return 200, robots
+        if url.endswith("sitemap-product.xml"):
+            return 200, product
+        if "sitemap" in url:
+            return 200, browse
+        return 404, ""
+
+    token = discovery._ROBOTS.set({})
+    cache = discovery._SITEMAP_CACHE.set({})
+    try:
+        found = discovery._sitemap_urls(HOST, ["MODEL1X"], http)
+    finally:
+        discovery._SITEMAP_CACHE.reset(cache)
+        discovery._ROBOTS.reset(token)
+    sitemap_fetches = [url for url in seen if "sitemap" in url]
+    assert sitemap_fetches[0].endswith("sitemap-product.xml")
+    assert found[0] == "https://shop.example.test/p/MODEL1X"
+
+
+def test_gzip_sitemap_larger_than_five_mib_still_decodes() -> None:
+    from app.services.listing_capture.web_discovery.polite import MAX_BODY_BYTES, decode_http_body
+
+    payload = b"<urlset>" + (b"A" * (5 * 1024 * 1024 + 100)) + b"</urlset>"
+    assert len(payload) < MAX_BODY_BYTES
+    text = decode_http_body(gzip.compress(payload))
+    assert text.startswith("<urlset>")
+    assert text.endswith("</urlset>")
+    assert len(text) == len(payload)

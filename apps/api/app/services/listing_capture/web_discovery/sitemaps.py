@@ -22,7 +22,7 @@ from usp.web_client.abstract_client import (
 Fetch = Callable[[str], tuple[int, str]]
 
 # A sitemap larger than this is ignored. A bound on input size, not a tenant setting.
-MAX_SITEMAP_CHARS = 5_000_000
+MAX_SITEMAP_CHARS = 8 * 1024 * 1024
 _DOCTYPE = re.compile(
     r"^\s*(?:<\?xml[^>]*\?>\s*)?<!DOCTYPE(?:[^>\[]|\[[^\]]*\])*>\s*",
     re.IGNORECASE | re.DOTALL,
