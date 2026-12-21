@@ -7,6 +7,7 @@ robots and the site's pacing. Nothing here names a site, a customer or a country
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 
 from usp.exceptions import SitemapException
@@ -22,6 +23,12 @@ Fetch = Callable[[str], tuple[int, str]]
 
 # A sitemap larger than this is ignored. A bound on input size, not a tenant setting.
 MAX_SITEMAP_CHARS = 5_000_000
+_DOCTYPE = re.compile(
+    r"^\s*(?:<\?xml[^>]*\?>\s*)?<!DOCTYPE(?:[^>\[]|\[[^\]]*\])*>\s*",
+    re.IGNORECASE | re.DOTALL,
+)
+_FEED_CLOSE = re.compile(r"</(?:rss|feed)\s*>", re.IGNORECASE)
+_FEED_OPEN = re.compile(r"<(?:rss|feed)\b", re.IGNORECASE)
 
 
 class _Response(AbstractWebClientSuccessResponse):
@@ -61,9 +68,22 @@ class _FetchClient(AbstractWebClient):
             return WebClientErrorResponse(f"fetch failed: {exc}", retryable=False)
         if status != 200 or not body:
             return WebClientErrorResponse(f"status {status}", retryable=False)
-        if len(body) > MAX_SITEMAP_CHARS:
+        cleaned = _DOCTYPE.sub("", body, count=1)
+        if len(cleaned) > MAX_SITEMAP_CHARS:
             return WebClientErrorResponse("sitemap too large", retryable=False)
-        return _Response(url, body)
+        lowered = cleaned.lower()
+        if "<urlset" in lowered and not re.search(r"</urlset\s*>", lowered):
+            return WebClientErrorResponse("sitemap truncated", retryable=False)
+        if "<sitemapindex" in lowered and not re.search(r"</sitemapindex\s*>", lowered):
+            return WebClientErrorResponse("sitemap truncated", retryable=False)
+        if _FEED_OPEN.search(cleaned) and not _FEED_CLOSE.search(cleaned):
+            return WebClientErrorResponse("sitemap truncated", retryable=False)
+        if (
+            not cleaned.lstrip().startswith("<")
+            and len(cleaned.encode("utf-8")) >= MAX_SITEMAP_CHARS
+        ):
+            return WebClientErrorResponse("sitemap truncated", retryable=False)
+        return _Response(url, cleaned)
 
 
 def sitemap_page_urls(roots: list[str], fetch: Fetch, *, max_children: int) -> list[str]:

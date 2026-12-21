@@ -346,7 +346,9 @@ def test_budget_rotation_lets_a_later_customer_progress(monkeypatch):
     """A bulk run splits the budget so a later pair still searches. A pair cut short on
     its share is the start of the next run.
     """
-    session = _rotation_setup(monkeypatch)
+    # Eight products keep the 30 s budget cutting both pairs after sitemap URLs
+    # are cached per origin.
+    session = _rotation_setup(monkeypatch, n_products=8)
     run_store = MemorySitePauseStore()
     report, hosts = _rotation_run(session, run_store, limit=30.0, seconds_per_request=1.0)
     assert hosts[0] == "a.example.test"

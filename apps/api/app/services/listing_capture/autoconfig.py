@@ -447,11 +447,27 @@ def _setup_reason_code_for(
         return "reader_setup_not_run"
     if proposed_listings > 0 and listings_due <= 0:
         return "links_need_confirm"
+    discovery_stop = next(
+        (
+            str(code)
+            for code in discovery_reasons
+            if code and str(code) != "reader_not_configured"
+        ),
+        None,
+    )
+    probe_reasons = [
+        str(probe.get("reason") or "")
+        for probe in probes
+        if str(probe.get("reason") or "") not in {"", "adapter_already_set", "corroborated"}
+    ]
+    unlinked_only = bool(probe_reasons) and all(
+        reason == "no_listing_with_product_and_url" for reason in probe_reasons
+    )
+    if discovery_stop and (not probe_reasons or unlinked_only):
+        return discovery_stop
     if listings_due > 0:
-        for probe in probes:
-            reason = str(probe.get("reason") or "")
-            if reason and reason not in {"adapter_already_set", "corroborated"}:
-                return reason
+        for reason in probe_reasons:
+            return reason
     for code in discovery_reasons:
         if code == "reader_not_configured" and listings_due > 0:
             continue

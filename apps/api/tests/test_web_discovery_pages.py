@@ -213,6 +213,38 @@ def test_searchaction_pattern_is_offered_before_the_form() -> None:
     assert found[0] == ("https://shop.example/s?q={query}", "structured_data")
 
 
+def test_rendered_www_form_refused_by_robots_is_not_kept() -> None:
+    from app.services.listing_capture import discovery
+
+    home = (
+        '<form action="https://www.shop.example/search" method="get">'
+        '<input type="search" name="q" />'
+        "</form>"
+    )
+    robots = "User-agent: *\nDisallow: /search\n"
+
+    def http_get(url: str):
+        if url.endswith("/robots.txt"):
+            return 200, robots
+        return 200, "<html>no form</html>"
+
+    token = discovery._ROBOTS.set({})
+    try:
+        state = SimpleNamespace(
+            origin="https://shop.example",
+            domain="shop.example",
+            browser=True,
+            body=lambda url: "<html>no form</html>",
+            http_get=http_get,
+            same_site=lambda url: "shop.example" in url,
+            render=lambda url: SimpleNamespace(body=home),
+        )
+        found = pages._search_patterns(state, {"domain": "shop.example"})
+    finally:
+        discovery._ROBOTS.reset(token)
+    assert found == []
+
+
 
 def test_query_tokens_take_turns_between_barcodes_and_models() -> None:
     queries = [("barcode", "1111111111116"), ("barcode", "222222222222"), ("model", "AB12"), ("model", "AB12-X")]

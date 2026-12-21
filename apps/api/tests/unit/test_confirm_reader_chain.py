@@ -149,7 +149,18 @@ def test_setup_reason_names_the_step_that_stopped() -> None:
             proposed_listings=0,
             ran=True,
         )
-        == "Listings are not linked to products"
+        == "No product pages found"
+    )
+    assert (
+        autoconfig._setup_reason_for(
+            configured=False,
+            listings_due=51,
+            discovery_reasons=["no_search_url"],
+            probes=[{"reason": "no_listing_with_product_and_url"}],
+            proposed_listings=0,
+            ran=True,
+        )
+        == "No search page found"
     )
     assert (
         autoconfig._setup_reason_for(

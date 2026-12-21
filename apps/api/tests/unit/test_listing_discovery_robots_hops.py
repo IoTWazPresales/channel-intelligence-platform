@@ -122,6 +122,9 @@ def test_stored_search_pattern_robots_refuse_is_not_used(monkeypatch) -> None:
         seen.append(url)
         if url.rstrip("/").endswith("/robots.txt"):
             return 200, ROBOTS
+        if "sitemap" in url:
+            seen.append(url)
+            return 404, ""
         raise AssertionError(f"requested {url}")
 
     report = discovery.discover_reporting_customers(
@@ -135,6 +138,7 @@ def test_stored_search_pattern_robots_refuse_is_not_used(monkeypatch) -> None:
     site = report["customers"][0]["sites"][0]
     assert site["reason"] == discovery.REASON_ROBOTS
     assert not any("/search?" in url for url in seen)
+    assert any("sitemap" in url for url in seen)
     assert row.search_url_pattern == f"{HOST}/search?q={{query}}"
 
 
@@ -158,6 +162,8 @@ def test_discovered_search_pattern_robots_refuse_is_not_stored(monkeypatch) -> N
             return 200, ROBOTS
         if url.rstrip("/") == HOST or url == f"{HOST}/":
             return 200, origin
+        if "sitemap" in url:
+            return 404, ""
         raise AssertionError(f"requested {url}")
 
     report = discovery.discover_reporting_customers(

@@ -283,7 +283,11 @@ def _search_patterns(state: _Site, site: dict[str, Any]) -> list[tuple[str, str]
     form = discovery._discover_search_pattern(  # noqa: SLF001
         config, {"origin": state.origin}, state.http_get
     )
-    if form and state.same_site(form):
+    if (
+        form
+        and state.same_site(form)
+        and not discovery._pattern_blocked_by_robots(state.http_get, form)  # noqa: SLF001
+    ):
         out.append((form, "form"))
     if not out and state.browser:
         # The search box may be built by script: read the rendered home page the same way.
@@ -292,10 +296,21 @@ def _search_patterns(state: _Site, site: dict[str, Any]) -> list[tuple[str, str]
             action = searchaction_pattern(rendered.body, state.origin + "/")
             if action and state.same_site(action):
                 out.append((action, "structured_data"))
+            home_url = state.origin.rstrip("/") + "/"
+
+            def rendered_get(url: str, _body: str = rendered.body, _home: str = home_url):
+                if url.rstrip("/") == _home.rstrip("/"):
+                    return 200, _body
+                return state.http_get(url)
+
             form = discovery._discover_search_pattern(  # noqa: SLF001
-                config, {"origin": state.origin}, lambda _url: (200, rendered.body)
+                config, {"origin": state.origin}, rendered_get
             )
-            if form and state.same_site(form):
+            if (
+                form
+                and state.same_site(form)
+                and not discovery._pattern_blocked_by_robots(state.http_get, form)  # noqa: SLF001
+            ):
                 out.append((form, "form"))
     return list(dict.fromkeys(out))
 

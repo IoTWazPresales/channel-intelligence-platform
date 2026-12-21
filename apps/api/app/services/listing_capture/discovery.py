@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import OrderedDict
 from collections.abc import Callable
 from contextvars import ContextVar
 from hashlib import sha256
@@ -139,14 +140,30 @@ _FETCH_CUT_SHORT: ContextVar[dict[str, bool] | None] = ContextVar(
 )
 # Identity queries (barcode, then model) all ran. A later sitemap fetch may still be cut short.
 _IDENTITY_SEARCH_DONE: ContextVar[bool] = ContextVar("cip_discovery_identity_done", default=False)
-# Robots Sitemap: lines considered, plus /sitemap.xml when it is not already one of them.
-_SITEMAP_SEEDS = 2
-_SITEMAP_INDEX_CHILDREN = 2
+# Sitemap pages corroborated per product after identity search finds nothing.
+_SITEMAP_CORROBORATE = 8
+_SITEMAP_TOKEN_MIN = 4
+_SITEMAP_CHILD_CAP = 16
+_SITEMAP_DOC_CAP = 24
+_PRODUCT_PATH = re.compile(r"/(?:p|products?|dp|items?)/", re.IGNORECASE)
 # Set when a hop or a stored pattern is refused by robots.txt. A mutable box, same reason
 # as ``_FETCH_CUT_SHORT``: the page fetch can run in a worker thread.
 _ROBOTS_BLOCKED: ContextVar[dict[str, bool] | None] = ContextVar(
     "cip_discovery_robots_blocked", default=None
 )
+# True when a sitemap response parsed as a sitemap document during this product search.
+_SITEMAP_READ: ContextVar[dict[str, bool] | None] = ContextVar(
+    "cip_discovery_sitemap_read", default=None
+)
+# Parsed sitemap page URLs keyed by origin, reused for later products on the same site.
+_SITEMAP_CACHE: ContextVar[dict[str, tuple[list[str], bool]] | None] = ContextVar(
+    "cip_discovery_sitemap_cache", default=None
+)
+# Sitemap candidate pages kept so later products reuse them.
+_SITEMAP_PAGE_CACHE: ContextVar[OrderedDict[str, tuple[int, str]] | None] = ContextVar(
+    "cip_discovery_sitemap_page_cache", default=None
+)
+_SITEMAP_PAGE_CACHE_CAP = 32
 
 
 def discover_reporting_customers(
@@ -176,6 +193,8 @@ def discover_reporting_customers(
     for tid in _tenant_ids(session, tenant_id):
         locale_token = _PRICE_LOCALE.set(_configured_locale(session, tid))
         robots_token = _ROBOTS.set({})
+        sitemap_cache_token = _SITEMAP_CACHE.set({})
+        sitemap_page_token = _SITEMAP_PAGE_CACHE.set(OrderedDict())
         try:
             _discover_tenant(
                 session,
@@ -192,6 +211,8 @@ def discover_reporting_customers(
         finally:
             _PRICE_LOCALE.reset(locale_token)
             _ROBOTS.reset(robots_token)
+            _SITEMAP_CACHE.reset(sitemap_cache_token)
+            _SITEMAP_PAGE_CACHE.reset(sitemap_page_token)
     return {"customers": entries}
 
 
@@ -709,16 +730,36 @@ def _find_and_propose(
 
     stored_search = (row.search_url_pattern or "").strip()
     search_pattern = stored_search or _discover_search_pattern(config, seed, http_get)
+    search_blocked = False
+    origin_hint = search_pattern or stored_search
     if search_pattern and _pattern_blocked_by_robots(http_get, search_pattern):
         if _fetch_cut_short():
             return {"created": False, "proposed": False, "reason": None}
-        _mark_robots_blocked()
-        return {"created": False, "proposed": False, "reason": REASON_ROBOTS}
-    if search_pattern and apply and _blank(row.search_url_pattern):
+        # Search is refused. Keep the stored pattern unused and try the sitemap.
+        search_blocked = True
+        search_pattern = ""
+    elif search_pattern and apply and _blank(row.search_url_pattern):
         _safe_update(session, row, {"search_url_pattern": search_pattern})
         row = _load_site(session, str(row.tenant_id), str(row.site_key)) or row
         config = site_config_from_row(row).for_customer(int(customer.id))
-    candidates = _search_candidates(config, product, search_pattern, seed, http_get)
+    sitemap_box = {"read": False}
+    sitemap_token = _SITEMAP_READ.set(sitemap_box)
+    try:
+        candidates = _search_candidates(
+            config,
+            product,
+            search_pattern or "",
+            seed,
+            http_get,
+            origin_hint=origin_hint,
+            search_blocked=search_blocked,
+        )
+    finally:
+        _SITEMAP_READ.reset(sitemap_token)
+    if not candidates and search_blocked:
+        if sitemap_box.get("read"):
+            return {"created": False, "proposed": False, "reason": REASON_NOT_FOUND}
+        return {"created": False, "proposed": False, "reason": REASON_ROBOTS}
     if not candidates and _robots_were_blocked():
         return {"created": False, "proposed": False, "reason": REASON_ROBOTS}
     if not candidates and not search_pattern:
@@ -740,7 +781,11 @@ def _find_and_propose(
             )
         return {"created": False, "proposed": False, "reason": REASON_AMBIGUOUS}
     if len(corroborated) != 1:
-        open_candidates = [item for item in candidates if item["url"] not in rejected]
+        open_candidates = [
+            item
+            for item in candidates
+            if item["url"] not in rejected and item.get("reviewable")
+        ]
         if apply and open_candidates:
             queue_case(
                 session,
@@ -862,6 +907,9 @@ def _search_candidates(
     search_pattern: str,
     seed: dict[str, Any],
     http_get: _HttpGet,
+    *,
+    origin_hint: str | None = None,
+    search_blocked: bool = False,
 ) -> list[dict[str, Any]]:
     queries = _identity_queries(product)
     found: list[dict[str, Any]] = []
@@ -884,27 +932,61 @@ def _search_candidates(
                 seen.add(url)
                 captured = _capture_url(config, url, http_get, product, token=query)
                 if captured is not None:
+                    captured["reviewable"] = True
                     found.append(captured)
             if any(item.get("corroboration") for item in found):
                 _IDENTITY_SEARCH_DONE.set(True)
                 return found
-    if not identity_cut and not _fetch_cut_short():
+    if not identity_cut and not _fetch_cut_short() and not search_blocked:
         _IDENTITY_SEARCH_DONE.set(True)
     if identity_cut:
         return found
     if not any(item.get("corroboration") for item in found):
         origin = _origin_text(
-            _seed_origin(seed) or search_pattern or config.product_url_pattern or ""
+            _seed_origin(seed)
+            or origin_hint
+            or search_pattern
+            or config.product_url_pattern
+            or ""
         )
         tokens = [query for _kind, query in queries if query]
-        for url in _sitemap_urls(origin, tokens, http_get) if origin and tokens else []:
+        sitemap_urls = (
+            _sitemap_urls(
+                origin,
+                tokens,
+                http_get,
+                page_id_pattern=getattr(config, "page_id_pattern", None),
+                product_id=int(product.id),
+            )
+            if origin and tokens
+            else []
+        )
+        for url in sitemap_urls:
+            if _fetch_cut_short():
+                break
             if url in seen:
                 continue
             seen.add(url)
-            token = next((item for item in tokens if item in url), "")
-            captured = _capture_url(config, url, http_get, product, token=token or None)
+            token = next(
+                (
+                    item
+                    for item in tokens
+                    if item and len(item) >= _SITEMAP_TOKEN_MIN and item in url
+                ),
+                "",
+            )
+            captured = _capture_url(
+                config, url, http_get, product, token=token or None, sitemap_page=True
+            )
             if captured is not None:
+                captured["reviewable"] = bool(token)
                 found.append(captured)
+            if sum(1 for item in found if item.get("corroboration")) > 1:
+                if search_blocked and not _fetch_cut_short():
+                    _IDENTITY_SEARCH_DONE.set(True)
+                return found
+        if search_blocked and not _fetch_cut_short():
+            _IDENTITY_SEARCH_DONE.set(True)
     return found
 
 
@@ -914,8 +996,10 @@ def _capture_url(
     http_get: _HttpGet,
     product: DimProduct,
     token: str | None = None,
+    *,
+    sitemap_page: bool = False,
 ) -> dict[str, Any] | None:
-    status, body = _http(http_get, url)
+    status, body = _sitemap_page_http(http_get, url) if sitemap_page else _http(http_get, url)
     if status != 200 or not body:
         return None
     data = _json_object(body)
@@ -1037,7 +1121,9 @@ def _discover_search_pattern(config: Any, seed: dict[str, Any], http_get: _HttpG
     if _pattern_blocked_by_robots(http_get, pattern):
         if not _fetch_cut_short():
             _mark_robots_blocked()
-        return None
+        # Return the pattern so the caller can skip search and try the sitemap.
+        # The caller must not store a robots-refused pattern.
+        return pattern
     return pattern
 
 
@@ -1048,20 +1134,105 @@ def _search_form(body: str) -> tuple[str, str] | None:
     return search_form(body)
 
 
-def _sitemap_urls(origin: str, tokens: list[str], http_get: _HttpGet) -> list[str]:
+def _mark_sitemap_read() -> None:
+    box = _SITEMAP_READ.get()
+    if box is not None:
+        box["read"] = True
+
+
+def _sitemap_body_complete(body: str) -> bool:
+    text = body or ""
+    lowered = text.lower()
+    if "<urlset" in lowered:
+        return bool(re.search(r"</urlset\s*>", lowered))
+    if "<sitemapindex" in lowered:
+        return bool(re.search(r"</sitemapindex\s*>", lowered))
+    if "<rss" in lowered:
+        return bool(re.search(r"</rss\s*>", lowered))
+    if re.search(r"<feed\b", lowered):
+        return bool(re.search(r"</feed\s*>", lowered))
+    from app.services.listing_capture.web_discovery.sitemaps import MAX_SITEMAP_CHARS
+
+    if len(text.encode("utf-8")) >= MAX_SITEMAP_CHARS:
+        return False
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return bool(lines) and all(
+        line.startswith("http://") or line.startswith("https://") for line in lines
+    )
+
+
+def _sitemap_fetch(http_get: _HttpGet, url: str) -> tuple[int, str]:
+    status, body = fetch_with_robots(http_get, url)
+    from app.services.listing_capture.web_discovery.sitemaps import MAX_SITEMAP_CHARS
+
+    if (
+        status == 200
+        and _sitemap_body_complete(body or "")
+        and len(body or "") <= MAX_SITEMAP_CHARS
+    ):
+        _mark_sitemap_read()
+    return status, body
+
+
+def _product_like_url(url: str, page_id_pattern: str | None) -> bool:
+    path = urlsplit(url).path or ""
+    if _PRODUCT_PATH.search(path):
+        return True
+    if page_id_pattern:
+        try:
+            return bool(re.search(page_id_pattern, url))
+        except re.error:
+            return False
+    return False
+
+
+def _sitemap_urls(
+    origin: str,
+    tokens: list[str],
+    http_get: _HttpGet,
+    *,
+    page_id_pattern: str | None = None,
+    product_id: int | None = None,
+) -> list[str]:
     from app.services.listing_capture.web_discovery.sitemaps import sitemap_page_urls
 
     host = urlsplit(origin).netloc.lower()
     scheme = urlsplit(origin).scheme or "https"
-    rules = _robots_for(http_get, f"{scheme}://{host}/")
-    seeds = [item for item in (rules.sitemaps or []) if item][:_SITEMAP_SEEDS]
-    default = origin.rstrip("/") + "/sitemap.xml"
-    if default not in seeds:
-        seeds.append(default)
-    locs = sitemap_page_urls(
-        seeds, lambda url: _http(http_get, url), max_children=_SITEMAP_INDEX_CHILDREN
-    )
-    wanted = [token for token in tokens if token]
+    cache = _SITEMAP_CACHE.get()
+    cache_key = f"{scheme}://{host}"
+    if isinstance(cache, dict) and cache_key in cache:
+        cached_locs, cached_read = cache[cache_key]
+        locs = list(cached_locs)
+        if cached_read:
+            _mark_sitemap_read()
+    else:
+        rules = _robots_for(http_get, f"{scheme}://{host}/")
+        seeds = [item for item in (rules.sitemaps or []) if item]
+        default = origin.rstrip("/") + "/sitemap.xml"
+        if default not in seeds:
+            seeds.append(default)
+        read_box = {"read": False}
+        read_token = _SITEMAP_READ.set(read_box)
+        fetches = {"n": 0}
+
+        def capped_fetch(url: str) -> tuple[int, str]:
+            if fetches["n"] >= _SITEMAP_DOC_CAP:
+                return 0, ""
+            fetches["n"] += 1
+            return _sitemap_fetch(http_get, url)
+
+        try:
+            locs = sitemap_page_urls(
+                seeds, capped_fetch, max_children=_SITEMAP_CHILD_CAP
+            )
+            sitemap_read = bool(read_box.get("read"))
+        finally:
+            _SITEMAP_READ.reset(read_token)
+        if sitemap_read:
+            _mark_sitemap_read()
+        if isinstance(cache, dict) and not _fetch_cut_short():
+            cache[cache_key] = (list(locs), sitemap_read)
+    wanted = [token for token in tokens if token and len(token) >= _SITEMAP_TOKEN_MIN]
     matched: list[str] = []
     for token in wanted:
         hits = [
@@ -1070,7 +1241,22 @@ def _sitemap_urls(origin: str, tokens: list[str], http_get: _HttpGet) -> list[st
             if urlsplit(loc).netloc.lower() == host and token in loc and loc not in matched
         ]
         matched.extend(hits[:3])
-    return matched
+    if len(matched) < _SITEMAP_CORROBORATE:
+        fallback = [
+            loc
+            for loc in locs
+            if loc not in matched
+            and urlsplit(loc).netloc.lower() == host
+            and _product_like_url(loc, page_id_pattern)
+        ]
+        if fallback and product_id:
+            start = int(product_id) % len(fallback)
+            fallback = fallback[start:] + fallback[:start]
+        for loc in fallback:
+            matched.append(loc)
+            if len(matched) >= _SITEMAP_CORROBORATE:
+                break
+    return matched[:_SITEMAP_CORROBORATE]
 
 
 def _patterns_for(url: str, token: str) -> dict[str, str]:
@@ -1704,6 +1890,29 @@ def fetch_with_robots(http_get: _HttpGet, url: str) -> tuple[int, str]:
             current = urljoin(current, location)
             continue
         return status, body
+
+
+_PAGE_CACHE_MAX_CHARS = 512_000
+
+
+def _sitemap_page_http(http_get: _HttpGet, url: str) -> tuple[int, str]:
+    cache = _SITEMAP_PAGE_CACHE.get()
+    if isinstance(cache, OrderedDict) and url in cache:
+        cache.move_to_end(url)
+        return cache[url]
+    result = fetch_with_robots(http_get, url)
+    status, _body = result
+    if (
+        isinstance(cache, OrderedDict)
+        and not _fetch_cut_short()
+        and status == 200
+        and len(_body) <= _PAGE_CACHE_MAX_CHARS
+    ):
+        cache[url] = result
+        cache.move_to_end(url)
+        while len(cache) > _SITEMAP_PAGE_CACHE_CAP:
+            cache.popitem(last=False)
+    return result
 
 
 def _http(http_get: _HttpGet, url: str) -> tuple[int, str]:

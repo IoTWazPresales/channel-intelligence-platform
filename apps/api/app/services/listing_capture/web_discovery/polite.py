@@ -26,6 +26,7 @@ import ipaddress
 import socket
 import urllib.error
 import urllib.request
+import zlib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -49,7 +50,7 @@ from app.services.listing_capture.web_discovery.robots import (
 
 DEFAULT_SPACING_SECONDS = float(DEFAULT_RATE_LIMIT_SECONDS)
 MAX_REDIRECT_HOPS = 5
-MAX_BODY_BYTES = 2 * 1024 * 1024
+MAX_BODY_BYTES = 5 * 1024 * 1024
 DNS_TIMEOUT_SECONDS = 3.0
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _ALLOWED_PORTS = frozenset({None, 80, 443})
@@ -87,14 +88,31 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def decode_http_body(raw: bytes) -> str:
+    """Decode a response body. Gzip payloads are expanded before UTF-8 decode."""
+    blob = raw or b""
+    if blob[:2] == b"\x1f\x8b":
+        try:
+            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            blob = decoder.decompress(blob, MAX_BODY_BYTES + 1)
+        except zlib.error:
+            return ""
+        if len(blob) > MAX_BODY_BYTES:
+            blob = blob[:MAX_BODY_BYTES]
+        elif not decoder.eof:
+            return ""
+    return blob.decode("utf-8", errors="replace")
+
+
 def fetch_hop(url: str) -> tuple[int, str, str | None]:
-    """One GET with the shared User-Agent, no redirect following and a 2 MB body cap."""
+    """One GET with the shared User-Agent, no redirect following and a 5 MB body cap."""
     request = urllib.request.Request(
         url,
         headers={
             "User-Agent": LISTING_CAPTURE_USER_AGENT,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": LISTING_CAPTURE_ACCEPT_LANGUAGE,
+            "Accept-Encoding": "gzip",
         },
     )
     opener = urllib.request.build_opener(_NoRedirect)
@@ -102,14 +120,14 @@ def fetch_hop(url: str) -> tuple[int, str, str | None]:
         with opener.open(request, timeout=LISTING_CAPTURE_HTTP_TIMEOUT_SECONDS) as response:
             status = int(getattr(response, "status", None) or response.getcode())
             raw = response.read(MAX_BODY_BYTES + 1)[:MAX_BODY_BYTES]
-            return status, raw.decode("utf-8", errors="replace"), None
+            return status, decode_http_body(raw), None
     except urllib.error.HTTPError as exc:
         location = exc.headers.get("Location") if exc.headers is not None else None
         try:
             raw = exc.read(MAX_BODY_BYTES) if exc.fp else b""
         except Exception:  # noqa: BLE001
             raw = b""
-        return int(exc.code), raw.decode("utf-8", errors="replace"), location
+        return int(exc.code), decode_http_body(raw), location
     except (urllib.error.URLError, OSError, ValueError):
         return 0, "", None
 
