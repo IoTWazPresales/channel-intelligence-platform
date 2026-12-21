@@ -166,5 +166,12 @@ describe('Discover customer board', () => {
       'href',
       '/listing-capture?tab=proposals',
     );
+    fireEvent.click(screen.getByTestId('discover-customer-setup-12'));
+    await waitFor(() => {
+      expect(apiPost).toHaveBeenCalledWith('/api/v1/listing-capture/sites/setup', {
+        customer_id: 12,
+        site_key: 'incredible-co-za',
+      });
+    });
   });
 });

@@ -231,7 +231,7 @@ export function DiscoverCustomerBoard() {
                       <TableCell data-testid={`discover-customer-next-${customer.id}`}>
                         <Stack spacing={0.5} alignItems="flex-start">
                           <Typography variant="body2">{next}</Typography>
-                          {canEdit && siteKey && !configured && !healthFailed ? (
+                          {canEdit && siteKey && !healthFailed && (!configured || listingsDue < 2) ? (
                             <Button
                               size="small"
                               data-testid={`discover-customer-setup-${customer.id}`}
@@ -241,7 +241,7 @@ export function DiscoverCustomerBoard() {
                                 setup.mutate({ customer_id: customer.id, site_key: siteKey });
                               }}
                             >
-                              {settingUp ? 'Setting up…' : 'Set up reader'}
+                              {settingUp ? 'Setting up…' : configured ? 'Search more product pages' : 'Set up reader'}
                             </Button>
                           ) : null}
                           {needsConfirm ? (
