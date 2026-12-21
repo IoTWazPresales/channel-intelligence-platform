@@ -106,7 +106,16 @@ REASON_NO_IDENTITY = "no_barcode_or_model"
 REASON_PAUSED = "site_paused"
 REASON_TIME_LIMIT = "time_limit"
 REASON_ROBOTS = "robots_blocked"
+REASON_BOT_CHECK = "bot_check"
+REASON_SCRIPT_PAGE = "script_page"
 _PATTERN_FIELDS = ("search_url_pattern", "product_url_pattern", "details_url_pattern")
+_HUMAN_CHECK_MARKERS = (
+    "are you a human",
+    "press and hold",
+    "anomaly-modal",
+    "challenge-form",
+    "anomaly.js",
+)
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _MAX_REDIRECT_HOPS = 5
 # One product search needs a few spaced requests. A bulk share below this cannot
@@ -164,6 +173,11 @@ _SITEMAP_PAGE_CACHE: ContextVar[OrderedDict[str, tuple[int, str]] | None] = Cont
     "cip_discovery_sitemap_page_cache", default=None
 )
 _SITEMAP_PAGE_CACHE_CAP = 32
+# Search and product bodies that CIP cannot read. A mutable box, same reason as
+# ``_FETCH_CUT_SHORT``: the page fetch can run in a worker thread.
+_UNREAD_PAGES: ContextVar[dict[str, int | bool] | None] = ContextVar(
+    "cip_discovery_unread_pages", default=None
+)
 
 
 def discover_reporting_customers(
@@ -532,6 +546,14 @@ def _discover_site(
             )
         _ROBOTS_BLOCKED.set({"blocked": False})
         _FETCH_CUT_SHORT.set({"cut": False})
+        _UNREAD_PAGES.set(
+            {
+                "bot_check": False,
+                "search_bot_check": False,
+                "script_pages": 0,
+                "readable_pages": 0,
+            }
+        )
         raw_get = http_get
         bound_get = gate.bind(raw_get)
 
@@ -732,6 +754,13 @@ def _discover_site(
         reason = reasons[0] if reasons else fallback
         if REASON_ROBOTS in reasons and gate.stopped is None:
             reason = REASON_ROBOTS
+        unread = _unread_site_reason()
+        if unread and reason in {None, REASON_NOT_FOUND, REASON_NO_SEARCH}:
+            reason = unread
+        if REASON_BOT_CHECK in reasons:
+            reason = REASON_BOT_CHECK
+        elif REASON_SCRIPT_PAGE in reasons and reason in {None, REASON_NOT_FOUND, REASON_NO_SEARCH}:
+            reason = REASON_SCRIPT_PAGE
     elif not ready:
         reason = REASON_READER
     return _site_entry(
@@ -763,7 +792,7 @@ def _find_and_propose(
     if remembered is not None:
         captured = _capture_url(config, remembered.url, http_get, product) or {}
         if not captured.get("corroboration"):
-            return {"created": False, "proposed": False, "reason": REASON_NOT_FOUND}
+            return {"created": False, "proposed": False, "reason": _unread_or_not_found()}
         if not _complete_capture(captured):
             if apply:
                 queue_case(
@@ -824,11 +853,14 @@ def _find_and_propose(
         _SITEMAP_READ.reset(sitemap_token)
     if not candidates and search_blocked:
         if sitemap_box.get("read"):
-            return {"created": False, "proposed": False, "reason": REASON_NOT_FOUND}
+            return {"created": False, "proposed": False, "reason": _unread_or_not_found()}
         return {"created": False, "proposed": False, "reason": REASON_ROBOTS}
     if not candidates and _robots_were_blocked():
         return {"created": False, "proposed": False, "reason": REASON_ROBOTS}
     if not candidates and not search_pattern:
+        unread = _unread_site_reason()
+        if unread:
+            return {"created": False, "proposed": False, "reason": unread}
         return {"created": False, "proposed": False, "reason": REASON_NO_SEARCH}
     corroborated = [item for item in candidates if item.get("corroboration")]
     rejected = _rejected_urls(session, int(row.id), int(product.id))
@@ -863,7 +895,7 @@ def _find_and_propose(
                 candidates=[{"url": item["url"]} for item in open_candidates[:8]],
                 evidence={},
             )
-        return {"created": False, "proposed": False, "reason": REASON_NOT_FOUND}
+        return {"created": False, "proposed": False, "reason": _unread_or_not_found()}
     found = corroborated[0]
     if not found.get("price") or not found.get("availability") or not found.get("seller"):
         if apply:
@@ -994,6 +1026,7 @@ def _search_candidates(
                 break
             if status != 200 or not body:
                 continue
+            _note_search_body(body)
             for url in _urls_from_document(config, body, search_pattern, query):
                 if url in seen:
                     continue
@@ -1079,6 +1112,7 @@ def _capture_url(
         if corroboration(json_facts, product):
             facts = json_facts
     how = corroboration(facts, product)
+    _note_product_body(body, readable=how is not None)
     if how is None:
         return {"url": url, "corroboration": None, "token": token}
     parsed = parse_html(body, site=config, parser_version="discovery")
@@ -2179,6 +2213,66 @@ def _mark_robots_blocked() -> None:
 def _robots_were_blocked() -> bool:
     box = _ROBOTS_BLOCKED.get()
     return bool(box and box.get("blocked"))
+
+
+def unread_reason_from_body(body: str) -> str | None:
+    """Human check, or a script shell with no barcode or model. Otherwise None."""
+    text = body or ""
+    lowered = text.lower()
+    if any(marker in lowered for marker in _HUMAN_CHECK_MARKERS):
+        return REASON_BOT_CHECK
+    from app.services.listing_capture.web_discovery.pages import looks_client_rendered
+
+    if not looks_client_rendered(text):
+        return None
+    facts = page_facts_from_html(text)
+    if facts.get("barcodes") or facts.get("models"):
+        return None
+    return REASON_SCRIPT_PAGE
+
+
+def _unread_box() -> dict[str, int | bool] | None:
+    box = _UNREAD_PAGES.get()
+    return box if isinstance(box, dict) else None
+
+
+def _note_search_body(body: str) -> None:
+    box = _unread_box()
+    if box is None:
+        return
+    if unread_reason_from_body(body) == REASON_BOT_CHECK:
+        box["search_bot_check"] = True
+
+
+def _note_product_body(body: str, *, readable: bool) -> None:
+    box = _unread_box()
+    if box is None:
+        return
+    unread = unread_reason_from_body(body)
+    if unread == REASON_BOT_CHECK:
+        box["bot_check"] = True
+        return
+    if readable or unread is None:
+        box["readable_pages"] = int(box.get("readable_pages") or 0) + 1
+        return
+    if unread == REASON_SCRIPT_PAGE:
+        box["script_pages"] = int(box.get("script_pages") or 0) + 1
+
+
+def _unread_site_reason() -> str | None:
+    box = _unread_box()
+    if box is None:
+        return None
+    readable = int(box.get("readable_pages") or 0)
+    if box.get("bot_check") or (box.get("search_bot_check") and readable == 0):
+        return REASON_BOT_CHECK
+    if int(box.get("script_pages") or 0) and readable == 0:
+        return REASON_SCRIPT_PAGE
+    return None
+
+
+def _unread_or_not_found() -> str:
+    return _unread_site_reason() or REASON_NOT_FOUND
 
 
 def pattern_sample_url(pattern: str) -> str:

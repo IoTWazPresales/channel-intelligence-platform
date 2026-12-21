@@ -285,6 +285,33 @@ def test_pair_setup_keeps_each_customer_site_reason() -> None:
     assert game["next_action"] == "Set up the reader again, or add listing URLs for this site."
 
 
+def test_pair_setup_keeps_a_human_check_reason() -> None:
+    store = MemorySitePauseStore()
+    autoconfig._save_pair_setup(
+        "default",
+        [{"site_key": "game-co-za", "configured": False, "listings_due": 0, "probes": []}],
+        [{"tenant_id": "default", "customer_id": 57, "site_key": "game-co-za"}],
+        [{"customer_id": 57, "sites": [{"site_key": "game-co-za", "reason": "bot_check"}]}],
+        store,
+    )
+    autoconfig._save_pair_setup(
+        "default",
+        [{"site_key": "computermania-co-za", "configured": False, "listings_due": 0, "probes": []}],
+        [{"tenant_id": "default", "customer_id": 18, "site_key": "computermania-co-za"}],
+        [{"customer_id": 18, "sites": [{"site_key": "computermania-co-za", "reason": "site_paused"}]}],
+        store,
+    )
+    pairs = autoconfig._load_pair_setup("default", store)
+    assert pairs is not None
+    game = pairs["57:game-co-za"]
+    mania = pairs["18:computermania-co-za"]
+    assert game["setup_reason"] == "This site asks for a human check"
+    assert game["next_action"] == (
+        "CIP will not complete a human check. Set up the reader again after the site serves product pages."
+    )
+    assert mania["setup_reason"] == "Site blocks automated checks"
+
+
 def test_scoped_run_keeps_the_untouched_site_reason() -> None:
     store = MemorySitePauseStore()
     save_run_state(

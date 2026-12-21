@@ -309,6 +309,8 @@ SETUP_REASON = {
     "details_json_not_on_two_listings": "Details JSON did not match two listings",
     "details_json_ambiguous": "More than one details JSON pattern matched",
     "needs_browser": "A browser is needed to read this site's product pages",
+    "bot_check": "This site asks for a human check",
+    "script_page": "Product pages arrive without the product",
     "reader_setup_not_run": "Reader setup has not run yet",
     "links_need_confirm": "Product pages found. Confirm the links to start reading prices.",
     "seller_seed_invalid": "The saved seller could not be read",
@@ -343,6 +345,8 @@ SETUP_NEXT_ACTION = {
     "details_json_not_on_two_listings": "Link a second listing, then set up the reader again.",
     "details_json_ambiguous": "Review the details JSON matches and keep one pattern.",
     "needs_browser": "A browser is needed to read this site. Set up the reader again on a host that can render pages.",
+    "bot_check": "CIP will not complete a human check. Set up the reader again after the site serves product pages.",
+    "script_page": "CIP cannot read price, seller or stock from these pages. Set up the reader again after the site serves the product.",
     "reader_setup_not_run": "Set up the reader.",
     "links_need_confirm": "Confirm the product-page links to start reading prices.",
 }

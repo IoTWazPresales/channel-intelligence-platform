@@ -1070,6 +1070,113 @@ def test_fallback_uses_known_page_family_before_the_whole_sitemap() -> None:
     assert "https://shop.example.test/other-fridge" not in found
 
 
+def _shell_page() -> str:
+    return (
+        "<html><head><title>Shop</title>"
+        "<script src='/a.js'></script>"
+        "<script src='/b.js'></script>"
+        "<script src='/c.js'></script>"
+        "</head><body><div id='root'></div></body></html>"
+    )
+
+
+def _human_check_page() -> str:
+    return "<html><body>Are you a human? Press and hold to continue.</body></html>"
+
+
+def test_script_shell_product_page_is_not_reported_as_missing(monkeypatch) -> None:
+    row = _site()
+    session = _mock(monkeypatch, row)
+    sitemap = "<urlset><url><loc>https://shop.example.test/p/OTHER</loc></url></urlset>"
+
+    def http(url: str, headers=None):
+        if url.rstrip("/").endswith("/robots.txt"):
+            return 200, ROBOTS
+        if "/search?" in url:
+            raise AssertionError("fetched a robots-disallowed search")
+        if "sitemap" in url:
+            return 200, sitemap
+        if url.endswith("/p/OTHER"):
+            return 200, _shell_page()
+        return 404, ""
+
+    report = discovery.discover_reporting_customers(
+        session,
+        tenant_id=TENANT,
+        http_get=http,
+        apply=False,
+        run_store=MemorySitePauseStore(),
+        fetch_policy=_policy(),
+    )
+    site = report["customers"][0]["sites"][0]
+    assert site["reason"] == discovery.REASON_SCRIPT_PAGE
+    assert site.get("proposed_listings") == 0
+
+
+def test_human_check_search_is_stored_when_product_pages_are_shells(monkeypatch) -> None:
+    row = _site()
+    session = _mock(monkeypatch, row)
+    sitemap = "<urlset><url><loc>https://shop.example.test/p/OTHER</loc></url></urlset>"
+    robots = "User-agent: *\nAllow: /\nSitemap: https://shop.example.test/sitemap.xml\n"
+
+    def http(url: str, headers=None):
+        if url.rstrip("/").endswith("/robots.txt"):
+            return 200, robots
+        if "/search?" in url:
+            return 200, _human_check_page()
+        if "sitemap" in url:
+            return 200, sitemap
+        if url.endswith("/p/OTHER"):
+            return 200, _shell_page()
+        return 404, ""
+
+    report = discovery.discover_reporting_customers(
+        session,
+        tenant_id=TENANT,
+        http_get=http,
+        apply=False,
+        run_store=MemorySitePauseStore(),
+        fetch_policy=_policy(),
+    )
+    site = report["customers"][0]["sites"][0]
+    assert site["reason"] == discovery.REASON_BOT_CHECK
+    assert site.get("proposed_listings") == 0
+
+
+def test_readable_unmatched_page_stays_not_found(monkeypatch) -> None:
+    row = _site()
+    session = _mock(monkeypatch, row)
+    sitemap = "<urlset><url><loc>https://shop.example.test/p/OTHER</loc></url></urlset>"
+
+    def http(url: str, headers=None):
+        if url.rstrip("/").endswith("/robots.txt"):
+            return 200, ROBOTS
+        if "/search?" in url:
+            raise AssertionError("fetched a robots-disallowed search")
+        if "sitemap" in url:
+            return 200, sitemap
+        if url.endswith("/p/OTHER"):
+            return 200, (
+                "<html><body><h1>Other fridge</h1>"
+                "<p>Price 199. In stock. Sold by Counter.</p>"
+                "<script type='application/ld+json'>"
+                '{"model":"OTHER99","offers":{"price":199}}'
+                "</script></body></html>"
+            )
+        return 404, ""
+
+    report = discovery.discover_reporting_customers(
+        session,
+        tenant_id=TENANT,
+        http_get=http,
+        apply=False,
+        run_store=MemorySitePauseStore(),
+        fetch_policy=_policy(),
+    )
+    site = report["customers"][0]["sites"][0]
+    assert site["reason"] == discovery.REASON_NOT_FOUND
+
+
 def test_gzip_sitemap_larger_than_five_mib_still_decodes() -> None:
     from app.services.listing_capture.web_discovery.polite import MAX_BODY_BYTES, decode_http_body
 
