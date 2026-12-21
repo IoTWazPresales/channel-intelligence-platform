@@ -765,7 +765,7 @@ def _discover_site(
             _robots_were_blocked()
             and gate.stopped is None
             and reason in {None, REASON_NOT_FOUND, REASON_NO_SEARCH}
-            and _readable_page_count() == 0
+            and (_readable_page_count() == 0 or _product_robots_refused())
         ):
             reason = REASON_ROBOTS
     elif not ready:
@@ -1057,7 +1057,7 @@ def _search_candidates(
             or config.product_url_pattern
             or ""
         )
-        tokens = [query for _kind, query in queries if query]
+        tokens = _sitemap_hit_tokens(product)
         sitemap_urls = (
             _sitemap_urls(
                 origin,
@@ -1292,9 +1292,49 @@ def _same_site(url: str, origin: str) -> bool:
     return bool(left and right and left == right)
 
 
+def _url_identity_parts(url: str) -> list[str]:
+    parts = urlsplit(url)
+    text = f"{parts.path or ''} {parts.query or ''}"
+    return [model_key(part) for part in re.split(r"[^A-Za-z0-9]+", text) if model_key(part)]
+
+
 def _token_in_url(token: str, url: str) -> bool:
-    needle = (token or "").strip().lower()
-    return bool(needle) and needle in (url or "").lower()
+    """True when the barcode or model is a whole URL segment, not a prefix of a longer code."""
+    raw = (token or "").strip()
+    if not raw:
+        return False
+    barcode = barcode_key(raw)
+    if barcode and re.fullmatch(r"[\d.\s-]+", raw):
+        hay = url or ""
+        return re.search(rf"(?<!\d){re.escape(barcode)}(?!\d)", hay) is not None
+    key = model_key(raw)
+    if len(key) < _SITEMAP_TOKEN_MIN:
+        return False
+    parts = _url_identity_parts(url)
+    for start in range(len(parts)):
+        joined = ""
+        for part in parts[start:]:
+            joined += part
+            if joined == key:
+                return True
+            if len(joined) >= len(key):
+                break
+    return False
+
+
+def _sitemap_hit_tokens(product: DimProduct) -> list[str]:
+    """Barcode, sales model, and part number. A family model is used only when no sales model exists."""
+    tokens = [query for kind, query in _identity_queries(product) if kind == "barcode" and query]
+    sales = str(getattr(product, "sales_model_name", None) or "").strip()
+    family = str(getattr(product, "model_name", None) or "").strip()
+    part = str(getattr(product, "part_number", None) or "").strip()
+    if sales and len(model_key(sales)) >= _SITEMAP_TOKEN_MIN:
+        tokens.append(sales)
+    elif family and len(model_key(family)) >= _SITEMAP_TOKEN_MIN:
+        tokens.append(family)
+    if part and len(model_key(part)) >= _SITEMAP_TOKEN_MIN:
+        tokens.append(part)
+    return tokens
 
 
 def _product_like_url(url: str, page_id_pattern: str | None) -> bool:
@@ -1522,7 +1562,7 @@ def _sitemap_token_hit_ids_from_locs(
         product = session.get(DimProduct, product_id)
         if not isinstance(product, DimProduct) or str(product.tenant_id) != tenant_id:
             continue
-        tokens = [query for _kind, query in _identity_queries(product) if query]
+        tokens = _sitemap_hit_tokens(product)
         if _locs_have_token(locs, origin, tokens):
             hits.add(int(product_id))
     return hits
@@ -1570,6 +1610,7 @@ def _sitemap_urls(
 ) -> list[str]:
     locs = _sitemap_locs(origin, http_get)
     wanted = [token for token in tokens if token and len(token) >= _SITEMAP_TOKEN_MIN]
+    wanted.sort(key=lambda item: len(model_key(item) or barcode_key(item)), reverse=True)
     matched: list[str] = []
     for token in wanted:
         hits = [
@@ -2217,9 +2258,21 @@ def _mark_robots_blocked() -> None:
         box["blocked"] = True
 
 
+def _mark_product_robots_refused() -> None:
+    box = _ROBOTS_BLOCKED.get()
+    if box is not None:
+        box["blocked"] = True
+        box["product_refused"] = True
+
+
 def _robots_were_blocked() -> bool:
     box = _ROBOTS_BLOCKED.get()
     return bool(box and box.get("blocked"))
+
+
+def _product_robots_refused() -> bool:
+    box = _ROBOTS_BLOCKED.get()
+    return bool(box and box.get("product_refused"))
 
 
 def unread_reason_from_body(body: str) -> str | None:
@@ -2289,6 +2342,8 @@ def _unread_or_not_found() -> str:
     unread = _unread_site_reason()
     if unread:
         return unread
+    if _product_robots_refused():
+        return REASON_ROBOTS
     if _robots_were_blocked() and _readable_page_count() == 0:
         return REASON_ROBOTS
     return REASON_NOT_FOUND
@@ -2331,6 +2386,8 @@ def fetch_with_robots(http_get: _HttpGet, url: str) -> tuple[int, str]:
             # robots refusal; the gate stop is the reason the Discover row should show.
             if not _fetch_cut_short():
                 _mark_robots_blocked()
+                if _product_like_url(url, None):
+                    _mark_product_robots_refused()
             return 0, ""
         status, body, location = _call_hop(http_get, current)
         if status in _REDIRECT_STATUSES and location:

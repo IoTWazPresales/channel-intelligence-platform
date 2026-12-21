@@ -271,6 +271,35 @@ def test_short_token_does_not_select_a_sitemap_url() -> None:
     assert "https://shop.example.test/p/ABCD" in chosen
 
 
+def test_family_model_is_not_a_prefix_match_inside_a_longer_code() -> None:
+    assert discovery._token_in_url(
+        "X1504VA",
+        "https://shop.example.test/asus-x1504va-i58512bl0w/p/1",
+    )
+    assert not discovery._token_in_url(
+        "X1504VA",
+        "https://shop.example.test/asus-x1504vap-i58512s0w/p/1",
+    )
+    assert discovery._token_in_url(
+        "E1504TA-N82B0W",
+        "https://shop.example.test/asus-e1504ta-n82b0w-notebook/p/1",
+    )
+    product = DimProduct(
+        id=1,
+        tenant_id=TENANT,
+        sku="sku-1",
+        name="E1504TA-N82B0W",
+        model_name="E1504TA",
+        sales_model_name="E1504TA-N82B0W",
+        part_number="90NB1542-M007D0",
+        ean="4711636287296",
+    )
+    tokens = discovery._sitemap_hit_tokens(product)
+    assert "E1504TA-N82B0W" in tokens
+    assert "E1504TA" not in tokens
+    assert "4711636287296" in tokens
+
+
 def test_uncorroborated_sitemap_page_is_not_found(monkeypatch) -> None:
     row = _site()
     session = _mock(monkeypatch, row)
