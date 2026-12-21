@@ -151,7 +151,7 @@ export function DiscoverCustomerBoard() {
                 const site = siteKey ? healthBySite.get(siteKey) : undefined;
                 const pair = siteKey ? pairByCustomerSite.get(`${customer.id}:${siteKey}`) : undefined;
                 const configured = Boolean(site?.configured);
-                const listingsDue = Number(site?.listings_due ?? pair?.listings_due ?? 0);
+                const listingsDue = Number(pair?.listings_due ?? site?.listings_due ?? 0);
                 const pendingLinks = Number(pair?.proposed_listings ?? 0);
                 const needsConfirm = configured && pendingLinks > 0 && listingsDue <= 0;
                 const reason = needsConfirm

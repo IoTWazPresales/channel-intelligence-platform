@@ -506,6 +506,99 @@ def test_configured_pair_with_unconfirmed_pages_asks_to_confirm_links() -> None:
     assert health_row["next_action"] == row["next_action"]
 
 
+def test_later_run_keeps_live_proposed_pages_for_confirm() -> None:
+    class _Session:
+        def execute(self, statement, _params=None):
+            sql = str(statement)
+
+            class _Result:
+                def scalar(self_inner):
+                    if "cst_listing_seed" in sql:
+                        return 1
+                    return 0
+
+            return _Result()
+
+    store = MemorySitePauseStore()
+    autoconfig._save_pair_setup(
+        "default",
+        [{"site_key": "incredible-co-za", "configured": True, "listings_due": 0, "probes": []}],
+        [{"tenant_id": "default", "customer_id": 12, "site_key": "incredible-co-za"}],
+        [
+            {
+                "customer_id": 12,
+                "sites": [
+                    {
+                        "site_key": "incredible-co-za",
+                        "reason": "not_found_on_site",
+                        "proposed_listings": 0,
+                    }
+                ],
+            }
+        ],
+        store,
+        session=_Session(),
+    )
+    pairs = autoconfig._load_pair_setup("default", store)
+    assert pairs is not None
+    row = pairs["12:incredible-co-za"]
+    assert row["proposed_listings"] == 1
+    assert row["setup_reason"] == "Product pages found. Confirm the links to start reading prices."
+    assert row["next_action"] == "Confirm the product-page links to start reading prices."
+
+
+def test_capture_health_shows_live_proposed_pages_when_the_pair_count_was_cleared(monkeypatch) -> None:
+    class _Session:
+        def execute(self, statement, _params=None):
+            sql = str(statement)
+
+            class _Result:
+                def scalar(self_inner):
+                    if "cst_listing_seed" in sql:
+                        return 1
+                    return 0
+
+            return _Result()
+
+    store = MemorySitePauseStore()
+    autoconfig._save_pair_setup(
+        "default",
+        [{"site_key": "incredible-co-za", "configured": True, "listings_due": 0, "probes": []}],
+        [{"tenant_id": "default", "customer_id": 12, "site_key": "incredible-co-za"}],
+        [
+            {
+                "customer_id": 12,
+                "sites": [{"site_key": "incredible-co-za", "proposed_listings": 0}],
+            }
+        ],
+        store,
+    )
+    monkeypatch.setattr(autoconfig, "_configure_tenant", lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        autoconfig,
+        "_site_health",
+        lambda *_a, **_k: [
+            {
+                "site_key": "incredible-co-za",
+                "configured": True,
+                "listings_due": 0,
+                "skipped_not_configured": 0,
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        "app.services.listing_capture.coverage.customer_coverage",
+        lambda *_a, **_k: {},
+    )
+    monkeypatch.setattr(autoconfig, "_last_poll_run", lambda *_a, **_k: None)
+    monkeypatch.setattr(autoconfig, "_last_autoconfigure_run", lambda *_a, **_k: None)
+    health = autoconfig.capture_health(_Session(), tenant_id="default", run_store=store)
+    row = health["pair_setup"][0]
+    assert row["proposed_listings"] == 1
+    assert row["setup_reason"] == "Product pages found. Confirm the links to start reading prices."
+    assert row["next_action"] == "Confirm the product-page links to start reading prices."
+
+
 def test_capture_health_marks_pair_setup_unavailable_when_the_store_fails(monkeypatch) -> None:
     class _Flaky(MemorySitePauseStore):
         def get(self, marketplace: str):

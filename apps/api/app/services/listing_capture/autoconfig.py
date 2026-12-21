@@ -589,7 +589,19 @@ def capture_health(session: Session, *, tenant_id: str, run_store=None) -> dict[
         "last_poll_run": last_poll,
         "last_autoconfigure_run": last_auto,
         "pair_setup": [
-            _pair_health_row(pair, sites) for pair in pair_setup.values()
+            _pair_health_row(
+                {
+                    **pair,
+                    "proposed_listings": _pair_proposed_listings(
+                        session,
+                        customer_id=int(pair.get("customer_id") or 0),
+                        site_key=str(pair.get("site_key") or ""),
+                        fallback=int(pair.get("proposed_listings") or 0),
+                    ),
+                },
+                sites,
+            )
+            for pair in pair_setup.values()
         ],
         "pair_setup_unavailable": loaded_pairs is None,
         "exclusions": [entry for entry in entries if entry["outcome"] != OUTCOME_CONFIGURED],
@@ -754,6 +766,38 @@ def _pair_listings_due(
     return int(count or 0)
 
 
+def _pair_proposed_listings(
+    session: Session | None, *, customer_id: int, site_key: str, fallback: int
+) -> int:
+    """Live proposed product-page seeds for one customer and site.
+
+    A later discovery run counts only the pages it proposed in that run. The
+    Discover row must keep showing pages that are still waiting for confirm.
+    """
+    if session is None or not callable(getattr(session, "execute", None)):
+        return fallback
+    try:
+        count = session.execute(
+            text(
+                """
+                SELECT count(*)
+                FROM cst_listing_seed
+                WHERE customer_id = :customer_id
+                  AND lower(trim(marketplace)) = :site_key
+                  AND status = 'proposed'
+                  AND coalesce(raw_json->>'url', '') <> ''
+                """
+            ),
+            {
+                "customer_id": int(customer_id),
+                "site_key": str(site_key).strip().lower(),
+            },
+        ).scalar()
+    except Exception:
+        return fallback
+    return int(count or 0)
+
+
 def _save_pair_setup(
     tenant_id: str,
     summary: list[dict[str, Any]],
@@ -813,6 +857,12 @@ def _save_pair_setup(
                 customer_id=int(customer_id),
                 site_key=site_key,
                 fallback=int(site.get("listings_due") or 0),
+            )
+            proposed = _pair_proposed_listings(
+                session,
+                customer_id=int(customer_id),
+                site_key=site_key,
+                fallback=proposed,
             )
             reason_code = _setup_reason_code_for(
                 configured=bool(site.get("configured")),
