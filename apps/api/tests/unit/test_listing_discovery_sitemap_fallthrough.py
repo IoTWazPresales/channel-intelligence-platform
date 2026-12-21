@@ -772,6 +772,92 @@ def test_product_sitemap_seed_is_fetched_before_browse_sitemaps() -> None:
     assert found[0] == "https://shop.example.test/p/MODEL1X"
 
 
+def test_category_products_path_is_not_a_product_page() -> None:
+    assert discovery._product_like_url("https://shop.example.test/products/blue-widget", None)
+    assert not discovery._product_like_url(
+        "https://shop.example.test/products/office-appliances/kettles", None
+    )
+    assert discovery._product_like_url("https://shop.example.test/p/123", None)
+    assert discovery._product_like_url("https://shop.example.test/asus-mb169ck-monitor", None)
+
+
+def test_token_hit_does_not_add_fallback_sitemap_pages() -> None:
+    sitemap = (
+        "<urlset>"
+        "<url><loc>https://shop.example.test/p/MODEL1X</loc></url>"
+        "<url><loc>https://shop.example.test/p/OTHER</loc></url>"
+        "</urlset>"
+    )
+    token = discovery._ROBOTS.set({})
+    cache = discovery._SITEMAP_CACHE.set({})
+    try:
+        found = discovery._sitemap_urls(
+            HOST,
+            ["MODEL1X"],
+            lambda url: (200, "User-agent: *\nAllow: /\n")
+            if url.endswith("/robots.txt")
+            else (200, sitemap)
+            if "sitemap" in url
+            else (404, ""),
+        )
+    finally:
+        discovery._SITEMAP_CACHE.reset(cache)
+        discovery._ROBOTS.reset(token)
+    assert found == ["https://shop.example.test/p/MODEL1X"]
+
+
+def test_later_sitemap_token_hit_skips_fallback_after_sitemap_is_read(monkeypatch) -> None:
+    row = _site()
+    session = _mock(monkeypatch, row)
+    products = {
+        1: DimProduct(id=1, tenant_id=TENANT, sku="sku-1", name="MODEL1X", model_name="MODEL1X"),
+        2: DimProduct(id=2, tenant_id=TENANT, sku="sku-2", name="MODEL2X", model_name="MODEL2X"),
+        3: DimProduct(id=3, tenant_id=TENANT, sku="sku-3", name="MODEL3X", model_name="MODEL3X"),
+    }
+    session.get.side_effect = lambda model, pid: products.get(pid)
+    monkeypatch.setattr(discovery, "_catalogue_product_ids", lambda *args, **kwargs: [1, 2, 3])
+    sitemap = (
+        "<urlset>"
+        "<url><loc>https://shop.example.test/p/OTHER</loc></url>"
+        "<url><loc>https://shop.example.test/p/MODEL3X</loc></url>"
+        "</urlset>"
+    )
+    seen: list[str] = []
+
+    def http(url: str, headers=None):
+        seen.append(url)
+        if url.rstrip("/").endswith("/robots.txt"):
+            return 200, ROBOTS
+        if "/search?" in url:
+            raise AssertionError("fetched a robots-disallowed search")
+        if "sitemap" in url:
+            return 200, sitemap
+        if url.endswith("/p/OTHER"):
+            return 200, "<html>no identity</html>"
+        if url.endswith("/p/MODEL3X"):
+            return 200, (
+                '<script type="application/ld+json">'
+                '{"model":"MODEL3X","offers":{"priceCurrency":"ZAR","price":199,'
+                '"availability":"https://schema.org/InStock","seller":{"name":"Counter"}}}'
+                "</script>"
+            )
+        return 404, ""
+
+    report = discovery.discover_reporting_customers(
+        session,
+        tenant_id=TENANT,
+        http_get=http,
+        apply=False,
+        run_store=MemorySitePauseStore(),
+        fetch_policy=_policy(),
+    )
+    assert report["customers"][0]["sites"][0].get("proposed_listings") == 1
+    assert any(url.endswith("/p/MODEL3X") for url in seen)
+    # Product 1 may read the fallback page once. Product 2 must not, because
+    # product 3 still has a sitemap token hit waiting.
+    assert seen.count("https://shop.example.test/p/OTHER") == 1
+
+
 def test_gzip_sitemap_larger_than_five_mib_still_decodes() -> None:
     from app.services.listing_capture.web_discovery.polite import MAX_BODY_BYTES, decode_http_body
 

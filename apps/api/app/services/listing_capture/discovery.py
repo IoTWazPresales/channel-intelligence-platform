@@ -588,6 +588,12 @@ def _discover_site(
     resumed = [pid for pid in ordered if pid > after]
     remaining = resumed or ordered
     last_product_id = after if resumed else 0
+    sitemap_hit_ids: set[int] | None = None
+    sitemap_origin = _origin_text(
+        (row.search_url_pattern or "").strip()
+        or _seed_origin(seed)
+        or (row.product_url_pattern or "")
+    )
     for product_id in remaining:
         if searched >= product_limit:
             break
@@ -616,6 +622,11 @@ def _discover_site(
         if not gate.can_send():
             last_product_id = previous_product_id
             break
+        if sitemap_hit_ids is None:
+            allow_fallback = True
+        else:
+            later_token_hit = any(pid in sitemap_hit_ids for pid in remaining if pid > product_id)
+            allow_fallback = product_id not in sitemap_hit_ids and not later_token_hit
         # A refusal or the time budget can cut a search short; its partial result must not
         # be written (it would look like "not found"), so each search has its own savepoint.
         savepoint = session.begin_nested() if apply else None
@@ -630,6 +641,7 @@ def _discover_site(
                 seed=seed,
                 http_get=http_get,
                 apply=apply,
+                allow_fallback=allow_fallback,
             )
         except Exception:
             if savepoint is not None and savepoint.is_active:
@@ -648,6 +660,16 @@ def _discover_site(
         if savepoint is not None and savepoint.is_active:
             savepoint.commit()
         searched += 1
+        if sitemap_hit_ids is None and sitemap_origin:
+            cached_locs = _cached_sitemap_locs(sitemap_origin)
+            if cached_locs is not None:
+                sitemap_hit_ids = _sitemap_token_hit_ids_from_locs(
+                    session,
+                    remaining,
+                    locs=cached_locs,
+                    origin=sitemap_origin,
+                    tenant_id=tenant_id,
+                )
         row = _load_site(session, tenant_id, site_key) or row
         if outcome["created"]:
             created += 1
@@ -698,6 +720,7 @@ def _find_and_propose(
     seed: dict[str, Any],
     http_get: _HttpGet,
     apply: bool,
+    allow_fallback: bool = True,
 ) -> dict[str, Any]:
     config = site_config_from_row(row).for_customer(int(customer.id))
     remembered = confirmed_link(session, int(row.id), int(product.id))
@@ -753,6 +776,7 @@ def _find_and_propose(
             http_get,
             origin_hint=origin_hint,
             search_blocked=search_blocked,
+            allow_fallback=allow_fallback,
         )
     finally:
         _SITEMAP_READ.reset(sitemap_token)
@@ -910,6 +934,7 @@ def _search_candidates(
     *,
     origin_hint: str | None = None,
     search_blocked: bool = False,
+    allow_fallback: bool = True,
 ) -> list[dict[str, Any]]:
     queries = _identity_queries(product)
     found: list[dict[str, Any]] = []
@@ -957,6 +982,7 @@ def _search_candidates(
                 http_get,
                 page_id_pattern=getattr(config, "page_id_pattern", None),
                 product_id=int(product.id),
+                allow_fallback=allow_fallback,
             )
             if origin and tokens
             else []
@@ -1188,9 +1214,12 @@ def _token_in_url(token: str, url: str) -> bool:
 
 def _product_like_url(url: str, page_id_pattern: str | None) -> bool:
     path = urlsplit(url).path or ""
+    parts = [part for part in path.split("/") if part]
+    # /products/<handle> is a product page. /products/<dept>/<category> is a listing.
+    if parts and parts[0].lower() in {"product", "products"}:
+        return len(parts) == 2
     if _PRODUCT_PATH.search(path):
         return True
-    parts = [part for part in path.split("/") if part]
     if len(parts) == 1 and "-" in parts[0]:
         return True
     if page_id_pattern:
@@ -1201,14 +1230,7 @@ def _product_like_url(url: str, page_id_pattern: str | None) -> bool:
     return False
 
 
-def _sitemap_urls(
-    origin: str,
-    tokens: list[str],
-    http_get: _HttpGet,
-    *,
-    page_id_pattern: str | None = None,
-    product_id: int | None = None,
-) -> list[str]:
+def _sitemap_locs(origin: str, http_get: _HttpGet) -> list[str]:
     from app.services.listing_capture.web_discovery.sitemaps import sitemap_page_urls
 
     host = urlsplit(origin).netloc.lower()
@@ -1217,40 +1239,94 @@ def _sitemap_urls(
     cache_key = f"{scheme}://{host}"
     if isinstance(cache, dict) and cache_key in cache:
         cached_locs, cached_read = cache[cache_key]
-        locs = list(cached_locs)
         if cached_read:
             _mark_sitemap_read()
-    else:
-        rules = _robots_for(http_get, f"{scheme}://{host}/")
-        seeds = [item for item in (rules.sitemaps or []) if item]
-        default = origin.rstrip("/") + "/sitemap.xml"
-        if default not in seeds:
-            seeds.append(default)
-        seeds = sorted(
-            seeds,
-            key=lambda item: 0 if "product" in (urlsplit(item).path or "").lower() else 1,
-        )
-        read_box = {"read": False}
-        read_token = _SITEMAP_READ.set(read_box)
-        fetches = {"n": 0}
+        return list(cached_locs)
+    rules = _robots_for(http_get, f"{scheme}://{host}/")
+    seeds = [item for item in (rules.sitemaps or []) if item]
+    default = origin.rstrip("/") + "/sitemap.xml"
+    if default not in seeds:
+        seeds.append(default)
+    seeds = sorted(
+        seeds,
+        key=lambda item: 0 if "product" in (urlsplit(item).path or "").lower() else 1,
+    )
+    read_box = {"read": False}
+    read_token = _SITEMAP_READ.set(read_box)
+    fetches = {"n": 0}
 
-        def capped_fetch(url: str) -> tuple[int, str]:
-            if fetches["n"] >= _SITEMAP_DOC_CAP:
-                return 0, ""
-            fetches["n"] += 1
-            return _sitemap_fetch(http_get, url)
+    def capped_fetch(url: str) -> tuple[int, str]:
+        if fetches["n"] >= _SITEMAP_DOC_CAP:
+            return 0, ""
+        fetches["n"] += 1
+        return _sitemap_fetch(http_get, url)
 
-        try:
-            locs = sitemap_page_urls(
-                seeds, capped_fetch, max_children=_SITEMAP_CHILD_CAP
-            )
-            sitemap_read = bool(read_box.get("read"))
-        finally:
-            _SITEMAP_READ.reset(read_token)
-        if sitemap_read:
-            _mark_sitemap_read()
-        if isinstance(cache, dict) and not _fetch_cut_short():
-            cache[cache_key] = (list(locs), sitemap_read)
+    try:
+        locs = sitemap_page_urls(seeds, capped_fetch, max_children=_SITEMAP_CHILD_CAP)
+        sitemap_read = bool(read_box.get("read"))
+    finally:
+        _SITEMAP_READ.reset(read_token)
+    if sitemap_read:
+        _mark_sitemap_read()
+    if isinstance(cache, dict) and not _fetch_cut_short():
+        cache[cache_key] = (list(locs), sitemap_read)
+    return list(locs)
+
+
+def _locs_have_token(locs: list[str], origin: str, tokens: list[str]) -> bool:
+    wanted = [token for token in tokens if token and len(token) >= _SITEMAP_TOKEN_MIN]
+    return any(
+        _same_site(loc, origin) and _token_in_url(token, loc)
+        for token in wanted
+        for loc in locs
+    )
+
+
+def _cached_sitemap_locs(origin: str) -> list[str] | None:
+    host = urlsplit(origin).netloc.lower()
+    scheme = urlsplit(origin).scheme or "https"
+    cache = _SITEMAP_CACHE.get()
+    cache_key = f"{scheme}://{host}"
+    if isinstance(cache, dict) and cache_key in cache:
+        cached_locs, _cached_read = cache[cache_key]
+        return list(cached_locs)
+    if isinstance(cache, dict):
+        for key, (cached_locs, _cached_read) in cache.items():
+            if _same_site(key, origin):
+                return list(cached_locs)
+    return None
+
+
+def _sitemap_token_hit_ids_from_locs(
+    session: Session,
+    product_ids: list[int],
+    *,
+    locs: list[str],
+    origin: str,
+    tenant_id: str,
+) -> set[int]:
+    """Product ids whose barcode or model appears in a sitemap URL."""
+    hits: set[int] = set()
+    for product_id in product_ids:
+        product = session.get(DimProduct, product_id)
+        if not isinstance(product, DimProduct) or str(product.tenant_id) != tenant_id:
+            continue
+        tokens = [query for _kind, query in _identity_queries(product) if query]
+        if _locs_have_token(locs, origin, tokens):
+            hits.add(int(product_id))
+    return hits
+
+
+def _sitemap_urls(
+    origin: str,
+    tokens: list[str],
+    http_get: _HttpGet,
+    *,
+    page_id_pattern: str | None = None,
+    product_id: int | None = None,
+    allow_fallback: bool = True,
+) -> list[str]:
+    locs = _sitemap_locs(origin, http_get)
     wanted = [token for token in tokens if token and len(token) >= _SITEMAP_TOKEN_MIN]
     matched: list[str] = []
     for token in wanted:
@@ -1260,21 +1336,22 @@ def _sitemap_urls(
             if _same_site(loc, origin) and _token_in_url(token, loc) and loc not in matched
         ]
         matched.extend(hits[:3])
-    if len(matched) < _SITEMAP_CORROBORATE:
-        fallback = [
-            loc
-            for loc in locs
-            if loc not in matched
-            and _same_site(loc, origin)
-            and _product_like_url(loc, page_id_pattern)
-        ]
-        if fallback and product_id:
-            start = int(product_id) % len(fallback)
-            fallback = fallback[start:] + fallback[:start]
-        for loc in fallback:
-            matched.append(loc)
-            if len(matched) >= _SITEMAP_CORROBORATE:
-                break
+    if matched or not allow_fallback:
+        return matched[:_SITEMAP_CORROBORATE]
+    fallback = [
+        loc
+        for loc in locs
+        if loc not in matched
+        and _same_site(loc, origin)
+        and _product_like_url(loc, page_id_pattern)
+    ]
+    if fallback and product_id:
+        start = int(product_id) % len(fallback)
+        fallback = fallback[start:] + fallback[:start]
+    for loc in fallback:
+        matched.append(loc)
+        if len(matched) >= _SITEMAP_CORROBORATE:
+            break
     return matched[:_SITEMAP_CORROBORATE]
 
 
