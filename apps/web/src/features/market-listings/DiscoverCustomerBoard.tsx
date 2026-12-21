@@ -39,6 +39,8 @@ type PairSetup = {
   setup_reason?: string | null;
   next_action?: string | null;
   finished_at?: string | null;
+  continuation_status?: string | null;
+  poll_status?: string | null;
 };
 
 type DiscoveryRow = {
@@ -52,6 +54,7 @@ type CaptureHealth = {
   configured?: DiscoveryRow[];
   pair_setup?: PairSetup[];
   pair_setup_unavailable?: boolean;
+  continuation_unavailable?: boolean;
   data_unavailable?: boolean;
 };
 
@@ -87,7 +90,16 @@ export function DiscoverCustomerBoard() {
   const health = useQuery({
     queryKey: ['listing-capture', 'capture-health'],
     queryFn: ({ signal }) => apiGet<CaptureHealth>('/api/v1/listing-capture/capture-health', { signal }),
-    refetchInterval: () => (setupWatchUntil != null && Date.now() < setupWatchUntil ? 4000 : false),
+    refetchInterval: (query) => {
+      if (setupWatchUntil != null && Date.now() < setupWatchUntil) return 4000;
+      const pending = (query.state.data?.pair_setup ?? []).some(
+        (pair) => pair.continuation_status === 'queued'
+          || pair.continuation_status === 'running'
+          || pair.poll_status === 'queued'
+          || pair.poll_status === 'running',
+      );
+      return pending ? 4000 : false;
+    },
   });
   const proposed = useSiteCandidates('proposed');
   const confirmed = useSiteCandidates('confirmed');
@@ -95,11 +107,18 @@ export function DiscoverCustomerBoard() {
     queryKey: ['listing-capture', 'link-queue'],
     queryFn: ({ signal }) => apiGet<LinkQueue>('/api/v1/listing-capture/link-queue', { signal }),
   });
-  const siteByCustomer = useMemo(() => {
-    const map = new Map<number, string>();
+  const sitesByCustomer = useMemo(() => {
+    const map = new Map<number, string[]>();
+    const add = (customerId: number, siteKey: string | null | undefined) => {
+      if (!siteKey) return;
+      const current = map.get(customerId) ?? [];
+      if (!current.includes(siteKey)) current.push(siteKey);
+      map.set(customerId, current);
+    };
     for (const row of [...(health.data?.configured ?? []), ...(health.data?.exclusions ?? [])]) {
-      if (row.site_key && !map.has(row.customer_id)) map.set(row.customer_id, row.site_key);
+      add(row.customer_id, row.site_key);
     }
+    for (const pair of health.data?.pair_setup ?? []) add(pair.customer_id, pair.site_key);
     return map;
   }, [health.data]);
   const healthBySite = useMemo(() => {
@@ -145,23 +164,56 @@ export function DiscoverCustomerBoard() {
             </TableHead>
             <TableBody>
               {rows.map((customer) => {
-                const healthFailed = health.isError || health.data?.data_unavailable === true;
-                const siteKey = siteByCustomer.get(customer.id) ?? null;
+                const healthFailed = health.isError || health.data?.data_unavailable === true
+                  || health.data?.continuation_unavailable === true;
+                const customerSites = sitesByCustomer.get(customer.id) ?? [];
+                const siteKey = customerSites[0] ?? null;
                 const domain = domainByCustomer.get(customer.id) ?? null;
                 const site = siteKey ? healthBySite.get(siteKey) : undefined;
-                const pair = siteKey ? pairByCustomerSite.get(`${customer.id}:${siteKey}`) : undefined;
+                const customerPairs = customerSites
+                  .map((key) => pairByCustomerSite.get(`${customer.id}:${key}`))
+                  .filter((row): row is PairSetup => Boolean(row));
+                const failedPair = customerPairs.find((row) =>
+                  row.continuation_status === 'enqueue_failed'
+                  || row.continuation_status === 'interrupted'
+                  || row.poll_status === 'failed'
+                  || row.poll_status === 'partial'
+                  || row.poll_status === 'blocked'
+                  || row.poll_status === 'lost'
+                  || row.poll_status === 'read_failed'
+                  || row.poll_status === 'skipped',
+                );
+                const pendingPair = customerPairs.find((row) =>
+                  row.continuation_status === 'queued'
+                  || row.continuation_status === 'running'
+                  || row.poll_status === 'queued'
+                  || row.poll_status === 'running',
+                );
+                const pair = failedPair ?? pendingPair ?? (siteKey ? pairByCustomerSite.get(`${customer.id}:${siteKey}`) : undefined);
+                const actionSiteKey = pair?.site_key ?? siteKey;
                 const configured = Boolean(site?.configured);
                 const listingsDue = Number(pair?.listings_due ?? site?.listings_due ?? 0);
                 const pendingLinks = Number(pair?.proposed_listings ?? 0);
-                const needsConfirm = configured && pendingLinks > 0 && listingsDue <= 0;
-                const reason = needsConfirm
+                const continuation = pair?.continuation_status ?? null;
+                const pollStatus = pair?.poll_status ?? null;
+                const setupPending = continuation === 'queued' || continuation === 'running'
+                  || pollStatus === 'queued' || pollStatus === 'running';
+                const setupFailed = continuation === 'enqueue_failed' || continuation === 'interrupted'
+                  || pollStatus === 'failed' || pollStatus === 'partial' || pollStatus === 'blocked'
+                  || pollStatus === 'lost' || pollStatus === 'read_failed' || pollStatus === 'skipped';
+                const needsConfirm = configured && pendingLinks > 0 && listingsDue <= 0 && !setupPending && !setupFailed;
+                const reason = setupPending || setupFailed
+                  ? (pair?.setup_reason || (setupPending ? 'Reader setup is queued' : 'Reader setup could not be queued'))
+                  : needsConfirm
                   ? (pair?.setup_reason || 'Product pages found. Confirm the links to start reading prices.')
                   : configured
                     ? 'Configured'
                     : health.data?.pair_setup_unavailable
                       ? 'Setup reasons could not be loaded'
                       : (pair?.setup_reason || 'Reader setup has not run yet');
-                const nextAction = needsConfirm
+                const nextAction = setupPending || setupFailed
+                  ? (pair?.next_action || (setupPending ? 'Wait for reader setup to finish.' : 'Set up the reader.'))
+                  : needsConfirm
                   ? (pair?.next_action || 'Confirm the product-page links to start reading prices.')
                   : configured
                     ? 'None'
@@ -174,14 +226,18 @@ export function DiscoverCustomerBoard() {
                   ? 'Setup reasons could not be loaded'
                   : !siteKey
                     ? 'No site yet'
-                    : needsConfirm
+                    : setupPending || setupFailed
+                      ? reason
+                      : needsConfirm
                       ? reason
                       : configured
                         ? 'Configured'
                         : reason;
                 const next = healthFailed
                   ? 'Refresh this page. If it stays, set up the reader again.'
-                  : needsConfirm
+                  : setupPending || setupFailed
+                    ? nextAction
+                    : needsConfirm
                     ? nextAction
                     : review > 0
                       ? `Review ${review}`
@@ -190,9 +246,9 @@ export function DiscoverCustomerBoard() {
                         : configured
                           ? 'None'
                           : nextAction;
-                const settingUp = setup.isPending
+                const settingUp = setupPending || (setup.isPending
                   && setup.variables?.customer_id === customer.id
-                  && setup.variables?.site_key === siteKey;
+                  && setup.variables?.site_key === actionSiteKey);
                 const open = openId === customer.id;
                 return (
                   <Fragment key={customer.id}>
@@ -231,18 +287,23 @@ export function DiscoverCustomerBoard() {
                       <TableCell data-testid={`discover-customer-next-${customer.id}`}>
                         <Stack spacing={0.5} alignItems="flex-start">
                           <Typography variant="body2">{next}</Typography>
-                          {canEdit && siteKey && !healthFailed && (!configured || listingsDue < 2) ? (
+                          {canEdit && actionSiteKey && !healthFailed && !setupPending && (!configured || listingsDue < 2 || setupFailed) ? (
                             <Button
                               size="small"
                               data-testid={`discover-customer-setup-${customer.id}`}
                               disabled={settingUp}
                               onClick={(event) => {
                                 event.stopPropagation();
-                                setup.mutate({ customer_id: customer.id, site_key: siteKey });
+                                setup.mutate({ customer_id: customer.id, site_key: actionSiteKey });
                               }}
                             >
-                              {settingUp ? 'Setting up…' : configured ? 'Search more product pages' : 'Set up reader'}
+                              {settingUp ? 'Setting up…' : setupFailed ? `Set up reader for ${actionSiteKey}` : configured ? 'Search more product pages' : 'Set up reader'}
                             </Button>
+                          ) : null}
+                          {failedPair && failedPair.site_key !== siteKey ? (
+                            <Typography variant="caption" data-testid={`discover-customer-failed-site-${customer.id}`}>
+                              {customer.customer_name} · {failedPair.site_key}: {failedPair.setup_reason || 'Reader setup could not be queued'}
+                            </Typography>
                           ) : null}
                           {needsConfirm ? (
                             <Button
@@ -257,7 +318,7 @@ export function DiscoverCustomerBoard() {
                           ) : null}
                           {setup.isError
                             && setup.variables?.customer_id === customer.id
-                            && setup.variables?.site_key === siteKey ? (
+                            && setup.variables?.site_key === actionSiteKey ? (
                             <Typography variant="caption" color="error" data-testid={`discover-customer-setup-error-${customer.id}`}>
                               {safeDisplayError(setup.error) || 'Reader setup could not be started.'}
                             </Typography>

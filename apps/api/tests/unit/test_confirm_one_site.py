@@ -369,14 +369,18 @@ def test_confirm_endpoint_dispatches_only_the_confirmed_pair(monkeypatch) -> Non
     monkeypatch.setattr(
         endpoint,
         "dispatch_autoconfigure",
-        lambda tenant_id, customer_id=None, site_key=None: dispatched.append(
+        lambda tenant_id, customer_id=None, site_key=None, **_kwargs: dispatched.append(
             {"tenant_id": tenant_id, "customer_id": customer_id, "site_key": site_key}
-        ),
+        )
+        or {"queued": True, "run_at": "2026-12-21T10:00:00+00:00", "status": "queued"},
     )
     body = endpoint.post_site_candidate(
         9, endpoint.CandidateDecisionBody(action="confirm"), user={"role": "steward"}
     )
-    assert body == {"id": 9, "status": "confirmed", "site_created": True}
+    assert body["id"] == 9
+    assert body["status"] == "confirmed"
+    assert body["site_created"] is True
+    assert body["setup"]["queued"] is True
     assert dispatched == [
         {
             "tenant_id": TENANT,
@@ -404,9 +408,27 @@ def test_apply_endpoint_dispatches_each_confirmed_pair(monkeypatch) -> None:
         def rollback(self) -> None:
             return None
 
+        def execute(self, *_a, **_k):
+            return self
+
+        def scalars(self, *_a, **_k):
+            return self
+
+        def all(self):
+            return []
+
+        def scalar(self, *_a, **_k):
+            return None
+
     monkeypatch.setattr(endpoint, "SessionLocal", lambda: _Session())
     monkeypatch.setattr(endpoint, "tenant_id_from_user", lambda _user: TENANT)
     monkeypatch.setattr(endpoint, "get_plan_store", lambda: object())
+    from app.services.listing_capture.site_pause import MemorySitePauseStore
+
+    monkeypatch.setattr(
+        "app.services.listing_capture.autoconfig_schedule.default_continuation_store",
+        lambda: MemorySitePauseStore(),
+    )
     monkeypatch.setattr(
         endpoint.web_apply,
         "apply_plan",
@@ -421,9 +443,10 @@ def test_apply_endpoint_dispatches_each_confirmed_pair(monkeypatch) -> None:
     monkeypatch.setattr(
         endpoint,
         "dispatch_autoconfigure",
-        lambda tenant_id, customer_id=None, site_key=None: dispatched.append(
+        lambda tenant_id, customer_id=None, site_key=None, **_kwargs: dispatched.append(
             {"tenant_id": tenant_id, "customer_id": customer_id, "site_key": site_key}
-        ),
+        )
+        or {"queued": True, "run_at": "2026-12-21T10:00:00+00:00", "status": "queued"},
     )
     endpoint.post_apply("preview-1", user={"role": "steward"})
     assert dispatched == [

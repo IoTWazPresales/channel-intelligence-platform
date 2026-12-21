@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
 
@@ -27,8 +27,16 @@ vi.mock('./ListingLinksLens', () => ({
   ),
 }));
 
-const { apiPost } = vi.hoisted(() => ({
+const { apiPost, healthState } = vi.hoisted(() => ({
   apiPost: vi.fn(async (_path: string, _body?: unknown) => ({ queued: true, run_at: '2026-12-20T20:00:00Z' })),
+  healthState: {
+    queuedTakealot: false,
+    failedSecondSite: false,
+    queuedPoll: false,
+    runningPoll: false,
+    readFailed: false,
+    secondaryRunning: false,
+  },
 }));
 
 vi.mock('@/lib/api', () => ({
@@ -52,11 +60,39 @@ vi.mock('@/lib/api', () => ({
         exclusions: [
           { customer_id: 18, site_key: 'computermania-co-za' },
           { customer_id: 20, site_key: 'takealot' },
+          ...(healthState.failedSecondSite || healthState.secondaryRunning
+            ? [{ customer_id: 20, site_key: 'takealot-marketplace' }]
+            : []),
         ],
         configured: [
           { customer_id: 12, site_key: 'incredible-co-za' },
         ],
         pair_setup: [
+          ...(healthState.failedSecondSite
+            ? [{
+                customer_id: 20,
+                site_key: 'takealot-marketplace',
+                configured: false,
+                listings_due: 0,
+                proposed_listings: 0,
+                setup_reason: 'Reader setup could not be queued',
+                next_action: 'Set up the reader.',
+                continuation_status: 'enqueue_failed',
+              }]
+            : []),
+          ...(healthState.secondaryRunning
+            ? [{
+                customer_id: 20,
+                site_key: 'takealot-marketplace',
+                configured: true,
+                listings_due: 2,
+                proposed_listings: 0,
+                setup_reason: 'Price check is running',
+                next_action: 'Wait for the price check. A running check is not an observation yet.',
+                continuation_status: 'finished',
+                poll_status: 'running',
+              }]
+            : []),
           {
             customer_id: 12,
             site_key: 'incredible-co-za',
@@ -78,10 +114,35 @@ vi.mock('@/lib/api', () => ({
           {
             customer_id: 20,
             site_key: 'takealot',
-            configured: false,
-            setup_reason: 'Page did not match the product',
-            next_action: 'Open the listing and check that the page is the right product.',
+            setup_reason: healthState.readFailed
+              ? 'Price check could not read some listings'
+              : healthState.runningPoll
+              ? 'Price check is running'
+              : healthState.queuedPoll
+              ? 'Price check is queued'
+              : healthState.queuedTakealot ? 'Reader setup is queued' : 'Page did not match the product',
+            next_action: healthState.readFailed
+              ? 'Set up the reader to retry the listings that were not read.'
+              : healthState.runningPoll
+              ? 'Wait for the price check. A running check is not an observation yet.'
+              : healthState.queuedPoll
+              ? 'Wait for the price check. A queued check is not an observation yet.'
+              : healthState.queuedTakealot
+              ? 'Wait for reader setup to finish.'
+              : 'Open the listing and check that the page is the right product.',
             finished_at: '2026-12-20T19:00:00Z',
+            continuation_status: healthState.queuedTakealot
+              ? 'queued'
+              : healthState.queuedPoll || healthState.runningPoll || healthState.readFailed
+                ? 'finished'
+                : null,
+            poll_status: healthState.readFailed
+              ? 'read_failed'
+              : healthState.runningPoll
+                ? 'running'
+                : healthState.queuedPoll ? 'queued' : null,
+            configured: healthState.readFailed,
+            listings_due: healthState.readFailed ? 2 : 0,
           },
         ],
       };
@@ -101,6 +162,15 @@ vi.mock('@/lib/api', () => ({
 }));
 
 describe('Discover customer board', () => {
+  beforeEach(() => {
+    healthState.queuedTakealot = false;
+    healthState.failedSecondSite = false;
+    healthState.queuedPoll = false;
+    healthState.runningPoll = false;
+    healthState.readFailed = false;
+    healthState.secondaryRunning = false;
+  });
+
   it('shows one row with the site reason and opens the customer detail', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderWithProviders(
@@ -149,6 +219,59 @@ describe('Discover customer board', () => {
     });
   });
 
+  it('keeps refreshing a queued price check after reload', async () => {
+    healthState.queuedPoll = true;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={client}>
+        <DiscoverCustomerBoard />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId('discover-customer-status-20')).toHaveTextContent(
+      'Price check is queued',
+    );
+    expect(screen.queryByTestId('discover-customer-setup-20')).not.toBeInTheDocument();
+    healthState.queuedPoll = false;
+  });
+
+  it('shows a queued reader setup after reload instead of a finished reason', async () => {
+    healthState.queuedTakealot = true;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={client}>
+        <DiscoverCustomerBoard />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId('discover-customer-status-20')).toHaveTextContent(
+      'Reader setup is queued',
+    );
+    expect(screen.getByTestId('discover-customer-next-20')).toHaveTextContent(
+      'Wait for reader setup to finish.',
+    );
+    expect(screen.queryByTestId('discover-customer-setup-20')).not.toBeInTheDocument();
+    healthState.queuedTakealot = false;
+  });
+
+  it('shows a failed second site and retries that pair without confirming again', async () => {
+    healthState.failedSecondSite = true;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={client}>
+        <DiscoverCustomerBoard />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId('discover-customer-failed-site-20')).toHaveTextContent(
+      'Takealot · takealot-marketplace',
+    );
+    fireEvent.click(screen.getByTestId('discover-customer-setup-20'));
+    await waitFor(() => {
+      expect(apiPost).toHaveBeenCalledWith('/api/v1/listing-capture/sites/setup', {
+        customer_id: 20,
+        site_key: 'takealot-marketplace',
+      });
+    });
+  });
+
   it('shows the confirm action when a configured site still has unconfirmed product pages', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     renderWithProviders(
@@ -173,5 +296,59 @@ describe('Discover customer board', () => {
         site_key: 'incredible-co-za',
       });
     });
+  });
+
+  it('refreshes a mounted queued price check to running, failure and targeted retry', async () => {
+    healthState.queuedPoll = true;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={client}>
+        <DiscoverCustomerBoard />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId('discover-customer-status-20')).toHaveTextContent(
+      'Price check is queued',
+    );
+    healthState.queuedPoll = false;
+    healthState.runningPoll = true;
+    await waitFor(() => expect(screen.getByTestId('discover-customer-status-20')).toHaveTextContent(
+      'Price check is running',
+    ), { timeout: 6500 });
+    expect(screen.queryByTestId('discover-customer-setup-20')).not.toBeInTheDocument();
+    healthState.runningPoll = false;
+    healthState.readFailed = true;
+    await waitFor(() => expect(screen.getByTestId('discover-customer-status-20')).toHaveTextContent(
+      'Price check could not read some listings',
+    ), { timeout: 6500 });
+    expect(screen.getByTestId('discover-customer-setup-20')).toHaveTextContent(
+      'Set up reader for takealot',
+    );
+    apiPost.mockImplementationOnce(async () => {
+      healthState.readFailed = false;
+      healthState.queuedPoll = true;
+      return { queued: true, run_at: '2026-12-21T10:00:00Z' };
+    });
+    fireEvent.click(screen.getByTestId('discover-customer-setup-20'));
+    await waitFor(() => {
+      expect(apiPost).toHaveBeenLastCalledWith('/api/v1/listing-capture/sites/setup', {
+        customer_id: 20, site_key: 'takealot',
+      });
+      expect(screen.getByTestId('discover-customer-status-20')).toHaveTextContent('Price check is queued');
+      expect(screen.queryByTestId('discover-customer-setup-20')).not.toBeInTheDocument();
+    });
+  }, 20_000);
+
+  it('selects a secondary site whose price check is still running', async () => {
+    healthState.secondaryRunning = true;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={client}>
+        <DiscoverCustomerBoard />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId('discover-customer-status-20')).toHaveTextContent(
+      'Price check is running',
+    );
+    expect(screen.queryByTestId('discover-customer-setup-20')).not.toBeInTheDocument();
   });
 });

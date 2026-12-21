@@ -2,14 +2,14 @@
 
 import { Alert, Button, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { apiGet } from '@/lib/api';
 import { useCurrentUser } from '@/features/shell/useCurrentUser';
 import { StatusChip } from '@/features/workbench-ui/controls';
 import { HeadlineFigure, HeadlineStrip } from '@/features/workbench-ui/HeadlineFigure';
 
-import { useDecideSiteCandidate, useSiteCandidates } from './discoveryApi';
+import { useDecideSiteCandidate, useRetryPairSetup, useSiteCandidates } from './discoveryApi';
 import { customersListUrl } from './listingCustomerScope';
 
 type NewestObservation = {
@@ -160,6 +160,30 @@ export function ListingCaptureHealth() {
   const canEdit = me.data?.role === 'admin' || me.data?.role === 'steward';
   const siteCandidates = useSiteCandidates();
   const decideSite = useDecideSiteCandidate();
+  const setup = useRetryPairSetup();
+  const [setupOutcome, setSetupOutcome] = useState<{
+    customer_id: number;
+    site_key: string;
+    queued?: boolean;
+    reason?: string | null;
+  } | null>(null);
+  const retryMatched = Boolean(
+    setup.isSuccess
+    && setupOutcome
+    && setup.variables?.customer_id === setupOutcome.customer_id
+    && setup.variables?.site_key === setupOutcome.site_key,
+  );
+  useEffect(() => {
+    const next = decideSite.data?.setup;
+    if (decideSite.isSuccess && next?.customer_id != null && next.site_key) {
+      setSetupOutcome({
+        customer_id: Number(next.customer_id),
+        site_key: String(next.site_key),
+        queued: next.queued,
+        reason: next.reason,
+      });
+    }
+  }, [decideSite.data, decideSite.isSuccess]);
   const candidatesByCustomer = useMemo(() => {
     const m = new Map<number, { id: number; domain: string }>();
     for (const item of siteCandidates.data?.items ?? []) {
@@ -246,6 +270,48 @@ export function ListingCaptureHealth() {
       {discovery.length === 0 && !health.isLoading && !unavailable ? (
         <Typography variant="body2" data-testid="listing-capture-health-discovery-empty">
           No link-pattern status yet.
+        </Typography>
+      ) : null}
+      {setupOutcome
+        && (
+          setupOutcome.reason === 'enqueue_failed'
+          || (
+            setup.isError
+            && setup.variables?.customer_id === setupOutcome.customer_id
+            && setup.variables?.site_key === setupOutcome.site_key
+          )
+        )
+        && !retryMatched ? (
+        <Alert severity="warning" data-testid={`listing-capture-health-setup-failed-${setupOutcome.customer_id}`}>
+          Customer {setupOutcome.customer_id} · {setupOutcome.site_key}: site confirmed. Reader setup could not be queued.
+          {canEdit ? (
+            <Button
+              size="small"
+              data-testid={`listing-capture-health-retry-setup-${setupOutcome.customer_id}`}
+              disabled={setup.isPending}
+              onClick={() => setup.mutate({
+                customer_id: setupOutcome.customer_id,
+                site_key: setupOutcome.site_key,
+              })}
+            >
+              Set up reader
+            </Button>
+          ) : null}
+          {setup.isError
+            && setup.variables?.customer_id === setupOutcome.customer_id
+            && setup.variables?.site_key === setupOutcome.site_key ? (
+            <Typography variant="caption" display="block">Reader setup could not be queued. Try again.</Typography>
+          ) : null}
+        </Alert>
+      ) : null}
+      {setupOutcome && retryMatched ? (
+        <Typography variant="caption" data-testid={`listing-capture-health-setup-retried-${setupOutcome.customer_id}`}>
+          Customer {setupOutcome.customer_id} · {setupOutcome.site_key}: reader setup is queued.
+        </Typography>
+      ) : null}
+      {setupOutcome && setupOutcome.queued && setupOutcome.reason !== 'enqueue_failed' && !retryMatched ? (
+        <Typography variant="caption" data-testid={`listing-capture-health-setup-queued-${setupOutcome.customer_id}`}>
+          Customer {setupOutcome.customer_id} · {setupOutcome.site_key}: reader setup is queued.
         </Typography>
       ) : null}
       {discovery.map((row) => {

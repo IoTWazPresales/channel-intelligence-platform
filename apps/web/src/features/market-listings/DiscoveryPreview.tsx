@@ -5,7 +5,7 @@ import {
   DialogActions, DialogContent, DialogTitle, LinearProgress, Link, Stack, Table,
   TableBody, TableCell, TableContainer, TableHead, TableRow, Typography,
 } from '@mui/material';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { Panel } from '@/features/workbench-ui/Panel';
 
@@ -15,7 +15,7 @@ import { apiGet } from '@/lib/api';
 
 import {
   discoveryError, discoveryReason, type DiscoveryPage, type DiscoveryProvider,
-  useApplyDiscoveryPreview, useDiscoveryPreview, useSiteCandidates, webUrl,
+  useApplyDiscoveryPreview, useDiscoveryPreview, useRetryPairSetup, useSiteCandidates, webUrl,
 } from './discoveryApi';
 import { DiscoveryEvidence } from './SiteCandidatesQueue';
 
@@ -106,6 +106,7 @@ export function DiscoveryPreview({
 }) {
   const preview = useDiscoveryPreview(previewId);
   const apply = useApplyDiscoveryPreview(previewId);
+  const retrySetup = useRetryPairSetup();
   const waitingSites = useSiteCandidates('proposed');
   const waitingLinks = useQuery({
     queryKey: ['listing-capture', 'link-queue'],
@@ -114,6 +115,13 @@ export function DiscoveryPreview({
   });
   const [confirm, setConfirm] = useState(false);
   const [showAppliedDetail, setShowAppliedDetail] = useState(false);
+  const [retriedPairs, setRetriedPairs] = useState<string[]>([]);
+  useEffect(() => {
+    const pair = retrySetup.variables;
+    if (!retrySetup.isSuccess || pair?.customer_id == null || !pair.site_key) return;
+    const key = `${pair.customer_id}:${pair.site_key}`;
+    setRetriedPairs((current) => (current.includes(key) ? current : [...current, key]));
+  }, [retrySetup.isSuccess, retrySetup.variables]);
   const plan = preview.data;
   const result = plan?.result;
   const applied = apply.data ?? plan?.applied;
@@ -161,12 +169,61 @@ export function DiscoveryPreview({
         {apply.isError ? <Alert severity="error">{discoveryError(apply.error)} Retry Apply to check the saved result, or start a new preview if requested.</Alert> : null}
         {applied ? (
           <Alert severity="success" data-testid="discovery-applied">
-            Added: {applied.sites_confirmed} sites confirmed ({applied.sites_created} new), {applied.pages_linked} pages, {applied.listings_linked} listings.
-            {' '}Sent to review: {applied.sites_queued} sites, {applied.pages_queued} pages, {applied.listings_queued} listings.
-            {' '}Waiting now: {queuesReady ? queueNow : 'checking'}.
-            {applied.skipped.map((item) => (
+            {applied.counts_unavailable ? (
+              <Typography variant="body2">Saved counts could not be reloaded. The confirmed sites are kept.</Typography>
+            ) : (
+              <>
+                Added: {applied.sites_confirmed} sites confirmed ({applied.sites_created} new), {applied.pages_linked} pages, {applied.listings_linked} listings.
+                {' '}Sent to review: {applied.sites_queued} sites, {applied.pages_queued} pages, {applied.listings_queued} listings.
+                {' '}Waiting now: {queuesReady ? queueNow : 'checking'}.
+              </>
+            )}
+            {(Array.isArray(applied.skipped) ? applied.skipped : []).map((item) => (
               <Typography key={item.item_id} variant="body2">Skipped {item.item_id}: {discoveryReason(item.reason)}</Typography>
             ))}
+            {(applied.setup_dispatches ?? []).filter((row) => (
+              row.reason === 'enqueue_failed'
+              || row.status === 'enqueue_failed'
+              || row.reason === 'dispatch_unknown'
+              || row.status === 'unknown'
+            )).map((row) => {
+              const retried = retriedPairs.includes(`${row.customer_id}:${row.site_key}`);
+              if (retried) {
+                return (
+                  <Typography key={`${row.customer_id}:${row.site_key}`} variant="body2">
+                    Reader setup is queued for {row.site_key}.
+                  </Typography>
+                );
+              }
+              const unknown = row.reason === 'dispatch_unknown' || row.status === 'unknown';
+              return (
+              <Stack key={`${row.customer_id}:${row.site_key}`} spacing={0.5} data-testid={`apply-setup-failed-${row.customer_id}-${row.site_key}`}>
+                <Typography variant="body2">
+                  {unknown
+                    ? `Customer ${row.customer_id} · ${row.site_key} is confirmed. Reader setup status is unknown.`
+                    : `Customer ${row.customer_id} · ${row.site_key} is confirmed. Reader setup could not be queued.`}
+                </Typography>
+                {canEdit ? (
+                  <Button
+                    size="small"
+                    data-testid={`apply-setup-retry-${row.customer_id}-${row.site_key}`}
+                    disabled={retrySetup.isPending}
+                    onClick={() => retrySetup.mutate({
+                      customer_id: row.customer_id,
+                      site_key: row.site_key,
+                    })}
+                  >
+                    Set up reader for {row.site_key}
+                  </Button>
+                ) : null}
+                {retrySetup.isError
+                  && retrySetup.variables?.customer_id === row.customer_id
+                  && retrySetup.variables?.site_key === row.site_key ? (
+                  <Typography variant="body2">Reader setup could not be queued. Try again.</Typography>
+                ) : null}
+              </Stack>
+              );
+            })}
           </Alert>
         ) : null}
         {applied ? (

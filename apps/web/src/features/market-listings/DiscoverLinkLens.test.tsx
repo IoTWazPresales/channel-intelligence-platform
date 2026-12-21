@@ -59,6 +59,7 @@ vi.mock('./discoveryApi', () => ({
       : queueState
   ),
   useDecideSiteCandidate: () => decideState,
+  useRetryPairSetup: () => ({ mutate: vi.fn(), isPending: false, isError: false, isSuccess: false, variables: null }),
 }));
 vi.mock('@/features/shell/useCurrentUser', () => ({
   useCurrentUser: () => ({ data: { role: 'steward' } }),

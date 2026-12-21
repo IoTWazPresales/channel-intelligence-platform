@@ -563,7 +563,8 @@ def capture_health(session: Session, *, tenant_id: str, run_store=None) -> dict[
     last_auto = _last_autoconfigure_run(tid, run_store)
     last_sites = {s["site_key"]: s for s in (last_auto or {}).get("sites") or []}
     loaded_pairs = _load_pair_setup(tid, run_store)
-    pair_setup = loaded_pairs or {}
+    pair_setup = dict(loaded_pairs or {})
+    pair_setup, continuation_unavailable = _merge_pair_continuations(tid, pair_setup, run_store)
     probes = {key: site.get("probes") or [] for key, site in last_sites.items()}
     sites = [
         _health_site_setup(
@@ -611,6 +612,7 @@ def capture_health(session: Session, *, tenant_id: str, run_store=None) -> dict[
             for pair in pair_setup.values()
         ],
         "pair_setup_unavailable": loaded_pairs is None,
+        "continuation_unavailable": continuation_unavailable,
         "exclusions": [entry for entry in entries if entry["outcome"] != OUTCOME_CONFIGURED],
         "configured": [entry for entry in entries if entry["outcome"] == OUTCOME_CONFIGURED],
         "coverage": coverage,
@@ -636,6 +638,169 @@ def _last_autoconfigure_run(tenant_id: str, run_store) -> dict[str, Any] | None:
     if not record or record.get("tenant_id") != tenant_id:
         return None
     return record
+
+
+CONTINUATION_HEALTH = {
+    "queued": (
+        "Reader setup is queued",
+        "Wait for reader setup to finish.",
+    ),
+    "running": (
+        "Reader setup is running",
+        "Wait for reader setup to finish.",
+    ),
+    "enqueue_failed": (
+        "Reader setup could not be queued",
+        "Set up the reader.",
+    ),
+    "interrupted": (
+        "Reader setup was interrupted",
+        "Set up the reader.",
+    ),
+}
+
+POLL_HEALTH = {
+    "failed": (
+        "Price check could not be queued",
+        "Set up the reader to retry the price check.",
+    ),
+    "read_failed": (
+        "Price check could not read some listings",
+        "Set up the reader to retry the listings that were not read.",
+    ),
+    "partial": (
+        "Price check did not finish every listing",
+        "Set up the reader to retry the listings that are still outstanding.",
+    ),
+    "blocked": (
+        "Price check is blocked",
+        "Review the restriction, then set up the reader.",
+    ),
+    "queued": (
+        "Price check is queued",
+        "Wait for the price check. A queued check is not an observation yet.",
+    ),
+    "running": (
+        "Price check is running",
+        "Wait for the price check. A running check is not an observation yet.",
+    ),
+    "skipped": (
+        "Price check skipped some listings",
+        "Set up the reader to retry the listings that were skipped.",
+    ),
+    "lost": (
+        "Price check was lost before it finished",
+        "Set up the reader to retry the price check.",
+    ),
+}
+
+
+def _poll_health_overlay(poll: dict[str, Any], pair: dict[str, Any]) -> tuple[str, str] | None:
+    status = poll.get("status")
+    if status in {"running", "queued"}:
+        return POLL_HEALTH[status]
+    reason = poll.get("reason")
+    if status == "partial" and reason == "enqueue_failed":
+        return (
+            "Price check could not queue every listing",
+            "Set up the reader to retry the listings that are still outstanding.",
+        )
+    if reason == "reader_not_configured" and pair.get("setup_reason") and pair.get("next_action"):
+        return pair["setup_reason"], pair["next_action"]
+    specific = {
+        "reader_not_configured": (
+            "Price check needs a configured reader", "Set up the reader.",
+        ),
+        "live_fetch_not_enabled": (
+            "Price check is blocked because live fetching is off",
+            "Turn live fetching on, then set up the reader.",
+        ),
+        "listing_read_failed": (
+            "Price check could not determine eligible listings",
+            "Set up the reader to retry the eligibility check.",
+        ),
+        "registration_failed": (
+            "Price check could not register its work",
+            "Set up the reader to retry the price check.",
+        ),
+        "publication_unknown": (
+            "Price check publication could not be verified",
+            "Set up the reader to retry outstanding listings.",
+        ),
+        "listings_ineligible": (
+            "Some intended listings are no longer eligible",
+            "Review the listings and their product links, then set up the reader "
+            "to recheck eligibility.",
+        ),
+        "refused": (
+            "Price check was refused by the site",
+            "Review the site restriction and wait for any pause to end before retrying.",
+        ),
+    }
+    overlay = specific.get(reason) or POLL_HEALTH.get(reason) or POLL_HEALTH.get(status)
+    if overlay and reason in {"refused", "read_failed", "blocked", "lost"}:
+        publication = poll.get("publication_reason")
+        if publication == "enqueue_failed":
+            return f"{overlay[0]}. Some other listings could not be queued.", overlay[1]
+        if publication == "publication_unknown":
+            return f"{overlay[0]}. Publication of other listings could not be verified.", overlay[1]
+    return overlay
+
+
+def _merge_pair_continuations(
+    tenant_id: str, pair_setup: dict[str, dict[str, Any]], run_store
+) -> tuple[dict[str, dict[str, Any]], bool]:
+    from app.services.listing_capture.autoconfig_schedule import try_list_pair_continuations
+
+    merged = dict(pair_setup)
+    listed, unavailable = try_list_pair_continuations(tenant_id, store=run_store)
+    if unavailable:
+        return merged, True
+    for key, continuation in listed.items():
+        row = dict(merged.get(key) or {})
+        customer_id = continuation.get("customer_id")
+        site_key = continuation.get("site_key")
+        if customer_id is None or not site_key:
+            continue
+        pair_finished = str(row.get("finished_at") or "")
+        cont_finished = str(continuation.get("finished_at") or continuation.get("queued_at") or "")
+        poll = continuation.get("poll") if isinstance(continuation.get("poll"), dict) else None
+        if (
+            pair_finished
+            and cont_finished
+            and pair_finished > cont_finished
+            and str(continuation.get("status") or "") == "finished"
+            and (not poll or poll.get("status") in {"complete", "empty"})
+        ):
+            continue
+        row.setdefault("tenant_id", tenant_id)
+        row.setdefault("customer_id", int(customer_id))
+        row.setdefault("site_key", str(site_key))
+        row.setdefault("configured", False)
+        status = str(continuation.get("status") or "")
+        row["continuation_status"] = status or None
+        if poll:
+            row["poll_status"] = poll.get("status")
+        row["continuation"] = {
+            "status": status or None,
+            "queued_at": continuation.get("queued_at"),
+            "run_at": continuation.get("run_at"),
+            "started_at": continuation.get("started_at"),
+            "finished_at": continuation.get("finished_at"),
+            "poll": poll,
+        }
+        overlay = CONTINUATION_HEALTH.get(status)
+        if overlay:
+            row["setup_reason"] = overlay[0]
+            row["next_action"] = overlay[1]
+        elif status == "finished" and poll:
+            poll_overlay = _poll_health_overlay(poll, row)
+            if poll_overlay:
+                row["setup_reason"] = poll_overlay[0]
+                row["next_action"] = poll_overlay[1]
+                row["poll_status"] = poll.get("status")
+        merged[key] = row
+    return merged, False
 
 
 def _load_pair_setup(tenant_id: str, run_store) -> dict[str, dict[str, Any]] | None:
@@ -727,6 +892,18 @@ def _pair_health_row(pair: dict[str, Any], sites: list[dict[str, Any]]) -> dict[
         )
     )
     row = {**pair, "configured": configured}
+    continuation = str(pair.get("continuation_status") or "")
+    if continuation in CONTINUATION_HEALTH:
+        row["setup_reason"] = CONTINUATION_HEALTH[continuation][0]
+        row["next_action"] = CONTINUATION_HEALTH[continuation][1]
+        return row
+    poll_status = str(pair.get("poll_status") or "")
+    if continuation == "finished" and poll_status in POLL_HEALTH:
+        poll = (pair.get("continuation") or {}).get("poll") or {"status": poll_status}
+        overlay = _poll_health_overlay(poll, row)
+        if overlay:
+            row["setup_reason"], row["next_action"] = overlay
+            return row
     if configured:
         proposed = int(pair.get("proposed_listings") or 0)
         listings_due = int(pair.get("listings_due") or 0)

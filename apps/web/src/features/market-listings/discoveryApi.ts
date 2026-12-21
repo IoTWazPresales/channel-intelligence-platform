@@ -138,6 +138,15 @@ export type DiscoveryResult = {
   };
 };
 
+export type SetupDispatch = {
+  customer_id: number;
+  site_key: string;
+  queued: boolean;
+  reason?: string | null;
+  run_at?: string | null;
+  status?: string | null;
+};
+
 export type ApplyResult = {
   sites_confirmed: number;
   sites_queued: number;
@@ -148,7 +157,18 @@ export type ApplyResult = {
   listings_linked: number;
   listings_queued: number;
   skipped: { item_id: string; reason: string }[];
+  confirmed_pairs?: { customer_id: number; site_key: string }[];
+  setup_dispatches?: SetupDispatch[];
   applied_at?: string;
+  counts_unavailable?: boolean;
+  preview_id?: string;
+};
+
+export type SiteDecisionResult = {
+  id: number;
+  status: string;
+  site_created: boolean;
+  setup?: SetupDispatch;
 };
 
 export type DiscoveryPlan = {
@@ -478,11 +498,26 @@ export function useRejectOtherSeller() {
   });
 }
 
+export function useRetryPairSetup() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ customer_id, site_key }: { customer_id: number; site_key: string }) =>
+      apiPost<{ queued?: boolean; reason?: string | null; customer_id: number; site_key: string }>(
+        '/api/v1/listing-capture/sites/setup',
+        { customer_id, site_key },
+      ),
+    retry: false,
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ['listing-capture'] });
+    },
+  });
+}
+
 export function useDecideSiteCandidate() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ id, action }: { id: number; action: 'confirm' | 'reject' }) =>
-      apiPost<{ id: number; status: string; site_created: boolean }>(
+      apiPost<SiteDecisionResult>(
         `${ROOT}/site-candidates/${id}`,
         { action },
       ),

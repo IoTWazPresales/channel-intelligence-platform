@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, defer
 
 from app.models.cst_listing_seed import CstListingSeed
-from app.models.dimensions import DimProduct
+from app.models.dimensions import DimCustomer, DimProduct
 from app.models.listing_capture import CustomerListing, ListingObservation
 from app.services.listing_capture.adapters import (
     SiteConfig,
@@ -973,6 +973,9 @@ def poll_active_listings(
     log_result: bool = True,
     site_for=None,
     listing_ids: list[int] | None = None,
+    tenant_id: str | None = None,
+    customer_id: int | None = None,
+    site_key: str | None = None,
 ) -> dict[str, Any]:
     """Synchronous poll — used by API + Celery task.
 
@@ -1032,6 +1035,41 @@ def poll_active_listings(
         stmt = stmt.where(CustomerListing.id.notin_([int(i) for i in exclude_ids]))
     if listing_ids is not None:
         stmt = stmt.where(CustomerListing.id.in_([int(i) for i in listing_ids]))
+    scoped = tenant_id is not None or customer_id is not None or site_key is not None
+    if scoped:
+        tenant = str(tenant_id or "").strip()
+        site = str(site_key or "").strip().lower()
+        if not tenant or customer_id is None or not site:
+            return {
+                "polled": 0,
+                "failed": 0,
+                "listing_count": 0,
+                "skipped_backoff": 0,
+                "skipped_paused": 0,
+                "skipped_not_configured": 0,
+                "skipped_scope": {"recent": 0, "historical": 0},
+                "not_configured_sites": [],
+                "paused_sites": {},
+                "stopped_reason": "incomplete_scope",
+                "duration_seconds": 0,
+                "considered_ids": [],
+                "outcomes": {},
+                "requested_ids": [int(i) for i in (listing_ids or [])],
+            }
+        stmt = (
+            stmt.join(DimCustomer, DimCustomer.id == CustomerListing.customer_id)
+            .join(DimProduct, DimProduct.id == CustomerListing.product_id)
+            .where(
+                DimCustomer.tenant_id == tenant,
+                DimCustomer.merged_into_customer_id.is_(None),
+                DimProduct.tenant_id == tenant,
+                CustomerListing.customer_id == int(customer_id),
+                func.lower(func.trim(CustomerListing.marketplace)) == site,
+                CustomerListing.product_id.is_not(None),
+                CustomerListing.url.is_not(None),
+                CustomerListing.url != "",
+            )
+        )
     due = list(session.scalars(stmt).all())
     scope_skipped = {"recent": 0, "historical": 0}
     if listing_ids is None and due:
@@ -1096,12 +1134,24 @@ def poll_active_listings(
     pause_checked: set[str] = set()
     had_pause_record: set[str] = set()
     considered_ids: list[int] = []
+    traversed_ids: list[int] = []
+    outcomes: dict[str, str] = {}
+    requested_ids = [int(item.id) for item in listings]
+    if listing_ids is not None:
+        requested_ids = [int(item) for item in listing_ids]
+    if scoped:
+        eligible_ids = {int(item.id) for item in due}
+        for item in requested_ids:
+            if item not in eligible_ids:
+                outcomes[str(item)] = "ineligible"
+    for listing in due:
+        if configured_adapter(site_for(listing) if site_for else None) is None:
+            outcomes[str(int(listing.id))] = "skipped"
 
     for listing in listings:
         if clock() - started >= limit_s:
             stopped_reason = "time_limit"
             break
-        considered_ids.append(int(listing.id))
         mkt = (listing.marketplace or "").strip().lower()
         site = sites[id(listing)]
         if mkt not in pause_checked:
@@ -1113,10 +1163,15 @@ def poll_active_listings(
                 had_pause_record.add(mkt)
         if mkt in paused_sites:
             skipped_paused[mkt] = skipped_paused.get(mkt, 0) + 1
+            outcomes[str(int(listing.id))] = "skipped"
+            traversed_ids.append(int(listing.id))
             continue
         if listing_in_dead_link_backoff(listing, now=run_now):
             skipped_backoff += 1
+            outcomes[str(int(listing.id))] = "skipped"
+            traversed_ids.append(int(listing.id))
             continue
+        considered_ids.append(int(listing.id))
 
         spacing = float(
             site.rate_limit_seconds if site.rate_limit_seconds is not None else DEFAULT_RATE_LIMIT_SECONDS
@@ -1126,9 +1181,11 @@ def poll_active_listings(
             if wait > 0:
                 if clock() - started + wait >= limit_s:
                     stopped_reason = "time_limit"
+                    considered_ids.pop()
                     break
                 sleep(wait)
 
+        traversed_ids.append(int(listing.id))
         refused: list[int] = []
 
         def guarded_get(url: str, headers=None, _refused: list[int] = refused) -> tuple[int, str]:
@@ -1146,9 +1203,29 @@ def poll_active_listings(
         try:
             # Back-off was decided above (consecutive_dead=0 stops a second, clock-skewed check).
             obs = record_observation(session, listing, http_get=guarded_get, consecutive_dead=0, site=site)
-            polled += 1
+            flags = obs.parse_flags if isinstance(getattr(obs, "parse_flags", None), dict) else {}
+            if refused or getattr(obs, "http_status", None) in SITE_PAUSE_HTTP_STATUSES:
+                outcomes[str(int(listing.id))] = "refused"
+                failed += 1
+            elif str(getattr(obs, "parse_status", "") or "") == "skipped":
+                outcomes[str(int(listing.id))] = "skipped"
+            elif (
+                str(getattr(obs, "parse_status", "") or "") == "ok"
+                and getattr(obs, "extracted_price", None) is not None
+                and getattr(obs, "http_status", None) == 200
+                and not flags.get("fetch_reason")
+                and flags.get("snapshot_stored") != "fetch_failed"
+            ):
+                outcomes[str(int(listing.id))] = (
+                    "unchanged" if flags.get("snapshot_skipped") == "unchanged" else "observed"
+                )
+                polled += 1
+            else:
+                outcomes[str(int(listing.id))] = "error"
+                failed += 1
         except Exception:  # noqa: BLE001
             failed += 1
+            outcomes[str(int(listing.id))] = "error"
             log.warning("listing capture: listing %s poll failed", getattr(listing, "id", None), exc_info=True)
         last_fetch_at[mkt] = clock()
 
@@ -1178,7 +1255,12 @@ def poll_active_listings(
         "stopped_reason": stopped_reason,
         "duration_seconds": round(clock() - started, 3),
         "considered_ids": considered_ids,
+        "traversed_ids": traversed_ids,
+        "outcomes": outcomes,
+        "requested_ids": requested_ids,
     }
+    for item in requested_ids:
+        outcomes.setdefault(str(int(item)), "unvisited")
     if log_result:
         log.info("listing capture poll: %s", {k: v for k, v in result.items() if k != "considered_ids"})
         warn_not_configured_sites(result, log)
@@ -1241,7 +1323,10 @@ def merge_listing_poll_batch(run: dict[str, Any], batch: dict[str, Any]) -> dict
     for mkt, record in (batch.get("paused_sites") or {}).items():
         paused_sites.setdefault(mkt, record)
     visited = [int(i) for i in (run.get("visited_ids") or [])]
-    visited.extend(int(i) for i in (batch.get("considered_ids") or []))
+    visited.extend(
+        int(i)
+        for i in (batch.get("traversed_ids") or batch.get("considered_ids") or [])
+    )
     stopped = batch.get("stopped_reason") or run.get("stopped_reason")
     return {
         "polled": int(run.get("polled") or 0) + int(batch.get("polled") or 0),

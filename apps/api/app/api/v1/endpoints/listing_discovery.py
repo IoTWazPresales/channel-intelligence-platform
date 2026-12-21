@@ -54,17 +54,124 @@ def dispatch_preview(tenant_id: str, preview_id: str, request: dict[str, Any]) -
 
 
 def dispatch_autoconfigure(
-    tenant_id: str, customer_id: int | None = None, site_key: str | None = None
-) -> None:
+    tenant_id: str, customer_id: int | None = None, site_key: str | None = None,
+    *, discovery_cycle_id: str | None = None,
+) -> dict[str, Any]:
     """After a site is confirmed, ask for one on-demand autoconfigure run for that pair.
 
-    The confirm is already committed; a queueing failure is logged and never fails the request.
-    The scheduled beat stays off while discovery.schedule_enabled is unset, so this on-demand
-    run is the path that configures the reader after confirm. Tests replace this.
+    The confirm is already committed; a queueing failure is returned to the caller and never
+    undoes the assignment. The scheduled beat stays off while discovery.schedule_enabled is
+    unset, so this on-demand run is the path that configures the reader after confirm.
+    Tests replace this.
     """
     from app.services.listing_capture.autoconfig_schedule import request_autoconfigure_after_confirm
 
-    request_autoconfigure_after_confirm(tenant_id, customer_id=customer_id, site_key=site_key)
+    return request_autoconfigure_after_confirm(
+        tenant_id, customer_id=customer_id, site_key=site_key,
+        discovery_cycle_id=discovery_cycle_id,
+    )
+
+
+def _setup_dispatch_row(
+    pair: dict[str, Any], outcome: dict[str, Any] | None
+) -> dict[str, Any]:
+    result = outcome or {"queued": False, "reason": "enqueue_failed"}
+    return {
+        "customer_id": int(pair["customer_id"]),
+        "site_key": str(pair["site_key"]),
+        "queued": bool(result.get("queued")),
+        "reason": result.get("reason"),
+        "run_at": result.get("run_at"),
+        "status": result.get("status")
+        or ("queued" if result.get("queued") else result.get("reason")),
+    }
+
+
+def _store_apply_dispatches(
+    store: web_preview.PlanStore, tenant_id: str, preview_id: str, applied: dict[str, Any]
+) -> None:
+    """Keep dispatch outcomes on the saved apply result so a replay does not queue again."""
+    try:
+        plan = store.load(tenant_id, preview_id)
+        if not isinstance(plan, dict):
+            return
+        plan["applied"] = dict(applied)
+        store.save(tenant_id, preview_id, plan)
+    except Exception:  # noqa: BLE001 - the assignment is already committed
+        logger.exception("discovery apply %s: could not keep setup dispatch outcomes", preview_id)
+
+
+class ApplyLookupError(RuntimeError):
+    """Committed Apply lookup failed. Distinct from a missing receipt."""
+
+
+def load_committed_apply(session: Any, tenant_id: str, preview_id: str) -> dict[str, Any] | None:
+    """Recover a committed Apply from the discovery_apply audit row. No new schema."""
+    from sqlalchemy import select
+
+    from app.models.steward_audit import StewardAuditEvent
+    from app.services.listing_capture.web_discovery.apply import empty_counts
+
+    try:
+        rows = list(
+            session.scalars(
+                select(StewardAuditEvent)
+                .where(
+                    StewardAuditEvent.action == "discovery_apply",
+                    StewardAuditEvent.importer == "listing_discovery",
+                    StewardAuditEvent.payload_json["preview_id"].astext == str(preview_id),
+                    StewardAuditEvent.payload_json["tenant_id"].astext == str(tenant_id),
+                )
+                .order_by(StewardAuditEvent.id.desc())
+            ).all()
+        )
+    except Exception as exc:  # noqa: BLE001 - lookup failure is not absence
+        raise ApplyLookupError("committed Apply lookup failed") from exc
+    for row in rows:
+        payload = row.payload_json if isinstance(row.payload_json, dict) else {}
+        payload_tenant = str(payload.get("tenant_id") or "")
+        row_tenant = str(getattr(row, "tenant_id", "") or "")
+        if payload_tenant != str(tenant_id):
+            continue
+        if str(payload.get("preview_id") or "") != str(preview_id):
+            continue
+        if row_tenant and payload_tenant and row_tenant != payload_tenant:
+            continue
+        counts = payload.get("counts") if isinstance(payload.get("counts"), dict) else {}
+        receipt = {**empty_counts(), **counts, "preview_id": str(preview_id)}
+        skipped = payload.get("skipped")
+        if isinstance(skipped, list):
+            receipt["skipped"] = skipped
+        elif int(skipped or 0) == 0:
+            receipt["skipped"] = []
+        else:
+            receipt["counts_unavailable"] = True
+            receipt["skipped"] = []
+        pairs = payload.get("confirmed_pairs") or counts.get("confirmed_pairs") or []
+        receipt["confirmed_pairs"] = list(pairs)
+        dispatches = payload.get("setup_dispatches")
+        if isinstance(dispatches, list):
+            receipt["setup_dispatches"] = list(dispatches)
+        receipt["recovered"] = True
+        return receipt
+    return None
+
+
+def _dispatch_confirmed_pairs(
+    tenant_id: str, pairs: list[dict[str, Any]], *, preview_id: str,
+) -> list[dict[str, Any]]:
+    dispatches: list[dict[str, Any]] = []
+    for pair in pairs:
+        outcome = dispatch_autoconfigure(
+            tenant_id,
+            customer_id=int(pair["customer_id"]),
+            site_key=str(pair["site_key"]),
+            discovery_cycle_id=preview_id,
+        )
+        dispatches.append(
+            _setup_dispatch_row(pair, outcome if isinstance(outcome, dict) else None)
+        )
+    return dispatches
 
 
 def _error(status_code: int, code: str, message: str = "", **extra: Any) -> JSONResponse:
@@ -239,29 +346,162 @@ def post_cancel(preview_id: str, user: dict = Depends(require_roles(Role.STEWARD
     return {"run": _run_summary(plan)}
 
 
+def _complete_apply_receipt(applied: dict[str, Any]) -> dict[str, Any]:
+    from app.services.listing_capture.web_discovery.apply import empty_counts
+
+    receipt = {**empty_counts(), **applied}
+    if not isinstance(receipt.get("skipped"), list):
+        receipt["skipped"] = []
+    return receipt
+
+
 @router.post("/previews/{preview_id}/apply")
 def post_apply(preview_id: str, user: dict = Depends(require_roles(Role.STEWARD))):
     tenant_id = tenant_id_from_user(user)
+    from app.services.listing_capture.autoconfig_schedule import (
+        read_apply_intent,
+        save_apply_intent,
+    )
+
+    store = None
     try:
         store = get_plan_store()
+    except web_preview.StoreUnavailable:
+        store = None
+
+    applied: dict[str, Any] | None = None
+    recovered = False
+    try:
         with SessionLocal() as session:
-            try:
-                applied = web_apply.apply_plan(session, store, tenant_id=tenant_id, preview_id=preview_id, user=user)
-            except Exception:
-                session.rollback()
-                raise
-        if int(applied.get("sites_confirmed") or 0) > 0:
-            for pair in applied.get("confirmed_pairs") or []:
-                dispatch_autoconfigure(
-                    tenant_id,
-                    customer_id=int(pair["customer_id"]),
-                    site_key=str(pair["site_key"]),
-                )
-        return applied
+            from sqlalchemy import text
+
+            session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+                {"key": f"wd_apply:{tenant_id}:{preview_id}"},
+            )
+            committed = load_committed_apply(session, tenant_id, preview_id)
+            if committed is not None:
+                applied = committed
+                recovered = True
+            elif store is None:
+                intent = read_apply_intent(tenant_id, preview_id) or {}
+                receipt = intent.get("receipt") if isinstance(intent.get("receipt"), dict) else None
+                if receipt:
+                    applied = dict(receipt)
+                    recovered = True
+                elif intent.get("pairs"):
+                    applied = {
+                        "sites_confirmed": len(intent["pairs"]),
+                        "confirmed_pairs": list(intent["pairs"]),
+                        "counts_unavailable": True,
+                        "plan_saved": False,
+                    }
+                    recovered = True
+                else:
+                    return _error(
+                        503,
+                        "store_unavailable",
+                        "The preview store is not reachable. Try again shortly.",
+                    )
+            else:
+                try:
+                    applied = web_apply.apply_plan(
+                        session, store, tenant_id=tenant_id, preview_id=preview_id, user=user
+                    )
+                except web_preview.StoreUnavailable:
+                    session.rollback()
+                    committed = load_committed_apply(session, tenant_id, preview_id)
+                    if committed is None:
+                        raise
+                    applied = committed
+                    recovered = True
+                except Exception:
+                    session.rollback()
+                    raise
+    except ApplyLookupError:
+        return _error(
+            503,
+            "apply_lookup_failed",
+            "The saved Apply result could not be read. Try again shortly.",
+        )
     except web_apply.ApplyError as exc:
         return _error(exc.status_code, exc.code, str(exc))
     except web_preview.StoreUnavailable:
         return _error(503, "store_unavailable", "The preview store is not reachable. Try again shortly.")
+
+    applied = _complete_apply_receipt(applied or {})
+    intent = read_apply_intent(tenant_id, preview_id) or {}
+    if applied.get("setup_dispatches"):
+        return applied
+    saved_dispatches = intent.get("setup_dispatches")
+    if not saved_dispatches and isinstance(intent.get("receipt"), dict):
+        saved_dispatches = intent["receipt"].get("setup_dispatches")
+    if store is not None and hasattr(store, "load"):
+        try:
+            plan = store.load(tenant_id, preview_id)
+        except web_preview.StoreUnavailable:
+            plan = None
+        if isinstance(plan, dict) and isinstance(plan.get("applied"), dict):
+            plan_dispatches = plan["applied"].get("setup_dispatches")
+            if isinstance(plan_dispatches, list) and plan_dispatches:
+                saved_dispatches = plan_dispatches
+    if (
+        str(intent.get("preview_id") or preview_id) == str(preview_id)
+        and isinstance(saved_dispatches, list)
+        and saved_dispatches
+    ):
+        return {**applied, "setup_dispatches": list(saved_dispatches)}
+    pairs = list(applied.get("confirmed_pairs") or [])
+    if not pairs:
+        pairs = list(intent.get("pairs") or [])
+    if recovered and (int(applied.get("sites_confirmed") or 0) > 0 or pairs):
+        unknown = [
+            {
+                "customer_id": int(pair["customer_id"]),
+                "site_key": str(pair["site_key"]),
+                "queued": False,
+                "reason": "dispatch_unknown",
+                "status": "unknown",
+            }
+            for pair in pairs
+        ]
+        return {**applied, "setup_dispatches": unknown, "dispatch_unknown": True}
+    if int(applied.get("sites_confirmed") or 0) > 0 or pairs:
+        applied = {
+            **applied,
+            "setup_dispatches": _dispatch_confirmed_pairs(tenant_id, pairs, preview_id=preview_id),
+        }
+        save_apply_intent(
+            tenant_id,
+            preview_id,
+            pairs,
+            receipt={**applied, "setup_dispatches": applied["setup_dispatches"]},
+        )
+        if store is not None:
+            _store_apply_dispatches(store, tenant_id, preview_id, applied)
+        try:
+            with SessionLocal() as session:
+                from app.models.steward_audit import StewardAuditEvent
+                from sqlalchemy import select
+
+                row = session.scalar(
+                    select(StewardAuditEvent)
+                    .where(
+                        StewardAuditEvent.action == "discovery_apply",
+                        StewardAuditEvent.payload_json["preview_id"].astext == str(preview_id),
+                        StewardAuditEvent.payload_json["tenant_id"].astext == str(tenant_id),
+                    )
+                    .order_by(StewardAuditEvent.id.desc())
+                )
+                if row is not None and isinstance(row.payload_json, dict):
+                    row.payload_json = {
+                        **row.payload_json,
+                        "setup_dispatches": list(applied["setup_dispatches"]),
+                    }
+                    session.commit()
+        except Exception:  # noqa: BLE001 - dispatch already happened; cache may still hold it
+            logger.exception("discovery apply %s: could not keep dispatch evidence", preview_id)
+    return applied
 
 
 @router.get("/site-candidates")
@@ -339,9 +579,13 @@ def post_site_candidate(
         and customer_id is not None
         and site_key
     ):
-        dispatch_autoconfigure(
+        outcome = dispatch_autoconfigure(
             tenant_id,
             customer_id=int(customer_id),
             site_key=str(site_key),
+        )
+        result["setup"] = _setup_dispatch_row(
+            {"customer_id": int(customer_id), "site_key": str(site_key)},
+            outcome if isinstance(outcome, dict) else None,
         )
     return result

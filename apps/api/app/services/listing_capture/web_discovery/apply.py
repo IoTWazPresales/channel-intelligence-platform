@@ -349,7 +349,8 @@ def apply_plan(
     if plan is None:
         raise ApplyError("preview_expired", 410, "This preview has expired. Run it again.")
     session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"wd_apply:{preview_id}"}
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+        {"key": f"wd_apply:{tenant_id}:{preview_id}"},
     )
     # Another Apply may have finished while this one waited for the lock.
     plan = plan_store.load(tenant_id, preview_id) or plan
@@ -399,17 +400,39 @@ def apply_plan(
             counts=counts,
         )
 
-    record_steward_audit_sync(
+    audit = record_steward_audit_sync(
         user,
         action="discovery_apply",
         importer="listing_discovery",
-        payload={"preview_id": preview_id, "counts": {k: v for k, v in counts.items() if k != "skipped"}, "skipped": len(counts["skipped"])},
+        payload={
+            "preview_id": preview_id,
+            "tenant_id": tenant_id,
+            "counts": {k: v for k, v in counts.items() if k != "skipped"},
+            "skipped": list(counts["skipped"]),
+            "confirmed_pairs": list(counts.get("confirmed_pairs") or []),
+        },
         db=session,
     )
+    if audit is not None and str(getattr(audit, "tenant_id", "") or "") != str(tenant_id):
+        audit.tenant_id = str(tenant_id)
+        session.flush()
     session.commit()
-    plan["applied"] = {**counts, "applied_at": moment.isoformat()}
-    plan_store.save(tenant_id, preview_id, plan)
-    return dict(plan["applied"])
+    applied = {**counts, "applied_at": moment.isoformat(), "preview_id": preview_id}
+    from app.services.listing_capture.autoconfig_schedule import save_apply_intent
+
+    save_apply_intent(
+        tenant_id,
+        preview_id,
+        list(counts.get("confirmed_pairs") or []),
+        receipt=applied,
+    )
+    plan["applied"] = applied
+    try:
+        plan_store.save(tenant_id, preview_id, plan)
+        applied["plan_saved"] = True
+    except Exception:  # noqa: BLE001 - the assignment is already committed
+        applied["plan_saved"] = False
+    return dict(applied)
 
 
 # --------------------------------------------------------------------------- site candidate queue

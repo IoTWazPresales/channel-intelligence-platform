@@ -67,11 +67,13 @@ vi.mock('@/lib/api', () => ({
     if (url.includes('/customers')) return customerListPayload;
     return {};
   }),
+  apiPost: vi.fn(),
 }));
 
 vi.mock('./discoveryApi', () => ({
   useSiteCandidates: () => ({ data: { items: [] }, isPending: false, isError: false }),
   useDecideSiteCandidate: () => ({ mutate: vi.fn(), isPending: false, isError: false, isSuccess: false }),
+  useRetryPairSetup: () => ({ mutate: vi.fn(), isPending: false, isError: false, isSuccess: false }),
 }));
 
 vi.mock('@/features/shell/useCurrentUser', () => ({

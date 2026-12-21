@@ -13,6 +13,7 @@ import {
   discoveryReason,
   type SiteEvidence,
   useDecideSiteCandidate,
+  useRetryPairSetup,
   useSiteCandidates,
 } from './discoveryApi';
 
@@ -75,6 +76,12 @@ export function SiteCandidatesQueue({ customerId }: { customerId?: number }) {
   const canEdit = me.data?.role === 'admin' || me.data?.role === 'steward';
   const queue = useSiteCandidates();
   const decide = useDecideSiteCandidate();
+  const retrySetup = useRetryPairSetup();
+  const retryMatched = Boolean(
+    retrySetup.isSuccess
+    && retrySetup.variables?.customer_id === decide.data?.setup?.customer_id
+    && retrySetup.variables?.site_key === decide.data?.setup?.site_key,
+  );
   const [confirmReject, setConfirmReject] = useState(false);
   const stale = (queue.data?.no_longer_qualifies ?? []).filter(
     (item) => customerId == null || item.customer_id === customerId,
@@ -98,7 +105,44 @@ export function SiteCandidatesQueue({ customerId }: { customerId?: number }) {
           </Alert>
         ) : null}
         {decide.isError ? <Alert severity="error">{discoveryError(decide.error)}</Alert> : null}
-        {decide.isSuccess ? <Alert severity="success">Decision saved.</Alert> : null}
+        {decide.isSuccess && decide.variables?.action === 'confirm' && decide.data?.setup?.reason === 'enqueue_failed' && !retryMatched ? (
+          <Alert severity="warning" data-testid="site-confirm-setup-failed">
+            Customer {decide.data.setup.customer_id} · {decide.data.setup.site_key} is confirmed. Reader setup could not be queued.
+            {canEdit ? (
+              <Button
+                size="small"
+                data-testid="site-confirm-setup-retry"
+                disabled={retrySetup.isPending}
+                onClick={() => retrySetup.mutate({
+                  customer_id: decide.data!.setup!.customer_id,
+                  site_key: decide.data!.setup!.site_key,
+                })}
+              >
+                Set up reader for {decide.data.setup.site_key}
+              </Button>
+            ) : null}
+            {retrySetup.isError
+              && retrySetup.variables?.customer_id === decide.data?.setup?.customer_id
+              && retrySetup.variables?.site_key === decide.data?.setup?.site_key ? (
+              <Typography variant="body2">Reader setup could not be queued. Try again.</Typography>
+            ) : null}
+          </Alert>
+        ) : null}
+        {retryMatched ? (
+          <Alert severity="success" data-testid="site-confirm-setup-retried">
+            Customer {decide.data?.setup?.customer_id} · {decide.data?.setup?.site_key}: reader setup is queued.
+          </Alert>
+        ) : null}
+        {decide.isSuccess && decide.data?.setup?.reason !== 'enqueue_failed' ? (
+          <Alert severity="success">
+            {decide.variables?.action === 'confirm'
+              && (decide.data?.setup?.queued
+                || decide.data?.setup?.reason === 'already_queued'
+                || decide.data?.setup?.reason === 'coalesced')
+              ? 'Site confirmed. Reader setup is queued.'
+              : 'Decision saved.'}
+          </Alert>
+        ) : null}
         {queue.isSuccess && items.length === 0 ? (
           <Typography variant="body2">No sites waiting for review.</Typography>
         ) : null}

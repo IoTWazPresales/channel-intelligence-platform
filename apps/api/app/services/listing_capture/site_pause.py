@@ -39,6 +39,25 @@ class SitePauseStore(Protocol):
 
     def delete(self, marketplace: str) -> None: ...
 
+    def set_if_absent(
+        self, marketplace: str, record: dict[str, Any], *, ttl_seconds: int
+    ) -> bool: ...
+
+    def compare_and_set(
+        self,
+        marketplace: str,
+        *,
+        attempt_id: str,
+        statuses: frozenset[str],
+        record: dict[str, Any],
+        ttl_seconds: int,
+        expected_revision: int | None = None,
+    ) -> bool: ...
+
+    def add_member(self, name: str, member: str, *, ttl_seconds: int) -> None: ...
+
+    def members(self, name: str) -> list[str]: ...
+
 
 class MemorySitePauseStore:
     """Process-local store (tests, and the fallback when Redis is unavailable)."""
@@ -46,17 +65,21 @@ class MemorySitePauseStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._data: dict[str, tuple[datetime, dict[str, Any]]] = {}
+        self._sets: dict[str, tuple[datetime, set[str]]] = {}
+
+    def _live(self, marketplace: str) -> dict[str, Any] | None:
+        entry = self._data.get(marketplace)
+        if entry is None:
+            return None
+        expires, record = entry
+        if datetime.now(timezone.utc) >= expires:
+            self._data.pop(marketplace, None)
+            return None
+        return dict(record)
 
     def get(self, marketplace: str) -> dict[str, Any] | None:
         with self._lock:
-            entry = self._data.get(marketplace)
-            if entry is None:
-                return None
-            expires, record = entry
-            if datetime.now(timezone.utc) >= expires:
-                self._data.pop(marketplace, None)
-                return None
-            return dict(record)
+            return self._live(marketplace)
 
     def set(self, marketplace: str, record: dict[str, Any], *, ttl_seconds: int) -> None:
         with self._lock:
@@ -68,6 +91,66 @@ class MemorySitePauseStore:
     def delete(self, marketplace: str) -> None:
         with self._lock:
             self._data.pop(marketplace, None)
+
+    def set_if_absent(self, marketplace: str, record: dict[str, Any], *, ttl_seconds: int) -> bool:
+        with self._lock:
+            if self._live(marketplace) is not None:
+                return False
+            self._data[marketplace] = (
+                datetime.now(timezone.utc) + timedelta(seconds=int(ttl_seconds)),
+                dict(record),
+            )
+            return True
+
+    def compare_and_set(
+        self,
+        marketplace: str,
+        *,
+        attempt_id: str,
+        statuses: frozenset[str],
+        record: dict[str, Any],
+        ttl_seconds: int,
+        expected_revision: int | None = None,
+    ) -> bool:
+        with self._lock:
+            current = self._live(marketplace)
+            if current is None:
+                return False
+            if str(current.get("attempt_id") or "") != str(attempt_id):
+                return False
+            if str(current.get("status") or "") not in statuses:
+                return False
+            if expected_revision is not None and int(current.get("revision") or 0) != int(
+                expected_revision
+            ):
+                return False
+            self._data[marketplace] = (
+                datetime.now(timezone.utc) + timedelta(seconds=int(ttl_seconds)),
+                dict(record),
+            )
+            return True
+
+    def add_member(self, name: str, member: str, *, ttl_seconds: int) -> None:
+        with self._lock:
+            expires, members = self._sets.get(name, (datetime.now(timezone.utc), set()))
+            if datetime.now(timezone.utc) >= expires:
+                members = set()
+            members.add(str(member))
+            self._sets[name] = (
+                datetime.now(timezone.utc) + timedelta(seconds=int(ttl_seconds)),
+                members,
+            )
+
+    def members(self, name: str) -> list[str]:
+        with self._lock:
+            entry = self._sets.get(name)
+            if entry is None:
+                return []
+            expires, members = entry
+            if datetime.now(timezone.utc) >= expires:
+                self._sets.pop(name, None)
+                return []
+            return sorted(members)
 
 
 class RedisSitePauseStore:
@@ -91,6 +174,62 @@ class RedisSitePauseStore:
 
     def delete(self, marketplace: str) -> None:
         self._client.delete(self._prefix + marketplace)
+
+    def set_if_absent(self, marketplace: str, record: dict[str, Any], *, ttl_seconds: int) -> bool:
+        payload = json.dumps(record, default=str)
+        return bool(
+            self._client.set(
+                self._prefix + marketplace, payload, ex=int(ttl_seconds), nx=True
+            )
+        )
+
+    def compare_and_set(
+        self,
+        marketplace: str,
+        *,
+        attempt_id: str,
+        statuses: frozenset[str],
+        record: dict[str, Any],
+        ttl_seconds: int,
+        expected_revision: int | None = None,
+    ) -> bool:
+        payload = json.dumps(record, default=str)
+        result = self._client.eval(
+            """
+            local raw = redis.call('GET', KEYS[1])
+            if not raw then return 0 end
+            local data = cjson.decode(raw)
+            if tostring(data['attempt_id'] or '') ~= ARGV[1] then return 0 end
+            local allowed = false
+            for status in string.gmatch(ARGV[2], '[^,]+') do
+              if tostring(data['status'] or '') == status then allowed = true end
+            end
+            if not allowed then return 0 end
+            if ARGV[5] ~= '' and tostring(data['revision'] or 0) ~= ARGV[5] then return 0 end
+            redis.call('SET', KEYS[1], ARGV[3], 'EX', tonumber(ARGV[4]))
+            return 1
+            """,
+            1,
+            self._prefix + marketplace,
+            str(attempt_id),
+            ",".join(sorted(statuses)),
+            payload,
+            int(ttl_seconds),
+            "" if expected_revision is None else str(int(expected_revision)),
+        )
+        return int(result or 0) == 1
+
+    def add_member(self, name: str, member: str, *, ttl_seconds: int) -> None:
+        key = self._prefix + name
+        self._client.sadd(key, str(member))
+        self._client.expire(key, int(ttl_seconds))
+
+    def members(self, name: str) -> list[str]:
+        raw = self._client.smembers(self._prefix + name) or set()
+        out: list[str] = []
+        for item in raw:
+            out.append(item.decode() if isinstance(item, bytes) else str(item))
+        return sorted(out)
 
 
 _memory_store = MemorySitePauseStore()

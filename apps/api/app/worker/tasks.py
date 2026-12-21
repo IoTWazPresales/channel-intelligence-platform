@@ -876,6 +876,7 @@ def listing_capture_autoconfigure_sites_task(
     startup: bool = False,
     customer_id: int | None = None,
     site_key: str | None = None,
+    attempt_id: str | None = None,
 ) -> dict:
     """Beat task: fill empty listing-site rows for reporting customers. Idempotent.
 
@@ -930,21 +931,100 @@ def listing_capture_autoconfigure_sites_task(
             scheduled_tenants = due
     else:
         scheduled_tenants = None
-    with SessionLocal() as session:
-        report = autoconfigure_sites(
-            session,
-            tenant_id=tenant_id,
-            tenant_ids=scheduled_tenants,
-            http_get=default_http_hop if live else None,
-            customer_id=customer_id,
-            site_key=site_key,
+    pair = (
+        on_demand
+        and tenant_id
+        and customer_id is not None
+        and bool(str(site_key or "").strip())
+    )
+    task_id = None
+    if pair:
+        from celery import current_task
+
+        from app.services.listing_capture.autoconfig_schedule import claim_pair_continuation
+
+        task_id = getattr(getattr(current_task, "request", None), "id", None)
+        claimed = claim_pair_continuation(
+            str(tenant_id),
+            int(customer_id),
+            str(site_key),
+            attempt_id=attempt_id,
+            task_id=task_id,
         )
-        session.commit()
-    if on_demand and live:
-        try:
-            celery_app.send_task("listing_capture.poll_listings", kwargs={}, ignore_result=True)
-        except Exception:
-            log.exception("listing capture: could not queue a price poll after autoconfigure")
+        if not claimed:
+            log.info(
+                "listing capture autoconfigure skipped stale or duplicate pair attempt %s:%s",
+                customer_id,
+                site_key,
+            )
+            return {"skipped": True, "reason": "stale_or_duplicate_attempt"}
+    try:
+        with SessionLocal() as session:
+            report = autoconfigure_sites(
+                session,
+                tenant_id=tenant_id,
+                tenant_ids=scheduled_tenants,
+                http_get=default_http_hop if live else None,
+                customer_id=customer_id,
+                site_key=site_key,
+            )
+            session.commit()
+    except Exception:
+        if pair:
+            from app.services.listing_capture.autoconfig_schedule import (
+                mark_pair_continuation_interrupted,
+            )
+
+            mark_pair_continuation_interrupted(
+                str(tenant_id),
+                int(customer_id),
+                str(site_key),
+                task_id=task_id,
+                attempt_id=attempt_id,
+            )
+        raise
+    if pair:
+        from app.services.listing_capture.autoconfig_schedule import (
+            mark_pair_continuation_finished,
+            pair_owns_attempt,
+        )
+
+        if not pair_owns_attempt(
+            str(tenant_id),
+            int(customer_id),
+            str(site_key),
+            attempt_id=attempt_id,
+            statuses=frozenset({"running"}),
+        ):
+            log.info(
+                "listing capture autoconfigure skipped superseded pair attempt %s:%s",
+                customer_id,
+                site_key,
+            )
+            return {"skipped": True, "reason": "superseded_attempt", **report}
+        _queue_pair_price_check(
+            tenant_id=str(tenant_id),
+            customer_id=int(customer_id),
+            site_key=str(site_key),
+            live=live,
+            log=log,
+            attempt_id=attempt_id,
+        )
+        if not pair_owns_attempt(
+            str(tenant_id),
+            int(customer_id),
+            str(site_key),
+            attempt_id=attempt_id,
+            statuses=frozenset({"running"}),
+        ):
+            return {"skipped": True, "reason": "superseded_attempt", **report}
+        mark_pair_continuation_finished(
+            str(tenant_id),
+            int(customer_id),
+            str(site_key),
+            task_id=task_id,
+            attempt_id=attempt_id,
+        )
     log.info(
         "listing capture autoconfigure: configured=%s excluded=%s needs_pattern=%s not_polled=%s",
         len(report["configured"]),
@@ -957,6 +1037,102 @@ def listing_capture_autoconfigure_sites_task(
         },
     )
     return {"skipped": False, **report}
+
+
+def _queue_pair_price_check(
+    *,
+    tenant_id: str,
+    customer_id: int,
+    site_key: str,
+    live: bool,
+    log: Any,
+    attempt_id: str | None = None,
+    store: Any = None,
+) -> dict[str, Any]:
+    """Publish only this attempt's registered price-check chunks."""
+    from kombu.exceptions import OperationalError
+
+    from app.db.session_sync import SessionLocal
+    from app.services.listing_capture.autoconfig_schedule import (
+        FETCH_NOW_TASK_NAME,
+        accept_pair_poll_chunk,
+        eligible_pair_listing_ids,
+        read_pair_continuation,
+        record_pair_poll_blocker,
+        register_pair_poll_chunks,
+        retire_pair_poll_plans,
+    )
+
+    pair = (tenant_id, customer_id, site_key)
+    if not attempt_id:
+        return {"status": "failed", "reason": "missing_attempt"}
+    ownership = {"attempt_id": attempt_id, "store": store}
+
+    def current_poll() -> dict[str, Any]:
+        record = read_pair_continuation(*pair, store=store) or {}
+        if record.get("attempt_id") != attempt_id:
+            return {}
+        return record.get("poll") or {}
+
+    if not live:
+        record_pair_poll_blocker(*pair, **ownership, reason="live_fetch_not_enabled")
+        return current_poll()
+    try:
+        with SessionLocal() as session:
+            eligible = eligible_pair_listing_ids(
+                session, tenant_id=tenant_id, customer_id=customer_id, site_key=site_key,
+            )
+            session.rollback()
+    except Exception:
+        log.exception("listing capture: could not read listings for a pair price check")
+        record_pair_poll_blocker(*pair, **ownership, reason="listing_read_failed")
+        return current_poll()
+    if eligible is None:
+        record_pair_poll_blocker(*pair, **ownership, reason="reader_not_configured")
+        return current_poll()
+
+    if not register_pair_poll_chunks(*pair, **ownership, eligible_ids=eligible):
+        record_pair_poll_blocker(
+            *pair, **ownership, reason="registration_failed", eligible_ids=eligible,
+        )
+        return current_poll()
+
+    for batch in current_poll().get("batches") or []:
+        chunk_id = batch["chunk_id"]
+        record = read_pair_continuation(*pair, store=store) or {}
+        if record.get("attempt_id") != attempt_id or record.get("status") != "running":
+            break
+        if not any(
+            row.get("chunk_id") == chunk_id and row.get("status") == "planned"
+            for row in (record.get("poll") or {}).get("batches") or []
+        ):
+            break
+        try:
+            celery_app.send_task(
+                FETCH_NOW_TASK_NAME,
+                args=[batch["listing_ids"]],
+                kwargs={
+                    "tenant_id": tenant_id,
+                    "customer_id": customer_id,
+                    "site_key": site_key,
+                    "attempt_id": attempt_id,
+                    "chunk_id": chunk_id,
+                },
+                ignore_result=True,
+            )
+        except Exception as exc:
+            log.exception("listing capture: could not queue a pair price check after autoconfigure")
+            reason = "publication_unknown" if isinstance(
+                exc, (OperationalError, ConnectionError, TimeoutError, OSError)
+            ) else "enqueue_failed"
+            retire_pair_poll_plans(*pair, **ownership, reason=reason)
+            break
+        if not accept_pair_poll_chunk(*pair, **ownership, chunk_id=chunk_id):
+            retire_pair_poll_plans(*pair, **ownership, reason="publication_unknown")
+            break
+    if any(row.get("status") == "planned" for row in current_poll().get("batches") or []):
+        retire_pair_poll_plans(*pair, **ownership, reason="publication_unknown")
+    return current_poll()
 
 
 @celery_app.task(name="listing_capture.discovery_preview")
@@ -1208,7 +1384,9 @@ def listing_capture_poll_listings_task(run: dict | None = None) -> dict:
         run = merge_listing_poll_batch(run, batch)
         session.commit()
 
-        page_full = len(batch.get("considered_ids") or []) >= LISTING_POLL_BATCH_SIZE
+        traversed = batch.get("traversed_ids")
+        page_ids = traversed if isinstance(traversed, list) else (batch.get("considered_ids") or [])
+        page_full = len(page_ids) >= LISTING_POLL_BATCH_SIZE
         if not run.get("stopped_reason") and page_full:
             listing_capture_poll_listings_task.apply_async(kwargs={"run": run})
             return {"continued": True, "polled": run["polled"], "duration_seconds": run["duration_seconds"]}
@@ -1220,20 +1398,117 @@ def listing_capture_poll_listings_task(run: dict | None = None) -> dict:
 
 
 @celery_app.task(name="listing_capture.fetch_now")
-def listing_capture_fetch_now_task(listing_ids: list[int]) -> dict:
+def listing_capture_fetch_now_task(
+    listing_ids: list[int],
+    tenant_id: str | None = None,
+    customer_id: int | None = None,
+    site_key: str | None = None,
+    attempt_id: str | None = None,
+    chunk_id: str | None = None,
+) -> dict:
     """Fetch now: poll exactly these listings, whatever their stock-scope tier."""
     from app.db.session_sync import SessionLocal
     from app.services.listing_capture.observation import default_http_get
     from app.services.listing_capture.registry import poll_active_listings
 
+    tenant = str(tenant_id).strip() if tenant_id is not None else ""
+    site = str(site_key).strip().lower() if site_key is not None else ""
+    supplied = (
+        tenant_id is not None or customer_id is not None or site_key is not None
+        or attempt_id is not None or chunk_id is not None
+    )
+    complete = bool(tenant and site and attempt_id and chunk_id) and (
+        isinstance(customer_id, int) and not isinstance(customer_id, bool) and customer_id > 0
+    )
+    if supplied and not complete:
+        return {"skipped": True, "reason": "incomplete_scope"}
+    if complete:
+        if (
+            not isinstance(listing_ids, list)
+            or not 0 < len(listing_ids) <= 50
+            or any(type(item) is not int or item <= 0 for item in listing_ids)
+            or len(set(listing_ids)) != len(listing_ids)
+        ):
+            return {"skipped": True, "reason": "invalid_chunk_ids"}
+        ids = list(listing_ids)
+        from app.services.listing_capture.autoconfig_schedule import (
+            claim_pair_poll_chunk,
+            read_pair_continuation,
+        )
+
+        current = read_pair_continuation(tenant, customer_id, site) or {}
+        if current.get("attempt_id") != attempt_id:
+            return {"skipped": True, "reason": "stale_attempt"}
+        if not claim_pair_poll_chunk(
+            tenant,
+            int(customer_id),
+            site,
+            attempt_id=attempt_id,
+            chunk_id=chunk_id,
+            listing_ids=ids,
+        ):
+            return {"skipped": True, "reason": "duplicate_or_stale_chunk"}
+    else:
+        ids = [int(i) for i in listing_ids or []][:50]
     if not _listing_live_fetch_enabled():
+        if complete and attempt_id:
+            from app.services.listing_capture.autoconfig_schedule import record_pair_poll_chunk
+
+            record_pair_poll_chunk(
+                tenant,
+                int(customer_id),
+                site,
+                attempt_id=attempt_id,
+                chunk_id=chunk_id,
+                listing_ids=ids,
+                result={"blocked": True, "reason": "live_fetch_not_enabled"},
+            )
         return {"skipped": True, "reason": "live_fetch_not_enabled"}
-    ids = [int(i) for i in listing_ids or []][:50]
     if not ids:
         return {"skipped": True, "reason": "no_listings"}
-    with SessionLocal() as session:
-        result = poll_active_listings(session, http_get=default_http_get, listing_ids=ids)
-        session.commit()
+    try:
+        with SessionLocal() as session:
+            poll_kwargs: dict[str, Any] = {"http_get": default_http_get, "listing_ids": ids}
+            if complete:
+                poll_kwargs.update(
+                    tenant_id=tenant,
+                    customer_id=int(customer_id),
+                    site_key=site,
+                )
+            result = poll_active_listings(session, **poll_kwargs)
+            session.commit()
+    except Exception:
+        if complete and attempt_id:
+            from app.services.listing_capture.autoconfig_schedule import record_pair_poll_chunk
+
+            record_pair_poll_chunk(
+                tenant,
+                int(customer_id),
+                site,
+                attempt_id=attempt_id,
+                chunk_id=chunk_id,
+                listing_ids=ids,
+                result={"polled": 0, "failed": 0, "considered_ids": [], "lost": True},
+            )
+        raise
+    if complete and attempt_id:
+        from app.services.listing_capture.autoconfig_schedule import record_pair_poll_chunk
+
+        recorded = record_pair_poll_chunk(
+            tenant,
+            int(customer_id),
+            site,
+            attempt_id=attempt_id,
+            chunk_id=chunk_id,
+            listing_ids=ids,
+            result=result,
+        )
+        if not recorded:
+            logging.getLogger(__name__).warning(
+                "listing capture: committed chunk %s but could not acknowledge its continuation",
+                chunk_id,
+            )
+            return {"skipped": False, **result, "continuation_recorded": False}
     return {"skipped": False, **result}
 
 

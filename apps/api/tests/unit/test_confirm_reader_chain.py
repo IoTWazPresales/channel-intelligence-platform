@@ -25,17 +25,13 @@ def test_unset_confirm_wait_queues_the_on_demand_run() -> None:
         coalesce_seconds=0,
     )
     assert out["queued"] is True
-    assert queued == [
-        {
-            "kwargs": {
-                "tenant_id": "default",
-                "on_demand": True,
-                "customer_id": 18,
-                "site_key": "computermania-co-za",
-            },
-            "countdown": 0,
-        }
-    ]
+    assert len(queued) == 1
+    assert queued[0]["countdown"] == 0
+    assert queued[0]["kwargs"]["tenant_id"] == "default"
+    assert queued[0]["kwargs"]["on_demand"] is True
+    assert queued[0]["kwargs"]["customer_id"] == 18
+    assert queued[0]["kwargs"]["site_key"] == "computermania-co-za"
+    assert queued[0]["kwargs"]["attempt_id"]
 
 
 def test_missing_confirm_wait_reads_as_start_at_once(monkeypatch) -> None:
