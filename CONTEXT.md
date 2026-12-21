@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-21 — Six-site setup live run on `877d6d79`: Takealot and Incredible reached state (a) with two-listing price checks matching the live pages. Game, Makro, Computer Mania, and Amazon reached state (b) with a stored Discover reason and next action per pair. Opus VERIFY after `d132d50f` is debt until 23 Dec 15:00 SAST (BACKLOG-336). See CURRENT.
 - 2026-12-20 — Confirm-path live run on `c25e30b7` (docs `ee97feb7`): API and worker restarted; Computer Mania paused on HTTP 429 in 13.688 s; Game found no search page in 428.797 s; Takealot stopped because no per-site steward path exists; Incredible `catalogsearch` is refused by robots.txt. No reader configured. See CURRENT.
 - 2026-12-20 — Robots hops, confirm one site, details JSON (`341cb42a`, `102e20cd`, `1de8fa9b`): discovery checks robots on every redirect hop; a confirm runs one site with its own budget; empty HTML can learn a details JSON reader after two listings corroborate. Not deployed. `cip` was not written. Computer Mania, Game, and Takealot autoconfigure wait for Warren. See CURRENT.
 - 2026-12-20 — Docs finish (`90d47283`): CURRENT records the 18 Dec units as deployed at `c952926f`, `cip` at `20261218_0071`, and Propose polling as `d1154a83` left it. Confirm-to-reader `d384b887` and Discover UX `d1154a83` are on the running app. See CURRENT.

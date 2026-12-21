@@ -11,7 +11,7 @@
 ## VERIFY-debt register (charter v1.3 amendment 7)
 
 **Status:** **Open** · 2026-09-29 · one unit. The 2026-08-31 clearance of units 6f–B4 stands (`12404bc`).  
-**Outstanding:** BACKLOG-209. Promotion of `feat/ns-2-brief-nav-collapse` to `main` stays gated until Opus VERIFY on that unit. The seven earlier units are not reopened.
+**Outstanding:** BACKLOG-209. BACKLOG-336. Promotion of `feat/cpor-import-centre-20261211` to `main` stays gated until Opus VERIFY on BACKLOG-336. Promotion of `feat/ns-2-brief-nav-collapse` to `main` stays gated until Opus VERIFY on BACKLOG-209. The seven earlier units are not reopened.
 
 | Unit | Verdict | Cleared |
 |------|---------|---------|
@@ -5082,3 +5082,39 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 **TRIGGER** — Before a new Celery task is added whose first argument is not an integer, or before a ledger crash with no failure alert is acceptable.
 
 **Source** — `docs/.tmp/overnight/2026-12-18/consults/ledger-hotfix.md`.
+
+## BACKLOG-336 — Listing-capture setup units shipped without Opus VERIFY (open, 21 Dec 2026)
+
+**Idea** — Opus weekly limit until 23 Dec 2026 15:00 SAST. Units on `feat/cpor-import-centre-20261211` after `d132d50f` have no `VERDICT: PASS`. Pair-setup `09ca4312` last returned PASS WITH FINDINGS and never closed on PASS.
+
+**Why** — Charter: only `VERDICT: PASS` closes a unit. VERIFY-debt blocks promotion to `main`. The live six-site run used these units.
+
+**What** — Run Opus VERIFY on each unit below. Fix any FAIL or blocking finding, then re-VERIFY. Close only on `VERDICT: PASS`.
+
+| Unit | Commit | Last Opus result |
+|---|---|---|
+| Pair setup reasons | `09ca4312` | PASS WITH FINDINGS (round 7). No PASS. |
+| Sitemap host and 8 MiB cap | `709cfc29` | Weekly limit. No verdict. |
+| Sitemap token hits first | `f74473b7` | Weekly limit. No verdict. |
+| Cached sitemap cross-match | `a7a0d58d` | Weekly limit. No verdict. |
+| Search more product pages | `a0f761da` | Weekly limit. No verdict. |
+| Discover confirm from proposed pages | `1cd3c860` | Weekly limit. No verdict. |
+| Slug-family sitemap preference | `3a0880c8` | Weekly limit. No verdict. |
+| Large sitemap page cache | `8583909e` | Weekly limit. No verdict. |
+| Human-check and script-shell reasons | `a58af15a` | Weekly limit. No verdict. |
+| Robots-blocked redirect reason | `bc74de92` | Weekly limit. No verdict. |
+| Refused product page stays robots-blocked | `6183445c` | Weekly limit. No verdict. |
+| Unlinked listings stay the setup reason | `877d6d79` | Weekly limit. No verdict. |
+
+Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery fallthrough `d132d50f` r12 PASS.
+
+**Regression traps** — Do not treat a quota error as PASS. Do not promote while this entry is open.
+
+**Behaviour to retain** — Per-pair setup reasons. No robots, 429, or bot-check bypass. No hand-set `adapter_key`.
+
+**Out of scope** — Re-running live retailer fetches as part of VERIFY.
+
+**TRIGGER** — Opus quota resets (23 Dec 2026 15:00 SAST), or before any promote of this branch to `main`.
+
+**Source** — `docs/.tmp/overnight/2026-12-21/consults/*-opus-response.md`; `docs/.tmp/overnight/2026-12-20/consults/sitemap-host-cap-verify-opus-response.md`; `docs/.tmp/overnight/2026-12-20/consults/pair-setup-verify-r7-opus-response.md`.
+
