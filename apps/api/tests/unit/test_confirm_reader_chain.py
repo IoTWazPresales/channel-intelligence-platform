@@ -477,6 +477,35 @@ def test_capture_health_returns_saved_pair_setup(monkeypatch) -> None:
     assert health["pair_setup_unavailable"] is False
 
 
+def test_configured_pair_with_unconfirmed_pages_asks_to_confirm_links() -> None:
+    store = MemorySitePauseStore()
+    autoconfig._save_pair_setup(
+        "default",
+        [{"site_key": "incredible-co-za", "configured": True, "listings_due": 0, "probes": []}],
+        [{"tenant_id": "default", "customer_id": 12, "site_key": "incredible-co-za"}],
+        [
+            {
+                "customer_id": 12,
+                "sites": [
+                    {
+                        "site_key": "incredible-co-za",
+                        "proposed_listings": 1,
+                    }
+                ],
+            }
+        ],
+        store,
+    )
+    pairs = autoconfig._load_pair_setup("default", store)
+    assert pairs is not None
+    row = pairs["12:incredible-co-za"]
+    assert row["setup_reason"] == "Product pages found. Confirm the links to start reading prices."
+    assert row["next_action"] == "Confirm the product-page links to start reading prices."
+    health_row = autoconfig._pair_health_row(row, [{"site_key": "incredible-co-za", "configured": True}])
+    assert health_row["setup_reason"] == row["setup_reason"]
+    assert health_row["next_action"] == row["next_action"]
+
+
 def test_capture_health_marks_pair_setup_unavailable_when_the_store_fails(monkeypatch) -> None:
     class _Flaky(MemorySitePauseStore):
         def get(self, marketplace: str):

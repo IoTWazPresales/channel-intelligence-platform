@@ -440,6 +440,8 @@ def _setup_reason_code_for(
     ran: bool,
 ) -> str | None:
     if configured:
+        if proposed_listings > 0 and listings_due <= 0:
+            return "links_need_confirm"
         return None
     if "seller_seed_invalid" in discovery_reasons:
         return "seller_seed_invalid"
@@ -707,9 +709,16 @@ def _pair_health_row(pair: dict[str, Any], sites: list[dict[str, Any]]) -> dict[
     )
     row = {**pair, "configured": configured}
     if configured:
-        row["setup_reason_code"] = None
-        row["setup_reason"] = None
-        row["next_action"] = None
+        proposed = int(pair.get("proposed_listings") or 0)
+        listings_due = int(pair.get("listings_due") or 0)
+        if proposed > 0 and listings_due <= 0:
+            row["setup_reason_code"] = "links_need_confirm"
+            row["setup_reason"] = setup_reason_text("links_need_confirm")
+            row["next_action"] = setup_next_action("links_need_confirm")
+        else:
+            row["setup_reason_code"] = None
+            row["setup_reason"] = None
+            row["next_action"] = None
     return row
 
 
@@ -843,6 +852,13 @@ def _health_site_setup(
     probes: list[dict[str, Any]],
 ) -> dict[str, Any]:
     if bool(row["configured"]):
+        if int(row.get("proposed_listings") or 0) > 0 and int(row.get("listings_due") or 0) <= 0:
+            return {
+                **row,
+                "setup_reason_code": "links_need_confirm",
+                "setup_reason": setup_reason_text("links_need_confirm"),
+                "next_action": setup_next_action("links_need_confirm"),
+            }
         return {**row, "setup_reason_code": None, "setup_reason": None, "next_action": None}
     if last_auto is None or last_site is None or last_site.get("ran") is False:
         reason_code = "reader_setup_not_run"

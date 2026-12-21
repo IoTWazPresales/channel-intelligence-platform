@@ -589,6 +589,7 @@ def _discover_site(
     remaining = resumed or ordered
     last_product_id = after if resumed else 0
     sitemap_hit_ids: set[int] | None = None
+    proposed_now: set[int] = set()
     sitemap_origin = _origin_text(
         (row.search_url_pattern or "").strip()
         or _seed_origin(seed)
@@ -599,6 +600,8 @@ def _discover_site(
             break
         previous_product_id = last_product_id
         last_product_id = product_id
+        if product_id in proposed_now:
+            continue
         if _has_listing(
             session, customer_id=int(customer.id), site_key=site_key, product_id=product_id
         ):
@@ -612,6 +615,7 @@ def _discover_site(
         )
         if proposal is not None and str((proposal.raw_json or {}).get("url") or "").strip():
             proposed += 1
+            proposed_now.add(product_id)
             continue
         product = session.get(DimProduct, product_id)
         if not isinstance(product, DimProduct) or str(product.tenant_id) != tenant_id:
@@ -625,7 +629,19 @@ def _discover_site(
         if sitemap_hit_ids is None:
             allow_fallback = True
         else:
-            later_token_hit = any(pid in sitemap_hit_ids for pid in remaining if pid > product_id)
+            later_token_hit = any(
+                pid in sitemap_hit_ids
+                and pid not in proposed_now
+                and not _product_already_handled(
+                    session,
+                    customer_id=int(customer.id),
+                    site_key=site_key,
+                    site_id=int(row.id),
+                    product_id=pid,
+                )
+                for pid in remaining
+                if pid > product_id
+            )
             allow_fallback = product_id not in sitemap_hit_ids and not later_token_hit
         # A refusal or the time budget can cut a search short; its partial result must not
         # be written (it would look like "not found"), so each search has its own savepoint.
@@ -669,13 +685,33 @@ def _discover_site(
                     locs=cached_locs,
                     origin=sitemap_origin,
                     tenant_id=tenant_id,
+                    customer_id=int(customer.id),
+                    site_key=site_key,
+                    site_id=int(row.id),
                 )
         row = _load_site(session, tenant_id, site_key) or row
+        extra_created, extra_ids = _propose_cached_pages_for_other_products(
+            session,
+            customer=customer,
+            row=row,
+            remaining=remaining,
+            current_product_id=product_id,
+            tenant_id=tenant_id,
+            site_key=site_key,
+            http_get=http_get,
+            apply=apply,
+            already_proposed=proposed_now,
+        )
+        created += extra_created
+        proposed += len(extra_ids)
+        proposed_now.update(extra_ids)
         if outcome["created"]:
             created += 1
             proposed += 1
+            proposed_now.add(product_id)
         elif outcome["proposed"]:
             proposed += 1
+            proposed_now.add(product_id)
         elif outcome["reason"]:
             reasons.append(str(outcome["reason"]))
         elif _robots_were_blocked():
@@ -1297,6 +1333,121 @@ def _cached_sitemap_locs(origin: str) -> list[str] | None:
     return None
 
 
+def _product_already_handled(
+    session: Session,
+    *,
+    customer_id: int,
+    site_key: str,
+    site_id: int,
+    product_id: int,
+) -> bool:
+    if _has_listing(
+        session, customer_id=customer_id, site_key=site_key, product_id=product_id
+    ):
+        return True
+    if _queue_exists(session, site_id=site_id, product_id=product_id):
+        return True
+    proposal = _proposed_seed(
+        session, customer_id=customer_id, site_key=site_key, product_id=product_id
+    )
+    return proposal is not None and bool(str((proposal.raw_json or {}).get("url") or "").strip())
+
+
+def _cached_ok_sitemap_urls() -> list[str]:
+    cache = _SITEMAP_PAGE_CACHE.get()
+    if not isinstance(cache, OrderedDict):
+        return []
+    return [
+        url
+        for url, (status, body) in list(cache.items())
+        if status == 200 and body
+    ]
+
+
+def _propose_cached_pages_for_other_products(
+    session: Session,
+    *,
+    customer: DimCustomer,
+    row: ListingSite,
+    remaining: list[int],
+    current_product_id: int,
+    tenant_id: str,
+    site_key: str,
+    http_get: _HttpGet | None,
+    apply: bool,
+    already_proposed: set[int] | None = None,
+) -> tuple[int, list[int]]:
+    """Match sitemap pages already read this run to other catalogue products.
+
+    Fallback windows rotate by product id, so a page fetched for one product can
+    carry another product's barcode or model. Re-reading the cache does not fetch.
+    """
+    if http_get is None:
+        return 0, []
+    urls = _cached_ok_sitemap_urls()
+    if not urls:
+        return 0, []
+    created = 0
+    proposed_ids: list[int] = []
+    skip = already_proposed or set()
+    config = site_config_from_row(row).for_customer(int(customer.id))
+    rejected_cache: dict[int, set[str]] = {}
+    for product_id in remaining:
+        if product_id == current_product_id or product_id in skip:
+            continue
+        if _product_already_handled(
+            session,
+            customer_id=int(customer.id),
+            site_key=site_key,
+            site_id=int(row.id),
+            product_id=product_id,
+        ):
+            continue
+        product = session.get(DimProduct, product_id)
+        if not isinstance(product, DimProduct) or str(product.tenant_id) != tenant_id:
+            continue
+        if not product_barcodes(product) and not product_models(product):
+            continue
+        rejected = rejected_cache.setdefault(
+            product_id, _rejected_urls(session, int(row.id), product_id)
+        )
+        matches: list[dict[str, Any]] = []
+        for url in urls:
+            if url in rejected:
+                continue
+            captured = _capture_url(
+                config, url, http_get, product, sitemap_page=True
+            )
+            if captured is not None and captured.get("corroboration"):
+                matches.append(captured)
+        if len(matches) != 1 or not _complete_capture(matches[0]):
+            continue
+        found = matches[0]
+        if apply and _blank(row.adapter_key):
+            fields: dict[str, Any] = {"adapter_key": HTML_PAGE_ADAPTER}
+            fields.update(
+                _patterns_allowed(
+                    http_get, _patterns_for(found["url"], str(found.get("token") or ""))
+                )
+            )
+            _safe_update(session, row, fields)
+            row = _load_site(session, str(row.tenant_id), str(row.site_key)) or row
+            config = site_config_from_row(row).for_customer(int(customer.id))
+        stored = _store_proposal(
+            session,
+            customer=customer,
+            product=product,
+            row=row,
+            captured=found,
+            apply=apply,
+        )
+        proposed_ids.append(product_id)
+        skip.add(product_id)
+        if stored:
+            created += 1
+    return created, proposed_ids
+
+
 def _sitemap_token_hit_ids_from_locs(
     session: Session,
     product_ids: list[int],
@@ -1304,10 +1455,21 @@ def _sitemap_token_hit_ids_from_locs(
     locs: list[str],
     origin: str,
     tenant_id: str,
+    customer_id: int,
+    site_key: str,
+    site_id: int,
 ) -> set[int]:
     """Product ids whose barcode or model appears in a sitemap URL."""
     hits: set[int] = set()
     for product_id in product_ids:
+        if _product_already_handled(
+            session,
+            customer_id=customer_id,
+            site_key=site_key,
+            site_id=site_id,
+            product_id=product_id,
+        ):
+            continue
         product = session.get(DimProduct, product_id)
         if not isinstance(product, DimProduct) or str(product.tenant_id) != tenant_id:
             continue

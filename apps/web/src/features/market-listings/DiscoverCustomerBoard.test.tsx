@@ -36,6 +36,7 @@ vi.mock('@/lib/api', () => ({
     if (url.includes('/customers')) {
       return {
         items: [
+          { id: 12, customer_name: 'Incredible Connection', customer_code: 'INC' },
           { id: 18, customer_name: 'Computer Mania', customer_code: 'CM' },
           { id: 20, customer_name: 'Takealot', customer_code: 'TAL' },
         ],
@@ -44,6 +45,7 @@ vi.mock('@/lib/api', () => ({
     if (url.includes('/capture-health')) {
       return {
         sites: [
+          { site_key: 'incredible-co-za', configured: true, listings_due: 0 },
           { site_key: 'computermania-co-za', configured: false, setup_reason: 'The search ran out of time' },
           { site_key: 'takealot', configured: false, setup_reason: 'Page reader is not set yet' },
         ],
@@ -51,8 +53,20 @@ vi.mock('@/lib/api', () => ({
           { customer_id: 18, site_key: 'computermania-co-za' },
           { customer_id: 20, site_key: 'takealot' },
         ],
-        configured: [],
+        configured: [
+          { customer_id: 12, site_key: 'incredible-co-za' },
+        ],
         pair_setup: [
+          {
+            customer_id: 12,
+            site_key: 'incredible-co-za',
+            configured: true,
+            listings_due: 0,
+            proposed_listings: 1,
+            setup_reason: 'Product pages found. Confirm the links to start reading prices.',
+            next_action: 'Confirm the product-page links to start reading prices.',
+            finished_at: '2026-12-21T02:38:13Z',
+          },
           {
             customer_id: 18,
             site_key: 'computermania-co-za',
@@ -133,5 +147,24 @@ describe('Discover customer board', () => {
         site_key: 'takealot',
       });
     });
+  });
+
+  it('shows the confirm action when a configured site still has unconfirmed product pages', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={client}>
+        <DiscoverCustomerBoard />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId('discover-customer-status-12')).toHaveTextContent(
+      'Product pages found. Confirm the links to start reading prices.',
+    );
+    expect(screen.getByTestId('discover-customer-next-12')).toHaveTextContent(
+      'Confirm the product-page links to start reading prices.',
+    );
+    expect(screen.getByTestId('discover-customer-confirm-12')).toHaveAttribute(
+      'href',
+      '/listing-capture?tab=proposals',
+    );
   });
 });

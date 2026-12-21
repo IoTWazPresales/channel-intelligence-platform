@@ -25,6 +25,7 @@ import { SiteCandidatesQueue } from './SiteCandidatesQueue';
 type SiteHealth = {
   site_key: string;
   configured: boolean;
+  listings_due?: number;
   setup_reason?: string | null;
   next_action?: string | null;
 };
@@ -33,6 +34,8 @@ type PairSetup = {
   customer_id: number;
   site_key: string;
   configured?: boolean;
+  listings_due?: number;
+  proposed_listings?: number;
   setup_reason?: string | null;
   next_action?: string | null;
   finished_at?: string | null;
@@ -148,34 +151,45 @@ export function DiscoverCustomerBoard() {
                 const site = siteKey ? healthBySite.get(siteKey) : undefined;
                 const pair = siteKey ? pairByCustomerSite.get(`${customer.id}:${siteKey}`) : undefined;
                 const configured = Boolean(site?.configured);
-                const reason = configured
-                  ? 'Configured'
-                  : health.data?.pair_setup_unavailable
-                    ? 'Setup reasons could not be loaded'
-                    : (pair?.setup_reason || 'Reader setup has not run yet');
-                const nextAction = configured
-                  ? 'None'
-                  : health.data?.pair_setup_unavailable
-                    ? 'Refresh this page. If it stays, set up the reader again.'
-                    : (pair?.next_action || 'Set up the reader.');
+                const listingsDue = Number(site?.listings_due ?? pair?.listings_due ?? 0);
+                const pendingLinks = Number(pair?.proposed_listings ?? 0);
+                const needsConfirm = configured && pendingLinks > 0 && listingsDue <= 0;
+                const reason = needsConfirm
+                  ? (pair?.setup_reason || 'Product pages found. Confirm the links to start reading prices.')
+                  : configured
+                    ? 'Configured'
+                    : health.data?.pair_setup_unavailable
+                      ? 'Setup reasons could not be loaded'
+                      : (pair?.setup_reason || 'Reader setup has not run yet');
+                const nextAction = needsConfirm
+                  ? (pair?.next_action || 'Confirm the product-page links to start reading prices.')
+                  : configured
+                    ? 'None'
+                    : health.data?.pair_setup_unavailable
+                      ? 'Refresh this page. If it stays, set up the reader again.'
+                      : (pair?.next_action || 'Set up the reader.');
                 const review = (proposed.data?.items ?? []).filter((item) => item.customer_id === customer.id).length
                   + (links.data?.items ?? []).filter((item) => item.customer_id === customer.id).length;
                 const status = healthFailed
                   ? 'Setup reasons could not be loaded'
                   : !siteKey
                     ? 'No site yet'
-                    : configured
-                      ? 'Configured'
-                      : reason;
+                    : needsConfirm
+                      ? reason
+                      : configured
+                        ? 'Configured'
+                        : reason;
                 const next = healthFailed
                   ? 'Refresh this page. If it stays, set up the reader again.'
-                  : review > 0
-                    ? `Review ${review}`
-                    : !siteKey
-                      ? 'Confirm a site'
-                      : configured
-                        ? 'None'
-                        : nextAction;
+                  : needsConfirm
+                    ? nextAction
+                    : review > 0
+                      ? `Review ${review}`
+                      : !siteKey
+                        ? 'Confirm a site'
+                        : configured
+                          ? 'None'
+                          : nextAction;
                 const settingUp = setup.isPending
                   && setup.variables?.customer_id === customer.id
                   && setup.variables?.site_key === siteKey;
@@ -230,6 +244,17 @@ export function DiscoverCustomerBoard() {
                               {settingUp ? 'Setting up…' : 'Set up reader'}
                             </Button>
                           ) : null}
+                          {needsConfirm ? (
+                            <Button
+                              size="small"
+                              component={NextLink}
+                              href="/listing-capture?tab=proposals"
+                              data-testid={`discover-customer-confirm-${customer.id}`}
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              Confirm product pages
+                            </Button>
+                          ) : null}
                           {setup.isError
                             && setup.variables?.customer_id === customer.id
                             && setup.variables?.site_key === siteKey ? (
@@ -247,7 +272,7 @@ export function DiscoverCustomerBoard() {
                             <Typography variant="body2">
                               {domain ? `Own site ${domain}. ` : 'No confirmed own site. '}
                               {status}
-                              {!configured && siteKey ? ` ${nextAction}` : ''}
+                              {siteKey && (!configured || needsConfirm) ? ` ${nextAction}` : ''}
                             </Typography>
                             <SiteCandidatesQueue customerId={customer.id} />
                             <ListingLinksLens customerId={customer.id} />

@@ -858,6 +858,119 @@ def test_later_sitemap_token_hit_skips_fallback_after_sitemap_is_read(monkeypatc
     assert seen.count("https://shop.example.test/p/OTHER") == 1
 
 
+def test_already_proposed_token_hit_does_not_block_fallback(monkeypatch) -> None:
+    row = _site()
+    session = _mock(monkeypatch, row)
+    products = {
+        1: DimProduct(id=1, tenant_id=TENANT, sku="sku-1", name="MODEL1X", model_name="MODEL1X"),
+        2: DimProduct(id=2, tenant_id=TENANT, sku="sku-2", name="MODEL2X", model_name="MODEL2X"),
+        3: DimProduct(id=3, tenant_id=TENANT, sku="sku-3", name="MODEL3X", model_name="MODEL3X"),
+    }
+    session.get.side_effect = lambda model, pid: products.get(pid)
+    monkeypatch.setattr(discovery, "_catalogue_product_ids", lambda *args, **kwargs: [1, 2, 3])
+
+    class Proposed:
+        raw_json = {"url": "https://shop.example.test/p/MODEL3X"}
+
+    monkeypatch.setattr(
+        discovery,
+        "_proposed_seed",
+        lambda *args, **kwargs: Proposed() if kwargs.get("product_id") == 3 else None,
+    )
+    sitemap = (
+        "<urlset>"
+        "<url><loc>https://shop.example.test/p/OTHER</loc></url>"
+        "<url><loc>https://shop.example.test/p/MODEL3X</loc></url>"
+        "</urlset>"
+    )
+    fallback_calls: list[tuple[int | None, bool]] = []
+    real_sitemap_urls = discovery._sitemap_urls
+
+    def sitemap_urls(*args, **kwargs):
+        fallback_calls.append((kwargs.get("product_id"), bool(kwargs.get("allow_fallback", True))))
+        return real_sitemap_urls(*args, **kwargs)
+
+    monkeypatch.setattr(discovery, "_sitemap_urls", sitemap_urls)
+
+    def http(url: str, headers=None):
+        if url.rstrip("/").endswith("/robots.txt"):
+            return 200, ROBOTS
+        if "/search?" in url:
+            raise AssertionError("fetched a robots-disallowed search")
+        if "sitemap" in url:
+            return 200, sitemap
+        if url.endswith("/p/OTHER"):
+            return 200, "<html>no identity</html>"
+        if url.endswith("/p/MODEL3X"):
+            return 200, (
+                '<script type="application/ld+json">'
+                '{"model":"MODEL3X","offers":{"priceCurrency":"ZAR","price":199,'
+                '"availability":"https://schema.org/InStock","seller":{"name":"Counter"}}}'
+                "</script>"
+            )
+        return 404, ""
+
+    discovery.discover_reporting_customers(
+        session,
+        tenant_id=TENANT,
+        http_get=http,
+        apply=False,
+        run_store=MemorySitePauseStore(),
+        fetch_policy=_policy(),
+    )
+    # Product 3 is already proposed, so product 2 may still use sitemap fallback.
+    assert (2, True) in fallback_calls
+
+
+def test_cached_sitemap_page_can_propose_another_product(monkeypatch) -> None:
+    row = _site()
+    session = _mock(monkeypatch, row)
+    products = {
+        1: DimProduct(id=1, tenant_id=TENANT, sku="sku-1", name="MODEL1X", model_name="MODEL1X"),
+        2: DimProduct(id=2, tenant_id=TENANT, sku="sku-2", name="MODEL2X", model_name="MODEL2X"),
+    }
+    session.get.side_effect = lambda model, pid: products.get(pid)
+    monkeypatch.setattr(discovery, "_catalogue_product_ids", lambda *args, **kwargs: [1, 2])
+    sitemap = (
+        "<urlset>"
+        "<url><loc>https://shop.example.test/p/OTHER</loc></url>"
+        "<url><loc>https://shop.example.test/p/PAGE2</loc></url>"
+        "</urlset>"
+    )
+    seen: list[str] = []
+
+    def http(url: str, headers=None):
+        seen.append(url)
+        if url.rstrip("/").endswith("/robots.txt"):
+            return 200, ROBOTS
+        if "/search?" in url:
+            raise AssertionError("fetched a robots-disallowed search")
+        if "sitemap" in url:
+            return 200, sitemap
+        if url.endswith("/p/OTHER"):
+            return 200, "<html>no identity</html>"
+        if url.endswith("/p/PAGE2"):
+            return 200, (
+                '<script type="application/ld+json">'
+                '{"model":"MODEL2X","offers":{"priceCurrency":"ZAR","price":249,'
+                '"availability":"https://schema.org/InStock","seller":{"name":"Counter"}}}'
+                "</script>"
+            )
+        return 404, ""
+
+    report = discovery.discover_reporting_customers(
+        session,
+        tenant_id=TENANT,
+        http_get=http,
+        apply=False,
+        product_limit=1,
+        run_store=MemorySitePauseStore(),
+        fetch_policy=_policy(),
+    )
+    assert report["customers"][0]["sites"][0].get("proposed_listings") == 1
+    assert seen.count("https://shop.example.test/p/PAGE2") == 1
+
+
 def test_gzip_sitemap_larger_than_five_mib_still_decodes() -> None:
     from app.services.listing_capture.web_discovery.polite import MAX_BODY_BYTES, decode_http_body
 
