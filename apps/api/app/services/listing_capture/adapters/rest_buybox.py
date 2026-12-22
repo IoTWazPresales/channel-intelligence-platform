@@ -394,8 +394,22 @@ def fetch(
     flags: dict[str, Any] = {"fetch": METHOD}
     if not site.details_url_pattern:
         return 0, "", {**flags, "reason": "site_not_configured", "missing": ["details_url_pattern"]}
-    page_id = (known_page_id or "").strip() or page_id_from_url(site, url)
+    page_id = page_id_from_url(site, url) or (known_page_id or "").strip()
     status, body = 0, ""
+
+    def _fail_reason(got_status: int) -> str | None:
+        last = getattr(http_get, "last_refused", None)
+        if last:
+            return str(last)
+        code = int(got_status or 0)
+        if code in (403, 429):
+            return "site_paused"
+        if code == 0 or 500 <= code <= 599:
+            return "read_failed"
+        return None
+
+    def _refused(got_status: int) -> bool:
+        return _fail_reason(got_status) is not None
 
     def _get_details(pid: str) -> tuple[int, str, dict[str, Any] | None]:
         got_status, got_body = http_get(details_url(site, pid))
@@ -406,7 +420,12 @@ def fetch(
         # Status of the details call for the stored page id; the dead-link rule reads this
         # even when the returned status is the barcode search's.
         flags["details_status"] = status
+        if _refused(status):
+            return status, "", {**flags, "reason": _fail_reason(status)}
         if status == 200 and data and isinstance(data.get("buybox"), dict):
+            returned_id = str(data["buybox"].get("plid") or "").strip()
+            if returned_id and returned_id != page_id:
+                return status, body, {**flags, "reason": "details_page_id_mismatch"}
             flags["page_id_source"] = "url_or_known"
             flags["resolved_page_id"] = page_id
             return status, body, flags
@@ -433,6 +452,8 @@ def fetch(
     search_status, search_body = status, body
     for kind, query in queries:
         search_status, search_body = http_get(search_url(site, query))
+        if _refused(search_status):
+            return search_status, "", {**flags, "reason": _fail_reason(search_status)}
         search_data = parse_body(search_body)
         hits = search_hits(search_data) if search_data else []
         if len(hits) > 1:
@@ -447,8 +468,14 @@ def fetch(
         status, body, data = _get_details(resolved)
         flags["page_id_source"] = "barcode_search" if kind == "barcode" else "model_search"
         flags["resolved_page_id"] = resolved
+        if _refused(status):
+            return status, "", {**flags, "reason": _fail_reason(status)}
         if status != 200 or not data:
             return status, body, {**flags, "reason": "barcode_details_failed"}
+        buybox = data.get("buybox")
+        returned_id = str(buybox.get("plid") or "").strip() if isinstance(buybox, dict) else ""
+        if returned_id and returned_id != str(resolved):
+            return status, body, {**flags, "reason": "details_page_id_mismatch"}
         facts = page_facts_from_json(data)
         flags["page_facts"] = {k: facts[k] for k in ("barcodes", "models", "stock_codes")}
         if kind == "barcode" and barcodes_match(facts["barcodes"], [barcode]):

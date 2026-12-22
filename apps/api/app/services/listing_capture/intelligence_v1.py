@@ -24,6 +24,7 @@ from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.listing_capture import CustomerListing, ListingObservation
+from app.services.listing_capture.access import listing_scope_conditions
 
 MIN_SPAN_DAYS = 14
 
@@ -169,8 +170,8 @@ def _drift(first: float | None, last: float | None) -> float | None:
 _LO = ListingObservation
 
 
-def _listing_stmt() -> Select[Any]:
-    return select(
+def _listing_stmt(tenant_id: str | None = None) -> Select[Any]:
+    stmt = select(
         CustomerListing.id,
         CustomerListing.customer_id,
         CustomerListing.product_id,
@@ -178,18 +179,20 @@ def _listing_stmt() -> Select[Any]:
         CustomerListing.url,
         CustomerListing.external_id,
     ).order_by(CustomerListing.id)
+    return stmt.where(*listing_scope_conditions(tenant_id)) if tenant_id is not None else stmt
 
 
-def _count_stmt() -> Select[Any]:
-    return select(
+def _count_stmt(scope: Select[Any] | None = None) -> Select[Any]:
+    stmt = select(
         _LO.listing_id.label("listing_id"),
         func.count(_LO.id).label("n"),
         func.min(_LO.fetched_at).label("first_ts"),
         func.max(_LO.fetched_at).label("last_ts"),
     ).group_by(_LO.listing_id)
+    return stmt.where(_LO.listing_id.in_(scope)) if scope is not None else stmt
 
 
-def _priced_ends_stmt() -> Select[Any]:
+def _priced_ends_stmt(scope: Select[Any] | None = None) -> Select[Any]:
     """First and last priced reading per listing (fetched_at, then id)."""
     ranked = (
         select(
@@ -203,14 +206,16 @@ def _priced_ends_stmt() -> Select[Any]:
             .label("rn_last"),
         )
         .where(_LO.extracted_price.is_not(None))
-        .subquery("priced")
     )
+    if scope is not None:
+        ranked = ranked.where(_LO.listing_id.in_(scope))
+    ranked = ranked.subquery("priced")
     return select(ranked.c.listing_id, ranked.c.price, ranked.c.rn_first, ranked.c.rn_last).where(
         or_(ranked.c.rn_first == 1, ranked.c.rn_last == 1)
     )
 
 
-def _latest_stmt() -> Select[Any]:
+def _latest_stmt(scope: Select[Any] | None = None) -> Select[Any]:
     """The last reading per listing (fetched_at, then id): only the columns the worklist shows."""
     ranked = select(
         _LO.listing_id.label("listing_id"),
@@ -223,7 +228,10 @@ def _latest_stmt() -> Select[Any]:
         func.row_number()
         .over(partition_by=_LO.listing_id, order_by=(_LO.fetched_at.desc(), _LO.id.desc()))
         .label("rn"),
-    ).subquery("latest")
+    )
+    if scope is not None:
+        ranked = ranked.where(_LO.listing_id.in_(scope))
+    ranked = ranked.subquery("latest")
     return select(
         ranked.c.listing_id,
         ranked.c.fetched_at,
@@ -235,14 +243,14 @@ def _latest_stmt() -> Select[Any]:
     ).where(ranked.c.rn == 1)
 
 
-def _timing_stmt() -> Select[Any]:
+def _timing_stmt(scope: Select[Any] | None = None) -> Select[Any]:
     """Stored promo-basis results that can prove timing, in the order the rule reads them.
 
     Failed fetches and parses are left out here (they prove nothing, ``_failed_read``); the rule
     still checks the stored ``snapshot_stored`` flag.
     """
     activation = _LO.parse_flags["cpor_activation"]
-    return (
+    stmt = (
         select(
             _LO.id.label("id"),
             _LO.listing_id.label("listing_id"),
@@ -260,24 +268,26 @@ def _timing_stmt() -> Select[Any]:
         )
         .order_by(_LO.listing_id, _LO.fetched_at.asc(), _LO.id.asc())
     )
+    return stmt.where(_LO.listing_id.in_(scope)) if scope is not None else stmt
 
 
 def build_listing_intelligence(
-    session: Session, *, alert_days: int | None = None
+    session: Session, *, alert_days: int | None = None, tenant_id: str | None = None,
 ) -> dict[str, Any]:
     days = _alert_days() if alert_days is None else int(alert_days)
-    listings = list(session.execute(_listing_stmt()))
-    counts = {int(r.listing_id): r for r in session.execute(_count_stmt())}
+    scope = select(CustomerListing.id).where(*listing_scope_conditions(tenant_id)) if tenant_id is not None else None
+    listings = list(session.execute(_listing_stmt(tenant_id)))
+    counts = {int(r.listing_id): r for r in session.execute(_count_stmt(scope))}
     first_prices: dict[int, float] = {}
     last_prices: dict[int, float] = {}
-    for r in session.execute(_priced_ends_stmt()):
+    for r in session.execute(_priced_ends_stmt(scope)):
         if r.rn_first == 1:
             first_prices[int(r.listing_id)] = float(r.price)
         if r.rn_last == 1:
             last_prices[int(r.listing_id)] = float(r.price)
-    latest = {int(r.listing_id): r for r in session.execute(_latest_stmt())}
+    latest = {int(r.listing_id): r for r in session.execute(_latest_stmt(scope))}
     checks: dict[int, list[Any]] = {}
-    for r in session.execute(_timing_stmt()):
+    for r in session.execute(_timing_stmt(scope)):
         flags: dict[str, Any] = {
             "cpor_activation": r.activation if isinstance(r.activation, dict) else {}
         }

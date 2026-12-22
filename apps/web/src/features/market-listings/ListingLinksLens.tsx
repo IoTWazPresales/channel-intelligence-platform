@@ -9,7 +9,7 @@ import { useCurrentUser } from '@/features/shell/useCurrentUser';
 import { apiGet, apiPost } from '@/lib/api';
 
 import {
-  discoveryError, fetchProducts, type PageFacts, type ProductPick, productLabel,
+  discoveryError, fetchProducts, type PageFacts, type ProductPick, type SetupDispatch, productLabel,
 } from './discoveryApi';
 import { DiscoveryPageLink } from './DiscoveryPreview';
 
@@ -19,6 +19,7 @@ type Candidate = {
   page_id?: string;
   product_id?: number;
   label?: string;
+  editable?: boolean;
 };
 type QueueItem = {
   id: number;
@@ -33,6 +34,7 @@ type QueueItem = {
   candidates: Candidate[];
   evidence?: { facts?: PageFacts; title?: string; http_status?: number };
   status: string;
+  editable?: boolean;
 };
 type Decision = { id: number; action: string; url?: string; product_id?: number };
 
@@ -45,6 +47,7 @@ const REASON: Record<string, string> = {
   no_identity_on_page: 'No barcode or model was found on the page',
   page_unreadable: 'The page could not be read',
   identity_mismatch: 'The page matched a different product',
+  changed_destination: 'The product page moved. Review the replacement.',
 };
 
 function ProductActions({ item, pending, decide }: {
@@ -57,7 +60,7 @@ function ProductActions({ item, pending, decide }: {
     <Stack spacing={1}>
       <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
         {item.candidates.filter((candidate) => candidate.product_id != null).map((candidate) => (
-          <Button key={candidate.product_id} variant="outlined" size="small" disabled={pending}
+          <Button key={candidate.product_id} variant="outlined" size="small" disabled={pending || candidate.editable === false}
             onClick={() => decide({ id: item.id, action: 'link_product', product_id: candidate.product_id })}>
             Link to {candidate.label || 'suggested product'}
           </Button>
@@ -92,7 +95,7 @@ export function ListingLinksLens({ customerId }: { customerId?: number }) {
   const [urls, setUrls] = useState<Record<number, string>>({});
   const decide = useMutation({
     mutationFn: ({ id, action, url, product_id }: Decision) =>
-      apiPost(`/api/v1/listing-capture/link-queue/${id}`, {
+      apiPost<{ setup_dispatches?: SetupDispatch[] }>(`/api/v1/listing-capture/link-queue/${id}`, {
         action,
         ...(product_id != null ? { product_id } : { url: url || null }),
       }),
@@ -111,6 +114,13 @@ export function ListingLinksLens({ customerId }: { customerId?: number }) {
         Review the evidence, then confirm a page or choose the product it belongs to.
       </Typography>
       {decide.isError ? <Alert severity="error">{discoveryError(decide.error)}</Alert> : null}
+      {decide.isSuccess && (decide.data?.setup_dispatches?.length ?? 0) > 0 ? (
+        <Alert severity={decide.data?.setup_dispatches?.some((row) => row.reason === 'enqueue_failed') ? 'warning' : 'success'}>
+          {decide.data?.setup_dispatches?.some((row) => row.reason === 'enqueue_failed')
+            ? 'Link saved. Reader setup needs attention in Health.'
+            : 'Link saved. Monitoring progress is available in Health.'}
+        </Alert>
+      ) : null}
       {queue.isLoading ? <Typography variant="body2">Loading link queue…</Typography> : null}
       {queue.isError || queue.data?.data_unavailable ? (
         <Alert severity="warning" action={<Button color="inherit" onClick={() => void queue.refetch()}>Retry</Button>}>
@@ -131,7 +141,12 @@ export function ListingLinksLens({ customerId }: { customerId?: number }) {
                 <Typography variant="subtitle2">Listing has no product — {REASON[item.reason] ?? item.reason}</Typography>
                 <DiscoveryPageLink url={item.listing_url} />
               </>
-            ) : <Typography variant="subtitle2">{item.product_label || `Product ${item.product_id}`} — {REASON[item.reason] ?? item.reason}</Typography>}
+            ) : (
+              <>
+                <Typography variant="subtitle2">{item.product_label || `Product ${item.product_id}`} — {REASON[item.reason] ?? item.reason}{item.listing_id != null ? ` · listing ${item.listing_id}` : ''}</Typography>
+                {item.listing_url ? <DiscoveryPageLink url={item.listing_url} /> : null}
+              </>
+            )}
             {item.evidence?.title ? <Typography variant="body2">{item.evidence.title}</Typography> : null}
             {item.evidence?.http_status != null ? <Typography variant="caption">Page response: {item.evidence.http_status}</Typography> : null}
             {item.evidence?.facts?.barcodes?.length ? <Typography variant="caption">Barcodes: {item.evidence.facts.barcodes.join(', ')}</Typography> : null}
@@ -142,7 +157,7 @@ export function ListingLinksLens({ customerId }: { customerId?: number }) {
                 {candidate.url ? <DiscoveryPageLink url={candidate.url} /> : null}
               </Stack>
             ))}
-            {canEdit ? item.product_id == null ? (
+            {canEdit && item.editable !== false ? item.product_id == null ? (
               <ProductActions item={item} pending={decide.isPending} decide={(body) => decide.mutate(body)} />
             ) : (
               <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">

@@ -2,10 +2,12 @@
 
 Two ways to get a world:
 
-- ``outer_tx_session`` runs inside a transaction that is rolled back at the end (Apply tests; Apply
-  commits its session, which only releases a savepoint here).
-- ``committed_world`` commits real rows under a unique tenant and deletes them afterwards (the
-  Preview and API tests, which open their own sessions like the worker and the API do).
+- ``outer_tx_session`` runs inside a transaction that is rolled back at the end (Apply and API
+  tests; Apply commits its session, which only releases a savepoint here). Bind request sessions
+  with ``bind_savepoint_sessions`` so they share that connection.
+- ``committed_world`` commits real rows under a unique tenant and deletes them afterwards (Preview
+  write-free tests and concurrent writers that need a second connection). Protected site, link and
+  queue tables have no DELETE policy, so committed fixtures must not insert those rows.
 
 Everything is synthetic: invented names, ``.test`` hosts, a made-up country.
 """
@@ -125,6 +127,30 @@ def delete_tenant_rows(tenant: str) -> None:
         for statement in _DELETE_BY_TENANT:
             session.execute(text(statement), {"t": tenant})
         session.commit()
+        leftover = session.execute(
+            text(
+                "select "
+                "(select count(*) from dim_customer where tenant_id = :t) + "
+                "(select count(*) from listing_site where tenant_id = :t) + "
+                "(select count(*) from listing_link where tenant_id = :t) + "
+                "(select count(*) from listing_link_queue where tenant_id = :t)"
+            ),
+            {"t": tenant},
+        ).scalar_one()
+        if leftover:
+            raise AssertionError(f"committed fixture leftover for {tenant}: {leftover}")
+
+
+def bind_savepoint_sessions(monkeypatch, session: Session) -> None:
+    """Make request-scoped writers share the test transaction via savepoints."""
+    connection = session.connection()
+
+    def local_session():
+        return Session(bind=connection, join_transaction_mode="create_savepoint")
+
+    monkeypatch.setattr("app.db.session_sync.SessionLocal", local_session)
+    monkeypatch.setattr("app.api.v1.endpoints.listing_capture.SessionLocal", local_session)
+    monkeypatch.setattr("app.api.v1.endpoints.listing_discovery.SessionLocal", local_session)
 
 
 def _require_cip_test(session: Session) -> None:

@@ -227,6 +227,7 @@ def test_setup_reason_names_the_step_that_stopped() -> None:
 
 
 def test_capture_health_does_not_invent_a_reason_for_a_site_the_last_run_missed(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.listing_capture.activation.pending_activations", lambda *_a, **_k: [])
     monkeypatch.setattr(autoconfig, "_configure_tenant", lambda *_a, **_k: [])
     monkeypatch.setattr(
         autoconfig,
@@ -358,6 +359,7 @@ def test_scoped_run_keeps_the_untouched_site_reason() -> None:
 
 
 def test_setup_endpoint_queues_one_known_pair(monkeypatch) -> None:
+    monkeypatch.setattr("app.api.v1.endpoints.listing_capture.pending_activations", lambda *_a, **_k: [])
     from app.api.v1.endpoints import listing_capture as endpoint
 
     queued: list[dict[str, object]] = []
@@ -462,6 +464,7 @@ def test_setup_endpoint_refuses_a_site_the_customer_does_not_own(monkeypatch) ->
 
 
 def test_capture_health_returns_saved_pair_setup(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.listing_capture.activation.pending_activations", lambda *_a, **_k: [])
     store = MemorySitePauseStore()
     autoconfig._save_pair_setup(
         "default",
@@ -571,6 +574,7 @@ def test_later_run_keeps_live_proposed_pages_for_confirm() -> None:
 
 
 def test_capture_health_shows_live_proposed_pages_when_the_pair_count_was_cleared(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.listing_capture.activation.pending_activations", lambda *_a, **_k: [])
     class _Session:
         def execute(self, statement, _params=None):
             sql = str(statement)
@@ -580,6 +584,18 @@ def test_capture_health_shows_live_proposed_pages_when_the_pair_count_was_cleare
                     if "cst_listing_seed" in sql:
                         return 1
                     return 0
+
+                def all(self_inner):
+                    if "cst_listing_seed" in sql:
+                        return [(12, "incredible-co-za", 1)]
+                    return []
+
+            return _Result()
+
+        def scalars(self, _statement, _params=None):
+            class _Result:
+                def all(self_inner):
+                    return []
 
             return _Result()
 
@@ -623,6 +639,7 @@ def test_capture_health_shows_live_proposed_pages_when_the_pair_count_was_cleare
 
 
 def test_capture_health_marks_pair_setup_unavailable_when_the_store_fails(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.listing_capture.activation.pending_activations", lambda *_a, **_k: [])
     class _Flaky(MemorySitePauseStore):
         def get(self, marketplace: str):
             raise RuntimeError("store unavailable")

@@ -67,7 +67,8 @@ def test_steward_manages_sites_and_sellers_viewer_cannot(fixture_ids) -> None:
 
     patched = client.patch(
         f"/api/v1/listing-capture/sites/{site['id']}",
-        json={"adapter_key": "html_page", "first_party_seller": "Api Shop Retail", "rate_limit_seconds": 3},
+        json={"adapter_key": "html_page", "first_party_seller": "Api Shop Retail", "rate_limit_seconds": 3,
+              "product_url_pattern": f"https://{key}.example.test/p/{{page_id}}"},
         headers=STEWARD,
     )
     assert patched.status_code == 200, patched.text

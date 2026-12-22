@@ -987,6 +987,7 @@ def listing_capture_autoconfigure_sites_task(
         from app.services.listing_capture.autoconfig_schedule import (
             mark_pair_continuation_finished,
             pair_owns_attempt,
+            resume_pending_pair_activation,
         )
 
         if not pair_owns_attempt(
@@ -1018,13 +1019,15 @@ def listing_capture_autoconfigure_sites_task(
             statuses=frozenset({"running"}),
         ):
             return {"skipped": True, "reason": "superseded_attempt", **report}
-        mark_pair_continuation_finished(
+        finished = mark_pair_continuation_finished(
             str(tenant_id),
             int(customer_id),
             str(site_key),
             task_id=task_id,
             attempt_id=attempt_id,
         )
+        if finished:
+            resume_pending_pair_activation(str(tenant_id), int(customer_id), str(site_key))
     log.info(
         "listing capture autoconfigure: configured=%s excluded=%s needs_pattern=%s not_polled=%s",
         len(report["configured"]),
@@ -1492,7 +1495,7 @@ def listing_capture_fetch_now_task(
             )
         raise
     if complete and attempt_id:
-        from app.services.listing_capture.autoconfig_schedule import record_pair_poll_chunk
+        from app.services.listing_capture.autoconfig_schedule import record_pair_poll_chunk, resume_pending_pair_activation
 
         recorded = record_pair_poll_chunk(
             tenant,
@@ -1509,6 +1512,7 @@ def listing_capture_fetch_now_task(
                 chunk_id,
             )
             return {"skipped": False, **result, "continuation_recorded": False}
+        resume_pending_pair_activation(tenant, int(customer_id), site)
     return {"skipped": False, **result}
 
 

@@ -29,8 +29,11 @@ from app.models.listing_link import (
 )
 from app.models.listing_site import ListingSite
 from app.services.listing_capture import discovery
+from app.services.listing_capture.access import require_product, validate_listing_url
+from app.services.listing_capture.activation import stamp_activation
 from app.services.listing_capture.links import (
     listing_link_state,
+    lock_product_decision,
     proposal_link_state,
     queue_case,
     queue_listing_case,
@@ -46,6 +49,7 @@ from app.services.listing_capture.web_discovery.linking import (
     feed_seed_decision,
 )
 from app.services.listing_capture.web_discovery.scoring import normalize_host
+from app.services.listing_capture.web_discovery.visibility import LINK_COUNT_FIELDS
 
 
 class ChangedSincePreview(ValueError):
@@ -96,6 +100,7 @@ def _available(
     preview_id: str,
     listing: bool,
 ) -> bool:
+    lock_product_decision(session, int(site.id), int(product_id))
     links = session.scalars(
         select(ListingLink).where(
             ListingLink.tenant_id == site.tenant_id,
@@ -139,6 +144,7 @@ def _save_auto(
     index: CatalogueIndex,
 ) -> tuple[ListingLink, bool]:
     product_id = int(decision.product_id)
+    product = require_product(session, str(site.tenant_id), product_id)
     old = session.scalar(
         select(ListingLink)
         .where(
@@ -178,6 +184,7 @@ def _save_auto(
     if listing is not None:
         before = listing_link_state(listing)
         listing.product_id = product_id
+        stamp_activation(listing, operation=f"apply:{preview_id}:{item_id}")
         session.add(listing)
         session.flush()
         undo["listings"].append({"before": before, "after": listing_link_state(listing)})
@@ -204,7 +211,7 @@ def _save_auto(
         created = discovery._store_proposal(  # noqa: SLF001
             session,
             customer=customer,
-            product=index.products[product_id],
+            product=product,
             row=site,
             captured=captured,
             apply=True,
@@ -252,6 +259,15 @@ def _receipt(counts: dict[str, Any], link: ListingLink, entry: dict[str, Any]) -
     )
 
 
+def _record_effect(counts: dict[str, Any], before: dict[str, Any], entry: dict[str, Any], *,
+                   customer_id: int, site_key: str, product_id: int | None) -> None:
+    counts.setdefault("link_effects", []).append({
+        "item_id": str(entry.get("item_id") or ""),
+        "customer_id": customer_id, "site_key": site_key, "product_id": product_id,
+        **{key: int(counts[key]) - int(before[key]) for key in LINK_COUNT_FIELDS},
+    })
+
+
 def _eligible_site(
     session: Session,
     tenant_id: str,
@@ -267,7 +283,7 @@ def _eligible_site(
         )
         .with_for_update()
     )
-    if site is None or not domain:
+    if site is None or not site.is_active or not domain:
         return None
     association = session.scalar(
         select(CustomerWebSite).where(
@@ -307,6 +323,10 @@ def _apply_page(
     expected = entry.get("product_id")
     if expected not in index.products:
         raise ChangedSincePreview()
+    try:
+        require_product(session, str(site.tenant_id), int(expected))
+    except ValueError as exc:
+        raise ChangedSincePreview() from exc
     url = str(entry.get("url") or "")
     if (
         urlsplit(url).scheme not in ("http", "https")
@@ -344,7 +364,7 @@ def _apply_page(
         counts["proposals_created"] += int(created)
         _receipt(counts, link, entry)
     elif decision.outcome == QUEUE:
-        queue_case(
+        queued = queue_case(
             session,
             site=site_config_from_row(site),
             product_id=int(expected),
@@ -357,7 +377,10 @@ def _apply_page(
             ] or [{"url": url}],
             evidence={"source": "discovery_v2", **decision.evidence},
         )
-        counts["pages_queued"] += 1
+        if queued == "saved":
+            counts["pages_queued"] += 1
+        else:
+            _skip(counts, entry, queued)
 
 
 def _learn_patterns(
@@ -459,7 +482,7 @@ def _apply_listing(
         )
         .with_for_update()
     )
-    if site is None:
+    if site is None or not site.is_active:
         raise ChangedSincePreview()
     existing = session.scalar(
         select(ListingLinkQueue.id)
@@ -480,6 +503,11 @@ def _apply_listing(
     if site is None:
         raise ChangedSincePreview()
     if decision.outcome == AUTO_LINK:
+        try:
+            require_product(session, tenant_id, int(decision.product_id))
+            validate_listing_url(session, site_config_from_row(site), listing.customer_id, listing.url)
+        except ValueError as exc:
+            raise ChangedSincePreview() from exc
         if not _available(
             session,
             site,
@@ -501,6 +529,10 @@ def _apply_listing(
             index=index,
         )
         counts["listings_linked"] += 1
+        counts.setdefault("activations", []).extend(stamp_activation(listing, operation=f"apply:{preview_id}:{entry.get('item_id') or ''}"))
+        counts.setdefault("affected_pairs", []).append({
+            "customer_id": int(listing.customer_id), "site_key": site.site_key,
+        })
         _receipt(counts, link, entry)
     elif decision.outcome == QUEUE:
         queue_listing_case(
@@ -526,11 +558,13 @@ def apply_link_items(
     result: dict[str, Any],
     actor: str,
     counts: dict[str, Any],
+    request: dict[str, Any] | None = None,
 ) -> None:
     """Called once inside S1's locked Apply transaction, after the site writes."""
     from sqlalchemy.exc import IntegrityError
 
-    index = CatalogueIndex.load(session, tenant_id)
+    index = CatalogueIndex.load_for_apply(session, tenant_id)
+    request = request or {}
     for block in result.get("customers") or []:
         customer = session.scalar(
             select(DimCustomer).where(
@@ -545,6 +579,11 @@ def apply_link_items(
                 if customer is not None
                 else None
             )
+            if (site is not None and request.get("scope") in {"customer", "domain"}
+                and request.get("customer_id") == customer.id
+                and (request.get("scope") != "domain" or normalize_host(str(request.get("domain") or "")) == normalize_host(str(site_block.get("domain") or "")))):
+                counts.setdefault("affected_pairs", []).append({"customer_id": customer.id, "site_key": site.site_key})
+                counts.setdefault("setup_only_pairs", []).append({"customer_id": customer.id, "site_key": site.site_key})
             saved = False
             for entry in site_block.get("pages") or []:
                 if entry.get("outcome") not in (AUTO_LINK, QUEUE):
@@ -571,6 +610,8 @@ def apply_link_items(
                     counts.clear()
                     counts.update(before)
                     _skip(counts, entry, getattr(exc, "reason", "changed_since_preview"))
+                _record_effect(counts, before, entry, customer_id=int(customer.id),
+                               site_key=site.site_key, product_id=entry.get("product_id"))
             if saved and site is not None:
                 _learn_patterns(session, site, site_block, actor)
 
@@ -593,3 +634,6 @@ def apply_link_items(
             counts.clear()
             counts.update(before)
             _skip(counts, entry, getattr(exc, "reason", "changed_since_preview"))
+        _record_effect(counts, before, entry, customer_id=int(entry.get("customer_id") or 0),
+                       site_key=str(entry.get("site_key") or entry.get("marketplace") or ""),
+                       product_id=entry.get("product_id"))

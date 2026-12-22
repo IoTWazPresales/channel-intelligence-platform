@@ -233,6 +233,7 @@ def test_failed_index_read_does_not_drop_an_earlier_pair() -> None:
 
 
 def test_failed_continuation_list_is_unavailable_not_empty(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.listing_capture.activation.pending_activations", lambda *_a, **_k: [])
     class _Broken(MemorySitePauseStore):
         def members(self, name: str) -> list[str]:
             raise RuntimeError("index unavailable")

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.security import Role, get_current_user, require_roles
 from app.core.tenant_scope import tenant_id_from_user
@@ -15,6 +16,8 @@ from app.models.dimensions import DimCustomer, DimProduct
 from app.models.listing_capture import CustomerListing, ListingObservation
 from app.services.grid_fields import customer_labels_sync, fact_row_dict, reference_fields
 from app.services.listing_capture import sites as site_service
+from app.services.listing_capture.access import listing_scope_conditions, pair_scope, product_scope_conditions, product_visible, require_listing
+from app.services.listing_capture.activation import pending_activations, stamp_activation
 from app.services.listing_capture.adapters import adapter_keys, configured_adapter
 from app.services.listing_capture.intelligence_v1 import build_listing_intelligence
 from app.services.listing_capture.marketplace_vocab import (
@@ -41,10 +44,6 @@ from app.services.listing_capture.registry import (
 router = APIRouter()
 
 
-def _actor(x_user_id: str | None) -> str:
-    return (x_user_id or "demo-user").strip() or "demo-user"
-
-
 class ListingCreate(BaseModel):
     customer_id: int
     url: str
@@ -58,8 +57,40 @@ class StatusBody(BaseModel):
     status: str
 
 
+class ReviewedProposal(BaseModel):
+    id: int
+    product_id: int | None
+    external_id: str
+    suggested_url: str | None = None
+
+
 class ConfirmProposalBody(BaseModel):
     url: str = Field(min_length=1)
+    reviewed: ReviewedProposal
+
+
+class ConfirmSuggestedBody(BaseModel):
+    reviewed: list[ReviewedProposal] = Field(min_length=1, max_length=500)
+
+
+def _dispatch_activations(tenant_id: str, activations: list[dict], *, operation: str) -> list[dict]:
+    from hashlib import sha256
+
+    from app.services.listing_capture.autoconfig_schedule import request_autoconfigure_after_confirm
+
+    pairs: dict[tuple[int, str], dict[str, str]] = {}
+    for item in activations:
+        pairs.setdefault((int(item["customer_id"]), item["site_key"]), {})[str(item["listing_id"])] = item["marker"]
+    dispatches = []
+    for (customer_id, site_key), markers in sorted(pairs.items()):
+        ids = sorted(int(item) for item in markers)
+        cycle = sha256(f"{operation}:{','.join(map(str, sorted(ids)))}".encode()).hexdigest()
+        outcome = request_autoconfigure_after_confirm(
+            tenant_id, customer_id=customer_id, site_key=site_key,
+            discovery_cycle_id=cycle, activation_listing_ids=ids, activation_markers=markers,
+        )
+        dispatches.append({"customer_id": customer_id, "site_key": site_key, **outcome})
+    return dispatches
 
 
 class PollBody(BaseModel):
@@ -277,6 +308,7 @@ def post_setup_site(body: SiteSetupBody, user: dict = Depends(require_roles(Role
         keys = site_keys_for_customer(
             session, tenant_id=tenant_id, customer_id=int(body.customer_id)
         )
+        pending = pending_activations(session, tenant_id, customer_id=int(body.customer_id), site_key=site_key) if site_key in keys else []
         session.rollback()
     if site_key not in keys:
         raise HTTPException(
@@ -288,7 +320,9 @@ def post_setup_site(body: SiteSetupBody, user: dict = Depends(require_roles(Role
             },
         )
     queued = request_autoconfigure_after_confirm(
-        tenant_id, customer_id=int(body.customer_id), site_key=site_key
+        tenant_id, customer_id=int(body.customer_id), site_key=site_key,
+        **({"activation_listing_ids": [item["listing_id"] for item in pending],
+            "activation_markers": {str(item["listing_id"]): item["marker"] for item in pending}} if pending else {}),
     )
     if not queued.get("queued") and queued.get("reason") == "enqueue_failed":
         raise HTTPException(
@@ -398,10 +432,10 @@ def listing_grid_row_dict(
 
 
 def _listing_conditions(
-    *, customer_id: int | None, marketplace: str | None, status: str | None
+    *, customer_id: int | None, marketplace: str | None, status: str | None, tenant_id: str | None = None,
 ) -> tuple[list, list]:
     """(conditions without the status filter, the status condition if any)."""
-    base: list = []
+    base: list = listing_scope_conditions(tenant_id) if tenant_id is not None else []
     if customer_id is not None:
         base.append(CustomerListing.customer_id == customer_id)
     if marketplace and marketplace.strip():
@@ -418,6 +452,7 @@ def listing_counts(
     customer_id: int | None,
     marketplace: str | None,
     status: str | None,
+    tenant_id: str | None = None,
 ) -> tuple[int, dict[str, int], int]:
     """Real counts over ALL rows matching the filters, never the page (BACKLOG-226).
 
@@ -426,7 +461,7 @@ def listing_counts(
     still shows how the rest are split.
     """
     base, status_cond = _listing_conditions(
-        customer_id=customer_id, marketplace=marketplace, status=status
+        customer_id=customer_id, marketplace=marketplace, status=status, tenant_id=tenant_id,
     )
     head = session.execute(
         select(
@@ -452,6 +487,7 @@ def list_listings(
     status: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
+    user: dict = Depends(get_current_user),
 ):
     """One page of listings plus real counts over every row matching the filters.
 
@@ -460,11 +496,12 @@ def list_listings(
     """
     with SessionLocal() as session:
         try:
+            tenant_id = tenant_id_from_user(user)
             base, status_cond = _listing_conditions(
-                customer_id=customer_id, marketplace=marketplace, status=status
+                customer_id=customer_id, marketplace=marketplace, status=status, tenant_id=tenant_id,
             )
             total, status_counts, unlinked = listing_counts(
-                session, customer_id=customer_id, marketplace=marketplace, status=status
+                session, customer_id=customer_id, marketplace=marketplace, status=status, tenant_id=tenant_id,
             )
             page_rows = list(
                 session.scalars(
@@ -510,8 +547,9 @@ def list_listings(
 @router.post("/listings")
 def post_listing(
     body: ListingCreate,
-    x_user_id: str | None = Header(default=None, alias="X-User-Id"),
+    user: dict = Depends(require_roles(Role.STEWARD)),
 ):
+    tenant_id = tenant_id_from_user(user)
     with SessionLocal() as session:
         try:
             row = create_listing(
@@ -521,73 +559,105 @@ def post_listing(
                 marketplace=body.marketplace,
                 product_id=body.product_id,
                 source="manual",
-                registered_by=_actor(x_user_id),
+                registered_by=_user_actor(user),
                 external_id=body.external_id,
                 notes=body.notes,
+                tenant_id=tenant_id,
             )
-            session.commit()
-            session.refresh(row)
-            return listing_to_dict(
+            activations = stamp_activation(row, operation="registration")
+            result = listing_to_dict(
                 row,
                 products=product_labels(session, [row.product_id]),
                 site=site_service.site_for_listing(session, row),
             )
+            session.commit()
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="listing registration conflicts") from exc
         except Exception as exc:
             raise HTTPException(
                 status_code=503,
-                detail={"message": "listing tables unavailable - migration pending?", "error": str(exc)},
+                detail="listing registration unavailable",
             ) from exc
+    return {**result, "setup_dispatches": _dispatch_activations(tenant_id, activations, operation="registration")}
 
 
 @router.patch("/listings/{listing_id}/status")
 def patch_status(
     listing_id: int,
     body: StatusBody,
+    user: dict = Depends(require_roles(Role.STEWARD)),
 ):
+    tenant_id = tenant_id_from_user(user)
     with SessionLocal() as session:
-        row = session.get(CustomerListing, listing_id)
-        if row is None:
-            raise HTTPException(status_code=404, detail="listing not found")
         try:
+            row = require_listing(session, tenant_id, listing_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="listing not available") from exc
+        try:
+            previous = row.status
             set_listing_status(session, row, status=body.status)
-            session.commit()
-            session.refresh(row)
-            return listing_to_dict(
+            operation = f"status:{row.status_observed_at.isoformat()}"
+            if previous != row.status:
+                row.meta_json = {**(row.meta_json or {}), "steward_status_revision": operation}
+            activations = stamp_activation(row, operation=operation) if previous != row.status and row.status == "active" else []
+            result = listing_to_dict(
                 row,
                 products=product_labels(session, [row.product_id]),
                 last_ok_fetch=last_ok_fetch_by_listing(session, [row.id]),
                 site=site_service.site_for_listing(session, row),
             )
+            session.commit()
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**result, "setup_dispatches": _dispatch_activations(tenant_id, activations, operation=operation)}
 
 
 @router.post("/listings/import-csv")
 async def post_import_csv(
     file: UploadFile = File(...),
-    x_user_id: str | None = Header(default=None, alias="X-User-Id"),
+    user: dict = Depends(require_roles(Role.STEWARD)),
 ):
     raw = await file.read()
     text = raw.decode("utf-8-sig", errors="replace")
     with SessionLocal() as session:
         try:
-            result = import_listings_csv(session, csv_text=text, registered_by=_actor(x_user_id))
+            tenant_id = tenant_id_from_user(user)
+            result = import_listings_csv(session, csv_text=text, registered_by=_user_actor(user), tenant_id=tenant_id)
             session.commit()
-            return result
         except Exception as exc:
             raise HTTPException(
                 status_code=503,
-                detail={"message": "listing import unavailable", "error": str(exc)},
+                detail="listing import unavailable",
             ) from exc
+    activations = result.pop("activations")
+    return {**result, "setup_dispatches": _dispatch_activations(tenant_id, activations, operation="registration")}
 
 
 @router.get("/proposals")
-def get_proposals(status: str = Query(default="proposed")):
+def get_proposals(
+    status: str = Query(default="proposed"),
+    customer_id: int | None = Query(default=None),
+    site_key: str | None = Query(default=None),
+    user: dict = Depends(get_current_user),
+):
+    try:
+        pair_scope(customer_id, site_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     with SessionLocal() as session:
         try:
-            return {"items": list_proposals(session, status=status), "data_unavailable": False}
+            return {
+                "items": list_proposals(
+                    session,
+                    status=status,
+                    tenant_id=tenant_id_from_user(user),
+                    customer_id=customer_id,
+                    site_key=site_key,
+                ),
+                "data_unavailable": False,
+            }
         except Exception:
             return {"items": [], "data_unavailable": True}
 
@@ -595,50 +665,101 @@ def get_proposals(status: str = Query(default="proposed")):
 @router.post("/proposals/confirm-suggested")
 def post_confirm_suggested(
     limit: int | None = Query(default=None, ge=1, le=500),
-    x_user_id: str | None = Header(default=None, alias="X-User-Id"),
+    customer_id: int | None = Query(default=None),
+    site_key: str | None = Query(default=None),
+    user: dict = Depends(require_roles(Role.STEWARD)),
+    body: ConfirmSuggestedBody | None = None,
 ):
     """Steward bulk-confirm: only seeds with an auto-finder URL. Human-initiated."""
+    if customer_id is None or not str(site_key or "").strip():
+        raise HTTPException(
+            status_code=422,
+            detail="customer_id and site_key are required",
+        )
+    if body is None:
+        raise HTTPException(status_code=422, detail="reviewed proposals are required")
+    reviewed = {row.id: row.model_dump() for row in body.reviewed}
+    if len(reviewed) != len(body.reviewed):
+        raise HTTPException(status_code=422, detail="duplicate reviewed proposal")
     with SessionLocal() as session:
         try:
             result = confirm_suggested_proposals(
-                session, registered_by=_actor(x_user_id), limit=limit
+                session,
+                registered_by=_user_actor(user),
+                limit=limit,
+                tenant_id=tenant_id_from_user(user),
+                customer_id=int(customer_id),
+                site_key=str(site_key).strip().lower(),
+                reviewed=reviewed,
             )
             session.commit()
-            return result
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(
                 status_code=503,
-                detail={"message": "confirm-suggested unavailable", "error": str(exc)},
+                detail="confirm-suggested unavailable",
             ) from exc
+    activations = result.pop("activations", [])
+    return {**result, "setup_dispatches": _dispatch_activations(
+        tenant_id_from_user(user), activations, operation="registration",
+    )}
 
 
 @router.post("/proposals/{seed_id}/confirm")
 def post_confirm_proposal(
     seed_id: int,
     body: ConfirmProposalBody,
-    x_user_id: str | None = Header(default=None, alias="X-User-Id"),
+    customer_id: int | None = Query(default=None),
+    site_key: str | None = Query(default=None),
+    user: dict = Depends(require_roles(Role.STEWARD)),
 ):
+    if body.reviewed.id != seed_id:
+        raise HTTPException(status_code=422, detail="reviewed proposal does not match")
     with SessionLocal() as session:
         try:
             listing = confirm_proposal(
-                session, seed_id=seed_id, url=body.url, registered_by=_actor(x_user_id)
+                session,
+                seed_id=seed_id,
+                url=body.url,
+                registered_by=_user_actor(user),
+                tenant_id=tenant_id_from_user(user),
+                customer_id=customer_id,
+                site_key=site_key,
+                reviewed=body.reviewed.model_dump(),
             )
-            session.commit()
-            session.refresh(listing)
-            return listing_to_dict(
+            activations = stamp_activation(listing, operation="registration")
+            result = listing_to_dict(
                 listing,
                 products=product_labels(session, [listing.product_id]),
                 site=site_service.site_for_listing(session, listing),
             )
+            session.commit()
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except IntegrityError as exc:
+            raise HTTPException(status_code=409, detail="listing registration conflicts") from exc
+    return {**result, "setup_dispatches": _dispatch_activations(
+        tenant_id_from_user(user), activations, operation="registration",
+    )}
 
 
 @router.post("/proposals/{seed_id}/reject")
-def post_reject_proposal(seed_id: int):
+def post_reject_proposal(
+    seed_id: int,
+    customer_id: int | None = Query(default=None),
+    site_key: str | None = Query(default=None),
+    user: dict = Depends(require_roles(Role.STEWARD)),
+):
     with SessionLocal() as session:
         try:
-            seed = reject_proposal(session, seed_id=seed_id)
+            seed = reject_proposal(
+                session,
+                seed_id=seed_id,
+                tenant_id=tenant_id_from_user(user),
+                customer_id=customer_id,
+                site_key=site_key,
+            )
             session.commit()
             return {"id": seed.id, "status": seed.status}
         except ValueError as exc:
@@ -649,22 +770,23 @@ def post_reject_proposal(seed_id: int):
 def get_observations(
     marketplace: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
+    user: dict = Depends(get_current_user),
 ):
     """Latest poll extractions + CPOR activation flags (SQL-backed)."""
     with SessionLocal() as session:
         try:
-            items = list_recent_observations(session, marketplace=marketplace, limit=limit)
+            items = list_recent_observations(session, marketplace=marketplace, limit=limit, tenant_id=tenant_id_from_user(user))
             return {"items": items, "total": len(items), "data_unavailable": False}
         except Exception:
             return {"items": [], "total": 0, "data_unavailable": True}
 
 
 @router.get("/intelligence")
-def get_listing_intelligence():
+def get_listing_intelligence(user: dict = Depends(get_current_user)):
     """P5 intelligence v1: =14d span, activation, price drift, not_activated worklist."""
     with SessionLocal() as session:
         try:
-            return build_listing_intelligence(session)
+            return build_listing_intelligence(session, tenant_id=tenant_id_from_user(user))
         except Exception:
             return {
                 "min_span_days": 14,
@@ -718,7 +840,7 @@ def post_poll(body: PollBody | None = None):
 
 
 @router.get("/quality")
-def get_listing_quality():
+def get_listing_quality(user: dict = Depends(get_current_user)):
     """One row per listing from the latest stored snapshot. No fetch."""
     from sqlalchemy import text
 
@@ -730,6 +852,7 @@ def get_listing_quality():
                 """
                 SELECT l.id, l.marketplace, l.product_id, o.fetched_at, o.parse_status, o.parse_flags
                 FROM customer_listing l
+                JOIN dim_customer c ON c.id = l.customer_id AND c.tenant_id = :tenant AND c.merged_into_customer_id IS NULL
                 LEFT JOIN LATERAL (
                     SELECT fetched_at, parse_status, parse_flags
                     FROM listing_observation
@@ -738,9 +861,13 @@ def get_listing_quality():
                     ORDER BY fetched_at DESC
                     LIMIT 1
                 ) o ON true
+                WHERE l.product_id IS NULL OR EXISTS (
+                    SELECT 1 FROM dim_product p WHERE p.id = l.product_id AND p.tenant_id = :tenant
+                      AND cip_product_line_visible(p.product_line)
+                )
                 ORDER BY l.id
                 """
-            )
+            ), {"tenant": tenant_id_from_user(user)}
         ).mappings().all()
         items = []
         for row in rows:
@@ -795,6 +922,7 @@ def _queue_dict(
     listing_url: str | None = None,
     product_label: str | None = None,
     candidates: list | None = None,
+    evidence: dict | None = None,
 ) -> dict:
     return {
         "id": int(row.id),
@@ -802,17 +930,23 @@ def _queue_dict(
         "product_id": int(row.product_id) if row.product_id is not None else None,
         "customer_id": row.customer_id,
         "customer_name": customer_name,
+        "site_key": None,
         "listing_id": row.listing_id,
         "listing_url": listing_url,
         "product_label": product_label,
         "reason": row.reason,
         "candidates": candidates if candidates is not None else row.candidates or [],
         "status": row.status,
-        "evidence": row.evidence or {},
+        "evidence": evidence if evidence is not None else row.evidence or {},
     }
 
 
 def _queue_payloads(session, rows: list, tenant_id: str) -> list[dict]:
+    from app.models.listing_site import ListingSite
+    from app.services.listing_capture.web_discovery.visibility import link_evidence
+
+    if not rows:
+        return []
     customer_ids = {row.customer_id for row in rows if row.customer_id is not None}
     listing_ids = {row.listing_id for row in rows if row.listing_id is not None}
     product_ids = {row.product_id for row in rows if row.product_id is not None}
@@ -826,50 +960,59 @@ def _queue_payloads(session, rows: list, tenant_id: str) -> list[dict]:
         session.execute(
             select(DimCustomer.id, DimCustomer.name).where(
                 DimCustomer.tenant_id == tenant_id,
+                DimCustomer.merged_into_customer_id.is_(None),
                 DimCustomer.id.in_(customer_ids),
             )
         ).all()
     )
-    listings = dict(
-        session.execute(
-            select(CustomerListing.id, CustomerListing.url)
-            .join(DimCustomer, DimCustomer.id == CustomerListing.customer_id)
-            .where(
-                DimCustomer.tenant_id == tenant_id,
-                CustomerListing.id.in_(listing_ids),
-            )
-        ).all()
-    )
-    products = {
-        int(product.id): str(product.name or product.sales_model_name or product.sku)
-        for product in session.scalars(
+    listings = {listing.id: listing for listing in session.scalars(select(CustomerListing).where(
+        CustomerListing.id.in_(listing_ids), *listing_scope_conditions(tenant_id),
+    )).all()}
+    sites = dict(session.execute(select(ListingSite.id, ListingSite.site_key).where(
+        ListingSite.tenant_id == tenant_id, ListingSite.id.in_({row.site_id for row in rows}),
+    )).all())
+    product_rows = session.scalars(
             select(DimProduct).where(
-                DimProduct.tenant_id == tenant_id,
+                *product_scope_conditions(tenant_id),
                 DimProduct.id.in_(product_ids),
             )
         ).all()
-    }
+    products = {int(product.id): str(product.name or product.sales_model_name or product.sku) for product in product_rows}
+    editable_products = {int(product.id) for product in product_rows if product_visible(product, editable=True)}
     payloads = []
     for row in rows:
+        if str(row.tenant_id) != tenant_id or row.site_id not in sites:
+            continue
+        if row.product_id is not None and row.product_id not in products:
+            continue
+        if row.customer_id is not None and row.customer_id not in customers:
+            continue
+        listing = listings.get(row.listing_id)
+        if row.listing_id is not None and (listing is None or listing.customer_id != row.customer_id
+                                           or listing.marketplace != sites[row.site_id]
+                                           or row.product_id is not None and listing.product_id != row.product_id):
+            continue
         candidates = []
         for candidate in row.candidates or []:
             if not isinstance(candidate, dict):
                 continue
-            item = dict(candidate)
+            item = {key: candidate[key] for key in ("url", "title", "page_id", "product_id", "label") if key in candidate}
             if item.get("product_id") is not None:
                 pid = int(item["product_id"])
                 if pid not in products:
                     continue
                 item["label"] = products[pid]
+                item["editable"] = pid in editable_products
             candidates.append(item)
         payloads.append(
-            _queue_dict(
+            {**_queue_dict(
                 row,
                 customer_name=customers.get(row.customer_id),
-                listing_url=listings.get(row.listing_id),
+                listing_url=listing.url if listing is not None else None,
                 product_label=products.get(row.product_id),
                 candidates=candidates,
-            )
+                evidence=link_evidence(row.evidence or {}),
+            ), "site_key": sites[row.site_id], "editable": row.product_id is None or row.product_id in editable_products}
         )
     return payloads
 
@@ -903,12 +1046,11 @@ def post_link_queue(queue_id: int, body: QueueDecision, user: dict = Depends(req
                 ListingLinkQueue.id == queue_id,
                 ListingLinkQueue.tenant_id == tenant_id,
             )
-            .with_for_update()
         )
         if row is None:
             raise HTTPException(status_code=404, detail="queue item not found")
         try:
-            decide_queue(
+            row = decide_queue(
                 session,
                 row,
                 action=body.action.strip().lower(),
@@ -916,11 +1058,25 @@ def post_link_queue(queue_id: int, body: QueueDecision, user: dict = Depends(req
                 product_id=body.product_id,
                 actor=_user_actor(user),
             )
+            activations = []
+            if body.action.strip().lower() in {"confirm", "link_product"} and row.listing_id is not None:
+                listing = require_listing(session, tenant_id, row.listing_id)
+                activations = stamp_activation(listing, operation=f"queue:{queue_id}")
+            session.flush()
+            payloads = _queue_payloads(session, [row], tenant_id)
+            if not payloads:
+                raise ValueError("queue item no longer available")
+            result = payloads[0]
             session.commit()
         except ValueError as exc:
             session.rollback()
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return _queue_payloads(session, [row], tenant_id)[0]
+        except IntegrityError as exc:
+            session.rollback()
+            raise HTTPException(status_code=409, detail="link decision conflicts with a current listing") from exc
+    return {**result, "setup_dispatches": _dispatch_activations(
+        tenant_id, activations, operation=f"queue:{queue_id}",
+    )}
 
 
 @router.post("/links/{link_id}/undo")
@@ -957,37 +1113,70 @@ def post_learn_link(listing_id: int, user: dict = Depends(require_roles(Role.STE
     """Search the site for this product's page. A single corroborated match is remembered."""
     import os
 
+    from datetime import UTC, datetime
+
     from app.services.listing_capture.adapters import adapter_module
     from app.services.listing_capture.links import learn_link
-    from app.services.listing_capture.observation import default_http_get
+    from app.services.listing_capture.listing_transport import ListingTransport, site_http_get
+    from app.services.listing_capture.site_fetch import FetchPolicy
+    from app.services.listing_capture.site_pause import default_site_pause_store, paused_until
 
     live = os.environ.get("CIP_LISTING_LIVE_FETCH", "").strip().lower() in ("1", "true", "on")
     if not live:
         raise HTTPException(status_code=503, detail="CIP_LISTING_LIVE_FETCH is not enabled")
     with SessionLocal() as session:
-        listing = session.get(CustomerListing, listing_id)
-        if listing is None:
-            raise HTTPException(status_code=404, detail="listing not found")
+        try:
+            listing = require_listing(session, tenant_id_from_user(user), listing_id, lock=False)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="listing not available") from exc
         site = site_service.site_for_listing(session, listing)
         if site is None:
             raise HTTPException(status_code=422, detail="site is not configured")
+        store = default_site_pause_store()
+        until = paused_until(store, site.site_key, now=datetime.now(UTC))
+        if until is not None:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "site_paused", "paused_until": until.isoformat()},
+            )
         module = adapter_module(site.adapter_key)
         headers = module.request_headers(site) if module is not None else {}
+        transport = ListingTransport(policy=FetchPolicy(store=store))
+        http_get = site_http_get(transport, site, listing_url=listing.url, headers=headers)
 
-        def http_get(url: str, _headers=None):
-            return default_http_get(url, headers=headers)
-
-        result = learn_link(session, listing, site, http_get=http_get, actor=_user_actor(user))
-        session.commit()
-        return result
+        try:
+            result = learn_link(session, listing, site, http_get=http_get, actor=_user_actor(user))
+            if result.get("status") == "read_failed":
+                session.rollback()
+                raise HTTPException(status_code=503, detail={"code": "read_failed"})
+            if result.get("status") == "refused":
+                session.rollback()
+                until = paused_until(store, site.site_key, now=datetime.now(UTC))
+                detail = {"code": str(result.get("reason") or "site_paused")}
+                if until is not None:
+                    detail = {"code": "site_paused", "paused_until": until.isoformat()}
+                raise HTTPException(status_code=409, detail=detail)
+            session.flush()
+            operation = f"learn:{listing.updated_at.isoformat()}"
+            activations = stamp_activation(listing, operation=operation) if result.pop("activation_changed", False) else []
+            session.commit()
+        except ValueError as exc:
+            session.rollback()
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**result, "setup_dispatches": _dispatch_activations(tenant_id_from_user(user), activations, operation=operation)}
 
 
 @router.get("/listings/{listing_id}/offers")
-def get_listing_offers(listing_id: int):
+def get_listing_offers(listing_id: int, user: dict = Depends(get_current_user)):
     """Offers on the latest observation. The buy-box row is the shopper's price."""
     from app.models.listing_offer import ListingOffer
 
     with SessionLocal() as session:
+        tenant_id = tenant_id_from_user(user)
+        try:
+            require_listing(session, tenant_id, listing_id, lock=False, editable=False)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="listing not available") from exc
         obs_id = session.scalar(
             select(ListingObservation.id)
             .where(ListingObservation.listing_id == listing_id)
@@ -996,7 +1185,7 @@ def get_listing_offers(listing_id: int):
         )
         if obs_id is None:
             return {"items": [], "shoppers_price": None, "buy_box_label": None}
-        rows = list(session.scalars(select(ListingOffer).where(ListingOffer.observation_id == int(obs_id))).all())
+        rows = list(session.scalars(select(ListingOffer).where(ListingOffer.observation_id == int(obs_id), ListingOffer.tenant_id == tenant_id)).all())
         items = [
             {
                 "seller_name": r.seller_name,

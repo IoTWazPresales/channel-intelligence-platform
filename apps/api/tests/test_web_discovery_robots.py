@@ -144,6 +144,35 @@ def test_spacing_is_never_lowered_by_robots() -> None:
     assert getter.gate("host:w").spacing_seconds == 10.0
 
 
+@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize("body", ["", "denied"])
+def test_robots_refusal_pauses_and_sends_no_page(status: int, body: str) -> None:
+    web = FakeWeb({f"{HOST}/robots.txt": (status, body, None), f"{HOST}/a": "page a"})
+    getter = make_getter(web)
+    out = getter.get(f"{HOST}/a", gate_key="host:w")
+    assert out.status == status and out.refused == "site_paused" and out.body == ""
+    assert web.calls == [f"{HOST}/robots.txt"]
+    assert getter.paused("host:w")
+
+
+@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize("body", ["", "denied"])
+def test_redirected_robots_refusal_pauses_and_sends_no_page(status: int, body: str) -> None:
+    moved = f"{HOST}/robots-moved.txt"
+    web = FakeWeb(
+        {
+            f"{HOST}/robots.txt": (302, "", moved),
+            moved: (status, body, None),
+            f"{HOST}/a": "page a",
+        }
+    )
+    getter = make_getter(web)
+    out = getter.get(f"{HOST}/a", gate_key="host:w")
+    assert out.status == status and out.refused == "site_paused"
+    assert web.calls == [f"{HOST}/robots.txt", moved]
+    assert f"{HOST}/a" not in web.calls
+
+
 def test_a_403_pauses_the_key_and_nothing_more_is_sent() -> None:
     web = FakeWeb({f"{HOST}/a": (403, "denied", None), f"{HOST}/b": "page b"})
     getter = make_getter(web)
@@ -225,6 +254,56 @@ def test_a_host_that_resolves_to_a_private_address_is_refused() -> None:
     getter = make_getter(web, resolve=lambda _h: ["10.0.0.5"])
     out = getter.get("https://inner.example.test/a", gate_key="host:inner.example.test")
     assert out.refused == REFUSED_PRIVATE and web.calls == []
+
+
+def test_empty_dns_sends_nothing() -> None:
+    web = FakeWeb({f"{HOST}/a": "page a"})
+    getter = make_getter(web, resolve=lambda _h: [])
+    out = getter.get(f"{HOST}/a", gate_key="host:w")
+    assert out.refused == REFUSED_PRIVATE and web.calls == []
+
+
+def test_redirected_empty_dns_sends_nothing_further() -> None:
+    web = FakeWeb({f"{HOST}/old": (301, "", "/new"), f"{HOST}/new": "the page"})
+
+    def resolve(_host: str) -> list[str]:
+        return [] if f"{HOST}/old" in web.calls else ["8.8.8.8"]
+
+    getter = make_getter(web, resolve=resolve)
+    out = getter.get(f"{HOST}/old", gate_key="host:w")
+    assert out.refused == REFUSED_PRIVATE
+    assert f"{HOST}/new" not in web.calls
+
+
+@pytest.mark.parametrize("later", [[], ["10.0.0.5"]])
+def test_dns_is_rechecked_after_robots_before_the_page(later: list[str]) -> None:
+    web = FakeWeb({f"{HOST}/a": "page a"})
+
+    def resolve(_host: str) -> list[str]:
+        return ["8.8.8.8"] if not web.calls else later
+
+    getter = make_getter(web, resolve=resolve)
+    out = getter.get(f"{HOST}/a", gate_key="host:w")
+    assert out.refused == REFUSED_PRIVATE
+    assert web.calls == [f"{HOST}/robots.txt"]
+    assert f"{HOST}/a" not in web.calls
+
+
+def test_public_dns_is_rechecked_before_the_next_connection() -> None:
+    web = FakeWeb({f"{HOST}/a": "page a", f"{HOST}/b": "page b"})
+    answers = {"public": True}
+
+    def resolve(_host: str) -> list[str]:
+        return ["8.8.8.8"] if answers["public"] else []
+
+    getter = make_getter(web, resolve=resolve)
+    first = getter.get(f"{HOST}/a", gate_key="host:w")
+    assert first.status == 200 and first.body == "page a"
+    sent = list(web.calls)
+    answers["public"] = False
+    second = getter.get(f"{HOST}/b", gate_key="host:w")
+    assert second.refused == REFUSED_PRIVATE
+    assert web.calls == sent
 
 
 def test_bad_urls_are_refused() -> None:

@@ -9,13 +9,27 @@ import os
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from urllib.parse import urlsplit
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer
 
 from app.models.cst_listing_seed import CstListingSeed
 from app.models.dimensions import DimCustomer, DimProduct
 from app.models.listing_capture import CustomerListing, ListingObservation
+from app.models.listing_site import ListingSite
+from app.services.listing_capture.access import (
+    pair_scope,
+    listing_scope_conditions,
+    product_scope_conditions,
+    require_customer,
+    require_product,
+    validate_listing_url,
+)
+from app.services.listing_capture.activation import (
+    activation_marker, mark_observed, resolution_destination, stamp_activation,
+)
 from app.services.listing_capture.adapters import (
     SiteConfig,
     adapter_module,
@@ -63,6 +77,11 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _lock_registration_pair(session: Session, tenant_id: str, customer_id: int, site_key: str) -> None:
+    session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+                    {"key": f"listing-registration:{tenant_id}:{customer_id}:{site_key}"})
+
+
 def create_listing(
     session: Session,
     *,
@@ -75,35 +94,59 @@ def create_listing(
     external_id: str | None = None,
     notes: str | None = None,
     site: SiteConfig | None = None,
+    tenant_id: str | None = None,
 ) -> CustomerListing:
     """A listing on a site the customer's tenant already has (``listing_site``); the site need not
     have a page reader yet (it is not fetched until it does)."""
     mkt = marketplace.strip().lower()
     src = source.strip().lower()
+    if tenant_id is not None:
+        require_customer(session, tenant_id, customer_id)
+        _lock_registration_pair(session, tenant_id, customer_id, mkt)
+        require_customer(session, tenant_id, customer_id)
+        if product_id is not None:
+            require_product(session, tenant_id, product_id)
     site = site if site is not None else site_for_customer(session, customer_id, mkt)
-    if site is None or site.site_key != mkt:
+    if site is None or site.site_key != mkt or (tenant_id is not None and site.tenant_id != tenant_id):
         raise ValueError(f"unknown site: {marketplace} (add it under Sites & sellers first)")
     if not site.is_active:
         raise ValueError(f"site {mkt} is inactive")
     if src not in LISTING_SOURCE_SET:
         raise ValueError(f"unknown source: {source}")
     url_s = url.strip()
-    if not url_s:
-        raise ValueError("url required")
+    external = (external_id or "").strip() or None
+    if external is not None and len(external) > 128:
+        raise ValueError("external id is too long")
+    if not url_s or len(url_s) > 1024:
+        raise ValueError("url required (maximum 1024 characters)")
+    if tenant_id is not None:
+        url_s = validate_listing_url(session, site, customer_id, url_s)
+        if session.scalar(select(CustomerListing.id).where(
+            CustomerListing.customer_id == customer_id,
+            CustomerListing.url == url_s,
+        )) is not None:
+            raise ValueError("listing URL already registered for this customer")
+        if external is not None and session.scalar(select(CustomerListing.id).where(
+            CustomerListing.customer_id == customer_id, CustomerListing.marketplace == mkt,
+            CustomerListing.external_id == external,
+        )) is not None:
+            raise ValueError("external listing identity already registered for this customer and site")
     row = CustomerListing(
         customer_id=int(customer_id),
         product_id=int(product_id) if product_id is not None else None,
-        url=url_s[:1024],
+        url=url_s,
         marketplace=mkt,
         status="active",
         source=src,
         registered_by=registered_by,
         registered_at=_now(),
-        external_id=(external_id or "").strip() or None,
+        external_id=external,
         notes=notes,
     )
     session.add(row)
     session.flush()
+    if tenant_id is not None:
+        stamp_activation(row, operation="registration")
     return row
 
 
@@ -128,33 +171,47 @@ def import_listings_csv(
     *,
     csv_text: str,
     registered_by: str | None = None,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Per-row FLAG≠BLOCK — bad rows collected; good rows committed."""
     reader = csv.DictReader(io.StringIO(csv_text))
     created = 0
+    activations: list[dict[str, Any]] = []
     flags: list[dict[str, Any]] = []
-    for i, row in enumerate(reader):
+    indexed = []
+    for i, row in enumerate(reader, 1):
         try:
             cid = int(str(row.get("customer_id") or "").strip())
+        except ValueError:
+            flags.append({"row": i, "error": "invalid customer id"})
+            continue
+        indexed.append((cid, str(row.get("marketplace") or "").strip().lower(), i, row))
+    for cid, mkt, i, row in sorted(indexed, key=lambda item: item[:3]):
+        try:
             url = str(row.get("url") or "").strip()
-            mkt = str(row.get("marketplace") or "").strip()
             pid_raw = str(row.get("product_id") or "").strip()
             pid = int(pid_raw) if pid_raw else None
-            create_listing(
-                session,
-                customer_id=cid,
-                url=url,
-                marketplace=mkt,
-                product_id=pid,
-                source="csv_import",
-                registered_by=registered_by,
-                external_id=str(row.get("external_id") or "").strip() or None,
-            )
+            with session.begin_nested():
+                listing = create_listing(
+                    session,
+                    customer_id=cid,
+                    url=url,
+                    marketplace=mkt,
+                    product_id=pid,
+                    source="csv_import",
+                    registered_by=registered_by,
+                    external_id=str(row.get("external_id") or "").strip() or None,
+                    tenant_id=tenant_id,
+                )
             created += 1
-        except Exception as exc:
-            flags.append({"row": i + 1, "error": str(exc), "raw": dict(row)})
+            if tenant_id is not None:
+                activations.extend(stamp_activation(listing, operation="registration"))
+        except ValueError as exc:
+            flags.append({"row": i, "error": str(exc)})
+        except IntegrityError:
+            flags.append({"row": i, "error": "listing conflicts with an existing registration"})
     session.flush()
-    return {"created": created, "row_flags": flags, "ok": True}
+    return {"created": created, "row_flags": sorted(flags, key=lambda flag: flag["row"]), "ok": True, "activations": activations}
 
 
 def suggested_url_for_seed(session: Session, seed: CstListingSeed) -> str | None:
@@ -171,16 +228,96 @@ def suggested_url_for_seed(session: Session, seed: CstListingSeed) -> str | None
     return row.url if row is not None else None
 
 
-def list_proposals(session: Session, *, status: str = "proposed") -> list[dict[str, Any]]:
+def require_owned_seed(
+    session: Session,
+    *,
+    seed_id: int,
+    tenant_id: str,
+    customer_id: int | None = None,
+    site_key: str | None = None,
+) -> CstListingSeed:
+    """Load a seed only when tenant, customer, site and product ownership match."""
+    site_key = pair_scope(customer_id, site_key)
+    seed = session.get(CstListingSeed, int(seed_id))
+    if seed is None:
+        raise ValueError(f"seed {seed_id} not found")
+    require_customer(session, tenant_id, seed.customer_id)
+    if customer_id is not None and int(seed.customer_id) != int(customer_id):
+        raise ValueError("seed scope does not match")
+    if (
+        site_key is not None
+        and str(seed.marketplace).strip().lower() != str(site_key).strip().lower()
+    ):
+        raise ValueError("seed scope does not match")
+    _lock_registration_pair(session, tenant_id, seed.customer_id, str(seed.marketplace).strip().lower())
+    if seed.product_id is not None:
+        require_product(session, tenant_id, seed.product_id)
+        site_id = session.scalar(select(ListingSite.id).where(
+            ListingSite.tenant_id == tenant_id,
+            ListingSite.site_key == str(seed.marketplace).strip().lower(),
+        ))
+        if site_id is not None:
+            from app.services.listing_capture.links import lock_product_decision
+
+            lock_product_decision(session, int(site_id), seed.product_id)
+    target = (seed.customer_id, seed.marketplace, seed.product_id, seed.external_id)
+    seed = session.get(CstListingSeed, int(seed_id), with_for_update=True, populate_existing=True)
+    if seed is None or (seed.customer_id, seed.marketplace, seed.product_id, seed.external_id) != target:
+        raise ValueError("proposal changed since review")
+    require_customer(session, tenant_id, seed.customer_id)
+    if seed.product_id is not None:
+        require_product(session, tenant_id, seed.product_id)
+    return seed
+
+
+def list_proposals(
+    session: Session,
+    *,
+    status: str = "proposed",
+    tenant_id: str | None = None,
+    customer_id: int | None = None,
+    site_key: str | None = None,
+) -> list[dict[str, Any]]:
     q = (status or "proposed").strip().lower()
     stmt = select(CstListingSeed).order_by(CstListingSeed.id)
+    if tenant_id:
+        site_key = pair_scope(customer_id, site_key)
+        stmt = stmt.join(DimCustomer, DimCustomer.id == CstListingSeed.customer_id).where(
+            DimCustomer.tenant_id == str(tenant_id),
+            DimCustomer.merged_into_customer_id.is_(None),
+            or_(CstListingSeed.product_id.is_(None), CstListingSeed.product_id.in_(
+                select(DimProduct.id).where(*product_scope_conditions(tenant_id))
+            )),
+        )
+    if customer_id is not None:
+        stmt = stmt.where(CstListingSeed.customer_id == int(customer_id))
+    if site_key:
+        stmt = stmt.where(func.lower(func.trim(CstListingSeed.marketplace)) == str(site_key).strip().lower())
     if q not in {"all", "*"}:
         stmt = stmt.where(CstListingSeed.status == q)
     rows = list(session.scalars(stmt).all())
     labels = product_labels(session, [r.product_id for r in rows])
+    editable_ids = set(session.scalars(select(DimProduct.id).where(
+        *product_scope_conditions(tenant_id, editable=True), DimProduct.id.in_(labels),
+    )).all()) if tenant_id is not None and labels else set(labels)
+    suggestions: dict[tuple[str, int], str] = {}
+    if tenant_id is not None and labels:
+        from app.models.listing_link import LINK_CONFIRMED, ListingLink
+
+        suggestions = {(key, int(pid)): url for key, pid, url in session.execute(
+            select(ListingSite.site_key, ListingLink.product_id, ListingLink.url)
+            .join(ListingLink, ListingLink.site_id == ListingSite.id)
+            .where(ListingSite.tenant_id == tenant_id, ListingLink.tenant_id == tenant_id,
+                   ListingLink.status == LINK_CONFIRMED, ListingLink.product_id.in_(labels),
+                   ListingSite.site_key.in_({str(row.marketplace).strip().lower() for row in rows})),
+        ).all()}
     out: list[dict[str, Any]] = []
     for r in rows:
-        sku, name = labels.get(int(r.product_id), (None, None)) if r.product_id is not None else (None, None)
+        sku, name = (
+            labels.get(int(r.product_id), (None, None))
+            if r.product_id is not None
+            else (None, None)
+        )
         out.append(
             {
                 "id": r.id,
@@ -190,10 +327,12 @@ def list_proposals(session: Session, *, status: str = "proposed") -> list[dict[s
                 "product_id": r.product_id,
                 "product_sku": sku,
                 "product_name": name,
+                "editable": r.product_id is None or int(r.product_id) in editable_ids,
                 "status": r.status,
                 "source": "CST feed",
                 "import_job_id": r.import_job_id,
-                "suggested_url": suggested_url_for_seed(session, r),
+                "suggested_url": (suggestions.get((str(r.marketplace).strip().lower(), r.product_id))
+                                  if tenant_id is not None else suggested_url_for_seed(session, r)),
             }
         )
     return out
@@ -205,13 +344,32 @@ def confirm_proposal(
     seed_id: int,
     url: str,
     registered_by: str | None = None,
+    tenant_id: str | None = None,
+    customer_id: int | None = None,
+    site_key: str | None = None,
+    reviewed: dict[str, Any] | None = None,
 ) -> CustomerListing:
     """Steward confirm → create listing source=feed_proposal. Never auto-create."""
-    seed = session.get(CstListingSeed, seed_id)
-    if seed is None:
-        raise ValueError(f"seed {seed_id} not found")
+    if tenant_id:
+        seed = require_owned_seed(
+            session,
+            seed_id=seed_id,
+            tenant_id=tenant_id,
+            customer_id=customer_id,
+            site_key=site_key,
+        )
+    else:
+        seed = session.get(CstListingSeed, seed_id, with_for_update=True, populate_existing=True)
+        if seed is None:
+            raise ValueError(f"seed {seed_id} not found")
     if seed.status != "proposed":
         raise ValueError(f"seed status is {seed.status}, expected proposed")
+    if reviewed is not None and (
+        reviewed.get("product_id") != seed.product_id
+        or reviewed.get("external_id") != seed.external_id
+        or reviewed.get("suggested_url") != suggested_url_for_seed(session, seed)
+    ):
+        raise ValueError("proposal changed since review; refresh before confirming")
     listing = create_listing(
         session,
         customer_id=int(seed.customer_id),
@@ -221,6 +379,7 @@ def confirm_proposal(
         source="feed_proposal",
         registered_by=registered_by,
         external_id=str(seed.external_id),
+        tenant_id=tenant_id,
     )
     seed.status = "confirmed"
     session.add(seed)
@@ -233,55 +392,100 @@ def confirm_suggested_proposals(
     *,
     registered_by: str | None = None,
     limit: int | None = None,
+    tenant_id: str | None = None,
+    customer_id: int | None = None,
+    site_key: str | None = None,
+    reviewed: dict[int, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Confirm proposed seeds that have a suggested product link — skip seeds without one.
 
     Still steward-initiated (explicit call / UI button). Never invents a URL when
     ``suggested_url_for_seed`` returns None.
     """
-    rows = list(
-        session.scalars(
-            select(CstListingSeed)
-            .where(CstListingSeed.status == "proposed")
-            .order_by(CstListingSeed.id)
-        ).all()
-    )
+    if tenant_id and (customer_id is None or not str(site_key or "").strip()):
+        raise ValueError("customer_id and site_key are required")
+    stmt = select(CstListingSeed).where(CstListingSeed.status == "proposed")
+    if tenant_id:
+        site_key = pair_scope(customer_id, site_key)
+        require_customer(session, tenant_id, customer_id)
+        stmt = stmt.join(DimCustomer, DimCustomer.id == CstListingSeed.customer_id).where(
+            DimCustomer.tenant_id == str(tenant_id),
+            DimCustomer.merged_into_customer_id.is_(None),
+            or_(CstListingSeed.product_id.is_(None), CstListingSeed.product_id.in_(
+                select(DimProduct.id).where(*product_scope_conditions(tenant_id, editable=True))
+            )),
+        )
+    if customer_id is not None:
+        stmt = stmt.where(CstListingSeed.customer_id == int(customer_id))
+    if site_key:
+        stmt = stmt.where(func.lower(func.trim(CstListingSeed.marketplace)) == str(site_key).strip().lower())
+    count_stmt = select(func.count()).select_from(stmt.subquery())
+    if reviewed is not None:
+        stmt = stmt.where(CstListingSeed.id.in_(reviewed))
+    rows = list(session.scalars(stmt.order_by(CstListingSeed.product_id, CstListingSeed.id).limit(min(limit or 500, 500))).all())
     confirmed = 0
     skipped: list[dict[str, Any]] = []
+    activations: list[dict[str, Any]] = []
     for seed in rows:
         if limit is not None and confirmed >= int(limit):
             break
-        url = suggested_url_for_seed(session, seed)
-        reason = None if url else "no_suggested_url"
-        if reason:
-            skipped.append(
-                {
-                    "id": int(seed.id),
-                    "marketplace": seed.marketplace,
-                    "external_id": seed.external_id,
-                    "reason": reason,
-                }
-            )
+        if customer_id is not None and int(seed.customer_id) != int(customer_id):
             continue
-        confirm_proposal(
-            session,
-            seed_id=int(seed.id),
-            url=url,
-            registered_by=registered_by,
-        )
+        if site_key and str(seed.marketplace).strip().lower() != str(site_key).strip().lower():
+            continue
+        seed_id = int(seed.id)
+        try:
+            with session.begin_nested():
+                if tenant_id:
+                    seed = require_owned_seed(
+                        session, seed_id=seed_id, tenant_id=tenant_id,
+                        customer_id=customer_id, site_key=site_key,
+                    )
+                url = suggested_url_for_seed(session, seed)
+                if not url:
+                    raise ValueError("no_suggested_url")
+                listing = confirm_proposal(
+                    session, seed_id=seed_id, url=url, registered_by=registered_by,
+                    tenant_id=tenant_id, customer_id=customer_id, site_key=site_key,
+                    reviewed=reviewed[seed_id] if reviewed is not None else None,
+                )
+        except (ValueError, IntegrityError):
+            skipped.append({"reason": "proposal_unavailable_or_conflicting"})
+            continue
         confirmed += 1
+        activations.extend(stamp_activation(listing, operation="registration"))
     session.flush()
     return {
         "confirmed": confirmed,
         "skipped": skipped,
-        "proposed_remaining": max(0, len(rows) - confirmed - len(skipped)),
+        "proposed_remaining": int(session.scalar(count_stmt) or 0),
+        "reviewed_not_available": max(0, min(limit or 500, len(reviewed)) - len(rows)) if reviewed is not None else 0,
+        "activations": activations,
     }
 
 
-def reject_proposal(session: Session, *, seed_id: int) -> CstListingSeed:
-    seed = session.get(CstListingSeed, seed_id)
-    if seed is None:
-        raise ValueError(f"seed {seed_id} not found")
+def reject_proposal(
+    session: Session,
+    *,
+    seed_id: int,
+    tenant_id: str | None = None,
+    customer_id: int | None = None,
+    site_key: str | None = None,
+) -> CstListingSeed:
+    if tenant_id:
+        seed = require_owned_seed(
+            session,
+            seed_id=seed_id,
+            tenant_id=tenant_id,
+            customer_id=customer_id,
+            site_key=site_key,
+        )
+    else:
+        seed = session.get(CstListingSeed, seed_id, with_for_update=True, populate_existing=True)
+        if seed is None:
+            raise ValueError(f"seed {seed_id} not found")
+    if seed.status != "proposed":
+        raise ValueError(f"seed status is {seed.status}, expected proposed")
     seed.status = "rejected"
     session.add(seed)
     return seed
@@ -304,7 +508,12 @@ def _write_back_verified_url(
     """
     meta = listing.meta_json if isinstance(getattr(listing, "meta_json", None), dict) else {}
     meta = dict(meta)
-    new_url = (url or "").strip()[:1024]
+    new_url = (url or "").strip()
+    if len(new_url) > 1024:
+        meta["url_resolution_refused"] = "url_too_long"
+        meta.pop("url_verified_at", None)
+        listing.meta_json = meta
+        return
     if new_url and new_url != listing.url:
         other = session.scalar(
             select(CustomerListing.id).where(
@@ -321,6 +530,7 @@ def _write_back_verified_url(
         meta.setdefault("original_url", listing.url)
         listing.url = new_url
     meta.pop("url_conflict_listing_id", None)
+    meta.pop("url_resolution_refused", None)
     meta["url_verified_at"] = verified_at.isoformat()
     listing.meta_json = meta
 
@@ -342,6 +552,9 @@ def listing_url_verified_at(
     A ``dead_link`` status overrides this in the UI.
     """
     meta = listing.meta_json if isinstance(getattr(listing, "meta_json", None), dict) else {}
+    activation = meta.get("activation") or {}
+    if activation.get("marker") and activation.get("observed_marker") != activation["marker"]:
+        return None
     stamped = meta.get("url_verified_at")
     if stamped:
         return str(stamped)
@@ -560,14 +773,164 @@ def _skipped_observation(session: Session, listing: Any, flags: dict[str, Any]) 
     return obs
 
 
+def _copy_fetch_meta(target, source) -> None:
+    for name in (
+        "last_refused",
+        "last_status",
+        "last_final_url",
+        "last_redirected",
+        "last_permanent_redirect",
+    ):
+        if hasattr(source, name):
+            setattr(target, name, getattr(source, name))
+
+
 def _with_headers(http_get, headers: dict[str, str]):
     if not headers:
         return http_get
 
     def _get(url: str) -> tuple[int, str]:
-        return http_get(url, headers=headers)
+        result = http_get(url, headers=headers)
+        _copy_fetch_meta(_get, http_get)
+        return result
 
     return _get
+
+
+def _destination_key(url: str) -> tuple[str, str, str]:
+    parts = urlsplit((url or "").strip())
+    host = (parts.hostname or "").lower()
+    path = (parts.path or "/").rstrip("/") or "/"
+    return host, path, parts.query
+
+
+def _same_destination(left: str, right: str) -> bool:
+    return bool(left) and bool(right) and _destination_key(left) == _destination_key(right)
+
+
+_HTML_DESTINATION_REFUSALS = frozenset({
+    "url_outside_site",
+    "conflicting_confirmed_page",
+    "url_conflict",
+    "details_page_id_mismatch",
+    "changed_destination",
+    "identity_mismatch",
+    "temporary_redirect",
+    "destination_changed",
+    "previously_rejected",
+    "review_pending",
+    "shared_review_pending",
+    "previously_decided",
+    "site_not_stored",
+})
+
+
+def _review_html_destination(
+    session: Session,
+    listing: CustomerListing,
+    site: SiteConfig,
+    *,
+    product: DimProduct | None,
+    body: str,
+    fetch_flags: dict[str, Any],
+) -> str | None:
+    """Refuse to credit a moved HTML page. Queue a confirmed replacement for review."""
+    stored = str(getattr(listing, "url", "") or "")
+    final_url = str(fetch_flags.get("final_url") or stored)
+    if _same_destination(stored, final_url):
+        return None
+    fetch_flags["destination_changed"] = True
+    if not isinstance(session, Session) or not isinstance(listing, CustomerListing):
+        return "destination_changed"
+    if product is None or not isinstance(product, DimProduct) or listing.product_id is None:
+        return "destination_changed"
+    from app.services.listing_capture.identity import catalogue_corroboration, page_facts_from_html
+    from app.services.listing_capture.links import (
+        apply_url_to_listing,
+        confirmed_link,
+        lock_product_decision,
+        queue_case,
+        remember_link,
+        _open_queue,
+        _rejected_urls,
+        _not_on_site,
+    )
+    from app.models.listing_link import LINK_CONFIRMED
+
+    try:
+        final_url = validate_listing_url(session, site, listing.customer_id, final_url)
+    except ValueError:
+        return "url_outside_site"
+    facts = page_facts_from_html(body)
+    how = catalogue_corroboration(session, site.tenant_id, product, facts)
+    if how is None:
+        return "identity_mismatch"
+    if site.id is None:
+        return "destination_changed"
+    lock_product_decision(session, int(site.id), int(listing.product_id))
+    session.refresh(listing, with_for_update=True)
+    if listing.url != stored or listing.product_id != product.id or listing.status == "delisted":
+        return "destination_changed"
+    if final_url in _rejected_urls(session, int(site.id), int(listing.product_id)) or _not_on_site(
+        session, int(site.id), int(listing.product_id)
+    ):
+        return "previously_rejected"
+    conflict = session.scalar(
+        select(CustomerListing.id).where(
+            CustomerListing.customer_id == listing.customer_id,
+            CustomerListing.url == final_url,
+            CustomerListing.id != listing.id,
+        )
+    )
+    if conflict is not None:
+        listing.meta_json = {**_listing_meta(listing), "url_conflict_listing_id": int(conflict)}
+        return "url_conflict"
+    remembered = confirmed_link(session, int(site.id), int(listing.product_id))
+    permanent = bool(fetch_flags.get("permanent_redirect"))
+    if not permanent:
+        return "temporary_redirect"
+    pending = _open_queue(session, int(site.id), int(listing.product_id))
+    confirmed_conflict = remembered is not None and not _same_destination(remembered.url, final_url)
+    if pending is not None or confirmed_conflict:
+        outcome = queue_case(
+            session,
+            site=site,
+            product_id=int(listing.product_id),
+            customer_id=int(listing.customer_id),
+            listing_id=int(listing.id),
+            reason="changed_destination",
+            candidates=[{"url": final_url}],
+            evidence={
+                "corroboration": how,
+                "final_url": final_url,
+                "permanent_redirect": permanent,
+                "page_facts": facts,
+            },
+        )
+        if outcome == "saved":
+            return "changed_destination"
+        return outcome
+    previous_url = listing.url
+    previous_meta = dict(_listing_meta(listing))
+    conflict_reason = apply_url_to_listing(session, listing, final_url)
+    if conflict_reason:
+        return conflict_reason
+    remembered_row = remember_link(
+        session,
+        site=site,
+        product_id=int(listing.product_id),
+        url=final_url,
+        status=LINK_CONFIRMED,
+        evidence={"corroboration": how, "source": "poll_redirect"},
+        actor="poll_redirect",
+    )
+    if remembered_row is None:
+        listing.url = previous_url
+        listing.meta_json = previous_meta
+        session.add(listing)
+        return "previously_rejected"
+    stamp_activation(listing, operation=f"redirect:{listing.id}")
+    return None
 
 
 def record_observation(
@@ -617,34 +980,112 @@ def record_observation(
 
     preferred_sku = getattr(listing, "external_id", None)
     meta = _listing_meta(listing)
+    marker = activation_marker(listing)
     ean = None
     product = None
     product_id = getattr(listing, "product_id", None)
-    if product_id is not None and not adapter.READS_STORED_URL:
-        product = session.get(DimProduct, product_id)
-        if product is not None:
+    if product_id is not None:
+        loaded = session.get(DimProduct, product_id)
+        if isinstance(loaded, DimProduct) or not adapter.READS_STORED_URL:
+            product = loaded
+        if product is not None and not adapter.READS_STORED_URL:
             ean = getattr(product, "ean", None) or getattr(product, "upc", None)
     from app.services.listing_capture.identity import product_models
 
+    # Snapshot the authorized destination before transport. A steward may link or
+    # reactivate the listing while the request is in flight.
+    destination = (listing.customer_id, product_id, listing.marketplace, listing.url, marker) if isinstance(listing, CustomerListing) else None
     status, body, fetch_flags = adapter.fetch(
         site,
         url=listing.url,
         http_get=_with_headers(http_get, adapter.request_headers(site)),
         external_id=preferred_sku,
         ean=ean,
-        known_page_id=str(meta.get("page_id") or "") or None,
+        known_page_id=(str(meta.get("page_id") or "") or None
+                       if meta.get("page_id_destination") == resolution_destination(listing) else None),
         models=product_models(product) if product is not None else None,
     )
-    resolved = fetch_flags.get("resolved_page_id")
-    if resolved and meta.get("page_id") != resolved:
-        listing.meta_json = {**meta, "page_id": resolved}
-        session.add(listing)
+    if destination is not None and isinstance(session, Session):
+        session.refresh(listing, with_for_update=True)
+        current_destination = (listing.customer_id, listing.product_id, listing.marketplace,
+                               listing.url, activation_marker(listing))
+        if current_destination != destination or listing.status == "delisted":
+            return _skipped_observation(session, listing, {"reason": "listing_changed_during_fetch"})
+        meta = _listing_meta(listing)
     blob = compress_snapshot(body)
     # The reader sees only this listing's customer's seller identity (shared sites).
     reader_site = site.for_customer(getattr(listing, "customer_id", None))
     parsed = adapter.parse(
         body, site=reader_site, preferred_sku=preferred_sku, parser_version=PARSER_VERSION
     )
+    # A remembered steward decision is authoritative. A different resolved page
+    # must reach review before it can satisfy this activation or rewrite its URL.
+    resolved_url = None
+    if status == 200 and not fetch_flags.get("reason") and parsed.parse_status == "ok" and not adapter.READS_STORED_URL:
+        resolved_url = adapter.verified_url(site, fetch_flags, dict(parsed.flags or {}))
+        if resolved_url and isinstance(listing, CustomerListing) and isinstance(session, Session):
+            from app.services.listing_capture.links import confirmed_link, lock_product_decision
+            from app.services.listing_capture.adapters.rest_buybox import page_id_from_url
+
+            try:
+                resolved_url = validate_listing_url(session, site, listing.customer_id, resolved_url)
+            except ValueError:
+                fetch_flags = {**fetch_flags, "reason": "url_outside_site"}
+            if site.id is not None and product_id is not None:
+                lock_product_decision(session, site.id, product_id)
+                remembered = confirmed_link(session, site.id, product_id)
+                if remembered is not None and remembered.url != resolved_url:
+                    if remembered.url == listing.url and page_id_from_url(site, remembered.url) == fetch_flags.get("resolved_page_id"):
+                        resolved_url = remembered.url
+                    else:
+                        fetch_flags = {**fetch_flags, "reason": "conflicting_confirmed_page"}
+        if resolved_url and resolved_url != listing.url and not fetch_flags.get("reason"):
+            conflict = session.scalar(select(CustomerListing.id).where(
+                CustomerListing.customer_id == listing.customer_id,
+                CustomerListing.url == resolved_url,
+                CustomerListing.id != listing.id,
+            ))
+            if conflict is not None:
+                listing.meta_json = {**_listing_meta(listing), "url_conflict_listing_id": int(conflict)}
+                fetch_flags = {**fetch_flags, "reason": "url_conflict"}
+    if (
+        adapter.READS_STORED_URL
+        and status == 200
+        and not fetch_flags.get("reason")
+        and isinstance(listing, CustomerListing)
+    ):
+        stored = str(getattr(listing, "url", "") or "")
+        final_url = str(fetch_flags.get("final_url") or stored)
+        if not _same_destination(stored, final_url):
+            if parsed.parse_status != "ok" or parsed.price is None:
+                fetch_flags = {**fetch_flags, "reason": "destination_changed", "destination_changed": True}
+            else:
+                moved = _review_html_destination(
+                    session,
+                    listing,
+                    site,
+                    product=product if isinstance(product, DimProduct) else None,
+                    body=body,
+                    fetch_flags=fetch_flags,
+                )
+                if moved:
+                    fetch_flags = {**fetch_flags, "reason": moved}
+                else:
+                    marker = activation_marker(listing)
+    elif adapter.READS_STORED_URL and status == 200 and not fetch_flags.get("reason"):
+        stored = str(getattr(listing, "url", "") or "")
+        final_url = str(fetch_flags.get("final_url") or stored)
+        if not _same_destination(stored, final_url):
+            fetch_flags = {**fetch_flags, "reason": "destination_changed", "destination_changed": True}
+    if fetch_flags.get("reason") in _HTML_DESTINATION_REFUSALS:
+        parsed.parse_status = "parse_failed"
+        parsed.price = None
+        parsed.availability = None
+        parsed.offers = None
+        refused_meta = _listing_meta(listing)
+        refused_meta.pop("url_verified_at", None)
+        refused_meta["url_resolution_refused"] = fetch_flags["reason"]
+        listing.meta_json = refused_meta
     flags = {**fetch_flags, **dict(parsed.flags or {})}
     if fetch_flags.get("reason"):
         # Parser flags overwrite ``reason``; keep the fetch-side reason for diagnosis.
@@ -697,9 +1138,11 @@ def record_observation(
         if adapter.READS_STORED_URL:
             _write_back_verified_url(session, listing, url=None, verified_at=fetched_at)
         else:
-            resolved_url = adapter.verified_url(site, fetch_flags, dict(parsed.flags or {}))
             if resolved_url:
                 _write_back_verified_url(session, listing, url=resolved_url, verified_at=fetched_at)
+                if listing.url == resolved_url and fetch_flags.get("resolved_page_id"):
+                    listing.meta_json = {**_listing_meta(listing), "page_id": fetch_flags["resolved_page_id"],
+                                         "page_id_destination": resolution_destination(listing)}
     link_dead = adapter.link_dead(fetch_flags, status)
     prev_status = (getattr(listing, "status", None) or "").strip().lower()
     new_status: str | None = None
@@ -728,6 +1171,9 @@ def record_observation(
     if snapshot_reason is None and transitioned:
         snapshot_reason = "status_transition"
     obs_flags = dict(obs.parse_flags or {})
+    if fetch_ok and parsed.parse_status == "ok" and parsed.price is not None and marker is not None:
+        obs_flags["activation_marker"] = marker
+        mark_observed(listing, marker)
     if snapshot_reason is None:
         obs.raw_snapshot = None
         obs_flags["snapshot_skipped"] = SNAPSHOT_SKIPPED_UNCHANGED
@@ -925,6 +1371,7 @@ def list_recent_observations(
     *,
     marketplace: str | None = None,
     limit: int = 100,
+    tenant_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Latest observations (newest first), optionally filtered by marketplace."""
     stmt = (
@@ -935,6 +1382,8 @@ def list_recent_observations(
     )
     if marketplace:
         stmt = stmt.where(CustomerListing.marketplace == marketplace.strip().lower())
+    if tenant_id is not None:
+        stmt = stmt.where(*listing_scope_conditions(tenant_id))
     rows = list(session.execute(stmt).all())
     return [observation_to_dict(obs, listing) for obs, listing in rows]
 
@@ -998,20 +1447,34 @@ def poll_active_listings(
     import time
 
     from app.services.listing_capture import site_pause
+    from app.services.listing_capture.listing_transport import ListingTransport, is_live_http_get, site_http_get
     from app.services.listing_capture.observation import (
         DEFAULT_RATE_LIMIT_SECONDS,
         POLL_RUN_TIME_LIMIT_SECONDS,
         SITE_PAUSE_HTTP_STATUSES,
         default_http_get,
     )
+    from app.services.listing_capture.site_fetch import FetchPolicy
 
     log = logging.getLogger(__name__)
+    live = is_live_http_get(http_get)
     getter = http_get or default_http_get
     clock = clock or time.monotonic
     sleep = sleep or time.sleep
     store = pause_store if pause_store is not None else site_pause.default_site_pause_store()
     run_now = now or _now()
     limit_s = POLL_RUN_TIME_LIMIT_SECONDS if time_limit_seconds is None else float(time_limit_seconds)
+    transport = None
+    if live:
+        transport = ListingTransport(
+            policy=FetchPolicy(
+                store=store,
+                clock=clock,
+                sleep=sleep,
+                now=_now,
+                time_limit_seconds=limit_s,
+            )
+        )
 
     last_seen = (
         select(func.max(ListingObservation.fetched_at))
@@ -1136,6 +1599,7 @@ def poll_active_listings(
     considered_ids: list[int] = []
     traversed_ids: list[int] = []
     outcomes: dict[str, str] = {}
+    observed_markers: dict[str, str] = {}
     requested_ids = [int(item.id) for item in listings]
     if listing_ids is not None:
         requested_ids = [int(item) for item in listing_ids]
@@ -1176,7 +1640,9 @@ def poll_active_listings(
         spacing = float(
             site.rate_limit_seconds if site.rate_limit_seconds is not None else DEFAULT_RATE_LIMIT_SECONDS
         )
-        if mkt in last_fetch_at and spacing > 0:
+        # Live fetches space every hop on the site gate. Injected test getters keep
+        # the listing-level wait so existing spacing proofs stay on that path.
+        if not live and mkt in last_fetch_at and spacing > 0:
             wait = spacing - (clock() - last_fetch_at[mkt])
             if wait > 0:
                 if clock() - started + wait >= limit_s:
@@ -1187,12 +1653,18 @@ def poll_active_listings(
 
         traversed_ids.append(int(listing.id))
         refused: list[int] = []
+        listing_get = (
+            site_http_get(transport, site, listing_url=getattr(listing, "url", None))
+            if live and transport is not None
+            else getter
+        )
 
-        def guarded_get(url: str, headers=None, _refused: list[int] = refused) -> tuple[int, str]:
+        def guarded_get(url: str, headers=None, _refused: list[int] = refused, _get=listing_get) -> tuple[int, str]:
             # After a refusal, send nothing more to this site (one check can make 2-3 calls).
             if _refused:
                 return _refused[0], ""
-            status, body = getter(url, headers=headers) if headers else getter(url)
+            status, body = _get(url, headers=headers) if headers else _get(url)
+            _copy_fetch_meta(guarded_get, _get)
             if status in SITE_PAUSE_HTTP_STATUSES:
                 # A refusal page is not a product page: never parse a price from it.
                 _refused.append(int(status))
@@ -1219,6 +1691,8 @@ def poll_active_listings(
                 outcomes[str(int(listing.id))] = (
                     "unchanged" if flags.get("snapshot_skipped") == "unchanged" else "observed"
                 )
+                if isinstance(flags.get("activation_marker"), str):
+                    observed_markers[str(int(listing.id))] = flags["activation_marker"]
                 polled += 1
             else:
                 outcomes[str(int(listing.id))] = "error"
@@ -1230,7 +1704,15 @@ def poll_active_listings(
         last_fetch_at[mkt] = clock()
 
         if refused:
-            record = site_pause.pause_site(store, mkt, http_status=refused[0], now=_now())
+            existing_until = site_pause.paused_until(store, mkt, now=_now())
+            if existing_until is None:
+                record = site_pause.pause_site(store, mkt, http_status=refused[0], now=_now())
+            else:
+                record = store.get(mkt) or {
+                    "marketplace": mkt,
+                    "http_status": refused[0],
+                    "until": existing_until.isoformat(),
+                }
             paused_sites[mkt] = {**record, "paused_this_run": True}
             if obs is not None:
                 flags = obs.parse_flags if isinstance(getattr(obs, "parse_flags", None), dict) else {}
@@ -1257,6 +1739,7 @@ def poll_active_listings(
         "considered_ids": considered_ids,
         "traversed_ids": traversed_ids,
         "outcomes": outcomes,
+        "observed_markers": observed_markers,
         "requested_ids": requested_ids,
     }
     for item in requested_ids:

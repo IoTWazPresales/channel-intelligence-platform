@@ -71,6 +71,7 @@ from app.services.listing_capture.adapters.html_page import parse as parse_html
 from app.services.listing_capture.adapters.html_page import seller_or_first_party
 from app.services.listing_capture.identity import (
     barcode_key,
+    catalogue_corroboration,
     corroboration,
     model_key,
     page_facts_from_html,
@@ -624,18 +625,25 @@ def _discover_site(
         last_product_id = product_id
         if product_id in proposed_now:
             continue
+        recover_listing = None
         if _has_listing(
             session, customer_id=int(customer.id), site_key=site_key, product_id=product_id
         ):
-            watched += 1
-            continue
-        if _queue_exists(session, site_id=int(row.id), product_id=product_id):
+            recover_listing = _dead_listing_for_recovery(
+                session, customer_id=int(customer.id), site_key=site_key, product_id=product_id
+            )
+            if recover_listing is None:
+                watched += 1
+                continue
+        if recover_listing is None and _queue_exists(session, site_id=int(row.id), product_id=product_id):
             reasons.append(REASON_AMBIGUOUS)
+            continue
+        if recover_listing is not None and _queue_exists(session, site_id=int(row.id), product_id=product_id):
             continue
         proposal = _proposed_seed(
             session, customer_id=int(customer.id), site_key=site_key, product_id=product_id
         )
-        if proposal is not None and str((proposal.raw_json or {}).get("url") or "").strip():
+        if recover_listing is None and proposal is not None and str((proposal.raw_json or {}).get("url") or "").strip():
             proposed += 1
             proposed_now.add(product_id)
             continue
@@ -680,6 +688,7 @@ def _discover_site(
                 http_get=http_get,
                 apply=apply,
                 allow_fallback=allow_fallback,
+                recover_listing=recover_listing,
             )
         except Exception:
             if savepoint is not None and savepoint.is_active:
@@ -793,35 +802,46 @@ def _find_and_propose(
     http_get: _HttpGet,
     apply: bool,
     allow_fallback: bool = True,
+    recover_listing: CustomerListing | None = None,
 ) -> dict[str, Any]:
     config = site_config_from_row(row).for_customer(int(customer.id))
+    review_listing_id = int(recover_listing.id) if recover_listing is not None else None
     remembered = confirmed_link(session, int(row.id), int(product.id))
     if remembered is not None:
-        captured = _capture_url(config, remembered.url, http_get, product) or {}
-        if not captured.get("corroboration"):
-            return {"created": False, "proposed": False, "reason": _unread_or_not_found()}
-        if not _complete_capture(captured):
-            if apply:
-                queue_case(
-                    session,
-                    site=config,
-                    product_id=int(product.id),
-                    customer_id=int(customer.id),
-                    listing_id=None,
-                    reason="capture_incomplete",
-                    candidates=[{"url": str(captured.get("url") or remembered.url)}],
-                    evidence={k: captured.get(k) for k in ("price", "availability", "seller")},
-                )
-            return {"created": False, "proposed": False, "reason": "capture_incomplete"}
-        created = _store_proposal(
-            session,
-            customer=customer,
-            product=product,
-            row=row,
-            captured=captured,
-            apply=apply,
-        )
-        return {"created": created, "proposed": True, "reason": None}
+        captured = _capture_url(config, remembered.url, http_get, product, session=session) or {}
+        remembered_url = str(captured.get("url") or remembered.url)
+        if recover_listing is not None:
+            if (
+                captured.get("corroboration")
+                and _complete_capture(captured)
+                and remembered_url == recover_listing.url
+            ):
+                return {"created": False, "proposed": False, "reason": None}
+        else:
+            if not captured.get("corroboration"):
+                return {"created": False, "proposed": False, "reason": _unread_or_not_found()}
+            if not _complete_capture(captured):
+                if apply:
+                    queue_case(
+                        session,
+                        site=config,
+                        product_id=int(product.id),
+                        customer_id=int(customer.id),
+                        listing_id=None,
+                        reason="capture_incomplete",
+                        candidates=[{"url": remembered_url}],
+                        evidence={k: captured.get(k) for k in ("price", "availability", "seller")},
+                    )
+                return {"created": False, "proposed": False, "reason": "capture_incomplete"}
+            created = _store_proposal(
+                session,
+                customer=customer,
+                product=product,
+                row=row,
+                captured=captured,
+                apply=apply,
+            )
+            return {"created": created, "proposed": True, "reason": None}
 
     stored_search = (row.search_url_pattern or "").strip()
     search_pattern = stored_search or _discover_search_pattern(config, seed, http_get)
@@ -855,6 +875,7 @@ def _find_and_propose(
                 site_key=str(row.site_key),
                 site_id=int(row.id),
             ),
+            session=session,
         )
     finally:
         _SITEMAP_READ.reset(sitemap_token)
@@ -879,7 +900,7 @@ def _find_and_propose(
                 site=config,
                 product_id=int(product.id),
                 customer_id=int(customer.id),
-                listing_id=None,
+                listing_id=review_listing_id,
                 reason=REASON_AMBIGUOUS,
                 candidates=[{"url": item["url"]} for item in corroborated[:8]],
                 evidence={"stock_code": None},
@@ -897,7 +918,7 @@ def _find_and_propose(
                 site=config,
                 product_id=int(product.id),
                 customer_id=int(customer.id),
-                listing_id=None,
+                listing_id=review_listing_id,
                 reason=REASON_NOT_FOUND,
                 candidates=[{"url": item["url"]} for item in open_candidates[:8]],
                 evidence={},
@@ -911,7 +932,7 @@ def _find_and_propose(
                 site=config,
                 product_id=int(product.id),
                 customer_id=int(customer.id),
-                listing_id=None,
+                listing_id=review_listing_id,
                 reason="capture_incomplete",
                 candidates=[{"url": found["url"]}],
                 evidence={k: found.get(k) for k in ("price", "availability", "seller")},
@@ -926,6 +947,23 @@ def _find_and_propose(
         )
         _safe_update(session, row, fields)
         row = _load_site(session, str(row.tenant_id), str(row.site_key)) or row
+    if recover_listing is not None:
+        if str(found.get("url") or "") == recover_listing.url:
+            return {"created": False, "proposed": False, "reason": None}
+        if apply:
+            outcome = queue_case(
+                session,
+                site=config,
+                product_id=int(product.id),
+                customer_id=int(customer.id),
+                listing_id=int(recover_listing.id),
+                reason="changed_destination",
+                candidates=[{"url": found["url"]}],
+                evidence={k: found.get(k) for k in ("price", "availability", "seller", "corroboration")},
+            )
+            if outcome != "saved":
+                return {"created": False, "proposed": False, "reason": outcome}
+        return {"created": False, "proposed": True, "reason": None}
     created = _store_proposal(
         session, customer=customer, product=product, row=row, captured=found, apply=apply
     )
@@ -956,7 +994,7 @@ def _store_proposal(
         )
     )
     config = site_config_from_row(row).for_customer(int(customer.id))
-    remember_link(
+    remembered = remember_link(
         session,
         site=config,
         product_id=int(product.id),
@@ -965,6 +1003,8 @@ def _store_proposal(
         evidence={"corroboration": captured.get("corroboration"), "source": ACTOR},
         actor=ACTOR,
     )
+    if remembered is None:
+        return False
     if existing is not None:
         return False
     proposal = _proposed_seed(
@@ -1017,6 +1057,7 @@ def _search_candidates(
     search_blocked: bool = False,
     allow_fallback: bool = True,
     known_urls: list[str] | None = None,
+    session: Session | None = None,
 ) -> list[dict[str, Any]]:
     queries = _identity_queries(product)
     found: list[dict[str, Any]] = []
@@ -1038,7 +1079,7 @@ def _search_candidates(
                 if url in seen:
                     continue
                 seen.add(url)
-                captured = _capture_url(config, url, http_get, product, token=query)
+                captured = _capture_url(config, url, http_get, product, token=query, session=session)
                 if captured is not None:
                     captured["reviewable"] = True
                     found.append(captured)
@@ -1086,7 +1127,7 @@ def _search_candidates(
                 "",
             )
             captured = _capture_url(
-                config, url, http_get, product, token=token or None, sitemap_page=True
+                config, url, http_get, product, token=token or None, sitemap_page=True, session=session
             )
             if captured is not None:
                 captured["reviewable"] = bool(token)
@@ -1108,6 +1149,7 @@ def _capture_url(
     token: str | None = None,
     *,
     sitemap_page: bool = False,
+    session: Session | None = None,
 ) -> dict[str, Any] | None:
     status, body = _sitemap_page_http(http_get, url) if sitemap_page else _http(http_get, url)
     if status != 200 or not body:
@@ -1116,9 +1158,18 @@ def _capture_url(
     facts = page_facts_from_html(body)
     if data is not None:
         json_facts = page_facts_from_json(data)
-        if corroboration(json_facts, product):
+        json_how = (
+            catalogue_corroboration(session, str(product.tenant_id), product, json_facts)
+            if session is not None
+            else corroboration(json_facts, product)
+        )
+        if json_how:
             facts = json_facts
-    how = corroboration(facts, product)
+    how = (
+        catalogue_corroboration(session, str(product.tenant_id), product, facts)
+        if session is not None
+        else corroboration(facts, product)
+    )
     _note_product_body(body, readable=how is not None)
     if how is None:
         return {"url": url, "corroboration": None, "token": token}
@@ -1430,6 +1481,13 @@ def _product_already_handled(
     site_id: int,
     product_id: int,
 ) -> bool:
+    listing = _listing_for_product(
+        session, customer_id=customer_id, site_key=site_key, product_id=product_id
+    )
+    if listing is not None:
+        if str(listing.status or "").strip().lower() != "dead_link":
+            return True
+        return _queue_exists(session, site_id=site_id, product_id=product_id)
     if _has_listing(
         session, customer_id=customer_id, site_key=site_key, product_id=product_id
     ):
@@ -1505,7 +1563,7 @@ def _propose_cached_pages_for_other_products(
             if url in rejected:
                 continue
             captured = _capture_url(
-                config, url, http_get, product, sitemap_page=True
+                config, url, http_get, product, sitemap_page=True, session=session
             )
             if captured is not None and captured.get("corroboration"):
                 matches.append(captured)
@@ -1522,6 +1580,31 @@ def _propose_cached_pages_for_other_products(
             _safe_update(session, row, fields)
             row = _load_site(session, str(row.tenant_id), str(row.site_key)) or row
             config = site_config_from_row(row).for_customer(int(customer.id))
+        recover_listing = _dead_listing_for_recovery(
+            session,
+            customer_id=int(customer.id),
+            site_key=site_key,
+            product_id=product_id,
+        )
+        if recover_listing is not None:
+            if str(found.get("url") or "") == recover_listing.url:
+                continue
+            if apply:
+                outcome = queue_case(
+                    session,
+                    site=config,
+                    product_id=int(product.id),
+                    customer_id=int(customer.id),
+                    listing_id=int(recover_listing.id),
+                    reason="changed_destination",
+                    candidates=[{"url": found["url"]}],
+                    evidence={k: found.get(k) for k in ("price", "availability", "seller", "corroboration")},
+                )
+                if outcome != "saved":
+                    continue
+            proposed_ids.append(product_id)
+            skip.add(product_id)
+            continue
         stored = _store_proposal(
             session,
             customer=customer,
@@ -1942,6 +2025,34 @@ def _has_listing(session: Session, *, customer_id: int, site_key: str, product_i
     return found is not None
 
 
+def _listing_for_product(
+    session: Session, *, customer_id: int, site_key: str, product_id: int
+) -> CustomerListing | None:
+    row = session.scalar(
+        select(CustomerListing)
+        .where(
+            CustomerListing.customer_id == int(customer_id),
+            CustomerListing.product_id == int(product_id),
+            func.lower(func.trim(CustomerListing.marketplace)) == site_key,
+        )
+        .limit(1)
+    )
+    return row if isinstance(row, CustomerListing) else None
+
+
+def _dead_listing_for_recovery(
+    session: Session, *, customer_id: int, site_key: str, product_id: int
+) -> CustomerListing | None:
+    listing = _listing_for_product(
+        session, customer_id=customer_id, site_key=site_key, product_id=product_id
+    )
+    if listing is None or listing.product_id is None:
+        return None
+    if str(listing.status or "").strip().lower() != "dead_link":
+        return None
+    return listing
+
+
 def _queue_exists(session: Session, *, site_id: int, product_id: int) -> bool:
     found = session.scalar(
         select(ListingLinkQueue.id)
@@ -2219,8 +2330,20 @@ def _robots_for(http_get: _HttpGet, url: str) -> Any:
     status, body = 0, ""
     for _ in range(_MAX_REDIRECT_HOPS + 1):
         status, body, location = _call_hop(http_get, current)
+        code = int(status or 0)
+        # A 403/429 is a site refusal whether or not the hop included a body. Do not
+        # follow a robots redirect and do not treat the answer as allow-all 4xx.
+        if code in (403, 429):
+            from app.services.listing_capture.web_discovery.robots import MODE_DISALLOW_ALL
+
+            return RobotsRules(mode=MODE_DISALLOW_ALL)
         if status in _REDIRECT_STATUSES and location:
-            current = urljoin(current, location)
+            nxt = urljoin(current, location)
+            nxt_parts = urlsplit(nxt)
+            if nxt_parts.scheme not in ("http", "https") or not nxt_parts.hostname:
+                status, body = 0, ""
+                break
+            current = nxt
             continue
         break
     else:
@@ -2390,11 +2513,17 @@ def fetch_with_robots(http_get: _HttpGet, url: str) -> tuple[int, str]:
                     _mark_product_robots_refused()
             return 0, ""
         status, body, location = _call_hop(http_get, current)
+        if int(status or 0) in (403, 429):
+            return int(status), ""
         if status in _REDIRECT_STATUSES and location:
             hops += 1
             if hops > _MAX_REDIRECT_HOPS:
                 return 0, ""
-            current = urljoin(current, location)
+            nxt = urljoin(current, location)
+            nxt_parts = urlsplit(nxt)
+            if nxt_parts.scheme not in ("http", "https") or not nxt_parts.hostname:
+                return 0, ""
+            current = nxt
             continue
         return status, body
 

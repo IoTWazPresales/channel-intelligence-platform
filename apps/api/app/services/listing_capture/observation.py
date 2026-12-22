@@ -5,8 +5,6 @@ from __future__ import annotations
 import gzip
 import json
 import re
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -248,39 +246,45 @@ def default_http_hop(
 ) -> tuple[int, str, str | None]:
     """One live GET that does not follow redirects.
 
-    Discovery and autoconfigure use this so each hop can be checked against robots.txt
-    before the next URL is requested. The listing poll keeps ``default_http_get``.
+    Discovery, autoconfigure, Learn and the listing poll use this so each hop can
+    be checked against robots.txt before the next URL is requested.
     """
     from app.services.listing_capture.web_discovery.polite import fetch_hop
 
-    del headers
-    return fetch_hop(url)
+    return fetch_hop(url, headers=headers)
 
 
-def default_http_get(url: str, *, headers: dict[str, str] | None = None) -> tuple[int, str]:
+def default_http_get(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    policy=None,
+    resolve=None,
+    raw_get=None,
+    site_key: str | None = None,
+    allowed_hosts: frozenset[str] | None = None,
+    spacing: float | None = None,
+) -> tuple[int, str]:
     """Live HTTP fetch — only invoked when the caller explicitly enables live fetch (P5).
 
-    Uses urllib (stdlib, no new dependency) with an ordinary browser User-Agent (D-0063)
-    and a bounded timeout so a slow/unreachable site cannot hang the beat task.
-    ``headers`` come from the site's page reader (e.g. a JSON ``Accept``).
+    Uses the shared polite getter: scheme, authorized host, public DNS, robots,
+    pause and spacing on every hop, including robots redirects. ``headers`` come
+    from the site's page reader (e.g. a JSON ``Accept``). robots.txt is requested
+    without those reader headers.
     """
-    sent = {
-        "User-Agent": LISTING_CAPTURE_USER_AGENT,
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": LISTING_CAPTURE_ACCEPT_LANGUAGE,
-        **(headers or {}),
-    }
-    request = urllib.request.Request(url, headers=sent)
-    try:
-        with urllib.request.urlopen(request, timeout=LISTING_CAPTURE_HTTP_TIMEOUT_SECONDS) as response:
-            status = int(getattr(response, "status", None) or response.getcode())
-            body = response.read().decode("utf-8", errors="replace")
-            return status, body
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
-        return int(exc.code), body
-    except urllib.error.URLError:
-        return 0, ""
+    from app.services.listing_capture.listing_transport import ListingTransport, host_of
+
+    host = host_of(url)
+    transport = ListingTransport(policy=policy, raw_get=raw_get, resolve=resolve)
+    allowed = allowed_hosts if allowed_hosts is not None else (frozenset({host}) if host else frozenset())
+    key = (site_key or (f"host:{host}" if host else "host:")).strip().lower()
+    return transport.get(
+        url,
+        site_key=key,
+        allowed_hosts=allowed,
+        spacing=float(DEFAULT_RATE_LIMIT_SECONDS if spacing is None else spacing),
+        headers=headers,
+    )
 
 
 def fetch_url_text(

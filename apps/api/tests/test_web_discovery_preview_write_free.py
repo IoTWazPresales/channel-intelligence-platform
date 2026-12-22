@@ -170,7 +170,7 @@ def test_preview_writes_nothing_for_every_scope(committed_world: World) -> None:
         {"scope": "customer", "customer_id": world.beta_id},
         {"scope": "reporting"},
         {"scope": "domain", "customer_id": world.alpha_id, "domain": "typed.example.test"},
-        {"scope": "unlinked_listings", "customer_id": None},
+        {"scope": "unlinked_listings", "customer_id": world.alpha_id, "site_key": f"wd{world.tag}"[:32]},
     ]
     before = _snapshot(world.tenant)
     assert before["customer_listing"][0] == 1 and before["tenant_setting"][0] == 3
@@ -232,7 +232,11 @@ def test_a_missing_setting_makes_the_preview_refuse_and_the_unlinked_scope_run_a
     web, getter, search, resolve = _fake_world()
     refused = _run(world, {"scope": "customer", "customer_id": world.alpha_id}, getter, resolve, search)
     assert refused["status"] == "failed" and refused["error"] == "settings_missing" and refused["result"] is None
-    unlinked = _run(world, {"scope": "unlinked_listings", "customer_id": None}, getter, resolve, search)
+    unlinked = _run(
+        world,
+        {"scope": "unlinked_listings", "customer_id": world.alpha_id, "site_key": f"wd{world.tag}"[:32]},
+        getter, resolve, search,
+    )
     assert unlinked["status"] == "done"
     assert web.calls == []  # nothing was fetched or searched for the refused scope
     assert search.queries == []

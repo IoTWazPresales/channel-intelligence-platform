@@ -209,7 +209,13 @@ def fetch(
 ) -> tuple[int, str, dict[str, Any]]:
     del models
     status, body = http_get(url)
-    return status, body, {}
+    final_url = str(getattr(http_get, "last_final_url", None) or url)
+    redirected = bool(getattr(http_get, "last_redirected", False) or (final_url and final_url != url))
+    return status, body, {
+        "final_url": final_url,
+        "redirected": redirected,
+        "permanent_redirect": bool(getattr(http_get, "last_permanent_redirect", False)),
+    }
 
 
 def parse(

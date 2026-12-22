@@ -44,6 +44,7 @@ from app.models.customer_web_site import (
 from app.models.dimensions import DimCustomer, DimProduct
 from app.models.listing_site import ListingSite
 from app.services.listing_capture import discovery
+from app.services.listing_capture.access import product_scope_conditions
 from app.services.listing_capture.sites import SITE_KEY_RE, create_site
 from app.services.listing_capture.web_discovery.homepage import HomeSignals
 from app.services.listing_capture.web_discovery.link_apply import apply_link_items
@@ -95,6 +96,7 @@ def empty_counts() -> dict[str, Any]:
         "auto_links": [],
         "skipped": [],
         "confirmed_pairs": [],
+        "affected_pairs": [],
     }
 
 
@@ -185,6 +187,12 @@ def _existing_row(session: Session, tenant_id: str, customer_id: int, domain: st
     )
 
 
+def _lock_site_assignments(session: Session, tenant_id: str) -> None:
+    """Serialize site assignment keys and candidate status transitions in this tenant."""
+    session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+                    {"key": f"listing-site-assignment:{tenant_id}"})
+
+
 def confirm_web_site(
     session: Session,
     *,
@@ -198,6 +206,10 @@ def confirm_web_site(
     now: datetime,
 ) -> tuple[CustomerWebSite | None, bool]:
     """Make the site and the confirmed ``customer_web_site`` row. ``(row, site_created)``."""
+    _lock_site_assignments(session, tenant_id)
+    customer = session.get(DimCustomer, int(customer_id), populate_existing=True)
+    if customer is None or customer.tenant_id != tenant_id or customer.merged_into_customer_id is not None:
+        raise ApplyError("not_found", 404, "That customer does not exist.")
     site, created = ensure_site(session, tenant_id=tenant_id, host=domain, evidence=evidence, actor=actor)
     if site is None:
         return None, False
@@ -240,7 +252,7 @@ def rederive_evidence(
         valid_ids = {
             int(pid)
             for pid in session.scalars(
-                select(DimProduct.id).where(DimProduct.tenant_id == tenant_id, DimProduct.id.in_(hit_ids))
+                select(DimProduct.id).where(*product_scope_conditions(tenant_id), DimProduct.id.in_(hit_ids))
             ).all()
         }
     stored.update(
@@ -364,6 +376,7 @@ def apply_plan(
     if settings.fingerprint() != plan.get("settings_fingerprint"):
         raise ApplyError("settings_changed", 409, "Discovery settings changed after this preview. Run it again.")
 
+    _lock_site_assignments(session, tenant_id)
     moment = now or datetime.now(UTC)
     actor = _actor(user)
     counts = empty_counts()
@@ -398,7 +411,14 @@ def apply_plan(
             result=plan["result"],
             actor=actor,
             counts=counts,
+            request=plan.get("request") or {},
         )
+
+    counts["affected_pairs"] = [
+        {"customer_id": cid, "site_key": key}
+        for cid, key in sorted({(int(pair["customer_id"]), str(pair["site_key"]))
+                               for pair in counts["affected_pairs"]})
+    ]
 
     audit = record_steward_audit_sync(
         user,
@@ -423,13 +443,14 @@ def apply_plan(
     save_apply_intent(
         tenant_id,
         preview_id,
-        list(counts.get("confirmed_pairs") or []),
+        list({(int(pair["customer_id"]), str(pair["site_key"])): pair
+              for pair in [*counts["confirmed_pairs"], *counts["affected_pairs"]]}.values()),
         receipt=applied,
     )
-    plan["applied"] = applied
     try:
-        plan_store.save(tenant_id, preview_id, plan)
         applied["plan_saved"] = True
+        plan["applied"] = applied
+        plan_store.save(tenant_id, preview_id, plan)
     except Exception:  # noqa: BLE001 - the assignment is already committed
         applied["plan_saved"] = False
     return dict(applied)
@@ -442,7 +463,8 @@ def list_site_candidates(session: Session, tenant_id: str, status: str = WEB_SIT
     rows = session.execute(
         select(CustomerWebSite, DimCustomer.name)
         .join(DimCustomer, DimCustomer.id == CustomerWebSite.customer_id)
-        .where(CustomerWebSite.tenant_id == tenant_id, CustomerWebSite.status == status)
+        .where(CustomerWebSite.tenant_id == tenant_id, CustomerWebSite.status == status,
+               DimCustomer.tenant_id == tenant_id, DimCustomer.merged_into_customer_id.is_(None))
         .order_by(CustomerWebSite.id)
     ).all()
     return [
@@ -506,8 +528,9 @@ def reject_other_seller(
     host = normalize_host(domain)
     if not host:
         raise ApplyError("domain_invalid", 422, "Enter a host name.")
-    customer = session.get(DimCustomer, int(customer_id))
-    if not isinstance(customer, DimCustomer) or customer.tenant_id != tenant_id:
+    _lock_site_assignments(session, tenant_id)
+    customer = session.get(DimCustomer, int(customer_id), populate_existing=True)
+    if not isinstance(customer, DimCustomer) or customer.tenant_id != tenant_id or customer.merged_into_customer_id is not None:
         raise ApplyError("not_found", 404, "That customer does not exist.")
     row = _existing_row(session, tenant_id, int(customer_id), host)
     if row is not None and row.status == WEB_SITE_CONFIRMED:
@@ -556,9 +579,13 @@ def decide_site_candidate(
     Reject is allowed on a proposed or a confirmed row; it never deletes a listing site or a
     listing, it only stops future proposals and discovery for that customer.
     """
-    row = session.scalar(
-        select(CustomerWebSite).where(CustomerWebSite.id == int(candidate_id), CustomerWebSite.tenant_id == tenant_id)
-    )
+    _lock_site_assignments(session, tenant_id)
+    row = session.scalar(select(CustomerWebSite).where(
+        CustomerWebSite.id == int(candidate_id), CustomerWebSite.tenant_id == tenant_id,
+        CustomerWebSite.customer_id.in_(select(DimCustomer.id).where(
+            DimCustomer.tenant_id == tenant_id, DimCustomer.merged_into_customer_id.is_(None),
+        )),
+    ).with_for_update().execution_options(populate_existing=True))
     if row is None:
         raise ApplyError("not_found", 404, "That site candidate does not exist.")
     moment = now or datetime.now(UTC)

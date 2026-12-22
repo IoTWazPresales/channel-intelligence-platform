@@ -746,6 +746,7 @@ def test_independent_stores_share_one_reservation() -> None:
 
 
 def test_health_marks_individual_read_failure_unavailable(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.listing_capture.activation.pending_activations", lambda *_a, **_k: [])
     class _Broken(MemorySitePauseStore):
         def get(self, marketplace: str):
             if "continuation:" in marketplace and "continuations:" not in marketplace:

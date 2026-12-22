@@ -74,6 +74,8 @@ class Fetched:
     # Why nothing was sent or the answer was withheld.
     refused: str | None = None
     from_cache: bool = False
+    redirected: bool = False
+    permanent_redirect: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,17 +106,16 @@ def decode_http_body(raw: bytes) -> str:
     return blob.decode("utf-8", errors="replace")
 
 
-def fetch_hop(url: str) -> tuple[int, str, str | None]:
+def fetch_hop(url: str, *, headers: dict[str, str] | None = None) -> tuple[int, str, str | None]:
     """One GET with the shared User-Agent, no redirect following and an 8 MB body cap."""
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": LISTING_CAPTURE_USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": LISTING_CAPTURE_ACCEPT_LANGUAGE,
-            "Accept-Encoding": "gzip",
-        },
-    )
+    sent = {
+        "User-Agent": LISTING_CAPTURE_USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": LISTING_CAPTURE_ACCEPT_LANGUAGE,
+        "Accept-Encoding": "gzip",
+        **(headers or {}),
+    }
+    request = urllib.request.Request(url, headers=sent)
     opener = urllib.request.build_opener(_NoRedirect)
     try:
         with opener.open(request, timeout=LISTING_CAPTURE_HTTP_TIMEOUT_SECONDS) as response:
@@ -176,7 +177,8 @@ class PoliteGetter:
         self._resolve = resolve
         self._gates: dict[str, SiteFetchGate] = {}
         self._run_rules: dict[str, RobotsRules] = {}
-        self._public_hosts: dict[str, bool] = {}
+        self.robots_request = False
+        self._send_refused: str | None = None
         self.requests = 0
 
     # ------------------------------------------------------------------ gates
@@ -221,6 +223,7 @@ class PoliteGetter:
         records a search pause even when the library does not expose an HTTP status.
         SiteFetchGate records completion time in its finally block for errors as well.
         """
+        self._send_refused = None
         try:
             parts = urlsplit(url)
             host = (parts.hostname or "").lower()
@@ -243,10 +246,24 @@ class PoliteGetter:
         rules = self._rules_for(parts.scheme, parts.netloc, host, gate)
         if gate.stopped is not None:
             return GuardedCall(int(gate.refused_status or 0), refused=gate.stopped)
+        if self._send_refused:
+            return GuardedCall(0, refused=self._send_refused)
         if not rules.allowed(url):
             return GuardedCall(0, refused=REFUSED_ROBOTS)
+        if not self._host_is_public(host):
+            return GuardedCall(0, refused=REFUSED_PRIVATE)
         self.requests += 1
-        status, value = gate.get(lambda _url: operation(), url)
+
+        def checked_operation():
+            if not self._host_is_public(host):
+                self._send_refused = REFUSED_PRIVATE
+                return 0, None
+            return operation()
+
+        self._send_refused = None
+        status, value = gate.get(lambda _url: checked_operation(), url)
+        if self._send_refused:
+            return GuardedCall(0, refused=self._send_refused)
         if gate.stopped is not None:
             return GuardedCall(int(status or 0), refused=gate.stopped)
         return GuardedCall(int(status or 0), value)
@@ -259,6 +276,7 @@ class PoliteGetter:
         spacing: float | None = None,
         allowed_hosts: frozenset[str] | None = None,
     ) -> Fetched:
+        self._send_refused = None
         requested = (urlsplit(url).hostname or "").lower()
         if allowed_hosts is not None and requested not in allowed_hosts:
             return Fetched(0, "", url, refused=REFUSED_HOST)
@@ -268,10 +286,13 @@ class PoliteGetter:
             final_host = (urlsplit(final_url).hostname or "").lower()
             if allowed_hosts is not None and final_host not in allowed_hosts:
                 return Fetched(0, "", final_url or url, refused=REFUSED_HOST)
-            return Fetched(status, body, final_url, from_cache=True)
+            redirected = (final_url or url) != url
+            return Fetched(status, body, final_url, from_cache=True, redirected=redirected)
         first_host = (urlsplit(url).hostname or "").lower()
         current = url
         hops = 0
+        saw_redirect = False
+        only_permanent = True
         while True:
             parts = urlsplit(current)
             host = (parts.hostname or "").lower()
@@ -283,11 +304,15 @@ class PoliteGetter:
                 return Fetched(0, "", current, refused=REFUSED_BAD_URL)
             if allowed_hosts is not None and host not in allowed_hosts:
                 return Fetched(0, "", current, refused=REFUSED_HOST)
-            key = gate_key if host == first_host else f"host:{host}"
+            # A caller that named the authorized hosts is one site: keep that pause
+            # and spacing key on every allowed hop, including a details API host.
+            key = gate_key if allowed_hosts is not None or host == first_host else f"host:{host}"
             if not self._host_is_public(host):
                 return Fetched(0, "", current, refused=REFUSED_PRIVATE)
             gate = self.gate(key, spacing)
-            rules = self._rules_for(parts.scheme, parts.netloc, host, gate)
+            rules = self._rules_for(parts.scheme, parts.netloc, host, gate, allowed_hosts=allowed_hosts)
+            if self._send_refused:
+                return Fetched(0, "", current, refused=self._send_refused)
             if gate.stopped is not None:
                 return Fetched(int(gate.refused_status or 0), "", current, refused=gate.stopped)
             if not rules.allowed(current):
@@ -297,32 +322,54 @@ class PoliteGetter:
                     0, "", current, refused=REFUSED_ROBOTS_REDIRECT if hops else REFUSED_ROBOTS
                 )
             status, body, location = self._send(gate, current)
+            if self._send_refused:
+                return Fetched(0, "", current, refused=self._send_refused)
             if gate.stopped is not None:
                 return Fetched(status, "", current, refused=gate.stopped)
             if status in _REDIRECT_STATUSES and location:
                 hops += 1
+                saw_redirect = True
+                if status not in {301, 308}:
+                    only_permanent = False
                 if hops > MAX_REDIRECT_HOPS:
                     return Fetched(status, "", current, refused=REFUSED_REDIRECTS)
                 current = urljoin(current, location)
                 continue
             break
         self.cache.put_response(url, status, body, current)
-        return Fetched(status, body, current)
+        return Fetched(
+            status,
+            body,
+            current,
+            redirected=saw_redirect or current != url,
+            permanent_redirect=saw_redirect and only_permanent,
+        )
 
     # ------------------------------------------------------------------ internals
 
     def _host_is_public(self, host: str) -> bool:
-        known = self._public_hosts.get(host)
-        if known is None:
-            addresses = self._resolve(host)
-            # No address at all is not "private": the request will simply fail (status 0).
-            known = all(is_public_address(address) for address in addresses)
-            self._public_hosts[host] = known
-        return known
+        # Resolve on every connection. An empty or failed lookup is unverified, not public,
+        # and a previous public answer must not authorize a later send.
+        addresses = self._resolve(host)
+        return bool(addresses) and all(is_public_address(address) for address in addresses)
 
     def _send(self, gate: SiteFetchGate, url: str) -> tuple[int, str, str | None]:
+        self._send_refused = None
         self.requests += 1
-        result = gate.get(self._raw_get, url)
+
+        def checked_raw(target: str, headers: dict[str, str] | None = None):
+            # Recheck after robots and the spacing wait, immediately before the hop.
+            target_host = (urlsplit(target).hostname or "").lower()
+            if not target_host or not self._host_is_public(target_host):
+                self._send_refused = REFUSED_PRIVATE
+                return 0, "", None
+            raw = self._raw_get
+            try:
+                return raw(target, headers=headers) if headers else raw(target)
+            except TypeError:
+                return raw(target)
+
+        result = gate.get(checked_raw, url)
         try:
             status = int(result[0] or 0)
         except (TypeError, ValueError, IndexError):
@@ -333,15 +380,28 @@ class PoliteGetter:
             body = body.decode("utf-8", errors="replace")
         return status, str(body or ""), (str(location) if location else None)
 
-    def _rules_for(self, scheme: str, netloc: str, host: str, gate: SiteFetchGate) -> RobotsRules:
+    def _rules_for(
+        self,
+        scheme: str,
+        netloc: str,
+        host: str,
+        gate: SiteFetchGate,
+        *,
+        allowed_hosts: frozenset[str] | None = None,
+    ) -> RobotsRules:
         known = self._run_rules.get(host)
         if known is not None:
             gate.spacing_seconds = max(gate.spacing_seconds, known.spacing_floor())
             return known
         rules = self.robots_cache.get_rules(host)
         if rules is None:
-            status, body = self._fetch_robots(scheme, netloc, gate)
+            status, body = self._fetch_robots(scheme, netloc, gate, allowed_hosts=allowed_hosts)
+            if self._send_refused:
+                return RobotsRules(mode=MODE_DISALLOW_ALL)
             if gate.stopped is not None:
+                return RobotsRules(mode=MODE_DISALLOW_ALL)
+            # 403/429 is a site refusal, never robots "4xx means allow everything".
+            if int(status or 0) in (403, 429):
                 return RobotsRules(mode=MODE_DISALLOW_ALL)
             rules = rules_from_response(status, body)
             if rules.mode != MODE_DISALLOW_ALL:
@@ -350,21 +410,53 @@ class PoliteGetter:
         gate.spacing_seconds = max(gate.spacing_seconds, rules.spacing_floor())
         return rules
 
-    def _fetch_robots(self, scheme: str, netloc: str, gate: SiteFetchGate) -> tuple[int, str]:
+    def _fetch_robots(
+        self,
+        scheme: str,
+        netloc: str,
+        gate: SiteFetchGate,
+        *,
+        allowed_hosts: frozenset[str] | None = None,
+    ) -> tuple[int, str]:
         url = f"{scheme}://{netloc}/robots.txt"
+        previous = self.robots_request
+        self.robots_request = True
+        try:
+            return self._fetch_robots_hops(url, gate, allowed_hosts=allowed_hosts)
+        finally:
+            self.robots_request = previous
+
+    def _fetch_robots_hops(
+        self,
+        url: str,
+        gate: SiteFetchGate,
+        *,
+        allowed_hosts: frozenset[str] | None = None,
+    ) -> tuple[int, str]:
         for _ in range(MAX_REDIRECT_HOPS + 1):
+            parts = urlsplit(url)
+            host = (parts.hostname or "").lower()
+            try:
+                port = parts.port
+            except ValueError:
+                return 0, ""
+            if (
+                parts.scheme not in ("http", "https")
+                or not host
+                or port not in _ALLOWED_PORTS
+                or not self._host_is_public(host)
+                or (allowed_hosts is not None and host not in allowed_hosts)
+            ):
+                return 0, ""
             status, body, location = self._send(gate, url)
+            if self._send_refused:
+                return 0, ""
             if gate.stopped is not None:
                 return status, ""
+            if int(status or 0) in (403, 429):
+                return int(status), ""
             if status in _REDIRECT_STATUSES and location:
-                target = urljoin(url, location)
-                target_host = (urlsplit(target).hostname or "").lower()
-                if (
-                    urlsplit(target).scheme not in ("http", "https")
-                    or not self._host_is_public(target_host)
-                ):
-                    return 0, ""
-                url = target
+                url = urljoin(url, location)
                 continue
             return status, body
         return 0, ""

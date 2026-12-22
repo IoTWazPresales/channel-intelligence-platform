@@ -33,6 +33,8 @@ def test_match_is_exact_and_a_stock_code_is_not_a_model_or_barcode() -> None:
     product = SimpleNamespace(ean="4711387767535", upc=None, part_number="GLIDE14", model_name=None, sales_model_name=None)
     assert corroboration({"barcodes": [], "models": [], "stock_codes": ["222547542"]}, product) is None
     assert corroboration({"barcodes": ["4711387767535"], "models": [], "stock_codes": ["999"]}, product) == "barcode"
+    assert corroboration({"barcodes": ["4006381333931"], "models": ["GLIDE14"], "stock_codes": []}, product) is None
+    assert corroboration({"barcodes": [], "models": ["GLIDE14"], "stock_codes": []}, product) == "model"
 
 
 def _details(*, price: float = 100, selected_price: float = 80, sku: int = 111, other: bool = True) -> dict:

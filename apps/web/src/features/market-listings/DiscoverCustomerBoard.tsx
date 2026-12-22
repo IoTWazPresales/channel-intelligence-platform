@@ -41,6 +41,8 @@ type PairSetup = {
   finished_at?: string | null;
   continuation_status?: string | null;
   poll_status?: string | null;
+  pending_activation_count?: number;
+  dead_listing_count?: number;
 };
 
 type DiscoveryRow = {
@@ -59,8 +61,33 @@ type CaptureHealth = {
 };
 
 type LinkQueue = {
-  items?: { customer_id?: number | null }[];
+  items?: {
+    customer_id?: number | null;
+    listing_id?: number | null;
+    listing_url?: string | null;
+    reason?: string | null;
+    site_key?: string | null;
+  }[];
 };
+
+function pairPending(pair?: PairSetup): boolean {
+  return pair?.continuation_status === 'queued'
+    || pair?.continuation_status === 'running'
+    || pair?.poll_status === 'queued'
+    || pair?.poll_status === 'running';
+}
+
+function pairFailedState(pair?: PairSetup): boolean {
+  return pair?.continuation_status === 'enqueue_failed'
+    || pair?.continuation_status === 'interrupted'
+    || pair?.poll_status === 'failed'
+    || pair?.poll_status === 'partial'
+    || pair?.poll_status === 'blocked'
+    || pair?.poll_status === 'lost'
+    || pair?.poll_status === 'read_failed'
+    || pair?.poll_status === 'skipped'
+    || ((pair?.pending_activation_count ?? 0) > 0 && !pairPending(pair));
+}
 
 function siteHref(domain: string): string {
   return `https://${domain.replace(/^https?:\/\//, '')}`;
@@ -181,7 +208,9 @@ export function DiscoverCustomerBoard() {
                   || row.poll_status === 'blocked'
                   || row.poll_status === 'lost'
                   || row.poll_status === 'read_failed'
-                  || row.poll_status === 'skipped',
+                  || row.poll_status === 'skipped'
+                  || ((row.pending_activation_count ?? 0) > 0 && !['queued', 'running'].includes(row.continuation_status ?? '')
+                    && !['queued', 'running'].includes(row.poll_status ?? '')),
                 );
                 const pendingPair = customerPairs.find((row) =>
                   row.continuation_status === 'queued'
@@ -189,10 +218,11 @@ export function DiscoverCustomerBoard() {
                   || row.poll_status === 'queued'
                   || row.poll_status === 'running',
                 );
-                const pair = failedPair ?? pendingPair ?? (siteKey ? pairByCustomerSite.get(`${customer.id}:${siteKey}`) : undefined);
+                const reviewPairs = customerPairs.filter((row) => Number(row.proposed_listings ?? 0) > 0);
+                const reviewPair = reviewPairs[0];
+                const pair = failedPair ?? pendingPair ?? reviewPair ?? (siteKey ? pairByCustomerSite.get(`${customer.id}:${siteKey}`) : undefined);
                 const actionSiteKey = pair?.site_key ?? siteKey;
-                const configured = Boolean(site?.configured);
-                const listingsDue = Number(pair?.listings_due ?? site?.listings_due ?? 0);
+                const configured = Boolean(pair?.configured ?? site?.configured);
                 const pendingLinks = Number(pair?.proposed_listings ?? 0);
                 const continuation = pair?.continuation_status ?? null;
                 const pollStatus = pair?.poll_status ?? null;
@@ -200,8 +230,9 @@ export function DiscoverCustomerBoard() {
                   || pollStatus === 'queued' || pollStatus === 'running';
                 const setupFailed = continuation === 'enqueue_failed' || continuation === 'interrupted'
                   || pollStatus === 'failed' || pollStatus === 'partial' || pollStatus === 'blocked'
-                  || pollStatus === 'lost' || pollStatus === 'read_failed' || pollStatus === 'skipped';
-                const needsConfirm = configured && pendingLinks > 0 && listingsDue <= 0 && !setupPending && !setupFailed;
+                  || pollStatus === 'lost' || pollStatus === 'read_failed' || pollStatus === 'skipped'
+                  || ((pair?.pending_activation_count ?? 0) > 0 && !setupPending);
+                const needsConfirm = pendingLinks > 0 && !setupPending && !setupFailed;
                 const reason = setupPending || setupFailed
                   ? (pair?.setup_reason || (setupPending ? 'Reader setup is queued' : 'Reader setup could not be queued'))
                   : needsConfirm
@@ -220,12 +251,27 @@ export function DiscoverCustomerBoard() {
                     : health.data?.pair_setup_unavailable
                       ? 'Refresh this page. If it stays, set up the reader again.'
                       : (pair?.next_action || 'Set up the reader.');
+                const customerLinks = (links.data?.items ?? []).filter((item) => item.customer_id === customer.id);
+                const replacement = customerLinks.find((item) => item.reason === 'changed_destination');
+                const replacementSite = replacement?.site_key
+                  ?? customerSites.find((key) => customerLinks.some((item) =>
+                    item.reason === 'changed_destination' && item.site_key === key,
+                  ))
+                  ?? actionSiteKey;
+                const missingSite = customerPairs.find((row) => Number(row.dead_listing_count ?? 0) > 0)?.site_key
+                  ?? (Number(pair?.dead_listing_count ?? 0) > 0 ? actionSiteKey : null);
+                const missingPage = Boolean(missingSite);
+                const reviewMove = Boolean(replacement) || missingPage;
                 const review = (proposed.data?.items ?? []).filter((item) => item.customer_id === customer.id).length
-                  + (links.data?.items ?? []).filter((item) => item.customer_id === customer.id).length;
+                  + customerLinks.length;
                 const status = healthFailed
                   ? 'Setup reasons could not be loaded'
                   : !siteKey
                     ? 'No site yet'
+                    : replacement
+                      ? 'A product page moved'
+                    : missingPage
+                      ? 'A product page is missing'
                     : setupPending || setupFailed
                       ? reason
                       : needsConfirm
@@ -235,6 +281,10 @@ export function DiscoverCustomerBoard() {
                         : reason;
                 const next = healthFailed
                   ? 'Refresh this page. If it stays, set up the reader again.'
+                  : replacement
+                    ? `Review replacement page for listing ${replacement.listing_id ?? ''}${replacementSite ? ` on ${replacementSite}` : ''}`.trim()
+                  : missingPage
+                    ? 'Search more product pages to find the replacement.'
                   : setupPending || setupFailed
                     ? nextAction
                     : needsConfirm
@@ -246,9 +296,10 @@ export function DiscoverCustomerBoard() {
                         : configured
                           ? 'None'
                           : nextAction;
-                const settingUp = setupPending || (setup.isPending
-                  && setup.variables?.customer_id === customer.id
-                  && setup.variables?.site_key === actionSiteKey);
+                const pairButtons = customerSites.filter((key) => {
+                  const row = pairByCustomerSite.get(`${customer.id}:${key}`);
+                  return canEdit && !healthFailed && !pairPending(row);
+                });
                 const open = openId === customer.id;
                 return (
                   <Fragment key={customer.id}>
@@ -287,35 +338,56 @@ export function DiscoverCustomerBoard() {
                       <TableCell data-testid={`discover-customer-next-${customer.id}`}>
                         <Stack spacing={0.5} alignItems="flex-start">
                           <Typography variant="body2">{next}</Typography>
-                          {canEdit && actionSiteKey && !healthFailed && !setupPending && (!configured || listingsDue < 2 || setupFailed) ? (
-                            <Button
-                              size="small"
-                              data-testid={`discover-customer-setup-${customer.id}`}
-                              disabled={settingUp}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setup.mutate({ customer_id: customer.id, site_key: actionSiteKey });
-                              }}
-                            >
-                              {settingUp ? 'Setting up…' : setupFailed ? `Set up reader for ${actionSiteKey}` : configured ? 'Search more product pages' : 'Set up reader'}
-                            </Button>
-                          ) : null}
+                          {pairButtons.map((key) => {
+                            const row = pairByCustomerSite.get(`${customer.id}:${key}`);
+                            const siteConfigured = Boolean(row?.configured ?? healthBySite.get(key)?.configured);
+                            const pending = pairPending(row);
+                            const failed = pairFailedState(row);
+                            const busy = setup.isPending
+                              && setup.variables?.customer_id === customer.id
+                              && setup.variables?.site_key === key;
+                            const siteMove = customerLinks.some((item) =>
+                              item.reason === 'changed_destination' && (!item.site_key || item.site_key === key),
+                            ) || Number(row?.dead_listing_count ?? 0) > 0;
+                            const primary = key === actionSiteKey;
+                            return (
+                              <Button
+                                key={key}
+                                size="small"
+                                data-testid={primary ? `discover-customer-setup-${customer.id}` : `discover-customer-setup-${customer.id}-${key}`}
+                                disabled={busy || pending}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setup.mutate({ customer_id: customer.id, site_key: key });
+                                }}
+                              >
+                                {busy
+                                  ? 'Setting up…'
+                                  : failed && !siteMove
+                                    ? `Set up reader for ${key}`
+                                    : siteConfigured
+                                      ? (customerSites.length > 1 ? `Search more product pages for ${key}` : 'Search more product pages')
+                                      : (customerSites.length > 1 ? `Set up reader for ${key}` : 'Set up reader')}
+                              </Button>
+                            );
+                          })}
                           {failedPair && failedPair.site_key !== siteKey ? (
                             <Typography variant="caption" data-testid={`discover-customer-failed-site-${customer.id}`}>
                               {customer.customer_name} · {failedPair.site_key}: {failedPair.setup_reason || 'Reader setup could not be queued'}
                             </Typography>
                           ) : null}
-                          {needsConfirm ? (
+                          {reviewPairs.map((review, index) => (
                             <Button
+                              key={review.site_key}
                               size="small"
                               component={NextLink}
-                              href="/listing-capture?tab=proposals"
-                              data-testid={`discover-customer-confirm-${customer.id}`}
+                              href={`/listing-capture?tab=proposals&proposal_customer=${customer.id}&proposal_site=${encodeURIComponent(review.site_key)}`}
+                              data-testid={`discover-customer-confirm-${customer.id}${index ? `-${review.site_key}` : ''}`}
                               onClick={(event) => event.stopPropagation()}
                             >
-                              Confirm product pages
+                              Confirm product pages{customerSites.length > 1 ? ` for ${review.site_key}` : ''}
                             </Button>
-                          ) : null}
+                          ))}
                           {setup.isError
                             && setup.variables?.customer_id === customer.id
                             && setup.variables?.site_key === actionSiteKey ? (

@@ -8,7 +8,7 @@ import { renderWithProviders } from '@/test-utils/renderWithProviders';
 
 import { ListingLinksLens } from './ListingLinksLens';
 
-const state = vi.hoisted(() => ({ productId: null as number | null, unavailable: false }));
+const state = vi.hoisted(() => ({ productId: null as number | null, unavailable: false, editable: true }));
 vi.mock('@/features/shell/useCurrentUser', () => ({
   useCurrentUser: () => ({ data: { id: 'fixture-user', role: 'steward' } }),
 }));
@@ -22,7 +22,7 @@ vi.mock('@/lib/api', () => ({
       id: 28, site_id: 4, product_id: state.productId, product_label: 'Known fixture product',
       listing_id: 6, listing_url: 'https://fixture-shop.test/item', customer_name: 'Fixture customer',
       reason: 'ambiguous_identity', status: 'open',
-      candidates: [{ product_id: 38, label: 'Suggested fixture product', url: 'https://fixture-shop.test/item' }],
+      candidates: [{ product_id: 38, label: 'Suggested fixture product', url: 'https://fixture-shop.test/item', editable: state.editable }],
       evidence: { facts: { barcodes: ['000123'], models: ['MODEL-TEST'] } },
     }] };
   }),
@@ -38,6 +38,7 @@ describe('ListingLinksLens discovery rows', () => {
   beforeEach(() => {
     state.productId = null;
     state.unavailable = false;
+    state.editable = true;
     vi.clearAllMocks();
   });
 
@@ -70,6 +71,12 @@ describe('ListingLinksLens discovery rows', () => {
     ));
   });
 
+  it('names a moved product page and the listing under review', async () => {
+    state.productId = 17;
+    mount();
+    expect(await screen.findByText(/listing 6/)).toBeInTheDocument();
+  });
+
   it('keeps the existing product-page confirmation path', async () => {
     state.productId = 17;
     mount();
@@ -84,5 +91,19 @@ describe('ListingLinksLens discovery rows', () => {
     mount();
     await screen.findByText('The link queue could not be loaded.');
     expect(screen.queryByText('Nothing waiting.')).not.toBeInTheDocument();
+  });
+
+  it('keeps a read-only candidate visible without link authority', async () => {
+    state.editable = false;
+    mount();
+    expect(await screen.findByRole('button', { name: 'Link to Suggested fixture product' })).toBeDisabled();
+    expect(apiPost).not.toHaveBeenCalled();
+  });
+
+  it('reports a committed link independently from failed reader setup', async () => {
+    vi.mocked(apiPost).mockResolvedValueOnce({ setup_dispatches: [{ customer_id: 20, site_key: 'fixture', queued: false, reason: 'enqueue_failed' }] });
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: 'Link to Suggested fixture product' }));
+    expect(await screen.findByText('Link saved. Reader setup needs attention in Health.')).toBeVisible();
   });
 });

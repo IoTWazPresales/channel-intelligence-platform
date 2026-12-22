@@ -24,9 +24,11 @@ from app.services.listing_capture.observation import listing_live_fetch_enabled
 from app.services.listing_capture.web_discovery.crawl import browser_available
 from app.services.listing_capture.web_discovery import apply as web_apply
 from app.services.listing_capture.web_discovery import preview as web_preview
+from app.services.listing_capture.web_discovery import visibility
 from app.services.listing_capture.web_discovery.settings import (
     SCOPE_CUSTOMER,
     SCOPE_DOMAIN,
+    SCOPE_UNLINKED,
     load_discovery_settings,
 )
 
@@ -56,6 +58,8 @@ def dispatch_preview(tenant_id: str, preview_id: str, request: dict[str, Any]) -
 def dispatch_autoconfigure(
     tenant_id: str, customer_id: int | None = None, site_key: str | None = None,
     *, discovery_cycle_id: str | None = None,
+    activation_listing_ids: list[int] | None = None,
+    activation_markers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """After a site is confirmed, ask for one on-demand autoconfigure run for that pair.
 
@@ -69,6 +73,8 @@ def dispatch_autoconfigure(
     return request_autoconfigure_after_confirm(
         tenant_id, customer_id=customer_id, site_key=site_key,
         discovery_cycle_id=discovery_cycle_id,
+        **({"activation_listing_ids": activation_listing_ids,
+            "activation_markers": activation_markers} if activation_listing_ids else {}),
     )
 
 
@@ -159,14 +165,19 @@ def load_committed_apply(session: Any, tenant_id: str, preview_id: str) -> dict[
 
 def _dispatch_confirmed_pairs(
     tenant_id: str, pairs: list[dict[str, Any]], *, preview_id: str,
+    activations: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     dispatches: list[dict[str, Any]] = []
     for pair in pairs:
+        markers = {str(item["listing_id"]): item["marker"] for item in activations or []
+                   if item["customer_id"] == pair["customer_id"] and item["site_key"] == pair["site_key"]}
         outcome = dispatch_autoconfigure(
             tenant_id,
             customer_id=int(pair["customer_id"]),
             site_key=str(pair["site_key"]),
             discovery_cycle_id=preview_id,
+            **({"activation_listing_ids": sorted(int(item) for item in markers),
+                "activation_markers": markers} if markers else {}),
         )
         dispatches.append(
             _setup_dispatch_row(pair, outcome if isinstance(outcome, dict) else None)
@@ -180,8 +191,11 @@ def _error(status_code: int, code: str, message: str = "", **extra: Any) -> JSON
 
 class PreviewBody(BaseModel):
     scope: str
-    customer_id: int | None = None
+    # Keep the JSON value intact. ``int | None`` would coerce ``true`` to customer 1
+    # before the unlinked-scope check can refuse it.
+    customer_id: Any = None
     domain: str | None = None
+    site_key: str | None = None
 
 
 class CandidateDecisionBody(BaseModel):
@@ -219,7 +233,7 @@ def post_preview(body: PreviewBody, user: dict = Depends(require_roles(Role.STEW
     except web_preview.RequestError as exc:
         return _error(422, exc.code, str(exc))
     with SessionLocal() as session:
-        if request["scope"] in (SCOPE_CUSTOMER, SCOPE_DOMAIN):
+        if request["scope"] in (SCOPE_CUSTOMER, SCOPE_DOMAIN, SCOPE_UNLINKED):
             customer = session.get(DimCustomer, int(request["customer_id"]))
             if not isinstance(customer, DimCustomer) or str(customer.tenant_id) != tenant_id:
                 return _error(422, "customer_not_found", "That customer is not in this tenant.")
@@ -311,12 +325,19 @@ def get_preview(preview_id: str, user: dict = Depends(get_current_user)):
             "applied": None,
             "result": None,
         }
+    allowed = None
+    result = plan.get("result")
+    if visibility.restricted_scope():
+        with SessionLocal() as session:
+            allowed = visibility.visible_ids(session, tenant_id)
+            editable = visibility.caller_editable_ids(session, tenant_id, allowed)
+        result = visibility.project_result(result, allowed, editable)
     return {
         "preview_id": preview_id,
         "status": plan.get("status"),
         "progress": plan.get("progress") or {"done": 0, "total": 0},
-        "applied": plan.get("applied"),
-        "result": plan.get("result"),
+        "applied": visibility.project_receipt(plan.get("applied"), allowed),
+        "result": result,
         "error": plan.get("error"),
         "created_at": plan.get("created_at"),
         "finished_at": plan.get("finished_at"),
@@ -355,6 +376,14 @@ def _complete_apply_receipt(applied: dict[str, Any]) -> dict[str, Any]:
     return receipt
 
 
+def _visible_apply_receipt(tenant_id: str, applied: dict[str, Any]) -> dict[str, Any]:
+    allowed = None
+    if visibility.restricted_scope():
+        with SessionLocal() as session:
+            allowed = visibility.visible_ids(session, tenant_id)
+    return visibility.project_receipt(applied, allowed) or {}
+
+
 @router.post("/previews/{preview_id}/apply")
 def post_apply(preview_id: str, user: dict = Depends(require_roles(Role.STEWARD))):
     tenant_id = tenant_id_from_user(user)
@@ -391,8 +420,7 @@ def post_apply(preview_id: str, user: dict = Depends(require_roles(Role.STEWARD)
                     recovered = True
                 elif intent.get("pairs"):
                     applied = {
-                        "sites_confirmed": len(intent["pairs"]),
-                        "confirmed_pairs": list(intent["pairs"]),
+                        "affected_pairs": list(intent["pairs"]),
                         "counts_unavailable": True,
                         "plan_saved": False,
                     }
@@ -432,7 +460,7 @@ def post_apply(preview_id: str, user: dict = Depends(require_roles(Role.STEWARD)
     applied = _complete_apply_receipt(applied or {})
     intent = read_apply_intent(tenant_id, preview_id) or {}
     if applied.get("setup_dispatches"):
-        return applied
+        return _visible_apply_receipt(tenant_id, applied)
     saved_dispatches = intent.get("setup_dispatches")
     if not saved_dispatches and isinstance(intent.get("receipt"), dict):
         saved_dispatches = intent["receipt"].get("setup_dispatches")
@@ -450,8 +478,9 @@ def post_apply(preview_id: str, user: dict = Depends(require_roles(Role.STEWARD)
         and isinstance(saved_dispatches, list)
         and saved_dispatches
     ):
-        return {**applied, "setup_dispatches": list(saved_dispatches)}
-    pairs = list(applied.get("confirmed_pairs") or [])
+        return _visible_apply_receipt(tenant_id, {**applied, "setup_dispatches": list(saved_dispatches)})
+    pairs = list({(int(pair["customer_id"]), str(pair["site_key"])): pair
+                  for pair in [*(applied.get("confirmed_pairs") or []), *(applied.get("affected_pairs") or [])]}.values())
     if not pairs:
         pairs = list(intent.get("pairs") or [])
     if recovered and (int(applied.get("sites_confirmed") or 0) > 0 or pairs):
@@ -465,11 +494,12 @@ def post_apply(preview_id: str, user: dict = Depends(require_roles(Role.STEWARD)
             }
             for pair in pairs
         ]
-        return {**applied, "setup_dispatches": unknown, "dispatch_unknown": True}
+        return _visible_apply_receipt(tenant_id, {**applied, "setup_dispatches": unknown, "dispatch_unknown": True})
     if int(applied.get("sites_confirmed") or 0) > 0 or pairs:
         applied = {
             **applied,
-            "setup_dispatches": _dispatch_confirmed_pairs(tenant_id, pairs, preview_id=preview_id),
+            "setup_dispatches": _dispatch_confirmed_pairs(tenant_id, pairs, preview_id=preview_id,
+                                                        activations=applied.get("activations")),
         }
         save_apply_intent(
             tenant_id,
@@ -501,7 +531,7 @@ def post_apply(preview_id: str, user: dict = Depends(require_roles(Role.STEWARD)
                     session.commit()
         except Exception:  # noqa: BLE001 - dispatch already happened; cache may still hold it
             logger.exception("discovery apply %s: could not keep dispatch evidence", preview_id)
-    return applied
+    return _visible_apply_receipt(tenant_id, applied)
 
 
 @router.get("/site-candidates")
@@ -515,10 +545,20 @@ def get_site_candidates(
         tenant_id = tenant_id_from_user(user)
         if status == WEB_SITE_PROPOSED:
             grouped = web_apply.read_proposed_queue(session, tenant_id)
+            if visibility.restricted_scope():
+                allowed = visibility.visible_ids(session, tenant_id)
+                for rows in grouped.values():
+                    for row in rows:
+                        row["evidence"] = visibility.site_evidence(row.get("evidence") or {}, allowed)
             session.rollback()
             return grouped
+        items = web_apply.list_site_candidates(session, tenant_id, status)
+        if visibility.restricted_scope():
+            allowed = visibility.visible_ids(session, tenant_id)
+            for row in items:
+                row["evidence"] = visibility.site_evidence(row.get("evidence") or {}, allowed)
         return {
-            "items": web_apply.list_site_candidates(session, tenant_id, status),
+            "items": items,
             "no_longer_qualifies": [],
         }
 
@@ -583,6 +623,7 @@ def post_site_candidate(
             tenant_id,
             customer_id=int(customer_id),
             site_key=str(site_key),
+            discovery_cycle_id=f"site-confirm:{candidate_id}",
         )
         result["setup"] = _setup_dispatch_row(
             {"customer_id": int(customer_id), "site_key": str(site_key)},

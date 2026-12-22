@@ -705,6 +705,9 @@ def request_autoconfigure_after_confirm(
     customer_id: int | None = None,
     site_key: str | None = None,
     discovery_cycle_id: str | None = None,
+    activation_listing_ids: list[int] | None = None,
+    activation_markers: dict[str, str] | None = None,
+    resume_pending: bool = False,
     enqueue: Enqueue | None = None,
     store: SitePauseStore | None = None,
     now: datetime | None = None,
@@ -733,6 +736,9 @@ def request_autoconfigure_after_confirm(
                 int(customer_id),
                 site,
                 discovery_cycle_id=discovery_cycle_id,
+                activation_listing_ids=activation_listing_ids,
+                activation_markers=activation_markers,
+                resume_pending=resume_pending,
                 store=store,
                 now=moment,
                 run_at=run_at,
@@ -755,16 +761,13 @@ def request_autoconfigure_after_confirm(
         save_run_state(key, {"run_at": run_at.isoformat()}, store=store)
         task_id = getattr(sent, "id", None)
         if customer_id is not None and site and attempt_id:
-            current = read_pair_continuation(
-                tenant_id, int(customer_id), site, store=store, now=moment
-            ) or {}
             _owned_transition(
                 tenant_id,
                 int(customer_id),
                 site,
                 attempt_id=attempt_id,
                 statuses=frozenset({"queued"}),
-                record={
+                mutate=lambda current: {
                     **current,
                     "status": "queued",
                     "queued_at": moment.isoformat(),
@@ -806,9 +809,13 @@ def _reserve_pair_attempt(
     site_key: str,
     *,
     discovery_cycle_id: str | None,
+    activation_listing_ids: list[int] | None = None,
+    activation_markers: dict[str, str] | None = None,
+    resume_pending: bool = False,
     store: SitePauseStore | None,
     now: datetime,
     run_at: datetime,
+    attempts_left: int = 8,
 ) -> dict[str, Any]:
     """Reserve one attempt before publication. Shared across processes."""
     target = _store(store)
@@ -816,19 +823,87 @@ def _reserve_pair_attempt(
     raw = target.get(key)
     current = _with_stale_status(dict(raw), now=now) if raw else None
     poll = current.get("poll") if isinstance((current or {}).get("poll"), dict) else None
-    if current and (
+    pending = dict((current or {}).get("pending_operations") or {})
+    previous_cycle = (current or {}).get("discovery_cycle_id")
+    seen = set((current or {}).get("seen_cycles") or [])
+    if previous_cycle:
+        seen.add(previous_cycle)
+    fresh_cycle = bool(discovery_cycle_id and discovery_cycle_id not in seen)
+    recovery_operation = bool(not discovery_cycle_id and activation_listing_ids)
+    active = bool(current and (
         str(current.get("status") or "") in CONTINUATION_ACTIVE or _poll_in_flight(poll)
+    ))
+    if resume_pending and (not pending or active or (current or {}).get("status") != "finished"):
+        return {"already": {"queued": False, "reason": "pending_not_ready"}}
+    if resume_pending and raw and poll:
+        outstanding = {}
+        for cycle, operation in pending.items():
+            ids = operation if isinstance(operation, list) else operation.get("listing_ids") or []
+            markers = {} if isinstance(operation, list) else operation.get("markers") or {}
+            covered = bool(ids) and all(poll.get("outcomes", {}).get(str(item)) in POLL_SUCCESS for item in ids)
+            covered = covered and all(poll.get("observed_markers", {}).get(item) == marker for item, marker in markers.items())
+            if not covered:
+                outstanding[cycle] = operation
+        if not outstanding:
+            revision = int(raw.get("revision") or 0)
+            if target.compare_and_set(
+                key, attempt_id=str(raw.get("attempt_id") or ""),
+                statuses=frozenset({str(raw.get("status") or "")}),
+                record={**raw, "pending_operations": {}, "revision": revision + 1},
+                ttl_seconds=RUN_STATE_TTL_SECONDS, expected_revision=revision,
+            ):
+                return {"already": {"queued": False, "reason": "already_finished", "status": "finished"}}
+            if attempts_left > 1:
+                return _reserve_pair_attempt(
+                    tenant_id, customer_id, site_key, discovery_cycle_id=discovery_cycle_id,
+                    activation_listing_ids=activation_listing_ids, activation_markers=activation_markers,
+                    resume_pending=True, store=store, now=now, run_at=run_at, attempts_left=attempts_left - 1,
+                )
+            return {"already": {"queued": False, "reason": "enqueue_failed"}}
+        pending = outstanding
+    if resume_pending and poll and (
+        poll.get("reason") in {"refused", "blocked", "live_fetch_not_enabled", "reader_not_configured"}
+        or poll.get("refused_ids") or poll.get("blocked_ids") or poll.get("site_restriction")
     ):
+        return {"already": {"queued": False, "reason": "pending_blocked"}}
+    if fresh_cycle:
+        pending[str(discovery_cycle_id)] = {
+            "listing_ids": sorted(set(activation_listing_ids or [])),
+            "markers": dict(activation_markers or {}),
+        }
+        seen.add(str(discovery_cycle_id))
+    elif recovery_operation:
+        pending["recovery"] = {"listing_ids": sorted(set(activation_listing_ids or [])),
+                               "markers": dict(activation_markers or {})}
+    if active:
+        reason = "already_queued"
+        if fresh_cycle or recovery_operation:
+            assert raw is not None and current is not None
+            revision = int(raw.get("revision") or 0)
+            updated = {**raw, "pending_operations": pending, "seen_cycles": sorted(seen), "revision": revision + 1}
+            if not target.compare_and_set(
+                key, attempt_id=str(raw.get("attempt_id") or ""),
+                statuses=frozenset({str(raw.get("status") or "")}), record=updated,
+                ttl_seconds=RUN_STATE_TTL_SECONDS, expected_revision=revision,
+            ):
+                if attempts_left > 1:
+                    return _reserve_pair_attempt(
+                        tenant_id, customer_id, site_key, discovery_cycle_id=discovery_cycle_id,
+                        activation_listing_ids=activation_listing_ids, resume_pending=resume_pending,
+                        activation_markers=activation_markers,
+                        store=store, now=now, run_at=run_at, attempts_left=attempts_left - 1,
+                    )
+                return {"already": {"queued": False, "reason": "enqueue_failed"}}
+            reason = "activation_pending"
         return {
             "already": {
                 "queued": False,
-                "reason": "already_queued",
+                "reason": reason,
                 "run_at": current.get("run_at"),
                 "status": current.get("status"),
             }
         }
-    previous_cycle = (current or {}).get("discovery_cycle_id")
-    if discovery_cycle_id and discovery_cycle_id == previous_cycle:
+    if discovery_cycle_id and not fresh_cycle:
         # Apply replay cannot publish a second attempt. Explicit setup retry
         # has no cycle ID and remains available for unfinished work.
         status = current.get("status")
@@ -851,17 +926,38 @@ def _reserve_pair_attempt(
     }
     if discovery_cycle_id or previous_cycle:
         record["discovery_cycle_id"] = discovery_cycle_id or previous_cycle
+    if seen:
+        record["seen_cycles"] = sorted(seen)
+    additions = set()
+    refresh_markers = {}
+    for operation in pending.values():
+        if isinstance(operation, list):
+            additions.update(int(item) for item in operation)
+        else:
+            additions.update(int(item) for item in operation.get("listing_ids") or [])
+            refresh_markers.update(operation.get("markers") or {})
     recovered = _recover_poll_for_retry(
         (current or {}).get("poll"),
         attempt_id=attempt_id,
+        preserve_complete=bool(additions or refresh_markers),
     )
     if recovered is not None:
         # A distinct committed preview is a new discovery cycle. On its first
         # successful eligibility lookup, admit new stock while retaining the
         # previous observations and outstanding exceptions. Ordinary retries
         # retain the established denominator.
-        if discovery_cycle_id:
+        if pending:
             recovered["pending_scope_expansion"] = True
+        for item, marker in refresh_markers.items():
+            if recovered.get("observed_markers", {}).get(str(item)) == marker:
+                continue
+            previous = recovered["outcomes"].pop(str(item), None)
+            if previous is not None:
+                recovered.setdefault("previous_destination_outcomes", {})[str(item)] = previous
+        # Do not invalidate coverage merely because registration arrived during
+        # setup. The previous attempt may already have visited the new listing.
+        recovered["listing_ids"] = list(dict.fromkeys([*recovered["listing_ids"], *sorted(additions)]))
+        recovered = _finalize_poll_status(recovered)
         record["poll"] = recovered
     reserved = False
     if raw is None:
@@ -880,6 +976,13 @@ def _reserve_pair_attempt(
                 expected_revision=int((raw or {}).get("revision") or 0),
             )
     if not reserved:
+        if (fresh_cycle or resume_pending or recovery_operation) and attempts_left > 1:
+            return _reserve_pair_attempt(
+                tenant_id, customer_id, site_key, discovery_cycle_id=discovery_cycle_id,
+                activation_listing_ids=activation_listing_ids, resume_pending=resume_pending,
+                activation_markers=activation_markers,
+                store=store, now=now, run_at=run_at, attempts_left=attempts_left - 1,
+            )
         latest = (
             read_pair_continuation(
                 tenant_id, customer_id, site_key, store=store, now=now
@@ -918,8 +1021,8 @@ def _reserve_pair_attempt(
             site_key,
             attempt_id=attempt_id,
             statuses=frozenset({"queued"}),
-            record={
-                **record,
+            mutate=lambda current: {
+                **current,
                 "status": "enqueue_failed",
                 "reason": "membership_failed",
             },
@@ -927,6 +1030,26 @@ def _reserve_pair_attempt(
         )
         raise
     return {"attempt_id": attempt_id}
+
+
+def resume_pending_pair_activation(
+    tenant_id: str, customer_id: int, site_key: str, *,
+    store: SitePauseStore | None = None, enqueue: Enqueue | None = None,
+    now: datetime | None = None, coalesce_seconds: int | None = None,
+) -> dict[str, Any]:
+    """Reserve the successor only when a pending committed operation has settled."""
+    try:
+        target = _store(store)
+    except Exception:
+        logger.warning("listing capture: could not resume pending activation", exc_info=True)
+        return {"queued": False, "reason": "enqueue_failed"}
+    current = read_pair_continuation(tenant_id, customer_id, site_key, store=target, now=now) or {}
+    if not current.get("pending_operations") or current.get("status") != "finished" or _poll_in_flight(current.get("poll")):
+        return {"queued": False, "reason": "pending_not_ready"}
+    return request_autoconfigure_after_confirm(
+        tenant_id, customer_id=customer_id, site_key=site_key, resume_pending=True,
+        store=target, enqueue=enqueue, now=now, coalesce_seconds=coalesce_seconds,
+    )
 
 
 def pair_owns_attempt(
@@ -1094,9 +1217,9 @@ def _poll_in_flight(poll: dict[str, Any] | None) -> bool:
 
 
 def _recover_poll_for_retry(
-    poll: dict[str, Any] | None, *, attempt_id: str
+    poll: dict[str, Any] | None, *, attempt_id: str, preserve_complete: bool = False
 ) -> dict[str, Any] | None:
-    if not _poll_needs_recovery(poll):
+    if not _poll_needs_recovery(poll) and not (preserve_complete and isinstance(poll, dict)):
         return None
     recovered = _poll_state(poll or {})
     recovered["attempt_id"] = attempt_id
@@ -1115,6 +1238,7 @@ def _recover_poll_for_retry(
     recovered["batches"] = []
     recovered.pop("publication_reason", None)
     recovered.pop("eligibility_reason", None)
+    recovered.pop("site_restriction", None)
     return _finalize_poll_status(recovered)
 
 
@@ -1373,6 +1497,12 @@ def record_pair_poll_chunk(
             batch["outcomes"] = outcomes
             batch["reason"] = (result or {}).get("reason")
             poll["outcomes"].update(outcomes)
+            if (result or {}).get("skipped_paused") or (result or {}).get("paused_sites"):
+                poll["site_restriction"] = "site_paused"
+            markers = (result or {}).get("observed_markers") or {}
+            for item, outcome in outcomes.items():
+                if outcome in POLL_SUCCESS and isinstance(markers.get(item), str):
+                    poll.setdefault("observed_markers", {})[item] = markers[item]
             return {**current, "poll": _finalize_poll_status(poll)}
         return None
 

@@ -1,8 +1,8 @@
 """Discovery V2 API: roles, tenant isolation, the settings_missing payload, preview, apply, review queue.
 
 cip_test only. The plan store is in memory, the worker dispatch is recorded (never sent), and the
-steward audit is recorded, so nothing leaves the process. Rows are committed under a unique tenant
-and removed afterwards. Fictional names, ``.test`` hosts.
+steward audit is recorded, so nothing leaves the process. Rows live in a rolled-back outer
+transaction; request sessions share that connection through savepoints. Fictional names, ``.test`` hosts.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from sqlalchemy import text
 
 from app.api.v1 import router as api_router
 from app.api.v1.endpoints import listing_discovery as endpoint
-from app.db.session_sync import SessionLocal
+from app.db import session_sync
 from app.main import app
 from app.services import tenant_settings as ts
 from app.services.listing_capture import discovery
@@ -25,8 +25,10 @@ from app.services.listing_capture.web_discovery import apply as web_apply
 from app.services.listing_capture.web_discovery import preview, scoring
 from app.services.listing_capture.web_discovery.homepage import parse_home
 from app.services.listing_capture.web_discovery.settings import load_discovery_settings
-from tests.web_discovery_db import ALPHA_HOST, ALPHA_NAME, World, committed_world  # noqa: F401
+from tests.web_discovery_db import ALPHA_HOST, ALPHA_NAME, World, bind_savepoint_sessions
 from tests.web_discovery_support import COUNTRY, ENDINGS, fixture_text
+
+pytest_plugins = ("tests.web_discovery_db",)
 
 BASE = "/api/v1/listing-capture/discovery"
 # Unmatched X-User-Id so stub auth forges the header role (a missing id resolves an admin).
@@ -45,22 +47,24 @@ class Env:
 
 
 @pytest.fixture()
-def env(committed_world: World, monkeypatch) -> Env:
+def env(outer_tx_session, world: World, monkeypatch) -> Env:
+    bind_savepoint_sessions(monkeypatch, outer_tx_session)
     store = preview.MemoryPlanStore()
-    built = Env(client=TestClient(app), world=committed_world, store=store, tenant=committed_world.tenant)
+    built = Env(client=TestClient(app), world=world, store=store, tenant=world.tenant)
     monkeypatch.setattr(endpoint, "tenant_id_from_user", lambda _user: built.tenant)
     # The request-scoped ORM filter (tenant_scope) is bound from the router's own lookup. Point it at the
     # same test tenant, or every tenant-owned read (customer, sites, candidates) is filtered to "default".
     monkeypatch.setattr(api_router, "tenant_id_from_user", lambda _user: built.tenant)
     monkeypatch.setattr(endpoint, "get_plan_store", lambda: store)
     monkeypatch.setattr(endpoint, "dispatch_preview", lambda tenant, pid, request: built.dispatched.append((tenant, pid, request)))
+    monkeypatch.setattr(endpoint, "dispatch_autoconfigure", lambda *_a, **_k: {"queued": True, "status": "queued"})
     monkeypatch.setattr(endpoint, "listing_live_fetch_enabled", lambda: True)
     monkeypatch.setattr(web_apply, "record_steward_audit_sync", lambda user, **kw: built.audit.append(kw))
     return built
 
 
 def _drop_setting(tenant: str, key: str) -> None:
-    with SessionLocal() as session:
+    with session_sync.SessionLocal() as session:
         session.execute(text("DELETE FROM tenant_setting WHERE tenant_id = :t AND key = :k"), {"t": tenant, "k": key})
         session.commit()
 
@@ -88,7 +92,7 @@ def _auto_plan(env: Env, preview_id: str, *, host: str = ALPHA_HOST, queue_host:
             {"item_id": item_id, "domain": entry_host, "outcome": outcome, "drop_reason": None, "proposed_site_key": None, "evidence": evidence}
         )
     plan = preview.new_plan(env.tenant, preview_id, {"scope": "reporting"})
-    with SessionLocal() as session:
+    with session_sync.SessionLocal() as session:
         fingerprint = load_discovery_settings(session, env.tenant).fingerprint()
         session.rollback()
     plan.update(
@@ -151,8 +155,65 @@ def test_settings_missing_payload_names_the_keys(env: Env) -> None:
     assert body["missing"] == [ts.KEY_TENANT_COUNTRY, ts.KEY_TENANT_DOMAIN_ENDINGS]
     assert "Settings" in body["message"]
     assert env.dispatched == [] and env.store.plans == {}
-    # The unlinked-listings scope needs no settings.
-    assert env.client.post(f"{BASE}/previews", json={"scope": "unlinked_listings"}, headers=STEWARD).status_code == 202
+    # The unlinked-listings scope needs no settings, but it must name one customer and site.
+    missing = env.client.post(f"{BASE}/previews", json={"scope": "unlinked_listings"}, headers=STEWARD)
+    assert missing.status_code == 422 and missing.json()["code"] == "customer_required"
+    invalid = env.client.post(
+        f"{BASE}/previews",
+        json={"scope": "unlinked_listings", "customer_id": "all", "site_key": "wd"},
+        headers=STEWARD,
+    )
+    assert invalid.status_code == 422
+    env.tenant = env.world.tenant
+    scoped = env.client.post(
+        f"{BASE}/previews",
+        json={
+            "scope": "unlinked_listings",
+            "customer_id": env.world.alpha_id,
+            "site_key": f"wd{env.world.tag}"[:32],
+        },
+        headers=STEWARD,
+    )
+    assert scoped.status_code == 202
+    env.store.release(env.tenant, env.dispatched[-1][1])
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"scope": "unlinked_listings", "customer_id": True, "site_key": "wd"},
+        {"scope": "unlinked_listings", "customer_id": False, "site_key": "wd"},
+        {"scope": "unlinked_listings", "customer_id": "1", "site_key": "wd"},
+        {"scope": "unlinked_listings", "customer_id": 1.5, "site_key": "wd"},
+        {"scope": "unlinked_listings", "customer_id": 0, "site_key": "wd"},
+        {"scope": "unlinked_listings", "customer_id": -1, "site_key": "wd"},
+        {"scope": "unlinked_listings", "site_key": "wd"},
+        {"scope": "unlinked_listings", "customer_id": 1, "site_key": ""},
+        {"scope": "unlinked_listings", "customer_id": 1, "site_key": "   "},
+    ],
+)
+def test_unlinked_preview_refuses_malformed_scope_before_work(env: Env, payload: dict) -> None:
+    before = list(env.dispatched)
+    plans_before = dict(env.store.plans)
+    response = env.client.post(f"{BASE}/previews", json=payload, headers=STEWARD)
+    assert response.status_code == 422
+    assert env.dispatched == before
+    assert env.store.plans == plans_before
+
+
+def test_unlinked_preview_accepts_a_valid_customer_and_site(env: Env) -> None:
+    response = env.client.post(
+        f"{BASE}/previews",
+        json={
+            "scope": "unlinked_listings",
+            "customer_id": env.world.alpha_id,
+            "site_key": f"wd{env.world.tag}"[:32],
+        },
+        headers=STEWARD,
+    )
+    assert response.status_code == 202
+    assert env.dispatched[-1][2]["customer_id"] == env.world.alpha_id
+    env.store.release(env.tenant, env.dispatched[-1][1])
 
 
 def test_the_domain_scope_needs_only_the_country(env: Env) -> None:
@@ -270,7 +331,7 @@ def test_apply_saves_what_the_preview_showed_and_a_second_apply_changes_nothing(
     polled = env.client.get(f"{BASE}/previews/{pid}", headers=VIEWER).json()
     assert polled["applied"] == body
 
-    with SessionLocal() as session:
+    with session_sync.SessionLocal() as session:
         rows = session.execute(
             text(
                 "SELECT domain, status, source FROM customer_web_site WHERE tenant_id = :t ORDER BY domain"
@@ -298,7 +359,7 @@ def test_changed_settings_and_unfinished_previews_are_refused(env: Env) -> None:
     env.store.save(env.tenant, running, plan)
     unfinished = env.client.post(f"{BASE}/previews/{running}/apply", headers=STEWARD)
     assert unfinished.status_code == 409 and unfinished.json()["code"] == "preview_not_done"
-    with SessionLocal() as session:
+    with session_sync.SessionLocal() as session:
         assert session.scalar(text("SELECT count(*) FROM customer_web_site WHERE tenant_id = :t"), {"t": env.tenant}) == 0
         session.rollback()
 
@@ -315,7 +376,11 @@ def test_the_review_queue_lists_confirms_and_rejects(env: Env) -> None:
 
     candidate_id = mine[0]["id"]
     confirmed = env.client.post(f"{BASE}/site-candidates/{candidate_id}", json={"action": "confirm"}, headers=STEWARD)
-    assert confirmed.status_code == 200 and confirmed.json() == {"id": candidate_id, "status": "confirmed", "site_created": True}
+    assert confirmed.status_code == 200
+    confirmed_body = confirmed.json()
+    assert {key: confirmed_body[key] for key in ("id", "status", "site_created")} == {"id": candidate_id, "status": "confirmed", "site_created": True}
+    assert confirmed_body["setup"]["customer_id"] == env.world.alpha_id
+    assert confirmed_body["setup"]["queued"] is True
     again = env.client.post(f"{BASE}/site-candidates/{candidate_id}", json={"action": "confirm"}, headers=STEWARD)
     assert again.status_code == 409 and again.json()["code"] == "not_proposed"
     remaining = env.client.get(f"{BASE}/site-candidates", headers=VIEWER).json()["items"]
@@ -357,7 +422,7 @@ def test_a_confirmed_site_is_read_by_discovery_after_apply(env: Env) -> None:
         f"{BASE}/site-candidates/{alpha['id']}", json={"action": "confirm"}, headers=STEWARD
     )
     assert confirmed.status_code == 200
-    with SessionLocal() as session:
+    with session_sync.SessionLocal() as session:
         keys = discovery._site_keys(session, tenant_id=env.tenant, customer_id=env.world.alpha_id, seed={})
         session.rollback()
     assert discovery._site_key_from_origin(f"https://{ALPHA_HOST}") in keys

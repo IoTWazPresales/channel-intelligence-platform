@@ -108,59 +108,58 @@ def test_apply_lookup_is_tenant_scoped_behind_newer_audit_events(
 
 
 def test_post_apply_replay_after_lost_intent_and_plan(
-    committed_world: World, monkeypatch
+    outer_tx_session: Session, world: World, monkeypatch
 ) -> None:
     from app.api.v1.endpoints import listing_discovery as endpoint
-    from app.db.session_sync import SessionLocal
     from app.services.listing_capture.site_pause import MemorySitePauseStore
+    from tests.web_discovery_db import bind_savepoint_sessions
 
     dispatched: list[tuple[int, str]] = []
-    with SessionLocal() as session:
-        db = session.execute(text("select current_database()")).scalar_one()
-        print("current_database()", db)
-        assert db == "cip_test"
-        _ensure_tenant(session, committed_world.tenant)
-        session.commit()
-        store = _store_plan(
-            session,
-            committed_world,
-            [_entry("c1", ALPHA_HOST, "user_confirmed", sources={scoring.SOURCE_USER})],
-        )
-        monkeypatch.setattr(
-            "app.services.listing_capture.autoconfig_schedule.save_apply_intent",
-            lambda *_a, **_k: None,
-        )
-        monkeypatch.setattr(
-            "app.services.listing_capture.autoconfig_schedule.read_apply_intent",
-            lambda *_a, **_k: None,
-        )
-        applied = web_apply.apply_plan(
-            session,
-            store,
-            tenant_id=committed_world.tenant,
-            preview_id=PID,
-            user={
-                "email": "steward@example.test",
-                "id": "steward-1",
-                "tenant_id": committed_world.tenant,
-            },
-        )
-        assert applied["sites_confirmed"] == 1
-        plan = store.load(committed_world.tenant, PID) or {}
-        plan["applied"] = {
-            **(plan.get("applied") or applied),
-            "setup_dispatches": [
-                {
-                    "customer_id": committed_world.alpha_id,
-                    "site_key": plan["applied"]["confirmed_pairs"][0]["site_key"]
-                    if plan.get("applied")
-                    else applied["confirmed_pairs"][0]["site_key"],
-                    "queued": True,
-                    "status": "queued",
-                }
-            ],
-        }
-        store.save(committed_world.tenant, PID, plan)
+    db = outer_tx_session.execute(text("select current_database()")).scalar_one()
+    print("current_database()", db)
+    assert db == "cip_test"
+    _ensure_tenant(outer_tx_session, world.tenant)
+    bind_savepoint_sessions(monkeypatch, outer_tx_session)
+    store = _store_plan(
+        outer_tx_session,
+        world,
+        [_entry("c1", ALPHA_HOST, "user_confirmed", sources={scoring.SOURCE_USER})],
+    )
+    monkeypatch.setattr(
+        "app.services.listing_capture.autoconfig_schedule.save_apply_intent",
+        lambda *_a, **_k: None,
+    )
+    monkeypatch.setattr(
+        "app.services.listing_capture.autoconfig_schedule.read_apply_intent",
+        lambda *_a, **_k: None,
+    )
+    applied = web_apply.apply_plan(
+        outer_tx_session,
+        store,
+        tenant_id=world.tenant,
+        preview_id=PID,
+        user={
+            "email": "steward@example.test",
+            "id": "steward-1",
+            "tenant_id": world.tenant,
+        },
+    )
+    assert applied["sites_confirmed"] == 1
+    plan = store.load(world.tenant, PID) or {}
+    plan["applied"] = {
+        **(plan.get("applied") or applied),
+        "setup_dispatches": [
+            {
+                "customer_id": world.alpha_id,
+                "site_key": plan["applied"]["confirmed_pairs"][0]["site_key"]
+                if plan.get("applied")
+                else applied["confirmed_pairs"][0]["site_key"],
+                "queued": True,
+                "status": "queued",
+            }
+        ],
+    }
+    store.save(world.tenant, PID, plan)
 
     monkeypatch.setattr(endpoint, "get_plan_store", lambda: store)
     monkeypatch.setattr(
@@ -175,7 +174,7 @@ def test_post_apply_replay_after_lost_intent_and_plan(
         )
         or {"queued": True, "status": "queued"},
     )
-    user = {"role": "steward", "tenant_id": committed_world.tenant}
+    user = {"role": "steward", "tenant_id": world.tenant}
     first = endpoint.post_apply(PID, user=user)
     second = endpoint.post_apply(PID, user=user)
     assert dispatched == []
@@ -188,13 +187,12 @@ def test_post_apply_replay_after_lost_intent_and_plan(
     assert dispatched == []
     assert unknown.get("dispatch_unknown") is True
 
-    with SessionLocal() as session:
-        new_store = _store_plan(
-            session,
-            committed_world,
-            [_entry("c1", ALPHA_HOST, "user_confirmed", sources={scoring.SOURCE_USER})],
-            preview_id=OTHER_PREVIEW,
-        )
+    new_store = _store_plan(
+        outer_tx_session,
+        world,
+        [_entry("c1", ALPHA_HOST, "user_confirmed", sources={scoring.SOURCE_USER})],
+        preview_id=OTHER_PREVIEW,
+    )
     monkeypatch.setattr(endpoint, "get_plan_store", lambda: new_store)
     monkeypatch.setattr(endpoint, "load_committed_apply", lambda *_a, **_k: None)
     monkeypatch.setattr(
@@ -210,11 +208,3 @@ def test_post_apply_replay_after_lost_intent_and_plan(
     pair = applied["confirmed_pairs"][0]
     assert dispatched == [(int(pair["customer_id"]), str(pair["site_key"]))]
     assert fresh["setup_dispatches"][0]["queued"] is True
-
-    with SessionLocal() as session:
-        session.execute(
-            text("DELETE FROM steward_audit_event WHERE tenant_id = :t"),
-            {"t": committed_world.tenant},
-        )
-        session.execute(text("DELETE FROM tenant WHERE id = :t"), {"t": committed_world.tenant})
-        session.commit()

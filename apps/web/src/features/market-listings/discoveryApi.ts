@@ -22,7 +22,7 @@ export type PreviewRequest =
   | { scope: 'customer'; customer_id: number }
   | { scope: 'reporting' }
   | { scope: 'domain'; customer_id: number; domain: string }
-  | { scope: 'unlinked_listings'; customer_id: number | null };
+  | { scope: 'unlinked_listings'; customer_id: number; site_key: string };
 
 export type SiteEvidence = {
   sources?: string[];
@@ -313,6 +313,8 @@ export type PreviewGateOpts = {
   customerPicked?: boolean;
   siteCustomerPicked?: boolean;
   domainFilled?: boolean;
+  unlinkedCustomerPicked?: boolean;
+  unlinkedSiteFilled?: boolean;
 };
 
 /** Human-readable reason a Discover/Preview control stays disabled, or null when it may run. */
@@ -341,6 +343,10 @@ export function previewBlockReason(
   if (scope === 'domain') {
     if (!opts.siteCustomerPicked) return 'Choose the customer for this site.';
     if (!opts.domainFilled) return 'Enter a domain to discover.';
+  }
+  if (scope === 'unlinked_listings') {
+    if (!opts.unlinkedCustomerPicked) return 'Choose the customer whose unlinked listings to match.';
+    if (!opts.unlinkedSiteFilled) return 'Enter the site key for those listings.';
   }
   return null;
 }

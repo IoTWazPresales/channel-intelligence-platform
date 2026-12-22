@@ -156,6 +156,7 @@ def test_orm_reads_are_scoped_to_the_request_tenant(world) -> None:
 
 
 def test_unconfigured_site_is_skipped_by_record_and_poll(world) -> None:
+    from app.services.listing_capture.site_pause import MemorySitePauseStore
     s = world.session
     site_service.create_site(s, tenant_id=world.t1, site_key="shop-c", fields={}, actor=None)
     listing = CustomerListing(customer_id=world.c1.id, url="https://shop-c.example.test/p", marketplace="shop-c", status="active", source="manual")
@@ -167,7 +168,7 @@ def test_unconfigured_site_is_skipped_by_record_and_poll(world) -> None:
 
     obs = record_observation(s, listing, http_get=no_http)
     assert obs.parse_status == "skipped" and obs.parse_flags["reason"] == "site_not_configured"
-    out = poll_active_listings(s, marketplaces=["shop-c"], http_get=no_http, pause_store=None, log_result=False)
+    out = poll_active_listings(s, marketplaces=["shop-c"], http_get=no_http, pause_store=MemorySitePauseStore(), log_result=False)
     assert out["polled"] == 0
     assert out["skipped_not_configured"].get("shop-c", 0) >= 1
     assert listing.id not in out["considered_ids"]

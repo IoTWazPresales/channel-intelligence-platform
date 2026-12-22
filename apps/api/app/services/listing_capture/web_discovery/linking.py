@@ -11,7 +11,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.models.cst_listing_seed import CstListingSeed
@@ -76,6 +76,23 @@ class CatalogueIndex:
             .where(DimProduct.tenant_id == tenant_id)
             .order_by(DimProduct.id)
         ).all()
+        return cls.from_products(products, tenant_id)
+
+    @classmethod
+    def load_for_apply(cls, session: Session, tenant_id: str) -> CatalogueIndex:
+        """Compare exact identities across the tenant without widening write access."""
+        stmt = select(
+            DimProduct.id, DimProduct.tenant_id, DimProduct.name, DimProduct.sku,
+            DimProduct.ean, DimProduct.upc, DimProduct.part_number,
+            DimProduct.model_name, DimProduct.sales_model_name,
+        ).where(DimProduct.tenant_id == tenant_id).order_by(DimProduct.id)
+        with session.begin_nested():
+            with session.no_autoflush:
+                saved = session.execute(text("SELECT current_setting('cip.product_lines', true)")).scalar_one()
+                session.execute(text("SELECT set_config('cip.product_lines', '*', true)"))
+                products = session.execute(stmt).all()
+                session.execute(text("SELECT set_config('cip.product_lines', :saved, true)"),
+                                {"saved": "" if saved is None else str(saved)})
         return cls.from_products(products, tenant_id)
 
     def label(self, product_id: int) -> str:
@@ -238,6 +255,7 @@ def link_unlinked_listings(
     customer_id: int | None,
     getter: Any,
     index: CatalogueIndex | None = None,
+    site_key: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read-only callback for S1's ``link_listings`` preview seam."""
     index = index or CatalogueIndex.load(session, tenant_id)
@@ -255,6 +273,9 @@ def link_unlinked_listings(
     )
     if customer_id is not None:
         statement = statement.where(CustomerListing.customer_id == customer_id)
+    wanted_site = str(site_key or "").strip().lower()
+    if wanted_site:
+        statement = statement.where(func.lower(func.trim(CustomerListing.marketplace)) == wanted_site)
     sites = {
         row.site_key: row
         for row in session.scalars(

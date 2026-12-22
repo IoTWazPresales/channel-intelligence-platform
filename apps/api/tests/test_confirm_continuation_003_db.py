@@ -188,19 +188,27 @@ def test_pair_continuation_records_real_observations_and_retries_only_unread_lis
         tasks.listing_capture_autoconfigure_sites_task.run(**submitted[0])
         health = autoconfig.capture_health(outer_tx_session, tenant_id=pair[0], run_store=store)
         row = next(row for row in health["pair_setup"] if row["customer_id"] == pair[1])
-        return row, row["continuation"]["poll"]
+        stored = schedule.read_pair_continuation(pair[0], pair[1], pair[2], store=store) or {}
+        return row, row["continuation"]["poll"], stored.get("poll") or {}
 
-    row, poll = run()
-    assert poll["listing_ids"] == [first_id, second_id]
-    assert poll["observed_ids"] == [first_id]
-    assert poll["failed_ids"] == [second_id]
-    assert poll["remaining_ids"] == [second_id]
+    row, poll, stored = run()
+    assert stored["listing_ids"] == [first_id, second_id]
+    assert stored["observed_ids"] == [first_id]
+    assert stored["failed_ids"] == [second_id]
+    assert stored["remaining_ids"] == [second_id]
+    assert poll["intended_count"] == 2
+    assert poll["observed_count"] == 1
+    assert poll["outstanding_count"] == 1
+    assert "listing_ids" not in poll and "observed_markers" not in poll
     assert row["poll_status"] == "partial"
     assert row["next_action"]
     failed = False
-    row, poll = run()
+    row, poll, stored = run()
+    assert stored["status"] == "complete"
+    assert stored["observed_ids"] == [first_id, second_id]
     assert poll["status"] == "complete"
-    assert poll["observed_ids"] == [first_id, second_id]
+    assert poll["observed_count"] == 2
+    assert "listing_ids" not in poll
     assert row["next_action"] is None
     assert fetched == [first.url, second.url, second.url]
     observations = outer_tx_session.scalars(

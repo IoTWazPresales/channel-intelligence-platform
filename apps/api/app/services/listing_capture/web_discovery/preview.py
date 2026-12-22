@@ -346,11 +346,13 @@ def normalize_request(raw: dict[str, Any]) -> dict[str, Any]:
             raise RequestError("domain_invalid", str(exc)) from exc
     if scope == SCOPE_UNLINKED:
         customer_id = raw.get("customer_id")
-        request["customer_id"] = (
-            customer_id
-            if isinstance(customer_id, int) and not isinstance(customer_id, bool)
-            else None
-        )
+        if type(customer_id) is not int or customer_id <= 0:
+            raise RequestError("customer_required", "customer_id is required for this scope")
+        site_key = str(raw.get("site_key") or "").strip().lower()
+        if not site_key:
+            raise RequestError("site_required", "site_key is required for this scope")
+        request["customer_id"] = customer_id
+        request["site_key"] = site_key
     return request
 
 
@@ -1029,7 +1031,17 @@ def run_preview(
             )
 
             link_listings = link_unlinked_listings
-        listings = link_listings(session, tenant_id, request.get("customer_id"), getter)
+        customer_id = request.get("customer_id")
+        site_key = str(request.get("site_key") or "").strip().lower()
+        if not isinstance(customer_id, int) or isinstance(customer_id, bool) or not site_key:
+            plan["status"] = STATUS_FAILED
+            plan["error"] = "scope_invalid"
+            plan["finished_at"] = clock().isoformat()
+            plan_store.save(tenant_id, preview_id, plan)
+            return plan
+        listings = link_listings(
+            session, tenant_id, customer_id, getter, site_key=site_key
+        )
 
     if stop_if_cancelled(plan_store, tenant_id, preview_id, plan, clock()):
         return plan

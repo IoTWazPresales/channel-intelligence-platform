@@ -54,6 +54,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.customer_report_config import CustomerReportConfig
+from app.models.cst_listing_seed import CstListingSeed
 from app.models.dimensions import DimCustomer, DimProduct
 from app.models.listing_capture import CustomerListing
 from app.models.listing_site import ListingSite
@@ -313,6 +314,8 @@ SETUP_REASON = {
     "script_page": "Product pages arrive without the product",
     "reader_setup_not_run": "Reader setup has not run yet",
     "links_need_confirm": "Product pages found. Confirm the links to start reading prices.",
+    "shared_review_pending": "A product-page review is already pending for this shared site",
+    "previously_decided": "A previous review decision prevents this link",
     "seller_seed_invalid": "The saved seller could not be read",
 }
 
@@ -349,6 +352,8 @@ SETUP_NEXT_ACTION = {
     "script_page": "CIP cannot read price, seller or stock from these pages. Set up the reader again after the site serves the product.",
     "reader_setup_not_run": "Set up the reader.",
     "links_need_confirm": "Confirm the product-page links to start reading prices.",
+    "shared_review_pending": "Resolve the existing link review, then run discovery again for this customer and site.",
+    "previously_decided": "Review the existing decision before retrying this link.",
 }
 
 
@@ -561,10 +566,55 @@ def capture_health(session: Session, *, tenant_id: str, run_store=None) -> dict[
     }
     last_poll = _last_poll_run(tid, run_store)
     last_auto = _last_autoconfigure_run(tid, run_store)
+    from app.core.product_line_scope import ALL_PRODUCT_LINES, request_product_lines
+
+    scope = request_product_lines.get()
+    restricted = scope is not None and scope != ALL_PRODUCT_LINES
+    queryable = isinstance(session, Session) or (
+        callable(getattr(session, "execute", None)) and callable(getattr(session, "scalars", None))
+    )
+    pair_listing_ids, due_by_pair, proposed_by_pair, dead_by_pair = (
+        _visible_pair_work(session, tid) if queryable else ({}, {}, {}, {})
+    )
+    if restricted:
+        # Historical site-wide summaries have no listing denominator from which
+        # caller-visible counts can be recovered. Do not publish their totals.
+        if last_poll:
+            last_poll = {"finished_at": last_poll.get("finished_at"), "listings_not_polled": None}
+        if last_auto:
+            last_auto = {"tenant_id": tid, "finished_at": last_auto.get("finished_at"), "sites": []}
     last_sites = {s["site_key"]: s for s in (last_auto or {}).get("sites") or []}
     loaded_pairs = _load_pair_setup(tid, run_store)
     pair_setup = dict(loaded_pairs or {})
-    pair_setup, continuation_unavailable = _merge_pair_continuations(tid, pair_setup, run_store)
+    from app.services.listing_capture.activation import pending_activations
+
+    pending_by_pair: dict[str, int] = {}
+    for item in pending_activations(session, tid):
+        key = pair_setup_id(item["customer_id"], item["site_key"])
+        row = pair_setup.setdefault(key, {"tenant_id": tid, "customer_id": item["customer_id"],
+                                         "site_key": item["site_key"]})
+        pending_by_pair[key] = pending_by_pair.get(key, 0) + 1
+    if queryable:
+        for key in set(due_by_pair) | set(proposed_by_pair):
+            customer_id, site_key = key.split(":", 1)
+            pair_setup.setdefault(key, {"tenant_id": tid, "customer_id": int(customer_id), "site_key": site_key})
+        if restricted:
+            visible_keys = set(pair_listing_ids) | set(due_by_pair) | set(proposed_by_pair) | set(pending_by_pair)
+            pair_setup = {
+                key: _project_pair_setup(pair, pair_listing_ids.get(key, set()), due_by_pair.get(key, 0), proposed_by_pair.get(key, 0))
+                for key, pair in pair_setup.items()
+                if key in visible_keys
+            }
+            pending_by_pair = {key: count for key, count in pending_by_pair.items() if key in visible_keys}
+    pair_setup, continuation_unavailable = _merge_pair_continuations(
+        tid, pair_setup, run_store,
+        visible_ids=pair_listing_ids if restricted else None,
+        visible_due=due_by_pair,
+        visible_pending=pending_by_pair if queryable else None,
+    )
+    if restricted and queryable:
+        visible_keys = set(pair_listing_ids) | set(due_by_pair) | set(proposed_by_pair) | set(pending_by_pair)
+        pair_setup = {key: pair for key, pair in pair_setup.items() if key in visible_keys}
     probes = {key: site.get("probes") or [] for key, site in last_sites.items()}
     sites = [
         _health_site_setup(
@@ -587,7 +637,7 @@ def capture_health(session: Session, *, tenant_id: str, run_store=None) -> dict[
         for row in sites
         if int(row["skipped_not_configured"]) > 0
     ]
-    return {
+    return _public_capture_health({
         "tenant_id": tid,
         "data_unavailable": False,
         "sites": sites,
@@ -600,23 +650,99 @@ def capture_health(session: Session, *, tenant_id: str, run_store=None) -> dict[
             _pair_health_row(
                 {
                     **pair,
-                    "proposed_listings": _pair_proposed_listings(
-                        session,
-                        customer_id=int(pair.get("customer_id") or 0),
-                        site_key=str(pair.get("site_key") or ""),
-                        fallback=int(pair.get("proposed_listings") or 0),
-                    ),
+                    "proposed_listings": proposed_by_pair.get(key, 0) if queryable else int(pair.get("proposed_listings") or 0),
+                    "listings_due": due_by_pair.get(key, 0) if queryable else int(pair.get("listings_due") or 0),
+                    "pending_activation_count": pending_by_pair.get(key, 0) if queryable else int(pair.get("pending_activation_count") or 0),
+                    "dead_listing_count": dead_by_pair.get(key, 0) if queryable else int(pair.get("dead_listing_count") or 0),
                 },
                 sites,
             )
-            for pair in pair_setup.values()
+            for key, pair in pair_setup.items()
         ],
         "pair_setup_unavailable": loaded_pairs is None,
         "continuation_unavailable": continuation_unavailable,
         "exclusions": [entry for entry in entries if entry["outcome"] != OUTCOME_CONFIGURED],
         "configured": [entry for entry in entries if entry["outcome"] == OUTCOME_CONFIGURED],
         "coverage": coverage,
+    })
+
+
+_HEALTH_PRIVATE_KEYS = frozenset({
+    "listing_id",
+    "listing_ids",
+    "observed_ids",
+    "failed_ids",
+    "remaining_ids",
+    "observed_markers",
+    "outcomes",
+    "pending_operations",
+    "marker",
+    "observed_marker",
+    "activation_listing_ids",
+})
+
+
+def _public_capture_health(value: Any) -> Any:
+    """Drop worker listing IDs and activation markers from the Health response."""
+    if isinstance(value, dict):
+        return {
+            key: _public_capture_health(item)
+            for key, item in value.items()
+            if key not in _HEALTH_PRIVATE_KEYS
+        }
+    if isinstance(value, list):
+        return [_public_capture_health(item) for item in value]
+    return value
+
+
+def _visible_pair_work(session: Session, tenant_id: str) -> tuple[dict, dict, dict, dict]:
+    from app.services.listing_capture.access import listing_scope_conditions, product_scope_conditions
+
+    ids: dict[str, set[int]] = {}
+    due: dict[str, int] = {}
+    dead: dict[str, int] = {}
+    for listing_id, customer_id, site_key, status in session.execute(
+        select(CustomerListing.id, CustomerListing.customer_id, CustomerListing.marketplace, CustomerListing.status)
+        .where(*listing_scope_conditions(tenant_id))
+    ).all():
+        key = pair_setup_id(customer_id, site_key)
+        ids.setdefault(key, set()).add(int(listing_id))
+        if status in POLLED_LISTING_STATUSES:
+            due[key] = due.get(key, 0) + 1
+        if str(status or "").strip().lower() == "dead_link":
+            dead[key] = dead.get(key, 0) + 1
+    site_key = func.lower(func.trim(CstListingSeed.marketplace))
+    proposed = {
+        pair_setup_id(customer_id, key): int(count)
+        for customer_id, key, count in session.execute(
+            select(CstListingSeed.customer_id, site_key, func.count(CstListingSeed.id))
+            .join(DimCustomer, DimCustomer.id == CstListingSeed.customer_id)
+            .where(
+                DimCustomer.tenant_id == tenant_id, DimCustomer.merged_into_customer_id.is_(None),
+                CstListingSeed.status == "proposed", CstListingSeed.raw_json["url"].astext != "",
+                CstListingSeed.product_id.in_(select(DimProduct.id).where(*product_scope_conditions(tenant_id))),
+            ).group_by(CstListingSeed.customer_id, site_key)
+        ).all()
     }
+    return ids, due, proposed, dead
+
+
+def _project_pair_setup(pair: dict[str, Any], visible_ids: set[int], due: int, proposed: int) -> dict[str, Any]:
+    probes = [
+        {key: probe[key] for key in ("reason", "status", "corroborated") if key in probe}
+        for probe in pair.get("probes") or [] if probe.get("listing_id") in visible_ids
+    ]
+    # Work-specific discovery history cannot be attributed to caller-visible
+    # products. Retain only restrictions applying to the whole site.
+    reasons = [reason for reason in pair.get("discovery_reasons") or []
+               if reason in {"site_paused", "robots_blocked", "bot_check", "seller_seed_invalid", "time_limit"}]
+    code = _setup_reason_code_for(configured=bool(pair.get("configured")), listings_due=due,
+                                  discovery_reasons=reasons, probes=probes, proposed_listings=proposed,
+                                  ran=bool(pair.get("finished_at")))
+    return {**{key: pair.get(key) for key in ("tenant_id", "customer_id", "site_key", "configured", "finished_at")},
+            "probes": probes, "discovery_reasons": reasons, "setup_reason_code": code,
+            "setup_reason": setup_reason_text(code) if code else None,
+            "next_action": setup_next_action(code) if code else None}
 
 
 def _last_poll_run(tenant_id: str, run_store) -> dict[str, Any] | None:
@@ -748,7 +874,9 @@ def _poll_health_overlay(poll: dict[str, Any], pair: dict[str, Any]) -> tuple[st
 
 
 def _merge_pair_continuations(
-    tenant_id: str, pair_setup: dict[str, dict[str, Any]], run_store
+    tenant_id: str, pair_setup: dict[str, dict[str, Any]], run_store,
+    *, visible_ids: dict[str, set[int]] | None = None,
+    visible_due: dict[str, int] | None = None, visible_pending: dict[str, int] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     from app.services.listing_capture.autoconfig_schedule import try_list_pair_continuations
 
@@ -770,6 +898,7 @@ def _merge_pair_continuations(
             and cont_finished
             and pair_finished > cont_finished
             and str(continuation.get("status") or "") == "finished"
+            and not continuation.get("pending_operations")
             and (not poll or poll.get("status") in {"complete", "empty"})
         ):
             continue
@@ -778,7 +907,30 @@ def _merge_pair_continuations(
         row.setdefault("site_key", str(site_key))
         row.setdefault("configured", False)
         status = str(continuation.get("status") or "")
+        pending_count = (visible_pending.get(key, 0) if visible_pending is not None
+                         else len(continuation.get("pending_operations") or {}))
+        due = (visible_due or {}).get(key, 0)
+        if poll:
+            allowed = (
+                visible_ids.get(key, set()) if visible_ids is not None
+                else _poll_listing_ids(poll)
+            )
+            projected = _project_pair_poll(
+                poll, allowed, due if visible_ids is not None else max(due, len(allowed))
+            )
+            if projected is None and visible_ids is not None:
+                merged[key] = row
+                continue
+            poll = projected or {
+                "status": poll.get("status"),
+                "reason": poll.get("reason"),
+                "publication_reason": poll.get("publication_reason"),
+            }
+        elif visible_ids is not None and not due and not pending_count:
+            merged[key] = row
+            continue
         row["continuation_status"] = status or None
+        row["pending_activation_count"] = pending_count
         if poll:
             row["poll_status"] = poll.get("status")
         row["continuation"] = {
@@ -788,6 +940,7 @@ def _merge_pair_continuations(
             "started_at": continuation.get("started_at"),
             "finished_at": continuation.get("finished_at"),
             "poll": poll,
+            "pending_activation_count": pending_count,
         }
         overlay = CONTINUATION_HEALTH.get(status)
         if overlay:
@@ -799,8 +952,66 @@ def _merge_pair_continuations(
                 row["setup_reason"] = poll_overlay[0]
                 row["next_action"] = poll_overlay[1]
                 row["poll_status"] = poll.get("status")
+        if pending_count and status == "finished" and (not poll or poll.get("status") not in {"queued", "running"}):
+            previous_reason = row.get("setup_reason")
+            row["setup_reason"] = f"New listing activation is outstanding. {previous_reason or ''}".strip()
+            row["next_action"] = row.get("next_action") if poll and poll.get("reason") in {"refused", "blocked"} else "Set up the reader to resume outstanding listing activation."
         merged[key] = row
     return merged, False
+
+
+def _poll_listing_ids(poll: dict[str, Any]) -> set[int]:
+    ids: set[int] = set()
+    for item in poll.get("listing_ids") or []:
+        try:
+            ids.add(int(item))
+        except (TypeError, ValueError):
+            continue
+    for batch in poll.get("batches") or []:
+        if not isinstance(batch, dict):
+            continue
+        for item in batch.get("listing_ids") or []:
+            try:
+                ids.add(int(item))
+            except (TypeError, ValueError):
+                continue
+    return ids
+
+
+def _project_pair_poll(poll: dict[str, Any], visible_ids: set[int], due: int) -> dict[str, Any] | None:
+    """Derive visible progress without exposing worker IDs, markers or retry history."""
+    from app.services.listing_capture.autoconfig_schedule import _poll_state, _finalize_poll_status
+
+    try:
+        state = _poll_state(poll)
+        intended = [item for item in state["listing_ids"] if item in visible_ids]
+        if not intended and (state["listing_ids"] or not due):
+            return None
+        batches = []
+        for batch in state["batches"]:
+            ids = [item for item in batch["listing_ids"] if item in visible_ids]
+            if ids:
+                batches.append({"listing_ids": ids, "status": batch["status"], "reason": batch.get("reason")})
+        projected = _finalize_poll_status({
+            "listing_ids": intended,
+            "outcomes": {str(item): state["outcomes"][str(item)] for item in intended if str(item) in state["outcomes"]},
+            "batches": batches,
+            "scope_established": state["scope_established"],
+            "eligibility_reason": state.get("eligibility_reason"),
+            # Registration and unknown publication can prevent a visible intended
+            # ID from ever getting a batch. A fully observed subset still wins.
+            "publication_reason": state.get("publication_reason") if not state["listing_ids"] or any(
+                item not in state["outcomes"] and not any(item in batch["listing_ids"] and batch["status"] in {"queued", "running"} for batch in batches)
+                for item in intended
+            ) else None,
+        })
+    except (KeyError, TypeError, ValueError):
+        return None
+    return {"status": projected["status"], "reason": projected["reason"],
+            "publication_reason": projected.get("publication_reason"),
+            "intended_count": len(intended),
+            "observed_count": len(projected["observed_ids"]) + len(projected["unchanged_ids"]),
+            "outstanding_count": len(intended) - len(projected["observed_ids"]) - len(projected["unchanged_ids"])}
 
 
 def _load_pair_setup(tenant_id: str, run_store) -> dict[str, dict[str, Any]] | None:
@@ -904,10 +1115,13 @@ def _pair_health_row(pair: dict[str, Any], sites: list[dict[str, Any]]) -> dict[
         if overlay:
             row["setup_reason"], row["next_action"] = overlay
             return row
+    if pair.get("pending_activation_count") and poll_status not in {"queued", "running"}:
+        row["setup_reason"] = "A committed listing activation is awaiting a successful price check."
+        row["next_action"] = "Set up the reader to resume outstanding listing activation."
+        return row
     if configured:
         proposed = int(pair.get("proposed_listings") or 0)
-        listings_due = int(pair.get("listings_due") or 0)
-        if proposed > 0 and listings_due <= 0:
+        if proposed > 0:
             row["setup_reason_code"] = "links_need_confirm"
             row["setup_reason"] = setup_reason_text("links_need_confirm")
             row["next_action"] = setup_next_action("links_need_confirm")
@@ -1186,7 +1400,6 @@ def _configure_tenant(
             seed: dict[str, Any] | None = None
             try:
                 seed = _seed(config)
-                _seed_seller(seed)
                 keys = _site_keys(
                     session, tenant_id=tenant_id, customer_id=int(customer.id), seed=seed
                 )
@@ -1412,6 +1625,10 @@ def _configure_site(
         pattern_status = "none"
     row = _load_site(session, tenant_id, site_key)
     probe: dict[str, Any] | None = None
+    # The seller saved for this exact pair is authoritative. Only validate seed
+    # fields when they are actually needed, before probing or making site writes.
+    if not _seller_present(row, int(customer.id)):
+        _seed_seller(seed)
 
     if apply:
         if row is None:

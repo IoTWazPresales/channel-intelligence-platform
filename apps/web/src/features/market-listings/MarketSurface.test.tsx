@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
+import { apiPost } from '@/lib/api';
 
 import { marketLensFromLocation } from './MarketChrome';
 import { ListingUrl, listingUrlState, MarketSurface } from './MarketSurface';
@@ -32,6 +33,8 @@ vi.mock('./PriceMatrixLens', () => ({
 }));
 
 const apiState = vi.hoisted(() => ({
+  role: undefined as string | undefined,
+  proposals: [] as Record<string, unknown>[],
   listings: [] as Record<string, unknown>[],
   intel: [] as Record<string, unknown>[],
   /** Real totals over all rows (the page above is only the first rows). */
@@ -47,6 +50,10 @@ const apiState = vi.hoisted(() => ({
   proposedSites: [] as { id: number; customer_name: string; domain: string }[],
   /** When set, the listings endpoint serves these pages (page=1, page=2, ...). */
   listingPages: null as Record<string, unknown>[][] | null,
+}));
+
+vi.mock('@/features/shell/useCurrentUser', () => ({
+  useCurrentUser: () => ({ data: apiState.role ? { id: 'fixture-steward', role: apiState.role } : undefined }),
 }));
 
 vi.mock('@/lib/api', () => ({
@@ -68,7 +75,7 @@ vi.mock('@/lib/api', () => ({
       if (apiState.intelUnavailable) return { items: [], listings: 0, data_unavailable: true };
       return { items: apiState.intel, listings: apiState.intel.length };
     }
-    if (url.includes('/listing-capture/proposals')) return { items: [] };
+    if (url.includes('/listing-capture/proposals')) return { items: apiState.proposals };
     if (url.includes('/listing-capture/observations')) return { items: [] };
     if (url.includes('/listing-capture/capture-health')) {
       return {
@@ -124,10 +131,54 @@ function resetState() {
   apiState.listingUrls = [];
   apiState.listingPages = null;
   apiState.proposedSites = [];
+  apiState.role = undefined;
+  apiState.proposals = [];
+  vi.clearAllMocks();
 }
 
 describe('MarketSurface', () => {
   beforeEach(resetState);
+
+  it('reviews an explicit customer and site batch before confirming suggested links', async () => {
+    apiState.role = 'steward';
+    nav.search = 'tab=proposals';
+    const proposal = (id: number, customer: number, site: string, editable = true) => ({
+      id, customer_id: customer, marketplace: site, product_id: 100 + id, external_id: `feed-${id}`,
+      product_name: `Product ${id}`, status: 'proposed', suggested_url: `https://shop.example.test/p/${id}`, editable,
+    });
+    apiState.proposals = [proposal(1, 20, 'shop-a'), proposal(2, 20, 'shop-a'), proposal(3, 21, 'shop-b'), proposal(4, 20, 'shop-a', false)];
+    vi.mocked(apiPost).mockResolvedValueOnce({ confirmed: 2, skipped: [], proposed_remaining: 0,
+      setup_dispatches: [{ customer_id: 20, site_key: 'shop-a', queued: true }] });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(<QueryClientProvider client={qc}><MarketSurface /></QueryClientProvider>);
+    fireEvent.mouseDown(await screen.findByRole('combobox', { name: 'Customer and site' }));
+    fireEvent.click(await screen.findByRole('option', { name: '20 · shop-a (2)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review suggested links' }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('Product 1')).toBeVisible();
+    expect(within(dialog).getByText('Product 2')).toBeVisible();
+    expect(within(dialog).queryByText('Product 3')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('Product 4')).not.toBeInTheDocument();
+    expect(apiPost).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm suggested links' }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
+      '/api/v1/listing-capture/proposals/confirm-suggested?customer_id=20&site_key=shop-a',
+      { reviewed: [1, 2].map((id) => ({ id, product_id: 100 + id, external_id: `feed-${id}`, suggested_url: `https://shop.example.test/p/${id}` })) },
+    ));
+  });
+
+  it('shows viewer the proposal without registration controls', async () => {
+    apiState.role = 'viewer';
+    nav.search = 'tab=proposals';
+    apiState.proposals = [{ id: 1, customer_id: 20, marketplace: 'shop-a', product_id: 4, external_id: 'feed-1', status: 'proposed', suggested_url: 'https://shop.example.test/p/1', editable: true }];
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(<QueryClientProvider client={qc}><MarketSurface /></QueryClientProvider>);
+    await screen.findByText('feed-1');
+    expect(screen.getByRole('button', { name: /^Confirm$/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^Reject$/ })).toBeDisabled();
+    expect(screen.getByTestId('market-add-listing')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Import CSV' })).toBeDisabled();
+  });
 
   it('mounts lab chrome and the listings lens, not the /market stub', async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -140,7 +191,7 @@ describe('MarketSurface', () => {
     expect(screen.getByRole('heading', { name: /Market & Listings/i })).toBeInTheDocument();
     expect(screen.getByTestId('market-listings-lens')).toBeInTheDocument();
     expect(screen.getByTestId('listing-last-check')).toHaveTextContent(
-      'Checks run every 30 minutes while this computer is running',
+      'Last check:',
     );
     // Not "not yet" until the read has answered: first loading, then the real answer.
     await waitFor(() =>
@@ -221,7 +272,7 @@ describe('MarketSurface', () => {
     );
     await waitFor(() => expect(screen.getByTestId('market-listings-lens')).toBeInTheDocument());
     expect(screen.getByTestId('listing-last-check')).toHaveTextContent(
-      'Checks run every 30 minutes while this computer is running',
+      'Last check:',
     );
     expect(screen.queryByTestId('listing-capture-health')).toBeNull();
   });

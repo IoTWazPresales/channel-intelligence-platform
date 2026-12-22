@@ -39,6 +39,7 @@ class Lifecycle:
         self.live = True
         self.lookup_error = False
         self.outcomes = {1: "observed", 2: "observed"}
+        self.markers = {}
         self.sent = []
         self.fetched = []
         self.publish = self.deliver
@@ -62,7 +63,8 @@ class Lifecycle:
     def poll(self, _session, *, listing_ids, tenant_id, customer_id, site_key, **_kwargs):
         assert (tenant_id, customer_id, site_key) == (TENANT, CUSTOMER, SITE)
         self.fetched.extend(listing_ids)
-        return {"outcomes": {str(i): self.outcomes[i] for i in listing_ids}}
+        return {"outcomes": {str(i): self.outcomes[i] for i in listing_ids},
+                "observed_markers": {str(i): self.markers[i] for i in listing_ids if i in self.markers}}
 
     def send(self, name, *, args, kwargs, **_options):
         assert name == schedule.FETCH_NOW_TASK_NAME
@@ -72,7 +74,7 @@ class Lifecycle:
     def deliver(self, ids, kwargs):
         return tasks.listing_capture_fetch_now_task.run(ids, **kwargs)
 
-    def request(self, *, discovery_cycle_id=None):
+    def request(self, *, discovery_cycle_id=None, activation_listing_ids=None, activation_markers=None):
         published = []
 
         def enqueue(*, kwargs, countdown):
@@ -83,6 +85,8 @@ class Lifecycle:
             TENANT, customer_id=CUSTOMER, site_key=SITE, store=self.store,
             enqueue=enqueue, now=NOW, coalesce_seconds=0,
             discovery_cycle_id=discovery_cycle_id,
+            activation_listing_ids=activation_listing_ids,
+            activation_markers=activation_markers,
         )
         return result, published
 

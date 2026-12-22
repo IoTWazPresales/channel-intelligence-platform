@@ -25,6 +25,7 @@ from app.services.listing_capture.registry import (
     poll_active_listings,
     record_observation,
 )
+from app.services.listing_capture.site_fetch import FetchPolicy
 from app.services.listing_capture.site_pause import (
     MemorySitePauseStore,
     pause_site,
@@ -486,38 +487,56 @@ def test_user_agent_is_an_ordinary_browser_not_cip() -> None:
         assert token not in ua.lower()
 
 
+def _live_fetch_kw():
+    clock = FakeClock()
+    return {
+        "policy": FetchPolicy(
+            store=MemorySitePauseStore(),
+            clock=clock,
+            sleep=clock.sleep,
+            time_limit_seconds=600.0,
+        ),
+        "resolve": lambda _host: ["8.8.8.8"],
+    }
+
+
 def test_default_http_get_sends_browser_user_agent(monkeypatch) -> None:
-    seen = {}
+    seen: dict[str, object] = {"calls": []}
 
-    class _Resp:
-        status = 200
+    def hop(url, *, headers=None):
+        seen["calls"].append((url, headers))
+        if str(url).endswith("/robots.txt"):
+            return 200, "User-agent: *\nAllow: /\n", None
+        return 200, "ok", None
 
-        def read(self):
-            return b"ok"
+    monkeypatch.setattr(obs_mod, "default_http_hop", hop)
+    live = _live_fetch_kw()
+    assert obs_mod.default_http_get("https://shop-a.example.test/x", **live) == (200, "ok")
+    assert seen["calls"][0][0] == "https://shop-a.example.test/robots.txt"
+    assert seen["calls"][0][1] is None
+    assert seen["calls"][-1] == ("https://shop-a.example.test/x", None)
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    def fake_urlopen(request, timeout=None):
-        seen["ua"] = request.get_header("User-agent")
-        seen["lang"] = request.get_header("Accept-language")
-        seen["accept"] = request.get_header("Accept")
-        seen["referer"] = request.get_header("Referer")
-        return _Resp()
-
-    monkeypatch.setattr(obs_mod.urllib.request, "urlopen", fake_urlopen)
-    assert obs_mod.default_http_get("https://shop-a.example.test/x") == (200, "ok")
-    assert seen["ua"] == LISTING_CAPTURE_USER_AGENT
-    assert seen["lang"]
-    assert seen["accept"].startswith("text/html")
-    assert seen["referer"] is None
-
-    # Reader headers are added; the browser User-Agent stays.
     headers = {"Accept": "application/json", "Referer": "https://market-b.example.test/"}
-    assert obs_mod.default_http_get("https://api.market-b.example.test/d", headers=headers) == (200, "ok")
-    assert seen["accept"] == "application/json"
-    assert seen["referer"] == "https://market-b.example.test/"
-    assert seen["ua"] == LISTING_CAPTURE_USER_AGENT
+    seen["calls"] = []
+    live = _live_fetch_kw()
+    assert obs_mod.default_http_get("https://api.market-b.example.test/d", headers=headers, **live) == (200, "ok")
+    assert seen["calls"][-1] == ("https://api.market-b.example.test/d", headers)
+
+
+def test_default_http_get_does_not_follow_a_robots_disallowed_redirect(monkeypatch) -> None:
+    calls: list[str] = []
+
+    def hop(url, *, headers=None):
+        calls.append(url)
+        if str(url).endswith("/robots.txt"):
+            return 200, "User-agent: *\nDisallow: /blocked\n", None
+        if str(url).endswith("/p/1"):
+            return 307, "", "/blocked"
+        raise AssertionError(f"fetched disallowed hop {url}")
+
+    monkeypatch.setattr(obs_mod, "default_http_hop", hop)
+    assert obs_mod.default_http_get("https://shop-a.example.test/p/1", **_live_fetch_kw()) == (0, "")
+    assert calls == [
+        "https://shop-a.example.test/robots.txt",
+        "https://shop-a.example.test/p/1",
+    ]

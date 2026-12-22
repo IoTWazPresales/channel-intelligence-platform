@@ -82,7 +82,7 @@ describe('DiscoveryLens', () => {
     mount();
     expect(await screen.findByRole('link', { name: 'Settings → Discovery' })).toHaveAttribute('href', '/settings#discovery');
     expect(screen.getByRole('button', { name: 'Discover all reporting customers' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Discover listings with no product' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Discover listings with no product' })).toBeDisabled();
     expect(apiPost).not.toHaveBeenCalled();
   });
 

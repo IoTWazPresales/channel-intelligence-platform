@@ -158,7 +158,7 @@ def test_apply_saves_the_confirmed_site_and_the_review_queue_and_nothing_else(
 
     result = _apply(session, world, store)
 
-    assert {k: v for k, v in result.items() if k not in ("applied_at",)} == {
+    assert {k: v for k, v in result.items() if k not in ("applied_at", "plan_saved", "preview_id")} == {
         "sites_confirmed": 0,
         "sites_queued": 2,
         "sites_created": 0,
@@ -170,6 +170,7 @@ def test_apply_saves_the_confirmed_site_and_the_review_queue_and_nothing_else(
         "auto_links": [],
         "skipped": [],
         "confirmed_pairs": [],
+        "affected_pairs": [],
     }
     confirmed = _row(session, world, ALPHA_HOST)
     assert confirmed is not None and confirmed.status == WEB_SITE_PROPOSED and confirmed.source == "auto"
@@ -519,7 +520,8 @@ def test_a_steward_confirms_a_proposal_then_rejects_it_without_deleting_the_site
     confirmed = web_apply.decide_site_candidate(
         session, tenant_id=world.tenant, candidate_id=row.id, action="confirm", user=USER
     )
-    assert confirmed == {"id": row.id, "status": WEB_SITE_CONFIRMED, "site_created": True}
+    assert confirmed == {"id": row.id, "status": WEB_SITE_CONFIRMED, "site_created": True,
+                         "customer_id": world.alpha_id, "site_key": "queued-example-test"}
     session.refresh(row)
     assert row.status == WEB_SITE_CONFIRMED and row.source == "steward" and row.decided_by == USER["email"]
     site_id = row.site_id

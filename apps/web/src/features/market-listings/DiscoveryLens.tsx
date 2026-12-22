@@ -34,6 +34,8 @@ function DiscoveryWorkspace({ canEdit, includeQueue }: { canEdit: boolean; inclu
   const cancel = useCancelDiscoveryPreview();
   const [customer, setCustomer] = useState<CustomerPick | null>(null);
   const [siteCustomer, setSiteCustomer] = useState<CustomerPick | null>(null);
+  const [unlinkedCustomer, setUnlinkedCustomer] = useState<CustomerPick | null>(null);
+  const [unlinkedSite, setUnlinkedSite] = useState('');
   const [domain, setDomain] = useState('');
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [dismissedId, setDismissedId] = useState<string | null>(null);
@@ -48,6 +50,8 @@ function DiscoveryWorkspace({ canEdit, includeQueue }: { canEdit: boolean; inclu
     customerPicked: Boolean(customer),
     siteCustomerPicked: Boolean(siteCustomer),
     domainFilled: Boolean(domain.trim()),
+    unlinkedCustomerPicked: Boolean(unlinkedCustomer),
+    unlinkedSiteFilled: Boolean(unlinkedSite.trim()),
   };
   const disabled = (scope: PreviewRequest['scope']) =>
     !previewAllowed(capabilities.data, scope, gateOpts);
@@ -161,10 +165,26 @@ function DiscoveryWorkspace({ canEdit, includeQueue }: { canEdit: boolean; inclu
                 <Typography variant="caption" color="text.secondary">{blockReason('domain')}</Typography>
               ) : null}
             </Stack>
-            <Stack direction="row" spacing={2} alignItems="center" justifyContent="space-between">
+            <Stack spacing={1}>
               <Typography variant="subtitle2">Link listings with no product</Typography>
-              <Button variant="outlined" aria-label="Discover listings with no product" disabled={disabled('unlinked_listings')}
-                onClick={() => begin({ scope: 'unlinked_listings', customer_id: null })}>Discover</Button>
+              <Typography variant="caption" color="text.secondary">Match only one customer and one site. This does not search the rest of the tenant.</Typography>
+              <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} alignItems={{ md: 'flex-start' }}>
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <EntitySearchAutocomplete<CustomerPick> label="Customer for unlinked listings" size="small"
+                    value={unlinkedCustomer} onChange={setUnlinkedCustomer} fetchOptions={fetchDiscoveryCustomerOptions}
+                    getOptionLabel={customerLabel} disabled={busy} />
+                </Box>
+                <TextField size="small" label="Site key" value={unlinkedSite} disabled={busy}
+                  onChange={(event) => setUnlinkedSite(event.target.value)}
+                  helperText="The listing marketplace, such as takealot" sx={{ flex: 1 }} />
+                <Button variant="outlined" aria-label="Discover listings with no product" disabled={disabled('unlinked_listings')}
+                  onClick={() => unlinkedCustomer && unlinkedSite.trim() && begin({
+                    scope: 'unlinked_listings', customer_id: unlinkedCustomer.id, site_key: unlinkedSite.trim(),
+                  })}>Discover</Button>
+              </Stack>
+              {blockReason('unlinked_listings') ? (
+                <Typography variant="caption" color="text.secondary">{blockReason('unlinked_listings')}</Typography>
+              ) : null}
             </Stack>
           </Stack>
         </Panel>

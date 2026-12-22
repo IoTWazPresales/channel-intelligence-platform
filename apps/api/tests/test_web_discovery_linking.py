@@ -356,6 +356,39 @@ async def test_listing_apply_is_idempotent_and_undo_preserves_evidence():
 
 
 @pytest.mark.anyio
+async def test_undo_survives_a_committed_price_observation_and_repeat_undo():
+    from app.services.listing_capture.activation import activation_marker, mark_observed
+
+    async with rolled_back_async_session() as db:
+        def exercise(session):
+            world = _seed(session)
+            items = link_unlinked_listings(session, world.tenant, None, Getter())
+            store, pid = _plan(session, world, listings=items)
+            result = _apply(session, world, store, pid)
+            link_id = result["auto_links"][0]["link_id"]
+            marker = activation_marker(world.listing)
+            assert marker
+            mark_observed(world.listing, marker)
+            world.listing.meta_json = {
+                **(world.listing.meta_json or {}),
+                "page_id": "observed",
+                "consecutive_failures": 0,
+            }
+            session.flush()
+            undone = undo_auto_link(
+                session, tenant_id=world.tenant, link_id=link_id, user=world.user
+            )
+            assert undone["undone"] is True
+            assert world.listing.product_id is None
+            assert "activation" not in (world.listing.meta_json or {})
+            assert undo_auto_link(
+                session, tenant_id=world.tenant, link_id=link_id, user=world.user
+            ) == undone
+
+        await db.run_sync(exercise)
+
+
+@pytest.mark.anyio
 async def test_unreadable_listing_queues_null_product_and_steward_links_it():
     async with rolled_back_async_session() as db:
         def exercise(session):
@@ -418,7 +451,7 @@ async def test_null_product_decision_rejects_foreign_product_and_allows_not_on_s
                 candidates=[],
                 evidence={"listing_url": world.listing.url},
             )
-            with pytest.raises(ValueError, match="same tenant|this tenant"):
+            with pytest.raises(ValueError, match="product not available"):
                 decide_queue(
                     session,
                     row,
@@ -620,5 +653,30 @@ async def test_undo_refuses_a_later_listing_edit_without_partial_reversal():
                     link_id=link_id,
                     user=world.user,
                 )
+
+        await db.run_sync(exercise)
+
+
+@pytest.mark.anyio
+async def test_unlinked_matching_stays_on_the_requested_customer_and_site():
+    async with rolled_back_async_session() as db:
+        def exercise(session):
+            world = _seed(session)
+            other = CustomerListing(
+                customer_id=world.customer.id,
+                product_id=None,
+                marketplace="other-site",
+                url="https://other.example.test/item/1",
+            )
+            session.add(other)
+            session.flush()
+            scoped = link_unlinked_listings(
+                session, world.tenant, world.customer.id, Getter(), site_key=world.site.site_key
+            )
+            assert [item["listing_id"] for item in scoped] == [world.listing.id]
+            missing = link_unlinked_listings(
+                session, world.tenant, world.customer.id, Getter(), site_key="missing-site"
+            )
+            assert missing == []
 
         await db.run_sync(exercise)

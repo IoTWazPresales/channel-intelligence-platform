@@ -34,7 +34,38 @@ def _database_name() -> str:
         return str(session.execute(text("select current_database()")).scalar_one())
 
 
-def test_capture_health_counts_honour_the_callers_product_line() -> None:
+_HEALTH_PRIVATE = (
+    "listing_id",
+    "listing_ids",
+    "observed_ids",
+    "failed_ids",
+    "remaining_ids",
+    "observed_markers",
+    "activation_listing_ids",
+)
+
+
+def _walk_health(value):
+    if isinstance(value, dict):
+        yield value
+        for item in value.values():
+            yield from _walk_health(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _walk_health(item)
+
+
+def _assert_health_omits_listing_evidence(body: dict, listing_ids: list[int], markers: list[str]) -> None:
+    dumped = str(body)
+    for marker in markers:
+        assert marker not in dumped
+    for node in _walk_health(body):
+        for key in _HEALTH_PRIVATE:
+            assert key not in node
+        assert "secret-marker" not in str(node.get("marker") or "")
+
+
+def test_capture_health_counts_honour_the_callers_product_line(monkeypatch) -> None:
     try:
         db_name = _database_name()
     except Exception as exc:  # pragma: no cover - environment
@@ -51,9 +82,10 @@ def test_capture_health_counts_honour_the_callers_product_line() -> None:
     line_in = f"line-in-{tag}"
     line_out = f"line-out-{tag}"
     marketplace = f"shop-{tag}"
-    viewer_id = admin_id = customer_id = None
+    viewer_id = admin_id = empty_id = customer_id = None
     listing_ids: list[int] = []
     product_ids: list[int] = []
+    markers: list[str] = []
 
     with SessionLocal() as session:
         session.add(Tenant(id=tenant_id, name=f"Health {tag}"))
@@ -72,9 +104,16 @@ def test_capture_health_counts_honour_the_callers_product_line() -> None:
             display_name=f"Admin {tag}",
             role="admin",
         )
-        session.add_all([viewer, admin])
+        empty = AppUser(
+            tenant_id=tenant_id,
+            email=f"empty-{tag}@example.invalid",
+            password_hash=_UNUSED_AUTH_COLUMN,
+            display_name=f"Empty {tag}",
+            role="viewer",
+        )
+        session.add_all([viewer, admin, empty])
         session.flush()
-        viewer_id, admin_id = int(viewer.id), int(admin.id)
+        viewer_id, admin_id, empty_id = int(viewer.id), int(admin.id), int(empty.id)
         session.add(
             UserProductLineAccess(
                 tenant_id=tenant_id, user_id=viewer_id, product_line=line_in, can_edit=False
@@ -125,6 +164,11 @@ def test_capture_health_counts_honour_the_callers_product_line() -> None:
         )
         session.add_all([in_listing, out_listing])
         session.flush()
+        from app.services.listing_capture.activation import stamp_activation
+
+        for listing in (in_listing, out_listing):
+            stamped = stamp_activation(listing, operation="health-leak")
+            markers.extend(item["marker"] for item in stamped)
         listing_ids = [int(in_listing.id), int(out_listing.id)]
         session.add_all(
             [
@@ -146,8 +190,54 @@ def test_capture_health_counts_honour_the_callers_product_line() -> None:
         )
         session.commit()
 
+    from app.services.listing_capture import autoconfig_schedule as schedule
+    from app.services.listing_capture.site_pause import MemorySitePauseStore
+
+    store = MemorySitePauseStore()
+    monkeypatch.setattr(schedule, "default_continuation_store", lambda: store)
+    schedule.save_pair_continuation(
+        tenant_id,
+        customer_id,
+        marketplace,
+        {
+            "status": "finished",
+            "poll": {
+                "status": "partial",
+                "listing_ids": listing_ids,
+                "observed_ids": [listing_ids[0]],
+                "failed_ids": [listing_ids[1]],
+                "remaining_ids": [listing_ids[1]],
+                "observed_markers": {str(listing_ids[0]): "secret-marker"},
+                "batches": [
+                    {"listing_ids": [listing_ids[0]], "status": "complete"},
+                    {"listing_ids": [listing_ids[1]], "status": "failed"},
+                ],
+                "outcomes": {
+                    str(listing_ids[0]): "observed",
+                    str(listing_ids[1]): "error",
+                },
+            },
+            "pending_operations": {str(listing_ids[1]): {"status": "queued"}},
+        },
+        store=store,
+    )
+
     try:
         client = TestClient(app)
+        empty = client.get(
+            "/api/v1/listing-capture/capture-health",
+            headers={"X-User-Id": str(empty_id)},
+        )
+        assert empty.status_code == 200, empty.text
+        empty_body = empty.json()
+        assert empty_body.get("data_unavailable") is not True
+        assert empty_body["listings_due"] == 0
+        _assert_health_omits_listing_evidence(empty_body, listing_ids, markers)
+        empty_pairs = [
+            row for row in empty_body.get("pair_setup") or [] if row.get("site_key") == marketplace
+        ]
+        assert empty_pairs == []
+
         scoped = client.get(
             "/api/v1/listing-capture/capture-health",
             headers={"X-User-Id": str(viewer_id)},
@@ -159,6 +249,13 @@ def test_capture_health_counts_honour_the_callers_product_line() -> None:
         scoped_site = next(row for row in scoped_body["sites"] if row["site_key"] == marketplace)
         assert scoped_site["listings_due"] == 1
         assert scoped_site["newest_observation"]["price"] == 111
+        _assert_health_omits_listing_evidence(scoped_body, listing_ids, markers)
+        scoped_pair = next(
+            row for row in scoped_body["pair_setup"] if row.get("site_key") == marketplace
+        )
+        assert scoped_pair["pending_activation_count"] == 1
+        assert scoped_pair["continuation"]["poll"]["intended_count"] == 1
+        assert scoped_pair["continuation"]["poll"]["outstanding_count"] == 0
 
         wide = client.get(
             "/api/v1/listing-capture/capture-health",
@@ -171,6 +268,11 @@ def test_capture_health_counts_honour_the_callers_product_line() -> None:
         assert wide_site["listings_due"] == 2
         # The newer reading belongs to the other product line, so only the admin sees it.
         assert wide_site["newest_observation"]["price"] == 222
+        _assert_health_omits_listing_evidence(wide_body, listing_ids, markers)
+        wide_pair = next(row for row in wide_body["pair_setup"] if row.get("site_key") == marketplace)
+        assert wide_pair["pending_activation_count"] == 2
+        assert wide_pair["continuation"]["poll"]["intended_count"] == 2
+        assert wide_pair["continuation"]["poll"]["outstanding_count"] == 1
     finally:
         with SessionLocal() as session:
             if listing_ids:

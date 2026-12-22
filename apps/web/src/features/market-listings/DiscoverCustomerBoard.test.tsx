@@ -36,6 +36,12 @@ const { apiPost, healthState } = vi.hoisted(() => ({
     runningPoll: false,
     readFailed: false,
     secondaryRunning: false,
+    durableActivation: false,
+    unconfiguredProposed: false,
+    twoDue: false,
+    replacementReview: false,
+    missingPage: false,
+    twoHealthySites: false,
   },
 }));
 
@@ -55,17 +61,24 @@ vi.mock('@/lib/api', () => ({
         sites: [
           { site_key: 'incredible-co-za', configured: true, listings_due: 0 },
           { site_key: 'computermania-co-za', configured: false, setup_reason: 'The search ran out of time' },
-          { site_key: 'takealot', configured: false, setup_reason: 'Page reader is not set yet' },
+          { site_key: 'takealot', configured: healthState.twoHealthySites, setup_reason: healthState.twoHealthySites ? null : 'Page reader is not set yet' },
+          ...(healthState.twoHealthySites ? [{ site_key: 'takealot-marketplace', configured: true, listings_due: 2 }] : []),
         ],
         exclusions: [
           { customer_id: 18, site_key: 'computermania-co-za' },
           { customer_id: 20, site_key: 'takealot' },
-          ...(healthState.failedSecondSite || healthState.secondaryRunning
+          ...(healthState.failedSecondSite || healthState.secondaryRunning || healthState.unconfiguredProposed
             ? [{ customer_id: 20, site_key: 'takealot-marketplace' }]
             : []),
         ],
         configured: [
           { customer_id: 12, site_key: 'incredible-co-za' },
+          ...(healthState.twoHealthySites
+            ? [
+                { customer_id: 20, site_key: 'takealot' },
+                { customer_id: 20, site_key: 'takealot-marketplace' },
+              ]
+            : []),
         ],
         pair_setup: [
           ...(healthState.failedSecondSite
@@ -114,14 +127,19 @@ vi.mock('@/lib/api', () => ({
           {
             customer_id: 20,
             site_key: 'takealot',
-            setup_reason: healthState.readFailed
+            pending_activation_count: healthState.durableActivation ? 1 : 0,
+            setup_reason: healthState.durableActivation
+              ? 'A committed listing activation is awaiting a successful price check.'
+              : healthState.readFailed
               ? 'Price check could not read some listings'
               : healthState.runningPoll
               ? 'Price check is running'
               : healthState.queuedPoll
               ? 'Price check is queued'
               : healthState.queuedTakealot ? 'Reader setup is queued' : 'Page did not match the product',
-            next_action: healthState.readFailed
+            next_action: healthState.durableActivation
+              ? 'Set up the reader to resume outstanding listing activation.'
+              : healthState.readFailed
               ? 'Set up the reader to retry the listings that were not read.'
               : healthState.runningPoll
               ? 'Wait for the price check. A running check is not an observation yet.'
@@ -141,9 +159,42 @@ vi.mock('@/lib/api', () => ({
               : healthState.runningPoll
                 ? 'running'
                 : healthState.queuedPoll ? 'queued' : null,
-            configured: healthState.readFailed,
-            listings_due: healthState.readFailed ? 2 : 0,
+            configured: healthState.readFailed || healthState.twoDue || healthState.missingPage || healthState.twoHealthySites,
+            listings_due: healthState.readFailed || healthState.twoDue || healthState.missingPage || healthState.twoHealthySites ? 2 : 0,
+            dead_listing_count: healthState.missingPage ? 1 : 0,
           },
+          ...(healthState.twoHealthySites
+            ? [{
+                customer_id: 20,
+                site_key: 'takealot-marketplace',
+                configured: true,
+                listings_due: 2,
+                proposed_listings: 0,
+                setup_reason: null,
+                next_action: 'None',
+                continuation_status: 'finished',
+                poll_status: 'complete',
+              }]
+            : []),
+          ...(healthState.unconfiguredProposed
+            ? [{
+                customer_id: 20,
+                site_key: 'takealot',
+                configured: false,
+                listings_due: 0,
+                proposed_listings: 2,
+                setup_reason: 'Product pages found. Confirm the links to start reading prices.',
+                next_action: 'Confirm the product-page links to start reading prices.',
+              }, {
+                customer_id: 20,
+                site_key: 'takealot-marketplace',
+                configured: false,
+                listings_due: 0,
+                proposed_listings: 1,
+                setup_reason: 'Product pages found. Confirm the links to start reading prices.',
+                next_action: 'Confirm the product-page links to start reading prices.',
+              }]
+            : []),
         ],
       };
     }
@@ -153,7 +204,19 @@ vi.mock('@/lib/api', () => ({
     if (url.includes('/site-candidates')) {
       return { items: [{ id: 4, customer_id: 18, customer_name: 'Computer Mania', domain: 'computermania.co.za', evidence: {} }], no_longer_qualifies: [] };
     }
-    if (url.includes('/link-queue')) return { items: [] };
+    if (url.includes('/link-queue')) {
+      return {
+        items: healthState.replacementReview
+          ? [{
+              customer_id: 20,
+              listing_id: healthState.twoHealthySites ? 56026 : 56025,
+              listing_url: 'https://incredible.co.za/p/old',
+              reason: 'changed_destination',
+              site_key: healthState.twoHealthySites ? 'takealot-marketplace' : 'takealot',
+            }]
+          : [],
+      };
+    }
     if (url.includes('/discovery/current')) return { run: null };
     return {};
   },
@@ -169,6 +232,12 @@ describe('Discover customer board', () => {
     healthState.runningPoll = false;
     healthState.readFailed = false;
     healthState.secondaryRunning = false;
+    healthState.durableActivation = false;
+    healthState.unconfiguredProposed = false;
+    healthState.twoDue = false;
+    healthState.replacementReview = false;
+    healthState.missingPage = false;
+    healthState.twoHealthySites = false;
   });
 
   it('shows one row with the site reason and opens the customer detail', async () => {
@@ -287,7 +356,7 @@ describe('Discover customer board', () => {
     );
     expect(screen.getByTestId('discover-customer-confirm-12')).toHaveAttribute(
       'href',
-      '/listing-capture?tab=proposals',
+      '/listing-capture?tab=proposals&proposal_customer=12&proposal_site=incredible-co-za',
     );
     fireEvent.click(screen.getByTestId('discover-customer-setup-12'));
     await waitFor(() => {
@@ -350,5 +419,106 @@ describe('Discover customer board', () => {
       'Price check is running',
     );
     expect(screen.queryByTestId('discover-customer-setup-20')).not.toBeInTheDocument();
+    expect(screen.getByTestId('discover-customer-setup-20-takealot')).toHaveTextContent('Set up reader for takealot');
+  });
+
+  it('offers confirm for unconfigured pairs and keeps each site selection separate', async () => {
+    healthState.unconfiguredProposed = true;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={client}>
+        <DiscoverCustomerBoard />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId('discover-customer-confirm-20')).toHaveAttribute(
+      'href',
+      '/listing-capture?tab=proposals&proposal_customer=20&proposal_site=takealot',
+    );
+    expect(screen.getByTestId('discover-customer-confirm-20-takealot-marketplace')).toHaveAttribute(
+      'href',
+      '/listing-capture?tab=proposals&proposal_customer=20&proposal_site=takealot-marketplace',
+    );
+    expect(screen.getByTestId('discover-customer-setup-20')).toBeInTheDocument();
+    healthState.unconfiguredProposed = false;
+  });
+
+  it('keeps Search more product pages after two listings are due', async () => {
+    healthState.twoDue = true;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={client}>
+        <DiscoverCustomerBoard />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId('discover-customer-setup-20')).toHaveTextContent('Search more product pages');
+    healthState.twoDue = false;
+  });
+
+  it('surfaces the moved listing and replacement review action', async () => {
+    healthState.replacementReview = true;
+    healthState.readFailed = true;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={client}>
+        <DiscoverCustomerBoard />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId('discover-customer-status-20')).toHaveTextContent('A product page moved');
+    expect(screen.getByTestId('discover-customer-next-20')).toHaveTextContent('Review replacement page for listing 56025 on takealot');
+    expect(screen.getByTestId('discover-customer-setup-20')).toHaveTextContent('Search more product pages');
+    healthState.replacementReview = false;
+    healthState.readFailed = false;
+  });
+
+  it('distinguishes a missing product page from reader setup failure', async () => {
+    healthState.missingPage = true;
+    healthState.readFailed = true;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={client}>
+        <DiscoverCustomerBoard />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId('discover-customer-status-20')).toHaveTextContent('A product page is missing');
+    expect(screen.getByTestId('discover-customer-next-20')).toHaveTextContent('Search more product pages to find the replacement.');
+    expect(screen.getByTestId('discover-customer-setup-20')).toHaveTextContent('Search more product pages');
+    healthState.missingPage = false;
+    healthState.readFailed = false;
+  });
+
+  it('keeps Search more on each healthy site and binds a move to the second site', async () => {
+    healthState.twoHealthySites = true;
+    healthState.replacementReview = true;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={client}>
+        <DiscoverCustomerBoard />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByTestId('discover-customer-status-20')).toHaveTextContent('A product page moved');
+    expect(screen.getByTestId('discover-customer-next-20')).toHaveTextContent(
+      'Review replacement page for listing 56026 on takealot-marketplace',
+    );
+    expect(screen.getByTestId('discover-customer-setup-20')).toHaveTextContent('Search more product pages for takealot');
+    fireEvent.click(screen.getByTestId('discover-customer-setup-20-takealot-marketplace'));
+    await waitFor(() => {
+      expect(apiPost).toHaveBeenCalledWith('/api/v1/listing-capture/sites/setup', {
+        customer_id: 20,
+        site_key: 'takealot-marketplace',
+      });
+    });
+    healthState.twoHealthySites = false;
+    healthState.replacementReview = false;
+  });
+
+  it('offers exact-pair recovery for a saved activation with missing dispatch evidence', async () => {
+    healthState.durableActivation = true;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(<QueryClientProvider client={client}><DiscoverCustomerBoard /></QueryClientProvider>);
+    expect(await screen.findByTestId('discover-customer-status-20')).toHaveTextContent('A committed listing activation is awaiting a successful price check.');
+    fireEvent.click(screen.getByTestId('discover-customer-setup-20'));
+    await waitFor(() => expect(apiPost).toHaveBeenLastCalledWith('/api/v1/listing-capture/sites/setup', {
+      customer_id: 20, site_key: 'takealot',
+    }));
   });
 });

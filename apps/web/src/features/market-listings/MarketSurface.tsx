@@ -33,7 +33,8 @@ import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySe
 import { ActivationTimingAlerts } from '@/features/market-listings/ActivationTimingAlerts';
 import { COMPETITION_CAPABILITIES, LISTING_CAPABILITIES } from '@/features/market-listings/capabilities';
 import { DiscoverLinkLens, discoverSectionFromSearch } from '@/features/market-listings/DiscoverLinkLens';
-import { useSiteCandidates } from '@/features/market-listings/discoveryApi';
+import { useSiteCandidates, type SetupDispatch } from '@/features/market-listings/discoveryApi';
+import { useStewardWriteAccess } from '@/features/shell/stewardAccess';
 import { MarketChrome, marketLensFromLocation, type MarketLens } from '@/features/market-listings/MarketChrome';
 import { CompetitionMatrixLens } from '@/features/market-listings/CompetitionMatrixLens';
 import { CompetitionReviewQueue } from '@/features/market-listings/CompetitionReviewQueue';
@@ -106,7 +107,26 @@ type Proposal = {
   status: string;
   suggested_url?: string | null;
   source?: string | null;
+  editable?: boolean;
 };
+
+type RegistrationResult = { setup_dispatches?: SetupDispatch[] };
+
+function reviewedProposal(proposal: Proposal) {
+  return { id: proposal.id, product_id: proposal.product_id, external_id: proposal.external_id,
+    suggested_url: proposal.suggested_url ?? null };
+}
+
+function activationMessage(dispatches: SetupDispatch[] | undefined, unlinked = false) {
+  if (unlinked) return 'Listing saved. Link it to Product Master before monitoring.';
+  if (dispatches?.some((row) => row.reason === 'enqueue_failed' || row.reason === 'dispatch_unknown')) {
+    return 'Listing saved. Reader setup needs attention in Discover and Link.';
+  }
+  if (dispatches?.some((row) => row.queued || row.reason === 'already_queued' || row.reason === 'activation_pending')) {
+    return 'Listing saved. Reader setup will continue automatically.';
+  }
+  return 'Listing saved. Check Discover and Link for monitoring status.';
+}
 
 type Observation = {
   id: number;
@@ -277,6 +297,7 @@ function listingColDefFor(field: string): Partial<ColDef<GridRow>> {
 }
 
 export function MarketSurface() {
+  const steward = useStewardWriteAccess();
   const pathname = usePathname() || '/listing-capture';
   const search = useSearchParams();
   const router = useRouter();
@@ -286,6 +307,9 @@ export function MarketSurface() {
   const listingColumns = useFactColumns<GridRow>('listings', { colDefFor: listingColDefFor });
   const listingChrome = useFactGridChrome('listings', { layout: factGridLayout(listingColumns) });
   const customerFilter = search.get('customer');
+  const proposalCustomer = search.get('proposal_customer');
+  const proposalSite = search.get('proposal_site');
+  const proposalScopeInvalid = (proposalCustomer !== null || proposalSite !== null) && (!proposalCustomer || !proposalSite?.trim());
   const productFilter = search.get('product');
   const activationFilter = search.get('activation');
   const worklistFilter = search.get('worklist') === '1';
@@ -301,6 +325,8 @@ export function MarketSurface() {
   const [productId, setProductId] = useState('');
   const [confirmUrl, setConfirmUrl] = useState('');
   const [confirmSeed, setConfirmSeed] = useState<Proposal | null>(null);
+  const [bulkPair, setBulkPair] = useState('');
+  const [bulkReviewed, setBulkReviewed] = useState<Proposal[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -338,10 +364,20 @@ export function MarketSurface() {
   const intelQuery = useListingIntelligence();
   const intel = intelQuery.data;
   const { data: proposals } = useQuery({
-    queryKey: ['listing-capture', 'proposals'],
+    queryKey: ['listing-capture', 'proposals', proposalCustomer, proposalSite],
     queryFn: ({ signal }) =>
-      apiGet<{ items: Proposal[] }>('/api/v1/listing-capture/proposals?status=all', { signal }),
+      apiGet<{ items: Proposal[] }>(`/api/v1/listing-capture/proposals?status=all${proposalCustomer && proposalSite ? `&customer_id=${encodeURIComponent(proposalCustomer)}&site_key=${encodeURIComponent(proposalSite)}` : ''}`, { signal }),
+    enabled: !proposalScopeInvalid,
   });
+  const suggestionGroups = useMemo(() => {
+    const groups = new Map<string, Proposal[]>();
+    for (const proposal of proposals?.items ?? []) {
+      if (proposal.status !== 'proposed' || !proposal.suggested_url || proposal.product_id == null || proposal.editable === false) continue;
+      const key = `${proposal.customer_id}:${proposal.marketplace}`;
+      groups.set(key, [...(groups.get(key) ?? []), proposal]);
+    }
+    return groups;
+  }, [proposals]);
   const { data: observations } = useQuery({
     queryKey: ['listing-capture', 'observations'],
     queryFn: ({ signal }) =>
@@ -561,15 +597,16 @@ export function MarketSurface() {
 
   const createMut = useMutation({
     mutationFn: () =>
-      apiPost('/api/v1/listing-capture/listings', {
+      apiPost<RegistrationResult>('/api/v1/listing-capture/listings', {
         customer_id: Number(customerId),
         url: url.trim(),
         marketplace,
         product_id: productId.trim() ? Number(productId) : null,
       }),
-    onSuccess: async () => {
+    onSuccess: async (result) => {
       setAddOpen(false);
       setUrl('');
+      setToast(activationMessage(result?.setup_dispatches, !productId.trim()));
       await qc.invalidateQueries({ queryKey: ['listing-capture'] });
     },
   });
@@ -577,12 +614,15 @@ export function MarketSurface() {
     mutationFn: (file: File) => {
       const fd = new FormData();
       fd.append('file', file);
-      return apiPostFormData<{ created: number; row_flags?: unknown[] }>(
+      return apiPostFormData<{ created: number; row_flags?: unknown[]; setup_dispatches?: SetupDispatch[] }>(
         '/api/v1/listing-capture/listings/import-csv',
         fd,
       );
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['listing-capture'] }),
+    onSuccess: (result) => {
+      setToast(`${result.created} listings saved. ${result.row_flags?.length ?? 0} rows need review.${result.created > 0 ? ` ${activationMessage(result.setup_dispatches)}` : ''}`);
+      return qc.invalidateQueries({ queryKey: ['listing-capture'] });
+    },
   });
   const pollMut = useMutation({
     mutationFn: (listingIds?: number[]) =>
@@ -591,18 +631,32 @@ export function MarketSurface() {
   });
   const confirmMut = useMutation({
     mutationFn: () =>
-      apiPost(`/api/v1/listing-capture/proposals/${confirmSeed!.id}/confirm`, { url: confirmUrl }),
-    onSuccess: async () => {
+      apiPost<RegistrationResult>(`/api/v1/listing-capture/proposals/${confirmSeed!.id}/confirm?customer_id=${confirmSeed!.customer_id}&site_key=${encodeURIComponent(confirmSeed!.marketplace)}`, {
+        url: confirmUrl,
+        reviewed: reviewedProposal(confirmSeed!),
+      }),
+    onSuccess: async (result) => {
+      setToast(activationMessage(result?.setup_dispatches, confirmSeed?.product_id == null));
       setConfirmSeed(null);
-      setToast('Listing added to the registry and scheduled for its first fetch.');
       await qc.invalidateQueries({ queryKey: ['listing-capture'] });
     },
   });
   const rejectProposal = useMutation({
-    mutationFn: (id: number) => apiPost(`/api/v1/listing-capture/proposals/${id}/reject`, {}),
+    mutationFn: (proposal: Proposal) => apiPost(`/api/v1/listing-capture/proposals/${proposal.id}/reject?customer_id=${proposal.customer_id}&site_key=${encodeURIComponent(proposal.marketplace)}`, {}),
     onSuccess: () => {
       setToast('Proposal rejected — the feed id is remembered so it is not re-proposed.');
       void qc.invalidateQueries({ queryKey: ['listing-capture'] });
+    },
+  });
+  const confirmSuggested = useMutation({
+    mutationFn: (reviewed: Proposal[]) => apiPost<RegistrationResult & { confirmed: number; skipped: unknown[]; proposed_remaining: number }>(
+      `/api/v1/listing-capture/proposals/confirm-suggested?customer_id=${reviewed[0].customer_id}&site_key=${encodeURIComponent(reviewed[0].marketplace)}`,
+      { reviewed: reviewed.map(reviewedProposal) },
+    ),
+    onSuccess: async (result) => {
+      setBulkReviewed([]);
+      setToast(`${result.confirmed} confirmed. ${result.proposed_remaining} proposals remain.${result.confirmed > 0 ? ` ${activationMessage(result.setup_dispatches)}` : ' Review the current proposals before retrying.'}`);
+      await qc.invalidateQueries({ queryKey: ['listing-capture'] });
     },
   });
   const approve = useMutation({
@@ -928,7 +982,7 @@ export function MarketSurface() {
             <Button variant="outlined" size="small" href="/reports">
               Open in Reports
             </Button>
-            <Button variant="outlined" size="small" onClick={() => fileRef.current?.click()}>
+            <Button variant="outlined" size="small" disabled={!steward.allowed} onClick={() => fileRef.current?.click()}>
               Import CSV
             </Button>
             <input
@@ -939,10 +993,10 @@ export function MarketSurface() {
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 e.target.value = '';
-                if (f) importMut.mutate(f);
+                if (f && steward.allowed) importMut.mutate(f);
               }}
             />
-            <Button variant="contained" size="small" onClick={() => setAddOpen(true)} data-testid="market-add-listing">
+            <Button variant="contained" size="small" disabled={!steward.allowed} onClick={() => setAddOpen(true)} data-testid="market-add-listing">
               Add listing
             </Button>
           </>
@@ -951,7 +1005,7 @@ export function MarketSurface() {
         {lens === 'listings' || lens === 'history' ? (
           <Stack spacing={2} sx={{ mt: 2 }} data-testid="market-listings-lens">
             <Typography variant="body2" color="text.secondary" data-testid="listing-last-check">
-              Checks run every 30 minutes while this computer is running. Last check:{' '}
+              Last check:{' '}
               {lastCheckText}.
             </Typography>
             {intelQuery.failed ? (
@@ -1413,7 +1467,29 @@ export function MarketSurface() {
               Retailer sell-through feeds carry listing ids. CIP proposes them for the registry; a steward confirms.
               Same governance boundary as every other master-data proposal — nothing is auto-created.
             </Alert>
+            {proposalScopeInvalid ? <Alert severity="warning" action={<Button onClick={() => setParams({ proposal_customer: null, proposal_site: null })}>All proposals</Button>}>Choose both a customer and site to review a specific pair.</Alert> : null}
+            {proposalCustomer && proposalSite ? (
+              <Stack direction="row" alignItems="center" spacing={1}>
+                <Typography variant="body2">{customerName.get(Number(proposalCustomer)) ?? proposalCustomer} · {proposalSite}</Typography>
+                <Button size="small" onClick={() => setParams({ proposal_customer: null, proposal_site: null })}>All proposals</Button>
+              </Stack>
+            ) : null}
             <Panel title="Proposed listings" subtitle={`${counts.proposals} waiting`} flush>
+              {suggestionGroups.size > 0 ? (
+                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ p: 1.5 }}>
+                  <TextField select label="Customer and site" size="small" value={bulkPair}
+                    onChange={(event) => setBulkPair(event.target.value)} sx={{ minWidth: 260 }}>
+                    <MenuItem value="">Select a pair</MenuItem>
+                    {[...suggestionGroups].map(([key, group]) => (
+                      <MenuItem key={key} value={key}>{customerName.get(group[0].customer_id) ?? group[0].customer_id} · {group[0].marketplace} ({group.length})</MenuItem>
+                    ))}
+                  </TextField>
+                  <Button disabled={!steward.allowed || !suggestionGroups.has(bulkPair)} variant="outlined"
+                    onClick={() => { confirmSuggested.reset(); setBulkReviewed((suggestionGroups.get(bulkPair) ?? []).slice(0, 500)); }}>
+                    Review suggested links
+                  </Button>
+                </Stack>
+              ) : null}
               <Box sx={{ overflowX: 'auto' }}>
                 <Table size="small" sx={{ '& td, & th': { py: 0.7 } }}>
                   <TableHead>
@@ -1460,14 +1536,15 @@ export function MarketSurface() {
                               <Stack direction="row" spacing={0.5} justifyContent="flex-end">
                                 <Button
                                   size="small"
-                                  disabled={rejectProposal.isPending}
-                                  onClick={() => rejectProposal.mutate(p.id)}
+                                  disabled={!steward.allowed || p.editable === false || rejectProposal.isPending}
+                                  onClick={() => rejectProposal.mutate(p)}
                                 >
                                   Reject
                                 </Button>
                                 <Button
                                   size="small"
                                   variant="contained"
+                                  disabled={!steward.allowed || p.editable === false}
                                   onClick={() => {
                                     setConfirmSeed(p);
                                     setConfirmUrl(p.suggested_url?.trim() || '');
@@ -1946,7 +2023,7 @@ export function MarketSurface() {
           <Button onClick={() => setAddOpen(false)}>Cancel</Button>
           <Button
             variant="contained"
-            disabled={!url.trim() || !marketplace || createMut.isPending}
+            disabled={!steward.allowed || !url.trim() || !marketplace || createMut.isPending}
             onClick={() => createMut.mutate()}
           >
             Save
@@ -1967,11 +2044,30 @@ export function MarketSurface() {
           <Button onClick={() => setConfirmSeed(null)}>Cancel</Button>
           <Button
             variant="contained"
-            disabled={!confirmUrl.trim() || confirmMut.isPending}
+            disabled={!steward.allowed || confirmSeed?.editable === false || !confirmUrl.trim() || confirmMut.isPending}
             onClick={() => confirmMut.mutate()}
           >
             Confirm → create listing
           </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={bulkReviewed.length > 0} onClose={() => setBulkReviewed([])} fullWidth maxWidth="md">
+        <DialogTitle>Confirm {bulkReviewed.length} suggested links</DialogTitle>
+        <DialogContent dividers>
+          {bulkReviewed[0] ? <Typography variant="body2" sx={{ mb: 1 }}>{bulkReviewed[0].marketplace} · {customerName.get(bulkReviewed[0].customer_id) ?? bulkReviewed[0].customer_id}</Typography> : null}
+          <Stack spacing={1}>
+            {bulkReviewed.map((row) => <Box key={row.id}>
+              <Typography variant="body2">{row.product_name ?? row.product_sku ?? row.external_id}</Typography>
+              <Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>{row.suggested_url}</Typography>
+            </Box>)}
+          </Stack>
+          {confirmSuggested.isError ? <Alert severity="error">{String((confirmSuggested.error as Error)?.message)}</Alert> : null}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setBulkReviewed([])}>Cancel</Button>
+          <Button variant="contained" disabled={!steward.allowed || confirmSuggested.isPending || bulkReviewed.length === 0}
+            onClick={() => confirmSuggested.mutate(bulkReviewed)}>Confirm suggested links</Button>
         </DialogActions>
       </Dialog>
 

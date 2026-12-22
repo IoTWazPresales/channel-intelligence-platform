@@ -60,6 +60,24 @@ def _stub_listing_render(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _live_fetch_follows_test_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This module is no-live-HTTP unless a test sets CIP_LISTING_LIVE_FETCH.
+
+    ``listing_live_fetch_enabled`` also reads ``cip_listing_live_fetch`` from API
+    Settings. A developer ``.env`` must not turn these cases into live fetches.
+    """
+    import os
+
+    def _enabled() -> bool:
+        return os.environ.get("CIP_LISTING_LIVE_FETCH", "").strip().lower() in ("1", "true", "on")
+
+    monkeypatch.setattr(
+        "app.services.listing_capture.observation.listing_live_fetch_enabled",
+        _enabled,
+    )
+
+
 @pytest.fixture()
 def db_session():
     url = _sync_url()
@@ -492,6 +510,8 @@ def test_probe_refused_with_403_is_recorded_warned_and_shown_in_health(
 
     def http_get(url, headers=None):
         calls.append(url)
+        if url.endswith("/robots.txt"):
+            return 200, "User-agent: *\nDisallow:"
         return 403, "<html>forbidden</html>"
 
     store = MemorySitePauseStore()
@@ -500,7 +520,7 @@ def test_probe_refused_with_403_is_recorded_warned_and_shown_in_health(
             db_session, tenant_id=tenant, http_get=http_get, run_store=store
         )
 
-    assert calls == [listing.url]
+    assert calls == ["https://shop-a.example.test/robots.txt", listing.url]
     entry = next(row for row in report["needs_pattern"] if row["customer_id"] == customer.id)
     assert entry["probe"] == {
         "corroborated": False,
@@ -541,7 +561,10 @@ def test_probe_refused_with_403_is_recorded_warned_and_shown_in_health(
             "listings": 1,
             "reason": "no_reader_configured",
             "missing_fields": ["adapter_key"],
-            "last_probes": site["probes"],
+            "last_probes": [
+                {key: value for key, value in probe.items() if key != "listing_id"}
+                for probe in site["probes"]
+            ],
         }
     ]
     assert health["last_poll_run"] == {

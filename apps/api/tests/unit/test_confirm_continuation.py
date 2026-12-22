@@ -290,6 +290,7 @@ def test_setup_endpoint_still_reports_enqueue_failure(monkeypatch) -> None:
 
 
 def test_health_shows_queued_continuation_before_setup_finishes(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.listing_capture.activation.pending_activations", lambda *_a, **_k: [])
     store = MemorySitePauseStore()
     autoconfig_schedule.save_pair_continuation(
         TENANT,
@@ -311,6 +312,50 @@ def test_health_shows_queued_continuation_before_setup_finishes(monkeypatch) -> 
     assert pair["continuation_status"] == "queued"
     assert pair["setup_reason"] == "Reader setup is queued"
     assert "Set up the reader" not in (pair.get("next_action") or "")
+
+
+def test_health_omits_worker_listing_ids_and_markers(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.listing_capture.activation.pending_activations", lambda *_a, **_k: [])
+    store = MemorySitePauseStore()
+    autoconfig_schedule.save_pair_continuation(
+        TENANT,
+        18,
+        "computermania-co-za",
+        {
+            "status": "finished",
+            "queued_at": NOW.isoformat(),
+            "finished_at": NOW.isoformat(),
+            "poll": {
+                "status": "partial",
+                "listing_ids": [777],
+                "observed_ids": [],
+                "failed_ids": [777],
+                "remaining_ids": [777],
+                "observed_markers": {"777": "secret-marker"},
+                "batches": [{"listing_ids": [777], "status": "failed"}],
+                "outcomes": {"777": "error"},
+            },
+        },
+        store=store,
+    )
+    monkeypatch.setattr(autoconfig, "_configure_tenant", lambda *_a, **_k: [])
+    monkeypatch.setattr(autoconfig, "_site_health", lambda *_a, **_k: [])
+    monkeypatch.setattr(
+        "app.services.listing_capture.coverage.customer_coverage", lambda *_a, **_k: {}
+    )
+    monkeypatch.setattr(autoconfig, "_last_poll_run", lambda *_a, **_k: None)
+    monkeypatch.setattr(autoconfig, "_last_autoconfigure_run", lambda *_a, **_k: None)
+    health = autoconfig.capture_health(object(), tenant_id=TENANT, run_store=store)
+    dumped = str(health)
+    assert "777" not in dumped
+    assert "secret-marker" not in dumped
+    pair = health["pair_setup"][0]
+    poll = pair["continuation"]["poll"]
+    assert poll["status"] == "read_failed"
+    assert "listing_ids" not in poll
+    assert "observed_markers" not in poll
+    assert poll["intended_count"] == 1
+    assert poll["outstanding_count"] == 1
 
 
 def test_on_demand_setup_polls_only_the_pair_listings(monkeypatch) -> None:

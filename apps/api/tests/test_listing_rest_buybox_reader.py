@@ -211,13 +211,15 @@ def test_record_observation_reads_the_data_endpoint_not_the_listing_html() -> No
 
 def test_record_observation_known_page_id_rewrites_url_without_canonical() -> None:
     session = _session(None)
-    listing = _listing(id=53, url=f"{REST_HOST}/ID225185639", meta_json={"page_id": "99667176"})
+    url = f"{REST_HOST}/old-style-product"
+    listing = _listing(id=53, url=url, meta_json={"page_id": "99667176", "page_id_destination": [url, 1]})
     details = _details()
+    details["buybox"]["plid"] = 99667176
     details.pop("desktop_href")
     details.pop("seo")
     record_observation(session, listing, http_get=_get({_details_url("99667176"): (200, json.dumps(details))}), site=SITE)
     assert listing.url == f"{REST_HOST}/x/ID99667176"
-    assert listing.meta_json["original_url"] == f"{REST_HOST}/ID225185639"
+    assert listing.meta_json["original_url"] == url
     assert listing.meta_json["url_verified_at"]
 
 
@@ -244,16 +246,17 @@ def test_record_observation_uncorroborated_barcode_hit_does_not_rewrite() -> Non
     )
     record_observation(session, listing, http_get=http_get, site=SITE)
     assert listing.url == f"{REST_HOST}/ID222547542"
-    assert "url_verified_at" not in listing.meta_json
+    assert "url_verified_at" not in (listing.meta_json or {})
 
 
 def test_record_observation_url_conflict_does_not_rewrite_or_verify() -> None:
     session = _session(None)
     session.scalar.return_value = 69
-    listing = _listing(id=73, url=f"{REST_HOST}/ID234153078", meta_json={"page_id": "98174082"})
+    url = f"{REST_HOST}/old-style-product"
+    listing = _listing(id=73, url=url, meta_json={"page_id": "98174082", "page_id_destination": [url, 1]})
     obs = record_observation(session, listing, http_get=_get({_details_url("98174082"): (200, json.dumps(_details()))}), site=SITE)
-    assert obs.parse_status == "ok"
-    assert listing.url == f"{REST_HOST}/ID234153078"
+    assert obs.parse_status == "parse_failed" and obs.extracted_price is None
+    assert listing.url == url
     assert listing.meta_json["url_conflict_listing_id"] == 69
     assert "url_verified_at" not in listing.meta_json
     assert "original_url" not in listing.meta_json

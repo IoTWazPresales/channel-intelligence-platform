@@ -135,10 +135,57 @@ def page_facts_from_json(data: dict[str, Any]) -> dict[str, list[str]]:
     return {"barcodes": barcodes, "models": models, "stock_codes": stock}
 
 
+def barcodes_conflict(page_values: Iterable[Any], product_values: Iterable[Any]) -> bool:
+    """True when both sides claim barcodes and none of them match."""
+    page_keys = {barcode_key(v) for v in page_values}
+    page_keys.discard("")
+    product_keys = {barcode_key(v) for v in product_values}
+    product_keys.discard("")
+    return bool(page_keys and product_keys and page_keys.isdisjoint(product_keys))
+
+
 def corroboration(page: dict[str, Any], product: Any) -> str | None:
-    """Return ``barcode`` or ``model`` for exact identity evidence. Stock codes do not count."""
+    """Return ``barcode`` or ``model`` for exact identity evidence. Stock codes do not count.
+
+    A conflicting barcode never falls through to a matching model.
+    """
     if barcodes_match(page.get("barcodes") or [], product_barcodes(product)):
         return "barcode"
+    if barcodes_conflict(page.get("barcodes") or [], product_barcodes(product)):
+        return None
     if models_match(page.get("models") or [], product_models(product)):
         return "model"
     return None
+
+
+def catalogue_corroboration(
+    session: Any,
+    tenant_id: str | None,
+    product: Any,
+    facts: dict[str, Any],
+    *,
+    index: Any = None,
+) -> str | None:
+    """Barcode precedence plus unique tenant catalogue identity.
+
+    Pairwise corroboration is the first gate. When a real session or catalogue
+    index is available, the page must also identify this product uniquely.
+    """
+    how = corroboration(facts, product)
+    if how is None:
+        return None
+    product_id = getattr(product, "id", None)
+    if product_id is None:
+        return how
+    from sqlalchemy.orm import Session
+
+    from app.services.listing_capture.web_discovery.linking import AUTO_LINK, CatalogueIndex, decide
+
+    if index is None:
+        if not isinstance(session, Session) or not tenant_id:
+            return how
+        index = CatalogueIndex.load_for_apply(session, str(tenant_id))
+    decision = decide(facts, index, expected_product_id=int(product_id))
+    if decision.outcome != AUTO_LINK or decision.product_id != int(product_id):
+        return None
+    return "barcode" if decision.how == "gtin" else "model"
