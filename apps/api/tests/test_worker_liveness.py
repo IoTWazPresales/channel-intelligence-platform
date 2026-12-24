@@ -68,6 +68,15 @@ def test_heartbeat_lists_what_the_worker_runs_and_holds_and_expires() -> None:
     assert json.loads(r.kv[key])["pid"] and r.expiry[key] == liveness.HEARTBEAT_TTL_S
 
 
+def test_heartbeat_names_the_database_tasks_write_to_and_never_the_url() -> None:
+    from app.db.session_sync import sync_engine
+
+    r = FakeRedis()
+    payload = liveness.publish_heartbeat(r, "n")
+    assert payload["database"] == sync_engine.url.database
+    assert "://" not in r.kv[liveness.HEARTBEAT_PREFIX + "n"]
+
+
 def test_signals_keep_the_heartbeat_current_between_beats() -> None:
     liveness._track("t-1", reserved=True)
     liveness._track("t-1", active=True, reserved=True)

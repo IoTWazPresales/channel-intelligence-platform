@@ -29,6 +29,11 @@ def test_a_busy_worker_with_a_fresh_heartbeat_is_ready():
     assert out["ok"] is True and out["beats"][0]["pid"] == 42 and out["beats"][0]["age_s"] == 10.0
 
 
+def test_the_database_the_worker_reports_is_passed_on_and_absent_means_unknown():
+    out = lc.check(None, 45, client=_Redis([{**_beat(5, pid=1), "database": "cip_x"}, _beat(10, pid=2)]), now=NOW)
+    assert [b["database"] for b in out["beats"]] == ["cip_x", None]
+
+
 def test_a_heartbeat_from_before_the_restart_or_too_old_does_not_count():
     since = NOW - timedelta(seconds=20)
     assert lc.check(since, 45, client=_Redis([_beat(30)]), now=NOW)["reason"] == "no_fresh_heartbeat"

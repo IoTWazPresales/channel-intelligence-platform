@@ -26,6 +26,10 @@
 #     CIP_LISTING_CAPTURE_SCHEDULE=1 and CIP_LISTING_LIVE_FETCH=1, so listing-capture-poll
 #     checks listings every 30 min. The API and web do not get them. status.json "env"
 #     reports what the running worker was given.
+#   - Database (24 Dec 2026): app settings inherited from the calling shell (DATABASE_URL*, REDIS_URL, CELERY_*,
+#     LOCAL_STORAGE_PATH, CIP_*) are dropped at start, so the children read apps/api/.env. The API's and worker's
+#     actual database must be the one .env names: a mismatch is 'unhealthy' and closes the public tunnel. It is
+#     not restarted by itself, so an edit of .env cannot move the live stack to another database unnoticed.
 
 $ErrorActionPreference = 'Continue'
 
@@ -63,6 +67,11 @@ $TunnelLogTailBytes       = 65536             # how much of the cloudflared log 
 # Worker-only env for listing polling; values match the API's truthy parse (1/true/on).
 $WorkerListingEnv  = [ordered]@{ CIP_LISTING_CAPTURE_SCHEDULE = '1'; CIP_LISTING_LIVE_FETCH = '1' }
 $Utf8NoBom         = New-Object System.Text.UTF8Encoding($false)
+
+# Without these checks the stack must not start at all.
+try { . (Join-Path $PSScriptRoot 'cip-database-lib.ps1') } catch { Write-Error "cip-database-lib.ps1: $_"; exit 1 }
+if (-not (Get-Command Clear-InheritedSettings -ErrorAction SilentlyContinue)) { exit 1 }
+$DroppedSettings = @(Clear-InheritedSettings)
 
 New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 
@@ -333,6 +342,7 @@ function New-Component {
         ConsecutiveRestarts = 0; NextStartAt = [datetime]::MinValue
         LastStart = $null; LastHealthy = $null; EverHealthy = $false
         Held = $false; Log = $null; ErrLog = $null; MetricsPort = $null; ListingEnv = $null
+        Database = $null; DatabaseCheckedAt = $null
     }
 }
 
@@ -398,6 +408,8 @@ function Clear-Process {
     $Comp.StartTime = $null
     $Comp.Adopted = $false
     $Comp.ListingEnv = $null
+    $Comp.Database = $null
+    $Comp.DatabaseCheckedAt = $null
 }
 
 function Test-InGrace {
@@ -530,6 +542,29 @@ function Invoke-Redis {
     Set-State $c 'unhealthy' 'started but PING still failing'
 }
 
+function Update-WorkerDatabase {
+    # The database the running worker reports in its heartbeat. A process cannot change it, so ask only until known
+    # (at most once a minute: each question starts a Python process).
+    param($Comp, $All)
+    if ($Comp.Database) { return }
+    $now = Get-Date
+    if ($Comp.DatabaseCheckedAt -and ($now - $Comp.DatabaseCheckedAt).TotalSeconds -lt 60) { return }
+    $Comp.DatabaseCheckedAt = $now
+    $pids = @(Find-Procs $All 'python.exe' @('app.worker.celery_app worker') | ForEach-Object { [int]$_.ProcessId })
+    Push-Location $apiDir
+    try { $out = (& $py -m app.worker.liveness_check 2>$null) -join "`n" } catch { $out = '' } finally { Pop-Location }
+    $Comp.Database = Select-WorkerDatabase $out $pids
+    if ($Comp.Database) { Write-Log ("worker: database {0}" -f $Comp.Database) }
+}
+
+function Get-LiveDatabaseProblem {
+    # API or worker on another database than apps/api/.env names. Unknown is not a mismatch.
+    $expected = Get-EnvFileDatabase $envFile
+    $problem = Get-DatabaseProblem $expected $Components.api.Database 'the API'
+    if (-not $problem) { $problem = Get-DatabaseProblem $expected $Components.worker.Database 'the worker' }
+    return $problem
+}
+
 function Invoke-Worker {
     param($All)
     $c = $Components.worker
@@ -550,7 +585,13 @@ function Invoke-Worker {
         return
     }
     if ($alive) {
-        if ($workers.Count -eq 1 -and $beats.Count -eq 1) { Set-Healthy $c ("wrapper pid {0}; {1}" -f $c.Pid, $counts); return }
+        if ($workers.Count -eq 1 -and $beats.Count -eq 1) {
+            Update-WorkerDatabase $c $All
+            $problem = Get-DatabaseProblem (Get-EnvFileDatabase $envFile) $c.Database 'the worker'
+            if ($problem) { Set-State $c 'unhealthy' "$problem. Fix it, then: cip-supervisor-stop.ps1 -Component worker -Restart"; return }
+            Set-Healthy $c ("wrapper pid {0}; {1}; database {2}" -f $c.Pid, $counts, $(if ($c.Database) { $c.Database } else { 'unknown' }))
+            return
+        }
         if (Test-InGrace $c) { Set-State $c 'starting' $counts; return }
         $c.Fails++
         if ($c.Fails -lt $c.FailLimit) { Set-State $c 'unhealthy' ("wrong process count ({0}); {1}/{2}" -f $counts, $c.Fails, $c.FailLimit); return }
@@ -580,6 +621,9 @@ function Invoke-Api {
     $status = Get-HttpStatus 'http://127.0.0.1:8001/health'
     $alive = Test-CompAlive $c
     if ($status -eq 200) {
+        # Asked every cycle: this is what the API's own connection answers, not what it was given.
+        $database = Get-ReadyDatabase (Get-HttpResult -Url 'http://127.0.0.1:8001/health/ready' -ReadBody).Body
+        $problem = Get-DatabaseProblem (Get-EnvFileDatabase $envFile) $database 'the API'
         if (-not $alive) {
             $l = Get-Listeners 8001 | Select-Object -First 1
             $owner = $null
@@ -588,13 +632,18 @@ function Invoke-Api {
             elseif ($l) {
                 # Windows still names a dead PID and no live child of it matches: nothing to adopt.
                 Clear-Process $c
+                $c.Database = $database
+                if ($problem) { Set-State $c 'unhealthy' $problem; return }
                 Set-Healthy $c ("/health 200; listener owner pid {0} has no live process" -f $l.OwningProcess)
                 return
             }
         }
-        Set-Healthy $c ("/health 200; pid {0}" -f $c.Pid)
+        $c.Database = $database
+        if ($problem) { Set-State $c 'unhealthy' "$problem. Fix it, then: cip-supervisor-stop.ps1 -Component api -Restart"; return }
+        Set-Healthy $c ("/health 200; pid {0}; database {1}" -f $c.Pid, $(if ($database) { $database } else { 'unknown' }))
         return
     }
+    $c.Database = $null
     $listeners = @(Get-Listeners 8001)
     if ($alive -and (Test-InGrace $c)) { Set-State $c 'starting' ("/health {0}" -f $status); return }
     if ($alive -or $listeners.Count -gt 0) {
@@ -745,7 +794,8 @@ function Get-TunnelGate {
     if ($s -ne 200) { return "web /login is $s, expected 200" }
     $s = Get-HttpStatus 'http://127.0.0.1:3000/api/v1/auth/me' 10
     if ($s -ne 401) { return "web proxy /api/v1/auth/me is $s, expected 401" }
-    return $null
+    # To open, the API must be seen on the right database; not knowing is not enough.
+    return (Get-DatabaseProblem (Get-EnvFileDatabase $envFile) $Components.api.Database 'the API' -RequireKnown)
 }
 
 function Get-MetricsPort {
@@ -872,6 +922,17 @@ function Invoke-Tunnel {
         Stop-AllTunnels $evidence
         $tunnel.Hostname = $null
         Set-State $c 'closed' "auth open: $evidence"
+        return
+    }
+    # Not latched: the tunnel opens again through Get-TunnelGate once the database is right.
+    $problem = Get-LiveDatabaseProblem
+    if ($problem) {
+        if (@(Get-NamedTunnels $All).Count -gt 0 -or @(Get-QuickTunnels $All).Count -gt 0) {
+            Write-Log "tunnel: CLOSING the public tunnel - $problem"
+            Stop-AllTunnels $problem
+        }
+        $tunnel.Hostname = $null
+        Set-State $c 'closed' $problem
         return
     }
 
@@ -1056,6 +1117,11 @@ function Write-Status {
             blocked_reason = $blockedReason; blocked_since = (Format-Time $tunnel.BlockedSince)
             next_fresh_attempt = (Format-Time $tunnel.BlockedRetryAt)
         }
+        # Names only. api: what /health/ready answered; worker: what its heartbeat reports; null = not known.
+        database = [ordered]@{
+            expected = (Get-EnvFileDatabase $envFile).Name; api = $Components.api.Database
+            worker = $Components.worker.Database; problem = (Get-LiveDatabaseProblem)
+        }
         # What the running worker was given at launch (null when adopted or not running: not known).
         env = [ordered]@{
             scope = 'worker'
@@ -1190,6 +1256,8 @@ $script:Cycle = 0
 Set-Content -Path $pidFile -Value $PID -Encoding ASCII
 Write-Log ("supervisor started, pid {0}, repo {1}; CIP_LISTING_LIVE_FETCH present={2}, CIP_LISTING_CAPTURE_SCHEDULE present={3}" -f `
     $PID, $repo, [bool]$env:CIP_LISTING_LIVE_FETCH, [bool]$env:CIP_LISTING_CAPTURE_SCHEDULE)
+Write-Log ("database in apps/api/.env: {0}; inherited settings dropped: {1}" -f (Get-EnvFileDatabase $envFile).Name, `
+    $(if ($DroppedSettings.Count -gt 0) { $DroppedSettings -join ', ' } else { 'none' }))
 
 $exitRequested = $false
 try {

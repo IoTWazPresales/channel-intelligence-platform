@@ -19,7 +19,8 @@
 #      then wait until status.json shows it healthy with a launch after the request.
 #   6. GET http://127.0.0.1:8001/health/ready must be 200; a worker heartbeat written after the worker
 #      restart, at most 45 s old, from a running pid (BACKLOG-245). `celery inspect ping` is recorded as a
-#      diagnostic only: a busy --pool=solo worker cannot answer it.
+#      diagnostic only: a busy --pool=solo worker cannot answer it. The database that /health/ready and the
+#      heartbeat report must be the one apps/api/.env names; another one, or none, fails the deploy.
 #   7. GET http://127.0.0.1:3000/login twice, -StableSeconds apart (default 60), both answering, with every
 #      component's launch count unchanged between the two checks.
 # With -Execute the record is written as JSON and as a CURRENT.md block under %LOCALAPPDATA%\CIP\deploys\,
@@ -36,6 +37,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'cip-deploy-lib.ps1')
+. (Join-Path $PSScriptRoot 'cip-database-lib.ps1')
 
 $repo       = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $apiDir     = Join-Path $repo 'apps\api'
@@ -75,6 +77,15 @@ function Get-HttpCode {
         if ($e -and $e.Response) { $c = [int]$e.Response.StatusCode; $e.Response.Close(); return $c }
         return 0
     }
+}
+
+function Get-HttpBody {
+    param([string]$Url)
+    try {
+        $r = [System.Net.HttpWebRequest]::Create($Url); $r.AllowAutoRedirect = $false; $r.Timeout = 15000; $r.Proxy = $null
+        $resp = $r.GetResponse()
+        try { return (New-Object System.IO.StreamReader($resp.GetResponseStream())).ReadToEnd() } finally { $resp.Close() }
+    } catch { return $null }
 }
 
 $record = New-DeployRecord -Mode ($(if ($Execute) { 'execute' } else { 'plan' })) -Branch $null
@@ -201,10 +212,10 @@ $deployBody = {
         }
         $st = Read-Status
         $detail = $null
-        if ($st -and $st.components.$c) { $detail = "state=$($st.components.$c.state) launches=$($st.components.$c.launches)" }
+        if ($st -and $st.components.$c) { $detail = "state=$($st.components.$c.state) launches=$($st.components.$c.launches) $($st.components.$c.detail)" }
         if (-not $ok) {
             $record.restarts += [ordered]@{ component = $c; result = 'not healthy'; detail = $detail }
-            Stop-Deploy "$c was not healthy within $HealthyTimeoutSeconds s"
+            Stop-Deploy "$c was not healthy within $HealthyTimeoutSeconds s ($detail)"
         }
         $record.restarts += [ordered]@{ component = $c; result = 'healthy'; detail = $detail }
     }
@@ -214,6 +225,12 @@ $deployBody = {
     $ready = Get-HttpCode "$ApiBase/health/ready"
     $record.api_ready = $ready
     if ($ready -ne 200) { Stop-Deploy "/health/ready answered $ready" }
+    Set-DeployStep $record 'API database'
+    $expectedDb = Get-EnvFileDatabase (Join-Path $apiDir '.env')
+    $record.database_expected = $expectedDb.Name
+    $record.api_database = Get-ReadyDatabase (Get-HttpBody "$ApiBase/health/ready")
+    $problem = Get-DatabaseProblem $expectedDb $record.api_database 'the API' -RequireKnown
+    if ($problem) { Stop-Deploy $problem }
     Set-DeployStep $record 'worker heartbeat'
     $since = $(if ($restartedAt.ContainsKey('worker')) { $restartedAt['worker'] } else { Get-Date }).ToString('o')
     $pidAlive = { param([int]$ProcId) [bool](Get-Process -Id $ProcId -ErrorAction SilentlyContinue) }
@@ -234,6 +251,10 @@ $deployBody = {
         Stop-Deploy "no fresh worker heartbeat since $since : $("$lastOut".Trim())"
     }
     $record.worker_heartbeat = "$($beat.node) pid $($beat.pid) age $($beat.age_s)s"
+    Set-DeployStep $record 'worker database'
+    $record.worker_database = Select-WorkerDatabase $lastOut @([int]$beat.pid)
+    $problem = Get-DatabaseProblem $expectedDb $record.worker_database 'the worker' -RequireKnown
+    if ($problem) { Stop-Deploy $problem }
     # Diagnostic only (BACKLOG-245): a busy solo worker cannot answer control messages.
     Set-DeployStep $record 'celery ping (diagnostic)'
     Push-Location $apiDir

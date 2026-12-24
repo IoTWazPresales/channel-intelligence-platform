@@ -85,6 +85,7 @@ function New-DeployRecord {
         sha_before = $null; sha_after = $null; lockfile_changed = $null; install = 'not run'
         build = 'not run'; build_id_before = $null; build_id_after = $null
         restarts = @(); api_ready = $null; worker_heartbeat = $null; celery_ping = $null
+        database_expected = $null; api_database = $null; worker_database = $null
         web_checks = @(); launches_first = $null; launches_second = $null; launch_problems = @()
         result = 'incomplete'; failure = $null; current_step = $null; failed_step = $null; steps = @(); finished = $null
     }
@@ -98,6 +99,7 @@ function Format-DeployRecord {
     $lines += "- Lockfile changed: $($Record.lockfile_changed); install: $($Record.install); build: $($Record.build); BUILD_ID ``$($Record.build_id_before)`` -> ``$($Record.build_id_after)``."
     foreach ($r in @($Record.restarts)) { $lines += "- Restart $($r.component): $($r.result) ($($r.detail))." }
     $lines += "- /health/ready: $($Record.api_ready); worker heartbeat: $($Record.worker_heartbeat); Celery ping (diagnostic): $($Record.celery_ping)."
+    $lines += "- Database: apps/api/.env names $($Record.database_expected); API uses $($Record.api_database); worker uses $($Record.worker_database)."
     foreach ($w in @($Record.web_checks)) { $lines += "- web 3000 at $($w.at): HTTP $($w.code)." }
     $lines += "- Launch counts: first $(($Record.launches_first | ConvertTo-Json -Compress)), second $(($Record.launches_second | ConvertTo-Json -Compress)); problems: $(@($Record.launch_problems).Count)."
     if (@($Record.steps).Count -gt 0) {

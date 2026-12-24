@@ -6,8 +6,8 @@ The heartbeat in ``app.worker.liveness`` is written by a daemon thread every 15 
 doing, so it is the readiness signal; ping stays a recorded diagnostic.
 
 ``python -m app.worker.liveness_check --since <ISO time> [--max-age 45]`` prints one JSON line:
-``{"ok": bool, "reason": str | null, "beats": [{"node", "pid", "ts", "age_s"}]}`` and exits 0 when at least
-one heartbeat was written at or after ``--since`` and is at most ``--max-age`` seconds old. The caller checks
+``{"ok": bool, "reason": str | null, "beats": [{"node", "pid", "ts", "age_s", "database"}]}`` and exits 0 when at
+least one heartbeat was written at or after ``--since`` and is at most ``--max-age`` seconds old. The caller checks
 that the reported pid is a running process (the deploy script does this on Windows).
 """
 
@@ -48,7 +48,15 @@ def fresh_beats(
         age = (now - ts).total_seconds()
         if age > max_age_s or (since is not None and ts < since):
             continue
-        out.append({"node": beat.get("node"), "pid": int(beat["pid"]), "ts": ts.isoformat(), "age_s": round(age, 1)})
+        out.append(
+            {
+                "node": beat.get("node"),
+                "pid": int(beat["pid"]),
+                "ts": ts.isoformat(),
+                "age_s": round(age, 1),
+                "database": beat.get("database"),
+            }
+        )
     return sorted(out, key=lambda b: b["age_s"])
 
 

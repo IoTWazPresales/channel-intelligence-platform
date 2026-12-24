@@ -100,6 +100,13 @@ def _tracked_ids(bucket: dict[str, float], in_state: set[str]) -> set[str]:
     return set(bucket)
 
 
+def worker_database_name() -> str | None:
+    """Name (never the URL) of the database this process's tasks write to: the supervisor compares it with .env."""
+    from app.db.session_sync import sync_engine
+
+    return sync_engine.url.database
+
+
 def publish_heartbeat(client, node: str) -> dict[str, Any]:
     state_active, state_reserved = local_task_ids()
     in_state = set(state_active) | set(state_reserved)
@@ -109,6 +116,7 @@ def publish_heartbeat(client, node: str) -> dict[str, Any]:
     payload = {
         "node": node,
         "pid": os.getpid(),
+        "database": worker_database_name(),
         "ts": datetime.now(timezone.utc).isoformat(),
         "active": active,
         "reserved": reserved,

@@ -42,6 +42,7 @@ if ($s -and -not $Raw) {
     "$ts supervisor pid=$($s.supervisor.pid) alive=$live state=$($s.supervisor.state) cycle=$($s.supervisor.cycle) heartbeat_age=${age}s started=$($s.supervisor.started)"
     "  link=$($s.link.url) since=$($s.link.since) public_login=$($s.link.public_login) public_me=$($s.link.public_auth_me) checked=$($s.link.public_checked) closed=$($s.link.closed_reason)"
     "  env CIP_LISTING_LIVE_FETCH present=$($s.env.CIP_LISTING_LIVE_FETCH_present) CIP_LISTING_CAPTURE_SCHEDULE present=$($s.env.CIP_LISTING_CAPTURE_SCHEDULE_present)"
+    "  database expected=$($s.database.expected) api=$($s.database.api) worker=$($s.database.worker) problem=$($s.database.problem)"
     foreach ($p in $s.components.PSObject.Properties) {
         "  {0,-7} {1,-10} pid={2,-6} adopted={3,-5} launches={4} last_healthy={5} {6}" -f $p.Name, $p.Value.state, $p.Value.pid, $p.Value.adopted, $p.Value.launches, $p.Value.last_healthy, $p.Value.detail
     }
