@@ -5118,3 +5118,21 @@ Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery f
 
 **Source** — `docs/.tmp/overnight/2026-12-21/consults/*-opus-response.md`; `docs/.tmp/overnight/2026-12-20/consults/sitemap-host-cap-verify-opus-response.md`; `docs/.tmp/overnight/2026-12-20/consults/pair-setup-verify-r7-opus-response.md`.
 
+## BACKLOG-337 — EIF guard denies a read-only check that names a LOCALAPPDATA path inside Python text (open, 24 Dec 2026)
+
+**Idea** — On 24 Dec the guard denied a read-only Bash command with `FOREIGN_PATH: shell text names a path outside declared roots`. The command read the supervisor's `status.json` with `python -c`, building the path from `os.environ['LOCALAPPDATA']` and the text `/CIP/always-on/status.json`. Earlier Bash commands the same day that read logs through `$LOCALAPPDATA/CIP/always-on/logs` were allowed. The likely cause is that the guard takes the path text inside the Python string for an absolute path. That is not confirmed.
+
+**Why** — The live stack keeps its state and logs in `%LOCALAPPDATA%\CIP\always-on`, outside the repo, so a health proof has to read there. The denial stopped the proof after the `d2f24ecf` restart. Deferrable because `scripts/cip-supervisor-status.ps1` reads the same file and is allowed.
+
+**What** — Reproduce the denial with the smallest command and confirm which text triggers it. Then let read-only commands read the always-on state folder, whichever way the path is written.
+
+**Regression traps** — Writes outside the project roots must stay denied. Do not allow all of LOCALAPPDATA: the tunnel token file is under it.
+
+**Behaviour to retain** — `FOREIGN_PATH` for other paths outside the declared roots.
+
+**Out of scope** — The supervisor and its scripts. Other guard codes.
+
+**TRIGGER** — Next EIF repair session.
+
+**Source** — Claude Code session, 24 Dec 2026, proof step after `d2f24ecf`.
+

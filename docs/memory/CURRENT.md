@@ -1,67 +1,61 @@
 # CURRENT state
 
-**Last updated:** 2026-12-21 (Monitored Listings Unit 1 independent PASS and local commit).
-**Branch:** `feat/cpor-import-centre-20261211`. Confirm HEAD with `git rev-parse`. Latest reviewed implementation unit: `83baa85b` (local commit, not pushed or deployed). The last verified live pin was `877d6d79` on the morning six-site run, API pid 32012, worker wrapper pid 39332, web pid 39440. Sol did not restart or deploy services.
-**Database:** read-only preflight returned `current_database=cip`, transaction read-only on, alembic `20261218_0071`. Unit 1 tests used isolated `cip_test` and Redis logical DB 15; no live business writes or retailer requests by Sol. No hand-set reader or restore script.
-**Dev topology:** Windows local. Web `:3000`, API `:8001`, Postgres `:5432` database `cip`, Redis `:6379`. Supervisor running. No Docker.
+## 24 Dec 2026 — live stack back on `cip` and pinned to it (newest; supersedes the 23 Dec supervisor and process ids below)
 
-## Six-site live run (21 Dec, API and worker on `877d6d79`)
+- **Incident:** from the 23 Dec 20:24 supervisor restart until 24 Dec 14:34 SAST the live API and worker ran on `cip_test`, not `cip`. The supervisor was started from a shell whose variables pointed at `cip_test`, and those override `apps/api/.env`. The stack restarted at 23 Dec 20:44 (below) was therefore on `cip_test`. The worker's 14:30 poll on 24 Dec still listed `wd-*` tenants: 0 polled, 28 failed.
+- **Restored:** full restart from a clean PowerShell process at 14:34. No `DATABASE_URL*` was set at User or Machine scope. Read-only on `cip`: `warren_eliason@asus.com` exists and is active; customer code `CSTASYNC-LIVE` does not exist.
+- **Fix `d2f24ecf`** (pushed): the supervisor drops inherited `DATABASE_URL*`, `REDIS_URL`, `CELERY_*`, `LOCAL_STORAGE_PATH` and `CIP_*` at start, so settings for the live stack belong in `apps/api/.env`. `status.json` `database` shows expected, API and worker. A mismatch is unhealthy and closes the public tunnel; it is not restarted automatically. `cip-deploy` fails on a mismatch or an unknown database. Tests: 19 new, 51 deploy and 18 worker heartbeat, all passed. No independent VERIFY was run on this commit.
+- **Proof after the 15:18 restart on `d2f24ecf`:** at 15:21 `/health/ready` and `status.json` expected, API and worker all said `cip`, and all six components were healthy (read independently by Claude, reported by Warren). The 15:30 worker poll fetched listings, with 0 `wd-*` lines in the worker log since the restart; `/health/ready` still said `cip`.
+- **Open:** BACKLOG-337 (EIF guard denied a read-only status check). No migration was run and the web was not rebuilt.
 
-Discover & link `/listing-capture?tab=discovery` after the Amazon rerun. Each pair kept its own stored reason. Other pairs were not overwritten.
+**Last updated:** 2026-12-23 (local stack restarted again at 20:44 after lockout report).
+**Branch:** `feat/cpor-import-centre-20261211`. Confirm HEAD with `git rev-parse`. Latest reviewed implementation is `0afc9a3c` (`listing-capture: ship reviewed Unit 2/3 discovery, activation, and changed-page recovery`), tracking `origin/feat/cpor-import-centre-20261211`. Not promoted to `main`.
+**Database:** live `cip` at alembic `20261218_0071`. This deploy session made no steward writes. Existing listing-capture poll (`CIP_LISTING_CAPTURE_SCHEDULE=1`, `CIP_LISTING_LIVE_FETCH=1`) continued to write observations. Isolated tests used `cip_test`. Historical `wd-*` residue and proof tenant `iso019-77d2c6c1` remain on `cip_test`.
+**Dev topology:** Windows local. Supervisor pid 31244 healthy after 23 Dec 20:44 restart: web `:3000` pid 44324 (`next start`, BUILD_ID `K7wP9KbBuzZaOnu5lQeFO`), API `:8001` listen pid 43452, worker wrapper pid 36396, Redis `:6379`, tunnel pid 29528. Postgres `:5432` was left running. No Docker. Discovery schedule remains off.
 
-| Site | State | Adapter | Discover row | Evidence |
-|---|---|---|---|---|
-| Takealot | (a) | `rest_buybox_json` | Configured / None | Listings 52 and 53. Live pages R 1,599 and R 19,999, both In stock, buy box names no seller. Observations match: 52 at 08:45:14 SAST price 1599 `in_stock` seller null; 53 at 00:27:49 SAST price 19999 `in_stock` seller null. |
-| Incredible Connection | (a) | `html_page` | Configured / None. Search more product pages | Listings 219 and 220, confirmed from feed proposals. Live pages R 2,299 and sale R 12,999, Add to Cart, first-party Incredible. Observations match: 219 at 08:42:37 SAST price 2299 seller Incredible Connection; 220 at 06:23:55 SAST price 12999 seller Incredible Connection. |
-| Game | (b) | empty | This site asks for a human check. CIP will not complete a human check. Set up the reader again after the site serves product pages. | Pair `57:game-co-za` finished 2026-12-21T05:03:55Z, reason `bot_check`. Product HTTP is a script shell; search and the browser hit the human check. CIP did not complete it. |
-| Makro | (b) | empty | robots.txt blocks this path. robots.txt blocks the path CIP needs. CIP will not fetch it. | Pair `15:makro-co-za` finished 2026-12-21T06:26:07Z, reason `robots_blocked`. Product pages can be read when served; later product GETs 307 onto robots-disallowed `/blocked`. CIP did not follow `/blocked`. 0 listings. |
-| Computer Mania | (b) | empty | Site blocks automated checks. Wait until the pause ends, then set up the reader again. | One retry after the earlier pause. Task finished 2026-12-21T06:28:55Z on HTTP 429. Pause until 2026-12-21T07:28:55Z. Pair `18:computermania-co-za` reason `site_paused`. CIP did not fetch the site again. |
-| Amazon | (b) | empty | Listings are not linked to products. Link each listing to a product, then set up the reader again. | 51 listing URLs, 0 linked. Pair `299:amazon` finished 2026-12-21T06:42:35Z, reason `no_listing_with_product_and_url`. Discovery still reports `no_search_url`; the stored next action is the linking step. |
+## Live Discover and registry (23 Dec, rebuilt `0afc9a3c`)
+
+Discover & link `/listing-capture?tab=discovery` after rebuild. Restricted sites were not probed. Search more and Set up reader were not clicked.
+
+| Site | Discover row | Evidence |
+|---|---|---|
+| Hifi | No site yet / Confirm a site | No own site. |
+| Incredible Connection | Configured / None. Search more product pages | Listings 219 and 220 Active. 219 obs 23 Dec 01:00 SAST R 2,299 in stock Incredible Connection; live page R 2,299 Add to Cart. 220 last obs 21 Dec R 12,999 in stock; live sale R 12,999 Add to Cart. Product 3948 is `recent` (7-day interval). |
+| Takealot | Configured / A product page is missing. Search more product pages | 42 stored `dead_link` rows, oldest status 3 Nov. Listing 55 live URL is Takealot 404. Listing 52 Active: obs 23 Dec 01:02 SAST R 1,599 in stock, seller not named; live page R 1,599 Add to Cart. Listing 53 Active: last obs 21 Dec R 19,999 in stock; live page now R 17,899 and Supplier out of stock. Product 9470 is `recent`. |
+| Evetech | Configured / A product page is missing. Search more product pages | 2 stored `dead_link` rows from 22 Dec 12:00 SAST. Listing 120 live URL is Evetech HTTP 404. Listing 76 Active R 13,999 in stock Evetech; live page R 13,999 In Stock With Evetech. Listing 77 Out of stock R 9,999; live page Sold out R 9,999. Products 10726 and 9952 are `recent`; last obs 22 Dec 13:30 SAST. |
+| Game | This site asks for a human check. CIP will not complete a human check. | Unchanged restriction. CIP did not complete it. |
+| Makro | robots.txt blocks this path. CIP will not fetch it. | Unchanged restriction. |
+| Computer Mania | Site blocks automated checks. Wait until the pause ends. | Unchanged restriction. CIP did not fetch the site. |
+| Amazon | Listings are not linked to products. | 51 URLs, 0 linked, 0 open review. Live matching was not run. |
+
+Registry header after the 01:31 SAST poll: 220 monitored listings, 223958 observations, 96 active, 124 out of stock or dead, 91 unlinked. Settings shows Scheduled discovery off; debounce and confirm wait unset. Stock-scope monitoring is on (180 / 7 / 14).
 
 ## What is working
 
-- Confirm or Set up reader runs one `(customer, site)` and stores the reason and next action on that pair.
-- Takealot setup learned `rest_buybox_json` and a details pattern. Incredible setup set `html_page`. Both two-listing price checks match the live pages.
-- Game, Makro, Computer Mania, and Amazon show a specific unread reason and a next action on Discover & link.
-- Robots-blocked search falls through to sitemaps. A product redirect onto a robots-disallowed path stores `robots_blocked`. Existing unlinked listings stay the setup reason when discovery finds no search page.
-
-## Monitored Listings Unit 1 — reviewed and committed in isolation
-
-- Astra `009-rereview`: PASS against the exact 30-file manifest at baseline `3c372615` plus reviewed working changes. Commit `83baa85b` includes only Unit 1; pre-existing proposal endpoint, registry proposal hunks and `test_proposal_auth.py` remain uncommitted for Unit 2. Review exchange in ignored `docs/.tmp/listings-closeout-20261221/`.
-- A pair owns a setup attempt and exact planned/accepted polling chunks. Worker outcomes are recorded after commit; retries preserve the intended IDs, prior observations and exceptions. Distinct Apply cycles can admit newly eligible stock. Publication failure cannot mask a confirmed refusal. Health follows stored outcomes. Confirmation works with scheduling disabled.
-- Evidence: 157 focused, 40 adjacent and 45 additional offline API tests passed (Astra independently reran all 242). Isolated PostgreSQL 5 passed; Redis two-client reservation/claim/recovery proof passed and keys removed. Full web 345 files / 2,238 tests passed, tsc and source-only flat ESLint passed (47 existing warnings); raw workspace lint scans generated ignored `.tmp` files. Isolated Next/Playwright mocked-API recovery journey passed; real broker delivery and live deployment remain unproved.
-- EIF session enforcement confirmed and startup remote closure verification returned `SESSION_CLOSURE_OK` before implementation. Final closure remains separate from Astra review.
-
-## Read-only retailer coverage (21 Dec evening)
-
-Counts from stored local `cip` records, no new retailer requests. Historically observed counts refer to usable HTTP 200 price observations; eligibility also requires a linked product and configured reader. Historical observations do not prove the current storefront.
-
-| Site | Registered URLs | Linked / unlinked | Eligible | Historically observed among eligible | Latest usable eligible observation (SAST) |
-|---|---:|---:|---:|---:|---|
-| Takealot | 79 | 57 / 22 | 57 | 37 | 21 Dec 20:32:52 |
-| Incredible Connection | 2 | 2 / 0 | 2 | 2 | 21 Dec 20:30:03 |
-| Evetech | 88 | 70 / 18 | 70 | 69 | 21 Dec 20:32:57 |
-| Amazon | 51 | 0 / 51 | Reader missing | 0 | — |
-| Game / Makro / Computer Mania | 0 each | 0 / 0 | Reader missing | 0 | — |
-
-Amazon has zero open review items and 51 confirmed, product-less feed seeds. A read-only dry measurement through existing exact GTIN/model and feed-seed rules found all 51 retained successful historical snapshots lacked usable identity. Fresh permitted evidence and the scoped matching workflow are still required before deciding the remaining manual work. Historical Amazon observations are not linked-product coverage. Discovery schedule, debounce and confirmation-wait settings are unset (BACKLOG-279 remains open).
+- Reviewed Unit 2/3 is on the feature branch and on the rebuilt local web/API/worker.
+- Takealot and Incredible remain configured. Active-tier listings 52 and 219 were polled after restart and still match the live pages.
+- Discover now surfaces stored dead listings as “A product page is missing” without exposing listing IDs. The sampled dead Takealot and Evetech URLs are live 404s.
+- Game, Makro, Computer Mania, and Amazon keep their stored unread reasons. Discovery schedule stayed off.
 
 ## In progress / not proven
 
-- Opus VERIFY is unavailable until 23 Dec 15:00 SAST (weekly limit). Units after `d132d50f`, and pair-setup `09ca4312` which last returned PASS WITH FINDINGS, are VERIFY-debt (BACKLOG-336). Promotion to `main` stays gated.
-- Incredible pair record still holds stale `links_need_confirm` text. Discover uses configured health and shows Configured / None.
-- Takealot listing 53 was not re-fetched after 00:27:49 SAST. The live page still shows R 19,999 and In stock.
+- Listing 53 live price and stock have moved since the 21 Dec observation. The next automatic check waits on the 7-day `recent` interval unless Fetch now is used.
+- Amazon remains 51 unlinked / 0 review. Live Amazon matching was not run.
+- Search more was not run against the missing Takealot/Evetech pages.
+- Full web suite still has unrelated Dashboard / Settings / CST failures. Listings tests in that suite passed earlier.
+- Opus VERIFY is unavailable until 23 Dec 15:00 SAST. BACKLOG-336 remains. Promotion to `main` stays gated.
+- Isolated proof processes on `:8765` / `:8011` may still be running; they are not the live stack.
 
 ## Next
 
-1. Monitored Listings Unit 2: proposal authorization, exact identity revalidation, canonical registration and pair-scoped continuation after approved links. Preserve activation decision A.
-2. Unit 3: safe reader transport and pair-scoped unlinked matching, then integrated discovery, activation, monitoring and subsequent-cycle proof. Amazon requires scoped matching against permitted evidence and in-context review.
-3. After 23 Dec 15:00 SAST, run Opus VERIFY on the VERIFY-debt units in BACKLOG-336.
-4. Consolidate live verification approvals after implementation; respect recorded retailer restrictions and BACKLOG-279 schedule authorization.
+1. After 23 Dec 15:00 SAST, run Opus VERIFY on the VERIFY-debt units in BACKLOG-336.
+2. Keep scheduled discovery off until BACKLOG-279 is authorized.
+3. Keep `main` promotion separate until VERIFY-debt is cleared and Warren says promote.
+4. Amazon linking and Search more for missing pages remain separate operator actions.
 
 ## Blockers requiring Warren
 
 - No migration is pending.
 - Do not promote to `main` until VERIFY-debt is cleared and Warren says promote.
 - Game human check and Makro `/blocked` stay unread. CIP will not complete a bot check or fetch a robots-disallowed path.
-- Live business writes, retailer requests, schedule activation, migration, service restart/deployment and main promotion require separate authority. Amazon's recorded linking stage requires engineering completion before a commercial feed or manual-link decision.
+- Discovery schedule activation remains a separate authority (BACKLOG-279).
