@@ -19,6 +19,7 @@ change_paths:
 - docs/**
 - CONTEXT.md
 - AGENTS.md
+- scripts/cip-*.ps1
 - .worktrees/*/apps/api/**
 - .worktrees/*/apps/web/**
 - .worktrees/*/packages/ui/**
