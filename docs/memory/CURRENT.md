@@ -1,6 +1,14 @@
 # CURRENT state
 
-## 24 Dec 2026 — live stack back on `cip` and pinned to it (newest; supersedes the 23 Dec supervisor and process ids below)
+## 24 Dec 2026 — Discover uses every approved name (newest; `95a33f72`, pushed and deployed)
+
+- **What changed:** name search, Preview match and Apply match share one ranked list of the customer's approved names, including each name as written. Alias matches go to review, never auto-accept. The open customer on Discover & link shows the names searched. Related names pairs 11 Hifi and 1910 Hi-Fi Corporation. Import matching keys unchanged. No migration, no writes to `cip`. BACKLOG-312 and 314 done, 313 narrowed.
+- **Live dry run (read only, 1910 simulated as merged into 11):** `hificorp.co.za` came out as review on the approved name "HiFi Corp", found by the app's own search. `hifi.com` stayed rejected; other hi-fi shops were dropped. No search engine refused a request; three quoted name searches returned nothing.
+- **Tests:** API 316 passed on `cip_test`; customer panel 15 passed; `tsc` clean.
+- **Deployed:** web BUILD_ID `a7IP5GxqT_wyqW__soQXc`; full supervisor restart from a clean PowerShell process at 16:26 SAST (supervisor pid 54916). `status.json` and `/health/ready` say `cip` for the API and worker; all six components healthy.
+- **Next (Warren):** preview and merge 11 / 1910 on Related names, then run Discover for Hifi. Previews made before this deploy have no names list, so the panel asks for a new run. Claude reviews `95a33f72` once.
+
+## 24 Dec 2026 — live stack back on `cip` and pinned to it (supersedes the 23 Dec supervisor and process ids below)
 
 - **Incident:** from the 23 Dec 20:24 supervisor restart until 24 Dec 14:34 SAST the live API and worker ran on `cip_test`, not `cip`. The supervisor was started from a shell whose variables pointed at `cip_test`, and those override `apps/api/.env`. The stack restarted at 23 Dec 20:44 (below) was therefore on `cip_test`. The worker's 14:30 poll on 24 Dec still listed `wd-*` tenants: 0 polled, 28 failed.
 - **Restored:** full restart from a clean PowerShell process at 14:34. No `DATABASE_URL*` was set at User or Machine scope. Read-only on `cip`: `warren_eliason@asus.com` exists and is active; customer code `CSTASYNC-LIVE` does not exist.

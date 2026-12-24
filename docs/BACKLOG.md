@@ -4739,7 +4739,9 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 ---
 
-## BACKLOG-312 — Discover: dealer-group and source-alias names as cleaned name variants (open, 17 Dec 2026)
+## BACKLOG-312 — Discover: dealer-group and source-alias names as cleaned name variants (done, 24 Dec 2026)
+
+**Status** — **Done** 24 Dec 2026, `95a33f72`, deployed. `web_discovery/names.py` builds one ranked list per customer (aliases of any scope, merged-in names, dealer groups with the trading-as part first, near-duplicates, then what is left of report labels). The search, Preview match and Apply match all use it, including each name as written. Label words are learned, not listed: a word around the names of two or more customers that is almost never in a customer name. On `cip` they are `q1`–`q4`, `rfp`, `tbd`, `tb`, `fw`, `non`, `allowed`; the 8 reporting customers lose only `q1`–`q4`, `rfp` and `tbd`. An alias match is review only. A key another customer also holds ("Masstores" on Makro and Game) or an alias of three characters or fewer identifies nobody. `MAX_NAME_SEARCHES` is 6 (was 4), with 2 kept for the other names; `MAX_NAME_GUESSES` stays 6 and other names are now guessed after the stored one. Live dry run on `cip`, read only, 1910 simulated as merged into 11: `hificorp.co.za` came out as review, "The domain name matches “HiFi Corp”", with no domain supplied. Not yet run with a real merge: that is Warren's, in Related names. The text below is the original item.
 
 **Idea** — Discover's name variants are the stored name, the name without its legal form, approved global aliases and the names of customers merged into it. The dealer-group names CIP holds (for example the "<legal name> T/A <trade name>" groups on reporting customers) and the source aliases (report tokens such as "Q3 <name> RFP", "RETAIL - <abbr> Q4") are not used. A cleaner would strip report noise (quarter, RFP, RETAIL, period tokens, distributor prefixes) and keep the trade part of a trading-as name, then add only what is left and not already a variant. Same item: approved aliases and merged-in names are searched but not guessed, because the home-page match (preview `build_evidence` and apply `rederive_evidence`) compares the stored name's keys only, so an alias guess could never be kept. Matching the home page against the alias keys too, in both places, would let them be guessed.
 
@@ -4753,6 +4755,8 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 ## BACKLOG-313 — Discover: review-level name-containment signal (open, 17 Dec 2026)
 
+**Status** — The case that raised this ("Hifi" vs a "hificorp" domain) is covered since `95a33f72` (24 Dec 2026) by exact equality with an approved name (BACKLOG-312), with no containment. Still open only for a site whose name CIP does not hold in any form. First remedy there: add the trade name as an alias. "No fuzzy matching" (Warren, 24 Dec) applies to any containment signal, so it needs his decision before it is built.
+
 **Idea** — Identity today is exact: the domain's name part equals a customer key, the leading whole words match, or the home page names the customer by key equality. A host whose name part contains the customer key with a short generic tail ("<name>corp", "<name>online") or a home page title that contains it fails all three. Add a containment signal, using the existing `is_token_prefix_containment` / `containment_score` helpers from the customer normaliser, that can only send a site to review (never auto-accept, never a lookalike winner).
 
 **Why** — The trade name is often the stored name plus a suffix ("Hifi" vs a "hificorp" domain). Exact-only identity drops it as "no exact identity".
@@ -4763,7 +4767,9 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 ---
 
-## BACKLOG-314 — Customer duplicate detection misses hyphen and "Corporation" variants (open, 17 Dec 2026)
+## BACKLOG-314 — Customer duplicate detection misses hyphen and "Corporation" variants (done, 24 Dec 2026)
+
+**Status** — **Done** 24 Dec 2026, `95a33f72`, deployed. Related names uses a separate review-only key (`_spelling_twin_key`); the shared normaliser and `customer_review_keys` are unchanged, so import matching is unchanged. Read-only on `cip`: 179 groups became 181, no pair was lost, and three are new: 11 Hifi / 1910 Hi-Fi Corporation, 1910 / 5466 Hifi Homeless, and 513 / 741 BSN Technical Services. The Duplicates tab still groups by the import key, so these pairs show on Related names only. The merge of 11 and 1910 is Warren's. The text below is the original item.
 
 **Idea** — `normalize_customer_name_for_similarity` keeps hyphens ("hi-fi") and does not strip "Corporation" (the `\bcorp\.?\b` pattern does not match "Corporation"). So 11 "Hifi" and 1910 "Hi-Fi Corporation" (both active) are not flagged by the Duplicates or Related names screens. Proposed: treat a hyphen between letters as joining ("hi-fi" -> "hifi") and add "corporation" to the legal-suffix patterns, behind tests for the existing keys.
 
