@@ -127,17 +127,17 @@ def test_country_not_set_is_never_a_match() -> None:
 
 def test_homepage_match_from_the_organisation_name() -> None:
     home = parse_home(fixture_text("home_org_jsonld.html"))
-    assert scoring.homepage_match(home, ["alphagadgets"]) == {"match": True, "via": "org_name"}
+    assert scoring.homepage_match(home, ["alphagadgets"]) == {"match": True, "via": "org_name", "alias": None}
 
 
 def test_homepage_match_from_og_site_name() -> None:
     home = parse_home(fixture_text("home_locale.html"))
-    assert scoring.homepage_match(home, ["alphagadgets"]) == {"match": True, "via": "og_site_name"}
+    assert scoring.homepage_match(home, ["alphagadgets"]) == {"match": True, "via": "og_site_name", "alias": None}
 
 
 def test_homepage_match_from_a_title_segment() -> None:
     home = parse_home(fixture_text("home_title_segments.html"))
-    assert scoring.homepage_match(home, ["alphagadgets"]) == {"match": True, "via": "title"}
+    assert scoring.homepage_match(home, ["alphagadgets"]) == {"match": True, "via": "title", "alias": None}
     assert scoring.homepage_match(home, ["somethingelse"])["match"] is False
 
 

@@ -93,6 +93,26 @@ function siteHref(domain: string): string {
   return `https://${domain.replace(/^https?:\/\//, '')}`;
 }
 
+/** The names the latest finished preview searched for this customer. */
+function NamesSearched({ customerId }: { customerId: number }) {
+  const current = useDiscoveryCurrent();
+  const previewId = current.data?.run?.status === 'done' ? current.data.run.preview_id : '';
+  const preview = useDiscoveryPreview(previewId);
+  const names = preview.data?.result?.customers
+    .find((row) => row.customer_id === customerId)?.names_searched;
+  let text = 'Run discovery for this customer to see which names are searched.';
+  if (current.isPending || (previewId && preview.isPending)) text = 'Loading the names searched…';
+  else if (current.isError || preview.isError) text = 'The names searched could not be loaded.';
+  else if (names?.length) text = `Names searched in the latest preview: ${names.join(' · ')}`;
+  else if (names) text = 'No names were searched in the latest preview.';
+  return (
+    <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}
+      data-testid={`discover-customer-names-${customerId}`}>
+      {text}
+    </Typography>
+  );
+}
+
 export function DiscoverCustomerBoard() {
   const me = useCurrentUser();
   const canEdit = me.data?.role === 'admin' || me.data?.role === 'steward';
@@ -407,6 +427,7 @@ export function DiscoverCustomerBoard() {
                               {status}
                               {siteKey && (!configured || needsConfirm) ? ` ${nextAction}` : ''}
                             </Typography>
+                            <NamesSearched customerId={customer.id} />
                             <SiteCandidatesQueue customerId={customer.id} />
                             <ListingLinksLens customerId={customer.id} />
                           </Stack>

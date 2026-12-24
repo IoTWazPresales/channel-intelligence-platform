@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from app.services.listing_capture.web_discovery import candidates as cand
+from app.services.listing_capture.web_discovery import names as held
 from app.services.listing_capture.web_discovery import preview, scoring
 from app.services.listing_capture.web_discovery.polite import Fetched
 from app.services.listing_capture.web_discovery.scoring import (
@@ -59,8 +60,7 @@ def test_guesses_are_capped_and_short_labels_are_not_guessed() -> None:
     assert cand.name_guess_hosts("AB", [".zz"]) == []
 
 
-def test_aliases_are_searched_but_not_guessed() -> None:
-    # The home-page match compares the stored name only, so an alias guess could never be kept.
+def test_aliases_are_searched_and_guessed_after_the_stored_name() -> None:
     asked: list[str] = []
     ctx = cand.CustomerContext(customer_id=1, name=NAME, aliases=["Zeta Outlet"])
     search = FakeSearch()
@@ -68,7 +68,8 @@ def test_aliases_are_searched_but_not_guessed() -> None:
         ctx, make_settings(), search=search, resolve=lambda h: asked.append(h) or []
     )
     assert any("Zeta Outlet" in q for q in search.queries)
-    assert asked and not any("zeta" in host for host in asked)
+    assert asked[0].startswith("deltagear") and asked[-1].startswith("zetaoutlet")
+    assert len(asked) <= cand.MAX_NAME_GUESSES
 
 
 def test_only_a_resolving_guess_is_proposed_and_after_the_name_search() -> None:
@@ -240,16 +241,10 @@ class _MergeSession:
 
 def test_names_of_customers_merged_into_the_target_follow_the_chain() -> None:
     session = _MergeSession({1: [(7, "Delta Gear Entry")], 7: [(9, "DELTA GEAR NORTH")]})
-    assert cand.merged_customer_names(session, "t", 1) == ["Delta Gear Entry", "DELTA GEAR NORTH"]
-
-
-def test_merged_in_names_are_capped() -> None:
-    many = [(100 + i, f"Merged {i}") for i in range(40)]
-    names = cand.merged_customer_names(_MergeSession({1: many}), "t", 1)
-    assert len(names) == cand._MAX_ALIASES  # noqa: SLF001
+    assert held.merged_customers(session, "t", 1) == [(7, "Delta Gear Entry"), (9, "DELTA GEAR NORTH")]
 
 
 def test_a_merged_in_name_is_a_name_search_variant() -> None:
-    merged = cand.merged_customer_names(_MergeSession({1: [(7, "Zeta Outlet")]}), "t", 1)
+    merged = [name for _id, name in held.merged_customers(_MergeSession({1: [(7, "Zeta Outlet")]}), "t", 1)]
     assert "Zeta Outlet" in cand.name_variants(NAME, merged)
     assert '"Zeta Outlet" Testland' in cand.name_queries(NAME, merged, "Testland", limit=10)

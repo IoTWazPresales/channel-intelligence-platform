@@ -198,7 +198,7 @@ def test_at_most_three_products_are_searched_and_every_hit_names_its_product() -
     ctx = _ctx(products=[_product(i, sales=f"Model {i}") for i in range(1, 6)])
     hosts = _by_host(cand.assemble_candidates(ctx, make_settings(), search=search, resolve=_no_dns))
     # 3 products x 1 (sales model only), plus the name searches.
-    assert len(search.queries) == 3 + cand.MAX_NAME_SEARCHES
+    assert len(search.queries) == 3 + len(cand.name_queries(ctx.name, [], "Testland"))
     assert sorted(hit["product_id"] for hit in hosts["shop.example.test"].product_hits) == [1, 2, 3]
 
 

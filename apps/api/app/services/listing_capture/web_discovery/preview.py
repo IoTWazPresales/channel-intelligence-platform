@@ -566,6 +566,7 @@ def _candidate_entry(
         robots=item.robots,
         product_hits=item.product_hits,
         extra=extra,
+        other_names=ctx.other_names,
     )
     user_entered = SOURCE_USER in item.sources
     blocked_review = (
@@ -621,7 +622,9 @@ def flag_lookalikes(entries: list[dict[str, Any]]) -> None:
 
     Claimants are the auto and review outcomes found by search. Strength is ``lookalike_strength``
     (exact name, country ending, home page match, robots allowed). A site on file, from an email or
-    entered by a steward is neither flagged nor the stronger site. Equal strength flags nobody.
+    entered by a steward is neither flagged nor the stronger site. Equal strength flags nobody. A
+    domain that equals another approved name of the customer does not imitate the stored one, so it
+    is not flagged either (it is review only in any case).
     """
     claimants = [
         e
@@ -634,7 +637,8 @@ def flag_lookalikes(entries: list[dict[str, Any]]) -> None:
     best = max(claimants, key=lambda e: strength[id(e)])
     top = strength[id(best)]
     for entry in claimants:
-        if strength[id(entry)] >= top:
+        names = entry["evidence"].get("name_match") or {}
+        if strength[id(entry)] >= top or names.get("alias"):
             continue
         entry["evidence"]["possible_lookalike"] = {"stronger": best["domain"]}
         outcome, reason = explain(entry["evidence"])
@@ -803,6 +807,7 @@ def finish_customer(
         "customer_id": int(customer.id),
         "customer_name": str(customer.name or ""),
         "reporting": ctx.reporting,
+        "names_searched": list(ctx.names_searched),
         "notes": run.notes,
         "candidates": own,
         "other_retailers": others,

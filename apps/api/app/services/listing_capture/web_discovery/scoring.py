@@ -21,17 +21,25 @@ A checked name guess (a domain built from the customer's name and a tenant domai
 other own-site source) is never auto-accepted (D-0154). On its own it is kept only when its fetched
 home page names the customer, and then goes to review. When a product search also found it, the
 ordinary rules apply (including the blocked-site review) with auto-accept capped at review.
+
+The customer's other approved names (aliases, dealer groups, merged-in names, and any name exactly
+as written, "Acme Corp" -> ``acmecorp``) identify a site by the same key equality, for review only:
+they never count as ``name_exact``, so they never lead to auto-accept (``names.py`` builds them).
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 
 from tldextract import TLDExtract
 
-from app.services.imports.dsi_customer_name_normalization import customer_similarity_lookup_keys
+from app.services.imports.dsi_customer_name_normalization import (
+    customer_similarity_lookup_keys,
+    split_trading_as_raw_parts,
+)
 from app.services.listing_capture.web_discovery.homepage import HomeSignals
 
 OUTCOME_AUTO = "auto_accept"
@@ -103,6 +111,17 @@ def customer_keys(name: str | None) -> list[str]:
     return out
 
 
+def written_keys(name: str | None) -> list[str]:
+    """Keys for the name as written, legal words kept ("Acme Corp" -> ``acmecorp``): one for each
+    part of a trading-as name, else one for the whole name."""
+    out: list[str] = []
+    for part in split_trading_as_raw_parts(name) or (name or "",):
+        key = _NON_ALNUM.sub("", part.lower())
+        if key and key not in out:
+            out.append(key)
+    return out
+
+
 def matched_ending(host: str, endings: list[str]) -> str | None:
     """The longest configured ending the host ends with (with a name part before it)."""
     host = normalize_host(host)
@@ -145,13 +164,27 @@ def leading_keys(name: str | None) -> list[str]:
     return out
 
 
-def name_match(host: str, name: str | None, endings: list[str]) -> dict[str, Any]:
+def name_match(
+    host: str,
+    name: str | None,
+    endings: list[str],
+    other_names: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """``other_names`` is key -> approved name (``names.HeldNames.match``). ``alias`` is the name
+    whose key equals the domain when the stored name's keys do not: review only."""
     keys = customer_keys(name)
     dk = domain_key(host, endings)
     exact = bool(dk) and dk in keys
     # Weaker than exact: the domain is the start of the name. Review queue only, never auto-saved.
     leading = bool(dk) and not exact and dk in leading_keys(name)
-    return {"exact": exact, "leading": leading, "customer_keys": keys, "domain_key": dk}
+    alias = (other_names or {}).get(dk) if dk and not exact else None
+    return {
+        "exact": exact,
+        "leading": leading,
+        "alias": alias,
+        "customer_keys": keys,
+        "domain_key": dk,
+    }
 
 
 def country_match(
@@ -185,23 +218,30 @@ def _segment_keys(text: str | None) -> set[str]:
 
 
 def homepage_match(
-    home: HomeSignals | None, keys: list[str], leading: list[str] | None = None
+    home: HomeSignals | None,
+    keys: list[str],
+    leading: list[str] | None = None,
+    other_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The home page names the customer: ``og:site_name``, a JSON-LD organisation name, or a title
     segment whose normalised key equals one of the customer's keys (or, for the review queue, the
-    leading whole words of a multi-word name)."""
-    if home is None or not keys:
-        return {"match": False, "via": None}
+    leading whole words of a multi-word name). Failing that, one of its other approved names
+    (``other_names``, key -> name), reported in ``alias``."""
+    if home is None:
+        return {"match": False, "via": None, "alias": None}
+    said = [("og_site_name", home.og_site_name)]
+    said += [("org_name", org) for org in home.org_names]
+    said += [("title", segment) for segment in _TITLE_SPLIT.split(home.title or "")]
     wanted = set(keys) | set(leading or [])
-    if _segment_keys(home.og_site_name) & wanted:
-        return {"match": True, "via": "og_site_name"}
-    for org in home.org_names:
-        if _segment_keys(org) & wanted:
-            return {"match": True, "via": "org_name"}
-    for segment in _TITLE_SPLIT.split(home.title or ""):
-        if _segment_keys(segment) & wanted:
-            return {"match": True, "via": "title"}
-    return {"match": False, "via": None}
+    for via, text in said:
+        if _segment_keys(text) & wanted:
+            return {"match": True, "via": via, "alias": None}
+    if other_names:
+        for via, text in said:
+            for key in [*written_keys(text), *customer_keys(text)]:
+                if key in other_names:
+                    return {"match": True, "via": via, "alias": other_names[key]}
+    return {"match": False, "via": None, "alias": None}
 
 
 def build_evidence(
@@ -217,10 +257,11 @@ def build_evidence(
     robots: str,
     product_hits: list[dict[str, Any]],
     extra: dict[str, Any] | None = None,
+    other_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The evidence shown in a Preview and stored with a saved site. No email address, ever."""
-    names = name_match(host, customer_name, endings)
-    matched = homepage_match(home, names["customer_keys"], leading_keys(customer_name))
+    names = name_match(host, customer_name, endings, other_names)
+    matched = homepage_match(home, names["customer_keys"], leading_keys(customer_name), other_names)
     evidence: dict[str, Any] = {
         "sources": sorted(sources),
         "name_match": names,
@@ -234,6 +275,7 @@ def build_evidence(
             or (home.og_site_name if home else None),
             "match": matched["match"],
             "via": matched["via"],
+            "alias": matched["alias"],
         },
         "product_search_hits": list(product_hits),
         "robots": robots,
@@ -265,7 +307,7 @@ def has_exact_identity(evidence: dict[str, Any]) -> bool:
     domain_key = str(names.get("domain_key") or "")
     if domain_key and domain_key in keys:
         return True
-    if names.get("leading") is True:
+    if names.get("leading") is True or names.get("alias"):
         return True
     if (evidence.get("homepage") or {}).get("match") is True:
         return True
@@ -282,13 +324,18 @@ def site_blocks_checks(evidence: dict[str, Any]) -> bool:
 
 
 def own_site_blocked(evidence: dict[str, Any]) -> bool:
-    """A blocking site whose domain name (exact or leading words) and country ending match."""
+    """A blocking site whose domain name (exact, leading words or another approved name) and
+    country ending match."""
     if not site_blocks_checks(evidence):
         return False
     names = evidence.get("name_match") or {}
     keys = [str(key) for key in names.get("customer_keys") or []]
     domain_key = str(names.get("domain_key") or "")
-    name_ok = (bool(domain_key) and domain_key in keys) or names.get("leading") is True
+    name_ok = (
+        (bool(domain_key) and domain_key in keys)
+        or names.get("leading") is True
+        or bool(names.get("alias"))
+    )
     country = evidence.get("country_match") or {}
     return name_ok and country.get("value") is True and country.get("how") == HOW_CCTLD
 
@@ -333,10 +380,14 @@ def _queue_reason(evidence: dict[str, Any]) -> str:
     names = evidence.get("name_match") or {}
     if names.get("exact") is True:
         return "The domain name matches this customer"
+    if names.get("alias"):
+        return f"The domain name matches “{names['alias']}”, an approved name for this customer"
     if names.get("leading") is True:
         return "The domain name is the start of this customer's name"
     homepage = evidence.get("homepage") or {}
     if homepage.get("match") is True:
+        if homepage.get("alias"):
+            return f"The home page names “{homepage['alias']}”, an approved name for this customer"
         via = homepage.get("via")
         if via == "og_site_name":
             return "The home page site name matches this customer"
@@ -462,7 +513,7 @@ def rank_key(evidence: dict[str, Any]) -> tuple[int, int, int, int, int, int, in
     names = evidence.get("name_match") or {}
     return (
         1 if _lookalike_of(evidence) else 0,
-        0 if names.get("exact") else (1 if names.get("leading") else 2),
+        0 if names.get("exact") else (1 if names.get("alias") or names.get("leading") else 2),
         0 if (evidence.get("country_match") or {}).get("value") else 1,
         -len(evidence.get("product_search_hits") or []),
         0 if (evidence.get("homepage") or {}).get("match") else 1,

@@ -48,6 +48,7 @@ from app.services.listing_capture.access import product_scope_conditions
 from app.services.listing_capture.sites import SITE_KEY_RE, create_site
 from app.services.listing_capture.web_discovery.homepage import HomeSignals
 from app.services.listing_capture.web_discovery.link_apply import apply_link_items
+from app.services.listing_capture.web_discovery.names import load_held_names
 from app.services.listing_capture.web_discovery.preview import STATUS_DONE, PlanStore
 from app.services.listing_capture.web_discovery.scoring import (
     OUTCOME_AUTO,
@@ -232,18 +233,23 @@ def confirm_web_site(
 
 
 def rederive_evidence(
-    session: Session, tenant_id: str, customer: DimCustomer, entry: dict[str, Any], settings: DiscoverySettings
+    session: Session,
+    tenant_id: str,
+    customer: DimCustomer,
+    entry: dict[str, Any],
+    settings: DiscoverySettings,
+    other_names: dict[str, str],
 ) -> dict[str, Any]:
-    """The stored evidence with every part the database or the settings can answer recomputed."""
+    """The stored evidence with every part the database or the settings can answer recomputed.
+    ``other_names`` is ``load_held_names(...).match``, read once per customer."""
     stored = dict(entry.get("evidence") or {})
     host = normalize_host(str(entry.get("domain") or ""))
     home = HomeSignals.from_dict(stored.get("home_signals")) if stored.get("home_signals") else None
-    names = name_match(host, customer.name, settings.domain_endings)
+    names = name_match(host, customer.name, settings.domain_endings, other_names)
     homepage = dict(stored.get("homepage") or {})
     # The same keys as the preview (``build_evidence``), so a re-derived outcome cannot differ.
-    homepage["match"] = homepage_match(
-        home, names["customer_keys"], leading_keys(customer.name)
-    )["match"]
+    matched = homepage_match(home, names["customer_keys"], leading_keys(customer.name), other_names)
+    homepage["match"], homepage["alias"] = matched["match"], matched["alias"]
     hit_ids = [
         int(h["product_id"]) for h in stored.get("product_search_hits") or [] if isinstance(h, dict) and h.get("product_id") is not None
     ]
@@ -276,6 +282,7 @@ def _apply_candidate(
     customer: DimCustomer,
     entry: dict[str, Any],
     settings: DiscoverySettings,
+    other_names: dict[str, str],
     preview_id: str,
     actor: str,
     now: datetime,
@@ -289,7 +296,7 @@ def _apply_candidate(
     if not domain:
         counts["skipped"].append({"item_id": item_id, "reason": SKIP_CHANGED})
         return
-    evidence = rederive_evidence(session, tenant_id, customer, entry, settings)
+    evidence = rederive_evidence(session, tenant_id, customer, entry, settings, other_names)
     user_entered = SOURCE_USER in (evidence.get("sources") or [])
     existing = _existing_row(session, tenant_id, int(customer.id), domain)
     rejected = existing is not None and existing.status == WEB_SITE_REJECTED and not user_entered
@@ -391,13 +398,16 @@ def apply_plan(
                 if entry.get("outcome") in (OUTCOME_AUTO, OUTCOME_USER, OUTCOME_QUEUE):
                     counts["skipped"].append({"item_id": str(entry.get("item_id") or ""), "reason": SKIP_CHANGED})
             continue
-        for entry in block.get("candidates") or []:
+        entries = block.get("candidates") or []
+        other_names = load_held_names(session, customer).match if entries else {}
+        for entry in entries:
             _apply_candidate(
                 session,
                 tenant_id=tenant_id,
                 customer=customer,
                 entry=entry,
                 settings=settings,
+                other_names=other_names,
                 preview_id=preview_id,
                 actor=actor,
                 now=moment,

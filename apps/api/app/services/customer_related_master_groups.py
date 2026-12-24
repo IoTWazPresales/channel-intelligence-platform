@@ -10,6 +10,7 @@ Test-fixture customers are left out of the worklist (and counted), never edited.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from difflib import SequenceMatcher
 from typing import Any
@@ -39,6 +40,20 @@ from app.services.imports.dsi_customer_name_normalization import (
 RELATED_SIMILARITY_KEY_PREFIX = "related:"
 
 
+def _spelling_twin_key(name: str) -> str | None:
+    """Review only: "Acme-Co" and "Ac-me Co Corporation" written as one word, legal form left out.
+
+    Kept apart from ``customer_review_keys`` and the shared normaliser on purpose. Imports match
+    customers with those, so they must not learn that a hyphen or "Corporation" can be dropped.
+    """
+    joined = re.sub(r"(?<=\w)-(?=\w)", "", name)
+    # The spelled-out form of the "Corp" the normaliser already strips.
+    norm = normalize_customer_name_for_similarity(re.sub(r"\bcorporation\b", "corp", joined, flags=re.I))
+    if not anchor_is_eligible(norm):
+        return None
+    return "twin:" + "".join(c for c in norm if c.isalnum())
+
+
 def _match(anchor: _CustomerRow, anchor_norm: str, other: _CustomerRow, other_norm: str) -> tuple[str, float] | None:
     if is_token_prefix_containment(anchor_norm, other_norm):
         return "contained_prefix", containment_score(anchor_norm, other_norm)
@@ -56,7 +71,10 @@ def build_related_master_groups(rows: list[_CustomerRow]) -> list[dict[str, Any]
     by_id = {r.id: r for r in rows}
     blocks: dict[str, list[int]] = defaultdict(list)
     review_blocks: dict[str, list[int]] = defaultdict(list)
-    review_keys = {cid: customer_review_keys(norm) for cid, norm in normalized.items()}
+    review_keys = {
+        cid: customer_review_keys(norm) + ((twin,) if (twin := _spelling_twin_key(by_id[cid].name)) else ())
+        for cid, norm in normalized.items()
+    }
     for cid, norm in normalized.items():
         blocks[norm.split()[0]].append(cid)
         for key in review_keys[cid]:

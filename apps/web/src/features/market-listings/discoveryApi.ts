@@ -92,6 +92,8 @@ export type DiscoveryCustomer = {
   customer_name: string;
   reporting: boolean;
   notes: string[];
+  /** Names the name search used, best first. Absent on previews made before 24 Dec 2026. */
+  names_searched?: string[];
   /** Own-site candidates only: on file, email, name search, or a site that names this customer. */
   candidates: DiscoveryCandidate[];
   /** Found by product search with nothing tying them to this customer. Never saved as its site. */

@@ -41,6 +41,22 @@ def test_related_spelling_and_division_variants_stay_out_of_exact_groups():
         assert expected in pairs
 
 
+def test_hyphen_and_corporation_twins_are_related_and_import_keys_do_not_change():
+    from app.services.customer_related_master_groups import build_related_master_groups
+    from app.services.imports.dsi_customer_name_normalization import (
+        customer_review_keys,
+        normalize_customer_name_for_similarity,
+    )
+
+    rows = [_row(11, "Zeta"), _row(12, "Ze-ta Corporation"), _row(13, "Zetas Bakery"), _row(14, "Corporation")]
+    groups = build_related_master_groups(rows)
+    assert groups and all({m.id for m in g["members"]} == {11, 12} for g in groups)
+    assert not build_duplicate_groups(rows)
+    # Imports match on these keys: the twin rule must stay out of them.
+    assert normalize_customer_name_for_similarity("Ze-ta Corporation") == "ze-ta corporation"
+    assert not any(key.startswith("twin:") for key in customer_review_keys("ze-ta corporation"))
+
+
 def test_build_duplicate_groups_filters_singletons_and_empty_keys():
     rows = [
         _row(1, "Acme Corp Pty Ltd"),

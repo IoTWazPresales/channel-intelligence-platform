@@ -42,6 +42,7 @@ const { apiPost, healthState } = vi.hoisted(() => ({
     replacementReview: false,
     missingPage: false,
     twoHealthySites: false,
+    previewDone: false,
   },
 }));
 
@@ -217,7 +218,20 @@ vi.mock('@/lib/api', () => ({
           : [],
       };
     }
-    if (url.includes('/discovery/current')) return { run: null };
+    if (url.includes('/discovery/current')) {
+      return { run: healthState.previewDone ? { preview_id: 'p1', status: 'done' } : null };
+    }
+    if (url.includes('/p1')) {
+      return {
+        preview_id: 'p1',
+        status: 'done',
+        result: {
+          customers: [
+            { customer_id: 18, names_searched: ['Computer Mania', 'CM Stores'], candidates: [], sites: [], notes: [] },
+          ],
+        },
+      };
+    }
     return {};
   },
   apiPost: (path: string, body?: unknown) => apiPost(path, body),
@@ -238,6 +252,26 @@ describe('Discover customer board', () => {
     healthState.replacementReview = false;
     healthState.missingPage = false;
     healthState.twoHealthySites = false;
+    healthState.previewDone = false;
+  });
+
+  it('shows which names were searched for the open customer', async () => {
+    healthState.previewDone = true;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={client}>
+        <DiscoverCustomerBoard />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('discover-customer-18'));
+    await waitFor(() => {
+      expect(screen.getByTestId('discover-customer-names-18')).toHaveTextContent(
+        'Names searched in the latest preview: Computer Mania · CM Stores',
+      );
+    });
+    // A customer the latest preview did not cover says so instead of showing nothing.
+    fireEvent.click(screen.getByTestId('discover-customer-20'));
+    expect(await screen.findByTestId('discover-customer-names-20')).toHaveTextContent('Run discovery');
   });
 
   it('shows one row with the site reason and opens the customer detail', async () => {
