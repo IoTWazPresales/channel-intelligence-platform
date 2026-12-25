@@ -4104,7 +4104,7 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 
 | Field | Detail |
 |-------|--------|
-| **Status / parked** | Done - 2026-11-24. Reproduced in the installed Next adapter: with Next's internal URL bound to 127.0.0.1:3107 and a public Host (`inventory.example.test:8443`), all nine non-cover aliases (/, /dashboard, /exceptions, /getting-started, /sell-out, /plan-vs-executed, /shipping, /buy-plans, /stock?lens=inbound) redirected to `localhost:3107`. Localhost Host passed only because Next normalizes 127 to localhost. Fix: one `incomingUrl(request)` helper in `middleware.ts` (request URL plus the incoming Host header, never x-forwarded-host or a query value), used by every branch including the existing cover branch. 18 new adapter cases; middleware suite 70/70. Paths, query filters and canonical destinations unchanged. |
+| **Status / parked** | Done - 2026-11-24. Reproduced in the installed Next adapter: with Next's internal URL bound to 127.0.0.1:3107 and a public Host (`inventory.example.test:8443`), all nine non-cover aliases (/, /dashboard, /exceptions, /getting-started, /sell-out, /plan-vs-executed, /shipping, /buy-plans, /stock?lens=inbound) redirected to `localhost:3107`. Localhost Host passed only because Next normalizes 127 to localhost. Fix: one `incomingUrl(request)` helper in `middleware.ts` (request URL plus the incoming Host header, never x-forwarded-host or a query value), used by every branch including the existing cover branch. 18 new adapter cases; middleware suite 70/70. Paths, query filters and canonical destinations unchanged. **Follow-up 25 Dec 2026, `5a9e658b`:** those cases always had a port in the Host header. With none, as on the public link, `url.host` kept the internal port, so `/` and `/dashboard` went to `:3000/brief`. The port is now cleared before the host is set, and a port in the Host header is kept. 22 new adapter cases cover all redirects both ways; suite 92/92. |
 | **Effort** | Small |
 | **Evidence** | Inventory's loopback origin change was reproduced in the browser and installed Next adapter, then fixed. Other legacy branches in `apps/web/src/middleware.ts` retain `NextURL` cloning. Their origin handling is pre-existing and outside the Inventory correction; those branches have not received the same rebuilt-browser origin proof. |
 | **What the work is** | Audit non-cover aliases (retired Brief routes, stock aliases, buy-plans and inbound) with actual incoming localhost, 127, and public Host/protocol combinations. Reproduce any origin change before extending the existing origin-preserving target construction. Preserve paths, query filters and RSC behavior. |
@@ -5140,5 +5140,17 @@ Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery f
 
 **TRIGGER** — Next EIF repair session.
 
-**Source** — Claude Code session, 24 Dec 2026, proof step after `d2f24ecf`.
+**Source** — Claude Code session, 24 Dec 2026, proof step after `d2f24ecf`. Seen again 25 Dec 2026: two `git commit` commands whose only paths were in the repo were denied with the same code; a shorter message passed. The text that triggered it was not isolated.
+
+---
+
+## BACKLOG-338 — Brief dashboard with no saved layout opened with gaps (done, 25 Dec 2026)
+
+**Status** — **Done** 25 Dec 2026, `f5a80bee`. `defaultLayout` in `homeLayout.ts` packed tiles in the starter's order; only Tidy up grouped them by kind. The default, "Reset to job default" and Tidy up now give the same arrangement.
+
+**Rules** — Consecutive KPIs form even rows of up to four that fill the width (2 halves, 3 thirds, 4 quarters, 5 as 3 + 2); a single KPI stays a third. Line and area charts share rows only with each other, bars and rankings only with each other, other charts only with other charts. A chart alone in its row fills the width.
+
+**Tests** — All four starters in `dashboard_templates.py` with rankings of 13 and 10 rows: no overlap, every row filled unless it holds one KPI, no line chart beside a ranking, a saved layout unchanged.
+
+**Behaviour to retain** — A saved layout and any widget `layout_json` are never changed by these rules. Content measuring (`FitBox`, `fitRows`) is unchanged. Two rankings side by side keep their own heights, so the shorter one can leave space below it.
 

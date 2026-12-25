@@ -1,6 +1,14 @@
 # CURRENT state
 
-## 24 Dec 2026 — Discover uses every approved name (newest; `95a33f72`, pushed and deployed)
+## 25 Dec 2026 — Brief opens without gaps; public redirects without port 3000 (newest; `f5a80bee`, `5a9e658b`, pushed and deployed)
+
+- **Brief (`f5a80bee`):** with no saved layout, a dashboard opens in the Tidy up arrangement, and "Reset to job default" gives the same. KPIs form even rows of up to four; line and area charts, bars with rankings, and other charts keep to their own rows. Saved layouts and widget `layout_json` are not touched. BACKLOG-338 done.
+- **Redirects (`5a9e658b`):** the internal port is cleared before the Host header is applied; a port in the Host header is kept. BACKLOG-266 has the follow-up.
+- **Tests:** 175 overview and middleware tests passed; `tsc` clean. No migration, no API change, no writes to `cip`.
+- **Deployed:** web BUILD_ID `g3yjWBFZ3iJL8vY6yQM1o`; only the web was restarted (21:07 SAST, pid 56204). All six components healthy, API and worker on `cip`. On the public link `/` and `/dashboard` redirect to `/brief`, and `/shipping` to `/supply/shipments`, with no port; before the restart the first two went to `:3000/brief`.
+- **Not checked:** the new arrangement was not looked at in a signed-in browser; it is proved by tests only.
+
+## 24 Dec 2026 — Discover uses every approved name (`95a33f72`, pushed and deployed)
 
 - **What changed:** name search, Preview match and Apply match share one ranked list of the customer's approved names, including each name as written. Alias matches go to review, never auto-accept. The open customer on Discover & link shows the names searched. Related names pairs 11 Hifi and 1910 Hi-Fi Corporation. Import matching keys unchanged. No migration, no writes to `cip`. BACKLOG-312 and 314 done, 313 narrowed.
 - **Live dry run (read only, 1910 simulated as merged into 11):** `hificorp.co.za` came out as review on the approved name "HiFi Corp", found by the app's own search. `hifi.com` stayed rejected; other hi-fi shops were dropped. No search engine refused a request; three quoted name searches returned nothing.

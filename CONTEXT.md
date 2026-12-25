@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-25 — A Brief dashboard with no saved layout opens in the Tidy up arrangement, without gaps (`f5a80bee`, BACKLOG-338), and redirects on the public address no longer carry port 3000 (`5a9e658b`, BACKLOG-266 follow-up). Web rebuilt and restarted. See CURRENT.
 - 2026-12-24 — Discover searches and matches a customer's site by every approved name (`95a33f72`, deployed): one ranked name list for search, Preview and Apply; alias matches are review only; report labels learned from the data; names searched shown on the customer panel; Related names pairs 11 / 1910. Live read-only dry run found `hificorp.co.za` as review for Hifi. BACKLOG-312 and 314 done, 313 narrowed. See CURRENT.
 - 2026-12-24 — Live API and worker had run on `cip_test` since the 23 Dec 20:24 supervisor restart, because variables from the calling shell override `apps/api/.env`. Restored to `cip` at 14:34. `d2f24ecf` drops inherited settings, shows the actual databases in `status.json`, closes the public tunnel on a mismatch, and fails `cip-deploy` on one. Restarted on it at 15:18 and proved on `cip`; the 15:30 poll had no `wd-*` tenants. BACKLOG-337 opened for an EIF guard denial. See CURRENT.
 - 2026-12-23 — Local always-on stack restarted again on `feat/cpor-import-centre-20261211` after a lockout report: supervisor, Redis, worker, API, web, and tunnel. Login page is up. Postgres left running. Discovery schedule left off. See CURRENT.
