@@ -47,7 +47,9 @@ from app.services.listing_capture.web_discovery.linking import (
     LinkDecision,
     decide,
     feed_seed_decision,
+    unread_page_decision,
 )
+from app.services.listing_capture.web_discovery.matching import ArticleCodeIndex
 from app.services.listing_capture.web_discovery.scoring import normalize_host
 from app.services.listing_capture.web_discovery.visibility import LINK_COUNT_FIELDS
 
@@ -333,7 +335,13 @@ def _apply_page(
         or normalize_host(urlsplit(url).hostname or "") != domain
     ):
         raise ChangedSincePreview()
-    decision = decide(entry.get("facts") or {}, index, expected_product_id=int(expected))
+    decision = decide(
+        entry.get("facts") or {},
+        index,
+        expected_product_id=int(expected),
+        codes=ArticleCodeIndex.load(session, str(site.tenant_id), int(customer.id)),
+        url=url,
+    )
     # Page product_id denotes the searched-for product even on a queued mismatch.
     compared = {**entry, "product_id": decision.product_id}
     if not _matches(compared, decision):
@@ -424,16 +432,22 @@ def _listing_decision(
         ):
             raise ChangedSincePreview()
         return decision
-    if entry.get("reason") == "page_unreadable":
-        if evidence.get("http_status") == 200 and not evidence.get("refused"):
+    codes = ArticleCodeIndex.load(session, index.tenant_id, int(listing.customer_id))
+    if evidence.get("page_read") is False or entry.get("reason") == "page_unreadable":
+        if (
+            evidence.get("http_status") == 200
+            and not evidence.get("refused")
+            and not evidence.get("blocked")
+        ):
             raise ChangedSincePreview()
-        return LinkDecision(QUEUE, reason="page_unreadable", evidence=evidence)
+        # The page was not read: only a code in the stored URL can say which product it is.
+        return unread_page_decision(index, codes, listing.url, evidence)
     if evidence.get("http_status") != 200 or evidence.get("refused"):
         raise ChangedSincePreview()
     facts = entry.get("facts") or {}
     if facts != evidence.get("facts"):
         raise ChangedSincePreview()
-    exact = decide(facts, index)
+    exact = decide(facts, index, codes=codes, url=listing.url)
     return LinkDecision(
         exact.outcome,
         product_id=exact.product_id,

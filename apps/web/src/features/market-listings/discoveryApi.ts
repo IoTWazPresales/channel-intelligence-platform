@@ -129,6 +129,7 @@ export type DiscoveryResult = {
     }[];
   };
   customers: DiscoveryCustomer[];
+  skipped_customers?: { customer_id: number; customer_name: string | null; domains: string[] }[];
   listings: DiscoveryListing[];
   totals: {
     sites_auto: number;
@@ -273,7 +274,24 @@ export function webUrl(value: string | null | undefined): boolean {
   return Boolean(value && /^https?:\/\//i.test(value));
 }
 
+/** Why a page or listing needs a person. Shared by the preview and the review queue. */
+export const MATCH_REASONS: Record<string, string> = {
+  code_proposed: 'The article code is not confirmed yet',
+  code_expired: 'The article code is no longer valid',
+  code_shared: 'The article code belongs to more than one product',
+  code_conflict: 'The article codes on the page point to different products',
+  barcode_conflict: 'The barcode on the page disagrees with the article code or model',
+  model_conflict: 'The model on the page disagrees with the barcode or article code',
+  other_page_confirmed: 'This product already has another confirmed page on this site',
+};
+
 const REASONS: Record<string, string> = {
+  ...MATCH_REASONS,
+  article_code: 'article code',
+  no_likely_pages: 'No page on the site names these products',
+  no_sitemap: 'The site has no readable page list',
+  site_too_slow: 'The site answered too slowly',
+  site_paused: 'The site asked for a pause',
   ambiguous_identity: 'More than one product matched',
   no_identity_on_page: 'No barcode or model was found on the page',
   page_unreadable: 'The page could not be read',
@@ -348,7 +366,7 @@ export function previewBlockReason(
   }
   if (scope === 'unlinked_listings') {
     if (!opts.unlinkedCustomerPicked) return 'Choose the customer whose unlinked listings to match.';
-    if (!opts.unlinkedSiteFilled) return 'Enter the site key for those listings.';
+    if (!opts.unlinkedSiteFilled) return 'Choose the site of those listings.';
   }
   return null;
 }
@@ -362,7 +380,62 @@ export function previewAllowed(
   return previewBlockReason(capabilities, scope, opts) === null;
 }
 
+export type RunWait = {
+  reason: 'worker_busy' | 'worker_not_running' | 'starting';
+  label: string | null;
+  since: string | null;
+};
+
+/** What a queued run is waiting for, in words. */
+export function waitText(wait: RunWait | null | undefined): string {
+  if (wait?.reason === 'worker_not_running') return 'Waiting: the background worker is not running';
+  if (wait?.reason !== 'worker_busy') return 'Waiting to start';
+  const since = wait.since ? new Date(wait.since) : null;
+  const at = since && !Number.isNaN(since.getTime()) ? `, running since ${since.toLocaleTimeString()}` : '';
+  return `Waiting for ${wait.label || 'other background work'} to finish${at}`;
+}
+
+export type UnlinkedSite = { site_key: string; display_name: string; unlinked: number };
+
+export function useUnlinkedSites(customerId: number | null) {
+  const keys = useDiscoveryKeys();
+  return useQuery({
+    queryKey: [...keys.root, 'unlinked-sites', customerId],
+    queryFn: ({ signal }) =>
+      apiGet<{ items: UnlinkedSite[] }>(`${ROOT}/unlinked-sites?customer_id=${customerId}`, { signal }),
+    enabled: keys.ready && customerId != null,
+    retry: false,
+  });
+}
+
+export type MatchingRun = {
+  customer_id: number;
+  customer_name: string;
+  site_key: string;
+  status: 'queued' | 'running' | 'waiting' | 'done' | 'failed';
+  stage: string | null;
+  touched_at: string | null;
+  finished_at: string | null;
+  resume_at: string | null;
+  pages_total: number | null;
+  pages_done: number;
+  counts: Record<string, number>;
+  reason: string | null;
+};
+
+export function useMatchingRuns() {
+  const keys = useDiscoveryKeys();
+  return useQuery({
+    queryKey: [...keys.root, 'matching'],
+    queryFn: ({ signal }) => apiGet<{ items: MatchingRun[] }>(`${ROOT}/matching`, { signal }),
+    enabled: keys.ready,
+    retry: false,
+    refetchInterval: 15000,
+  });
+}
+
 export type DiscoveryRun = {
+  waiting_for?: RunWait | null;
   preview_id: string;
   status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'expired';
   progress: { done: number; total: number; phase?: 'own_site' | 'product_search' | 'pages' };

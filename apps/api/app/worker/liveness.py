@@ -100,6 +100,38 @@ def _tracked_ids(bucket: dict[str, float], in_state: set[str]) -> set[str]:
     return set(bucket)
 
 
+# The name and start time of each running task, so a screen can say what a queued run waits for.
+_running: dict[str, dict[str, str]] = {}
+
+
+def _note_running(task_id: str | None, name: str | None) -> None:
+    if not task_id:
+        return
+    with _tracked_lock:
+        if name:
+            _running[str(task_id)] = {
+                "id": str(task_id),
+                "name": str(name),
+                "since": datetime.now(timezone.utc).isoformat(),
+            }
+        else:
+            _running.pop(str(task_id), None)
+
+
+def running_tasks(client=None) -> list[dict[str, Any]] | None:
+    """Name and start time of every task a live worker is running; ``None`` when unknown."""
+    try:
+        beats = read_heartbeats(client or redis_client())
+    except Exception as exc:
+        logger.warning("worker tasks could not be read from Redis: %s", exc)
+        return None
+    if not beats:
+        return None
+    return [
+        row for beat in beats for row in beat.get("running") or [] if isinstance(row, dict)
+    ]
+
+
 def worker_database_name() -> str | None:
     """Name (never the URL) of the database this process's tasks write to: the supervisor compares it with .env."""
     from app.db.session_sync import sync_engine
@@ -113,6 +145,7 @@ def publish_heartbeat(client, node: str) -> dict[str, Any]:
     with _tracked_lock:
         active = sorted(set(state_active) | _tracked_ids(_tracked_active, in_state))
         reserved = sorted(set(state_reserved) | _tracked_ids(_tracked_reserved, in_state))
+        running = [dict(row) for tid, row in _running.items() if tid in active]
     payload = {
         "node": node,
         "pid": os.getpid(),
@@ -120,6 +153,7 @@ def publish_heartbeat(client, node: str) -> dict[str, Any]:
         "ts": datetime.now(timezone.utc).isoformat(),
         "active": active,
         "reserved": reserved,
+        "running": running,
     }
     client.set(HEARTBEAT_PREFIX + node, json.dumps(payload), ex=HEARTBEAT_TTL_S)
     return payload
@@ -188,14 +222,16 @@ def _on_task_received(request=None, **_kwargs) -> None:
 
 
 @task_prerun.connect
-def _on_task_prerun(task_id=None, **_kwargs) -> None:
+def _on_task_prerun(task_id=None, task=None, **_kwargs) -> None:
     _track(task_id, active=True, reserved=True)
+    _note_running(task_id, getattr(task, "name", None))
     _publish_now()
 
 
 @task_postrun.connect
 def _on_task_postrun(task_id=None, **_kwargs) -> None:
     _track(task_id, active=False, reserved=False)
+    _note_running(task_id, None)
     _publish_now()
 
 

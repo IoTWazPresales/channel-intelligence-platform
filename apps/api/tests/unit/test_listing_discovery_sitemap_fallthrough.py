@@ -359,7 +359,7 @@ def test_doctype_internal_subset_still_yields_pages() -> None:
     ]
 
 
-def test_sitemap_corroboration_stops_at_eight_urls() -> None:
+def test_a_large_sitemap_that_names_no_product_opens_no_arbitrary_page() -> None:
     locs = [f"https://shop.example.test/p/ITEM{i:02d}" for i in range(12)]
     token = discovery._ROBOTS.set({})
     try:
@@ -374,8 +374,7 @@ def test_sitemap_corroboration_stops_at_eight_urls() -> None:
         )
     finally:
         discovery._ROBOTS.reset(token)
-    assert len(chosen) == 8
-    assert chosen == locs[:8]
+    assert chosen == []
 
 
 def test_fallback_sitemap_pages_do_not_open_review_cases(monkeypatch) -> None:
@@ -688,7 +687,7 @@ def test_blocked_stored_search_still_finds_sitemap_origin(monkeypatch) -> None:
 
 
 def test_fallback_window_rotates_by_product_id() -> None:
-    locs = [f"https://shop.example.test/p/ITEM{i:02d}" for i in range(12)]
+    locs = [f"https://shop.example.test/p/ITEM{i:02d}" for i in range(8)]
     token = discovery._ROBOTS.set({})
     try:
         first = discovery._sitemap_urls(

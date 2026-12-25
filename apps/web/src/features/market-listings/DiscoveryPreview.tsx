@@ -15,7 +15,8 @@ import { apiGet } from '@/lib/api';
 
 import {
   discoveryError, discoveryReason, type DiscoveryPage, type DiscoveryProvider,
-  useApplyDiscoveryPreview, useDiscoveryPreview, useRetryPairSetup, useSiteCandidates, webUrl,
+  useApplyDiscoveryPreview, useDiscoveryCurrent, useDiscoveryPreview, useRetryPairSetup, useSiteCandidates,
+  waitText, webUrl,
 } from './discoveryApi';
 import { DiscoveryEvidence } from './SiteCandidatesQueue';
 
@@ -105,6 +106,7 @@ export function DiscoveryPreview({
   onDiscard: () => void;
 }) {
   const preview = useDiscoveryPreview(previewId);
+  const current = useDiscoveryCurrent();
   const apply = useApplyDiscoveryPreview(previewId);
   const retrySetup = useRetryPairSetup();
   const waitingSites = useSiteCandidates('proposed');
@@ -150,8 +152,11 @@ export function DiscoveryPreview({
           <Stack spacing={1} aria-live="polite">
             <LinearProgress aria-label="Checking customers" />
             <Typography variant="body2">
-              Checked {plan.progress.done} of {plan.progress.total} customers
-              {plan.progress.phase ? ` (${PHASE_LABEL[plan.progress.phase]})` : ''}
+              {plan.status === 'queued'
+                ? waitText(current.data?.run?.preview_id === previewId ? current.data.run.waiting_for : null)
+                : plan.progress.total > 0
+                  ? `Checked ${plan.progress.done} of ${plan.progress.total} customers${plan.progress.phase ? ` (${PHASE_LABEL[plan.progress.phase]})` : ''}`
+                  : 'Checking…'}
             </Typography>
           </Stack>
         ) : null}
@@ -254,6 +259,12 @@ export function DiscoveryPreview({
               ))}
             </Alert>
             {result.stopped ? <Alert severity="warning">This preview stopped early: {discoveryReason(result.stopped)}. Only the results shown will be saved.</Alert> : null}
+            {result.skipped_customers?.length ? (
+              <Alert severity="info" data-testid="discovery-skipped">
+                Skipped {result.skipped_customers.length === 1 ? '1 customer' : `${result.skipped_customers.length} customers`} with a confirmed site:{' '}
+                {result.skipped_customers.map((row) => `${row.customer_name || 'Unnamed customer'} (${row.domains.join(', ')})`).join('; ')}.
+              </Alert>
+            ) : null}
             {result.customers.map((customer) => (
               <Accordion key={customer.customer_id} defaultExpanded>
                 <AccordionSummary expandIcon={<Box component="span">⌄</Box>}>

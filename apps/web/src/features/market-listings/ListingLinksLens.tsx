@@ -9,7 +9,7 @@ import { useCurrentUser } from '@/features/shell/useCurrentUser';
 import { apiGet, apiPost } from '@/lib/api';
 
 import {
-  discoveryError, fetchProducts, type PageFacts, type ProductPick, type SetupDispatch, productLabel,
+  discoveryError, fetchProducts, MATCH_REASONS, type PageFacts, type ProductPick, type SetupDispatch, productLabel,
 } from './discoveryApi';
 import { DiscoveryPageLink } from './DiscoveryPreview';
 
@@ -32,13 +32,17 @@ type QueueItem = {
   listing_url?: string | null;
   reason: string;
   candidates: Candidate[];
-  evidence?: { facts?: PageFacts; title?: string; http_status?: number };
+  evidence?: {
+    facts?: PageFacts; title?: string; http_status?: number;
+    article_code?: { reason: string | null; codes: string[] };
+  };
   status: string;
   editable?: boolean;
 };
 type Decision = { id: number; action: string; url?: string; product_id?: number };
 
 const REASON: Record<string, string> = {
+  ...MATCH_REASONS,
   ambiguous: 'More than one page matched',
   no_match: 'No page matched',
   not_corroborated: 'The page was a different product',
@@ -97,7 +101,8 @@ export function ListingLinksLens({ customerId }: { customerId?: number }) {
     mutationFn: ({ id, action, url, product_id }: Decision) =>
       apiPost<{ setup_dispatches?: SetupDispatch[] }>(`/api/v1/listing-capture/link-queue/${id}`, {
         action,
-        ...(product_id != null ? { product_id } : { url: url || null }),
+        ...(product_id != null ? { product_id } : {}),
+        ...(product_id == null || url ? { url: url || null } : {}),
       }),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ['listing-capture'] });
@@ -110,7 +115,7 @@ export function ListingLinksLens({ customerId }: { customerId?: number }) {
   return (
     <Stack spacing={2} sx={{ mt: 2 }} data-testid="listing-links-lens">
       <Typography variant="body2" color="text.secondary">
-        Links use the page’s barcode or model. A report stock code is never a product match.
+        A barcode decides first, then the full model or a confirmed article code of the customer.
         Review the evidence, then confirm a page or choose the product it belongs to.
       </Typography>
       {decide.isError ? <Alert severity="error">{discoveryError(decide.error)}</Alert> : null}
@@ -132,6 +137,9 @@ export function ListingLinksLens({ customerId }: { customerId?: number }) {
       ) : null}
       {items.map((item) => {
         const selectedUrl = urls[item.id] ?? item.candidates.find((candidate) => candidate.url)?.url ?? '';
+        // One found page with several likely products: a person picks the product.
+        const likely = item.product_id != null && item.listing_id == null
+          ? item.candidates.filter((candidate) => candidate.product_id != null && candidate.url) : [];
         return (
           <Stack key={item.id} spacing={1} data-testid={`listing-link-${item.id}`}
             sx={{ border: 1, borderColor: 'divider', p: 1.5 }}>
@@ -151,6 +159,7 @@ export function ListingLinksLens({ customerId }: { customerId?: number }) {
             {item.evidence?.http_status != null ? <Typography variant="caption">Page response: {item.evidence.http_status}</Typography> : null}
             {item.evidence?.facts?.barcodes?.length ? <Typography variant="caption">Barcodes: {item.evidence.facts.barcodes.join(', ')}</Typography> : null}
             {item.evidence?.facts?.models?.length ? <Typography variant="caption">Models: {item.evidence.facts.models.join(', ')}</Typography> : null}
+            {item.evidence?.article_code?.codes.length ? <Typography variant="caption">Article codes: {item.evidence.article_code.codes.join(', ')}</Typography> : null}
             {item.candidates.map((candidate, index) => (
               <Stack key={`${candidate.product_id ?? candidate.url}-${index}`} spacing={0.5}>
                 {candidate.label || candidate.title ? <Typography variant="body2">{candidate.label || candidate.title}</Typography> : null}
@@ -164,8 +173,16 @@ export function ListingLinksLens({ customerId }: { customerId?: number }) {
                 <TextField size="small" label="Product page link" value={selectedUrl}
                   onChange={(event) => setUrls({ ...urls, [item.id]: event.target.value })}
                   sx={{ minWidth: 280, flex: 1 }} />
-                <Button size="small" variant="contained" disabled={decide.isPending || !selectedUrl.trim()}
-                  onClick={() => decide.mutate({ id: item.id, action: 'confirm', url: selectedUrl })}>Confirm</Button>
+                {likely.length > 1 ? likely.map((candidate) => (
+                  <Button key={candidate.product_id} size="small" variant="contained"
+                    disabled={decide.isPending || candidate.editable === false}
+                    onClick={() => decide.mutate({
+                      id: item.id, action: 'confirm', url: candidate.url, product_id: candidate.product_id,
+                    })}>Confirm as {candidate.label || 'this product'}</Button>
+                )) : (
+                  <Button size="small" variant="contained" disabled={decide.isPending || !selectedUrl.trim()}
+                    onClick={() => decide.mutate({ id: item.id, action: 'confirm', url: selectedUrl })}>Confirm</Button>
+                )}
                 <Button size="small" variant="outlined" disabled={decide.isPending}
                   onClick={() => decide.mutate({ id: item.id, action: 'reject', url: selectedUrl })}>Reject</Button>
                 <Button size="small" disabled={decide.isPending}

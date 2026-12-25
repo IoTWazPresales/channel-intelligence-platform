@@ -39,7 +39,8 @@ vi.mock('./DiscoverCustomerBoard', () => ({
   DiscoverCustomerBoard: () => <div data-testid="discover-customer-board" />,
   DiscoverDroppedRows: () => <div data-testid="not-usable-rows" />,
 }));
-vi.mock('./ListingLinksLens', () => ({ ListingLinksLens: () => <div data-testid="listing-links-lens" /> }));
+vi.mock('./MatchingRuns', () => ({ MatchingRuns: () => <div data-testid="matching-runs" /> }));
+vi.mock('./ListingLinksLens', ()=> ({ ListingLinksLens: () => <div data-testid="listing-links-lens" /> }));
 vi.mock('./ListingSitesLens', () => ({ ListingSitesLens: () => <div data-testid="listing-sites-lens" /> }));
 vi.mock('./ListingCoverageLens', () => ({ ListingCoverageLens: () => <div data-testid="listing-coverage-lens" /> }));
 vi.mock('./ListingCaptureHealth', () => ({

@@ -22,6 +22,7 @@ import { ListingCoverageLens } from './ListingCoverageLens';
 import { ReaderHealthTable } from './ListingCaptureHealth';
 import { ListingLinksLens } from './ListingLinksLens';
 import { ListingSitesLens } from './ListingSitesLens';
+import { MatchingRuns } from './MatchingRuns';
 import { DiscoverCustomerBoard, DiscoverDroppedRows } from './DiscoverCustomerBoard';
 import { DiscoveryEvidence, SiteCandidatesQueue } from './SiteCandidatesQueue';
 
@@ -175,6 +176,7 @@ export function DiscoverLinkLens({ section }: { section: DiscoverSection }) {
         </Accordion>
       </Box>
       <Box id="discover-section-links" data-testid="discover-section-links">
+        <MatchingRuns />
         <Accordion disableGutters defaultExpanded={section === 'links'}>
           <AccordionSummary expandIcon={<Box component="span">⌄</Box>}>
             <Typography variant="subtitle2">Product pages waiting</Typography>

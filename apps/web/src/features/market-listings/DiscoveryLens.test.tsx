@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
     started_by: { id: string | null; name: string | null } | null;
     error: string | null;
     scope: string | null;
+    waiting_for?: { reason: string; label: string | null; since: string | null };
   },
 }));
 
@@ -42,6 +43,9 @@ vi.mock('@/lib/api', () => ({
       })),
     };
     if (url.endsWith('/current')) return { run: state.current };
+    if (url.includes('/unlinked-sites?customer_id=83')) return {
+      items: [{ site_key: 'fixture-shop', display_name: 'Fixture shop', unlinked: 4 }],
+    };
     if (url.includes('/customers')) return {
       items: [{ id: 83, customer_name: 'Fixture customer', customer_code: 'NEVER-DISPLAY', reports_expected: false }],
     };
@@ -127,6 +131,32 @@ describe('DiscoveryLens', () => {
       scope: 'domain', customer_id: 83, domain: 'custom-host.test',
     }));
     expect(screen.queryByText('NEVER-DISPLAY')).not.toBeInTheDocument();
+  });
+
+  it('picks the site for a matching rerun from the sites that have unlinked listings', async () => {
+    mount();
+    fireEvent.change(await screen.findByLabelText('Customer for unlinked listings'), { target: { value: 'Fixture' } });
+    fireEvent.click(await screen.findByRole('option', { name: 'Fixture customer' }));
+    const site = await screen.findByRole('combobox', { name: 'Site' });
+    await waitFor(() => expect(site).not.toHaveAttribute('aria-disabled', 'true'));
+    fireEvent.mouseDown(site);
+    fireEvent.click(await screen.findByRole('option', { name: 'Fixture shop (4)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discover listings with no product' }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith('/api/v1/listing-capture/discovery/previews', {
+      scope: 'unlinked_listings', customer_id: 83, site_key: 'fixture-shop',
+    }));
+  });
+
+  it('says what a queued run is waiting for instead of 0 of 0', async () => {
+    state.current = {
+      preview_id: 'fixture-preview', status: 'queued', progress: { done: 0, total: 0 },
+      created_at: '2026-11-29T13:40:00.000Z', finished_at: null, started_by: null, error: null, scope: 'reporting',
+      waiting_for: { reason: 'worker_busy', label: 'an import', since: null },
+    };
+    mount();
+    expect(await screen.findByTestId('discovery-running')).toHaveTextContent('Waiting for an import to finish');
+    expect(await within(await screen.findByTestId('discovery-preview')).findByText('Waiting for an import to finish')).toBeInTheDocument();
+    expect(screen.queryByText(/0 of 0/)).not.toBeInTheDocument();
   });
 
   it('shows site evidence and sends one-click confirm and reject decisions', async () => {

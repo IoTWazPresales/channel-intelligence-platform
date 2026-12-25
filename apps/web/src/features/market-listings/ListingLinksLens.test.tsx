@@ -8,7 +8,7 @@ import { renderWithProviders } from '@/test-utils/renderWithProviders';
 
 import { ListingLinksLens } from './ListingLinksLens';
 
-const state = vi.hoisted(() => ({ productId: null as number | null, unavailable: false, editable: true }));
+const state = vi.hoisted(() => ({ productId: null as number | null, unavailable: false, editable: true, page: false }));
 vi.mock('@/features/shell/useCurrentUser', () => ({
   useCurrentUser: () => ({ data: { id: 'fixture-user', role: 'steward' } }),
 }));
@@ -18,6 +18,15 @@ vi.mock('@/lib/api', () => ({
   apiGet: vi.fn(async (url: string) => {
     if (url.includes('/products')) return { items: [{ id: 39, sku: 'SYNTHETIC-39', name: 'Searched fixture product' }] };
     if (state.unavailable) return { items: [], data_unavailable: true };
+    if (state.page) return { items: [{
+      id: 29, site_id: 4, product_id: 38, product_label: 'First fixture product', listing_id: null,
+      customer_name: 'Fixture customer', reason: 'code_conflict', status: 'open',
+      candidates: [
+        { product_id: 38, label: 'First fixture product', url: 'https://fixture-shop.test/page' },
+        { product_id: 39, label: 'Second fixture product', url: 'https://fixture-shop.test/page' },
+      ],
+      evidence: { facts: { barcodes: [], models: [] }, article_code: { reason: 'code_conflict', codes: ['10320295'] } },
+    }] };
     return { items: [{
       id: 28, site_id: 4, product_id: state.productId, product_label: 'Known fixture product',
       listing_id: 6, listing_url: 'https://fixture-shop.test/item', customer_name: 'Fixture customer',
@@ -39,7 +48,20 @@ describe('ListingLinksLens discovery rows', () => {
     state.productId = null;
     state.unavailable = false;
     state.editable = true;
+    state.page = false;
     vi.clearAllMocks();
+  });
+
+  it('shows why a found page is unclear and confirms it as the picked product', async () => {
+    state.page = true;
+    mount();
+    expect(await screen.findByText(/The article codes on the page point to different products/)).toBeInTheDocument();
+    expect(screen.getByText('Article codes: 10320295')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm as Second fixture product' }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
+      '/api/v1/listing-capture/link-queue/29',
+      { action: 'confirm', product_id: 39, url: 'https://fixture-shop.test/page' },
+    ));
   });
 
   it('renders a no-product listing and links an explicit suggested product', async () => {

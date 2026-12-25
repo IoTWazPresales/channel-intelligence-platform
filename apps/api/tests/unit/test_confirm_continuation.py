@@ -496,9 +496,14 @@ def test_scheduled_setup_does_not_start_a_pair_poll(monkeypatch) -> None:
         "app.services.listing_capture.autoconfig_schedule.due_scheduled_tenants",
         lambda *_a, **_k: ([TENANT], []),
     )
-    monkeypatch.setattr(tasks.celery_app, "send_task", lambda *_a, **_k: sent.append(True))
+    monkeypatch.setattr(
+        tasks.celery_app, "send_task", lambda name, **kwargs: sent.append((name, kwargs["kwargs"]))
+    )
     tasks.listing_capture_autoconfigure_sites_task.run(tenant_id=TENANT)
-    assert sent == []
+    # No price check for one pair. The daily run asks once for matching, for its own tenants.
+    assert sent == [
+        ("listing_capture.start_matching", {"tenant_ids": [TENANT], "trigger": "daily_run"})
+    ]
 
 
 def test_on_demand_without_a_pair_does_not_poll_every_listing(monkeypatch) -> None:

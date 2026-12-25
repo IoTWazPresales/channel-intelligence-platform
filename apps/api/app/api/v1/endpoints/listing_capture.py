@@ -1062,6 +1062,10 @@ def post_link_queue(queue_id: int, body: QueueDecision, user: dict = Depends(req
             if body.action.strip().lower() in {"confirm", "link_product"} and row.listing_id is not None:
                 listing = require_listing(session, tenant_id, row.listing_id)
                 activations = stamp_activation(listing, operation=f"queue:{queue_id}")
+            elif body.action.strip().lower() == "confirm":
+                from app.services.listing_capture.match_apply import register_confirmed_page
+
+                activations = register_confirmed_page(session, row, actor=_user_actor(user))
             session.flush()
             payloads = _queue_payloads(session, [row], tenant_id)
             if not payloads:

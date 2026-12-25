@@ -13,7 +13,7 @@ Sources, all keyed by host (lower-cased, ``www.`` stripped):
   duplicates and report labels last), at most ``MAX_NAME_SEARCHES`` searches.
 - ``guess``: a checked name guess. A domain built from the stored name's variants (legal form
   stripped, trading-as parts), then from the other approved names as written, and each tenant
-  domain ending (``incredible-connection`` + ``.co.za``), proposed only when it resolves, at most
+  domain ending (``acme-stores`` + ``.example``), proposed only when it resolves, at most
   ``MAX_NAME_GUESSES``. Scoring keeps one only when its fetched home page names the customer, and
   then only for review: a guess is never auto-accepted. "Free search only" (27 Nov) meant no paid
   search key; Warren approved checked guesses on 17 Dec (D-0154).
@@ -455,7 +455,7 @@ def name_guess_hosts(
 ) -> list[str]:
     """Domains built from the stored name and the tenant's domain endings: the name without its
     legal form and its trading-as parts (the existing normaliser), the words joined
-    (``computermania``) and, for a multi-word name, hyphenated (``computer-mania``); then the other
+    (``acmestores``) and, for a multi-word name, hyphenated (``acme-stores``); then the other
     approved names as written ("Acme Corp" -> ``acmecorp``). Unique, at most ``limit``; a label
     shorter than 3 characters is not guessed."""
     labels: list[str] = []

@@ -73,7 +73,7 @@ def product_models(product: Any) -> list[str]:
 
 
 def page_facts_from_html(text: str) -> dict[str, list[str]]:
-    """Structured HTML evidence. SKU remains a stock code and never an identity key."""
+    """Structured HTML evidence. A SKU is a stock code, never a barcode or a model."""
     facts = extract_page_facts(text)
     # A wrong check digit is not a barcode. Other raw claims stay, including a
     # UPC that has lost its leading zero: normalize_gtin refuses it, and the
@@ -92,8 +92,32 @@ def page_facts_from_html(text: str) -> dict[str, list[str]]:
     return {
         "barcodes": barcodes,
         "models": models,
-        "stock_codes": list(facts.sku),
+        "stock_codes": list(facts.sku) or labelled_codes(text),
     }
+
+
+# "Product Code 000123", "SKU: AB-12", "Article number 4567": a label a shop prints next to its own
+# code. Generic wording only; read when the page has no structured SKU.
+_CODE_LABEL = re.compile(
+    r"\b(?:(?:product|article|item|stock)\s*(?:code|number|no\.?|#)|sku)\s*[:#]?\s*"
+    r"([A-Za-z0-9][A-Za-z0-9\-_/]{3,63})\b",
+    re.IGNORECASE,
+)
+_NOT_TEXT = re.compile(r"<(script|style|noscript)\b.*?</\1\s*>|<[^>]+>", re.IGNORECASE | re.DOTALL)
+_MAX_LABELLED_CODES = 5
+
+
+def labelled_codes(text: str) -> list[str]:
+    """Codes printed next to a code label in the visible page. Several mean the page is a list."""
+    visible = " ".join(_NOT_TEXT.sub(" ", text or "").split())
+    found: dict[str, None] = {}
+    for match in _CODE_LABEL.finditer(visible):
+        value = match.group(1)
+        if any(ch.isdigit() for ch in value):
+            found.setdefault(value)
+        if len(found) >= _MAX_LABELLED_CODES:
+            break
+    return list(found)
 
 
 def page_facts_from_json(data: dict[str, Any]) -> dict[str, list[str]]:
@@ -165,14 +189,18 @@ def catalogue_corroboration(
     facts: dict[str, Any],
     *,
     index: Any = None,
+    codes: Any = None,
+    url: str | None = None,
 ) -> str | None:
     """Barcode precedence plus unique tenant catalogue identity.
 
     Pairwise corroboration is the first gate. When a real session or catalogue
-    index is available, the page must also identify this product uniquely.
+    index is available, the page must also identify this product uniquely. ``codes`` is the
+    customer's ``ArticleCodeIndex``: with it, a confirmed code on the page or in ``url`` can
+    identify the product too, and the answer is ``article_code``.
     """
     how = corroboration(facts, product)
-    if how is None:
+    if how is None and codes is None:
         return None
     product_id = getattr(product, "id", None)
     if product_id is None:
@@ -185,7 +213,7 @@ def catalogue_corroboration(
         if not isinstance(session, Session) or not tenant_id:
             return how
         index = CatalogueIndex.load_for_apply(session, str(tenant_id))
-    decision = decide(facts, index, expected_product_id=int(product_id))
+    decision = decide(facts, index, expected_product_id=int(product_id), codes=codes, url=url)
     if decision.outcome != AUTO_LINK or decision.product_id != int(product_id):
         return None
-    return "barcode" if decision.how == "gtin" else "model"
+    return "barcode" if decision.how == "gtin" else decision.how

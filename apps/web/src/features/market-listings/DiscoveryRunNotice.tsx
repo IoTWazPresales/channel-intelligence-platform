@@ -4,7 +4,7 @@ import { Button, Snackbar } from '@mui/material';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 
-import { discoveryRunActive, useDiscoveryCurrent } from '@/features/market-listings/discoveryApi';
+import { discoveryRunActive, useDiscoveryCurrent, waitText } from '@/features/market-listings/discoveryApi';
 
 const DISCOVER = '/listing-capture?tab=discovery';
 
@@ -47,7 +47,7 @@ export function DiscoveryRunNotice() {
           data-testid="discovery-run-shell"
           sx={{ display: { xs: 'none', md: 'inline-flex' }, textTransform: 'none' }}
         >
-          {`Discovery running${progress}`}
+          {run?.status === 'queued' ? `Discovery: ${waitText(run.waiting_for)}` : `Discovery running${progress}`}
         </Button>
       ) : null}
       <Snackbar

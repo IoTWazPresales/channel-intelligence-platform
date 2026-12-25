@@ -967,6 +967,9 @@ def listing_capture_autoconfigure_sites_task(
                 http_get=default_http_hop if live else None,
                 customer_id=customer_id,
                 site_key=site_key,
+                # One pair: find and store the reader only. Its product pages are found by the
+                # matching run, in short steps that do not hold this worker.
+                **({"product_limit": 1, "time_limit_seconds": 90.0} if pair else {}),
             )
             session.commit()
     except Exception:
@@ -1028,6 +1031,14 @@ def listing_capture_autoconfigure_sites_task(
         )
         if finished:
             resume_pending_pair_activation(str(tenant_id), int(customer_id), str(site_key))
+    if scheduled_tenants:
+        from app.services.listing_capture.match_schedule import START_TASK, TRIGGER_DAILY
+
+        celery_app.send_task(
+            START_TASK,
+            kwargs={"tenant_ids": scheduled_tenants, "trigger": TRIGGER_DAILY},
+            ignore_result=True,
+        )
     log.info(
         "listing capture autoconfigure: configured=%s excluded=%s needs_pattern=%s not_polled=%s",
         len(report["configured"]),
@@ -1398,6 +1409,59 @@ def listing_capture_poll_listings_task(run: dict | None = None) -> dict:
         if gate:
             return {"skipped": False, **record, **gate}
         return {"skipped": False, **record}
+
+
+@celery_app.task(name="listing_capture.start_matching")
+def listing_capture_start_matching_task(
+    trigger: str,
+    customer_ids: list[int] | None = None,
+    tenant_ids: list[str] | None = None,
+    database: str | None = None,
+) -> dict:
+    """Start one matching run for each site of these customers. See ``match_schedule``."""
+    from app.db.session_sync import SessionLocal
+    from app.services.listing_capture.match_schedule import start_matching
+
+    with SessionLocal() as session:
+        own = session.get_bind().url.database
+        if database is not None and database != own:
+            return {"skipped": True, "reason": "other_database"}
+        started = start_matching(
+            session,
+            customer_ids=customer_ids or (),
+            tenant_ids=tenant_ids or (),
+            trigger=trigger,
+        )
+        session.rollback()
+    return {"skipped": False, "trigger": trigger, "runs": started}
+
+
+@celery_app.task(name="listing_capture.match_listings")
+def listing_capture_match_listings_task(
+    tenant_id: str, customer_id: int, site_key: str, attempt_id: str, step: int
+) -> dict:
+    """One short step of a matching run. It queues the next step itself."""
+    from app.db.session_sync import SessionLocal
+    from app.services.listing_capture.match_schedule import run_step
+
+    with SessionLocal() as session:
+        return run_step(
+            session,
+            tenant_id=tenant_id,
+            customer_id=int(customer_id),
+            site_key=site_key,
+            attempt_id=attempt_id,
+            step=int(step),
+            live=_listing_live_fetch_enabled(),
+        )
+
+
+@celery_app.task(name="listing_capture.resume_matching")
+def listing_capture_resume_matching_task() -> dict:
+    """Beat task: continue matching runs that waited for a paused site or lost their worker."""
+    from app.services.listing_capture.match_schedule import resume_matching
+
+    return {"resumed": resume_matching()}
 
 
 @celery_app.task(name="listing_capture.fetch_now")

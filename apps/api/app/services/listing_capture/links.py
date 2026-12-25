@@ -43,6 +43,7 @@ from app.services.listing_capture.identity import (
     page_facts_from_json,
     product_models,
 )
+from app.services.listing_capture.web_discovery.matching import page_identity
 from app.services.steward_audit import record_steward_audit_sync
 
 
@@ -419,7 +420,8 @@ def learn_link(
             return {"status": "pending", "reason": "listing_or_link_changed_during_learning"}
         rejected = _rejected_urls(session, site.id, product.id)
         facts = page_facts_from_html(body)
-        how = corroboration(facts, product)
+        how = page_identity(session, tenant_id=site.tenant_id, customer_id=listing.customer_id,
+                            product=product, facts=facts)
         if status == 200 and how and listing.url not in rejected:
             validate_listing_url(session, site, listing.customer_id, listing.url)
             remember_link(
@@ -621,7 +623,8 @@ def mark_stale_if_page_disagrees(
     facts = page_facts_from_json(data) if isinstance(data, dict) else page_facts_from_html(body)
     if not facts["barcodes"] and not facts["models"]:
         return
-    if corroboration(facts, product):
+    if page_identity(session, tenant_id=site.tenant_id, customer_id=listing.customer_id,
+                     product=product, facts=facts, url=listing.url):
         return
     current.status = LINK_STALE
     session.add(current)
@@ -815,14 +818,28 @@ def decide_queue(
     elif action == "confirm":
         if not site.is_active:
             raise ValueError("site is inactive")
-        if chosen in _rejected_urls(session, site.id, row.product_id) or _not_on_site(session, site.id, row.product_id):
+        target_id = int(row.product_id)
+        if product_id is not None and int(product_id) != target_id:
+            # One page with several likely products: the steward picks one of those listed.
+            offered = {
+                candidate.get("product_id")
+                for candidate in row.candidates or []
+                if isinstance(candidate, dict) and candidate.get("url") == chosen
+            }
+            if listing is not None or int(product_id) not in offered:
+                raise ValueError("choose one of the likely products for this page")
+            target_id = int(product_id)
+            require_product(session, str(row.tenant_id), target_id)
+            lock_product_decision(session, int(site.id), target_id)
+            row.evidence = {**(row.evidence or {}), "selected_product_id": target_id}
+        if chosen in _rejected_urls(session, site.id, target_id) or _not_on_site(session, site.id, target_id):
             raise ValueError("product page was previously rejected")
         if listing is not None and apply_url_to_listing(session, listing, chosen):
             raise ValueError("listing URL already registered for this customer")
         link = remember_link(
             session,
             site=site,
-            product_id=int(row.product_id),
+            product_id=target_id,
             url=chosen,
             status=LINK_CONFIRMED,
             evidence={"queue_id": row.id, "steward": True},
@@ -954,7 +971,7 @@ def undo_auto_link(
             require_product(session, tenant_id, int(item["before"]["product_id"]))
         if listing.marketplace != site.site_key or listing.product_id != link.product_id:
             raise ValueError("listing changed since apply")
-        listings.append((listing, item["before"]))
+        listings.append((listing, item["before"], bool(item.get("created"))))
 
     lock_product_decision(session, int(link.site_id), int(link.product_id))
     link = session.scalar(select(ListingLink).where(ListingLink.id == link_id, ListingLink.tenant_id == tenant_id)
@@ -977,7 +994,7 @@ def undo_auto_link(
         )
         if (
             seed is None
-            or seed.status != "proposed"
+            or seed.status != ("confirmed" if item.get("confirmed") else "proposed")
             or proposal_link_state(seed) != after
             or seed.product_id != link.product_id
             or seed.marketplace != site.site_key
@@ -986,8 +1003,11 @@ def undo_auto_link(
         proposals.append((seed, item.get("before")))
 
     actor = str(user.get("email") or user.get("id") or "unknown")[:256]
-    for listing, before in listings:
+    for listing, before, created in listings:
         listing.product_id = before["product_id"]
+        if created:
+            # The automatic link registered this listing. Its price history stays; reading stops.
+            listing.status = "delisted"
         meta = deepcopy(listing.meta_json or {})
         meta.pop("activation", None)
         # These fields describe the identity just undone. Observation rows and
@@ -1006,6 +1026,7 @@ def undo_auto_link(
             session.delete(seed)
         else:
             seed.raw_json = deepcopy(before["raw_json"])
+            seed.status = before.get("status") or seed.status
             session.add(seed)
 
     previous = undo.get("previous_link")

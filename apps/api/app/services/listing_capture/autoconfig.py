@@ -131,6 +131,7 @@ def autoconfigure_sites(
     time_limit_seconds: float | None = None,
     customer_id: int | None = None,
     site_key: str | None = None,
+    product_limit: int = 25,
 ) -> dict[str, Any]:
     """Discover product pages and fill listing sites under one advisory lock.
 
@@ -212,6 +213,7 @@ def autoconfigure_sites(
             fetch_policy=policy,
             only_customer_id=customer_id,
             only_site_key=site_key,
+            **({} if product_limit == 25 else {"product_limit": product_limit}),
         )
         found_by_tenant[tid] = found["customers"]
         if any(discovery_module._time_limited(row) for row in found["customers"]):
@@ -1902,7 +1904,25 @@ def _html_probe(
         return _probe(PROBE_HTTP_STATUS, status=code, listing_id=lid)
     if not body:
         return _probe(PROBE_EMPTY_BODY, status=code, listing_id=lid)
-    if corroboration(page_facts_from_html(body), product) in {"barcode", "model"}:
+    facts = page_facts_from_html(body)
+    if corroboration(facts, product) in {"barcode", "model"}:
+        return _probe(PROBE_CORROBORATED, status=code, listing_id=lid)
+    from app.services.listing_capture.adapters.html_page import parse as parse_html
+    from app.services.listing_capture.web_discovery.matching import code_confirms_product
+
+    # The customer's own code names the product. In the URL alone it says nothing about the page,
+    # so the reader must also find a price there before it is set.
+    scope = {
+        "tenant_id": tenant_id,
+        "customer_id": getattr(listing, "customer_id", None),
+        "product": product,
+        "facts": facts,
+    }
+    probe_site = SiteConfig(site_key="probe", display_name="probe")
+    if code_confirms_product(session, **scope) or (
+        code_confirms_product(session, **scope, url=str(listing.url))
+        and parse_html(body, site=probe_site, parser_version="probe").price is not None
+    ):
         return _probe(PROBE_CORROBORATED, status=code, listing_id=lid)
     return _probe(PROBE_NO_MATCH, status=code, listing_id=lid)
 

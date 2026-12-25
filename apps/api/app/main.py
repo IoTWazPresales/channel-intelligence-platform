@@ -31,7 +31,9 @@ async def lifespan(app: FastAPI):
     from app.services.mailbox_ingest_runner import spawn_mailbox_ingest_poller
     from app.services.report_schedule_runner import spawn_report_schedule_poller
     from app.services.cpor.fx_rate_poller import spawn_fx_rate_poller
+    from app.services.listing_capture.match_schedule import install_triggers
 
+    install_triggers()
     spawn_report_schedule_poller()
     spawn_mailbox_ingest_poller()
     spawn_fx_rate_poller()

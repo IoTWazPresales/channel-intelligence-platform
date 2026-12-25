@@ -34,6 +34,8 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote, urljoin, urlsplit
 
+from sqlalchemy.orm import Session
+
 from app.services.listing_capture import discovery
 from app.services.listing_capture.adapters import SiteConfig
 from app.services.listing_capture.identity import page_facts_from_html
@@ -45,6 +47,7 @@ from app.services.listing_capture.web_discovery.linking import (
     CatalogueIndex,
     decide,
 )
+from app.services.listing_capture.web_discovery.matching import CODE_NONE, ArticleCodeIndex
 from app.services.listing_capture.web_discovery.polite import DEFAULT_SPACING_SECONDS
 from app.services.listing_capture.web_discovery.scoring import REASON_BLOCKED, normalize_host
 from app.services.listing_capture.web_discovery.search_parsers import detect_block
@@ -197,6 +200,7 @@ class _Site:
         self.spacing = spacing
         self.bodies: dict[str, crawl.PageResult] = {}
         self._sitemap: list[str] | None = None
+        self.codes: ArticleCodeIndex | None = None
 
     def gate_key(self, url: str) -> str:
         return f"host:{normalize_host(urlsplit(url).hostname or '')}"
@@ -463,9 +467,13 @@ def _process(state: _Site, config: SiteConfig, index: CatalogueIndex, info: Any,
                 "found_by": found_by,
             })
             return True
-        if not _has_identity(facts):
+        codes = state.codes
+        if not _has_identity(facts) and not (
+            codes is not None
+            and codes.verdict(facts.get("stock_codes") or [], url).state != CODE_NONE
+        ):
             continue
-        decision = decide(facts, index, expected_product_id=int(info.id))
+        decision = decide(facts, index, expected_product_id=int(info.id), codes=codes, url=url)
         if decision.outcome not in (AUTO_LINK, QUEUE):
             continue
         item = decision.to_dict(index)
@@ -499,9 +507,11 @@ def find_product_pages(
     limit: int = PRODUCTS_PER_SITE,
 ) -> list[dict[str, Any]]:
     """Product pages on one accepted site. Writes nothing; ``site`` gains ``learned``."""
-    del session, entry
+    del entry
     spacing = DEFAULT_SPACING_SECONDS
     state = _Site(site, getter, settings, spacing)
+    if isinstance(session, Session):
+        state.codes = ArticleCodeIndex.load(session, index.tenant_id, int(customer.id))
     if not state.domain:
         return []
     config = SiteConfig(

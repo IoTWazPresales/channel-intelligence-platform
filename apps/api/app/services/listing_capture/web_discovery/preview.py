@@ -26,9 +26,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
 import redis
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from app.models.customer_web_site import WEB_SITE_CONFIRMED, CustomerWebSite
 from app.models.dimensions import DimCustomer
 from app.services.listing_capture import discovery, site_pause
 from app.services.listing_capture.site_onboarding import SiteOnboardError, normalize_domain
@@ -866,6 +867,35 @@ def _totals(customers: list[dict[str, Any]], listings: list[dict[str, Any]]) -> 
     }
 
 
+def _without_confirmed_site(
+    session: Session, tenant_id: str, customers: list[DimCustomer]
+) -> tuple[list[DimCustomer], list[dict[str, Any]]]:
+    """(customers still to search, those skipped because a site is already confirmed)."""
+    if not customers:
+        return customers, []
+    domains: dict[int, list[str]] = {}
+    for customer_id, domain in session.execute(
+        select(CustomerWebSite.customer_id, CustomerWebSite.domain)
+        .where(
+            CustomerWebSite.tenant_id == tenant_id,
+            CustomerWebSite.status == WEB_SITE_CONFIRMED,
+            CustomerWebSite.customer_id.in_([int(customer.id) for customer in customers]),
+        )
+        .order_by(CustomerWebSite.domain)
+    ).all():
+        domains.setdefault(int(customer_id), []).append(str(domain))
+    skipped = [
+        {
+            "customer_id": int(customer.id),
+            "customer_name": customer.name,
+            "domains": domains[int(customer.id)],
+        }
+        for customer in customers
+        if int(customer.id) in domains
+    ]
+    return [customer for customer in customers if int(customer.id) not in domains], skipped
+
+
 def _load_customers(session: Session, tenant_id: str, request: dict[str, Any]) -> list[DimCustomer]:
     scope = request["scope"]
     if scope == SCOPE_REPORTING:
@@ -939,6 +969,9 @@ def run_preview(
         return plan
 
     customers = _load_customers(session, tenant_id, request)
+    skipped_customers: list[dict[str, Any]] = []
+    if scope == SCOPE_REPORTING:
+        customers, skipped_customers = _without_confirmed_site(session, tenant_id, customers)
     plan["progress"] = {"done": 0, "total": len(customers)}
     plan["settings_fingerprint"] = settings.fingerprint()
     plan_store.save(tenant_id, preview_id, plan)
@@ -1059,6 +1092,7 @@ def run_preview(
         "settings": settings.public(),
         "search": tracker.summary(available=search_available),
         "customers": blocks,
+        "skipped_customers": skipped_customers,
         "listings": listings,
         "notes": notes,
         "totals": _totals(blocks, listings),

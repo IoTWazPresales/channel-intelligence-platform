@@ -70,6 +70,12 @@ def link_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
                 name: [item for item in facts.get(name) or [] if isinstance(item, str)]
                 for name in ("barcodes", "models", "stock_codes")
             }
+    code = evidence.get("article_code")
+    if isinstance(code, dict):
+        projected["article_code"] = {
+            "reason": code.get("reason"),
+            "codes": [item for item in code.get("codes") or [] if isinstance(item, str)],
+        }
     return projected
 
 

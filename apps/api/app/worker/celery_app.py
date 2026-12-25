@@ -58,6 +58,12 @@ def build_beat_schedule() -> dict:
             "task": "listing_capture.poll_listings",
             "schedule": crontab(minute="*/30"),
         },
+        # Continues matching runs that already started and then had to wait (a paused site) or lost
+        # their worker. It never starts a run.
+        "listing-capture-resume-matching": {
+            "task": "listing_capture.resume_matching",
+            "schedule": crontab(minute="*/10"),
+        },
         # N-0101 snapshot retention (Warren 2026-10-08): clear raw page snapshots older than
         # 90 days; payload only, observation rows kept. Bounded batches + time limit.
         "listing-capture-snapshot-retention": {
@@ -106,6 +112,14 @@ import app.worker.liveness  # noqa: E402, F401 — N-0089: worker heartbeat in R
 def _log_worker_code_pin(**_kwargs) -> None:
     # BACKLOG-111: restart this process after lineup parser commits; pin is in worker logs.
     logger.info("%s", describe_worker_code_pin())
+
+
+@worker_ready.connect
+def _watch_for_matching(**_kwargs) -> None:
+    # Imports confirm article codes in this process; the API installs the same watch for itself.
+    from app.services.listing_capture.match_schedule import install_triggers
+
+    install_triggers()
 
 
 @worker_ready.connect

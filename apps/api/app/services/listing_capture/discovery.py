@@ -94,6 +94,7 @@ from app.services.listing_capture.sites import (
     site_config_from_row,
     update_site,
 )
+from app.services.listing_capture.web_discovery.matching import HOW_ARTICLE_CODE, ArticleCodeIndex
 
 ACTOR = "listing-discovery"
 REASON_NO_SITE_KEY = "no_site_key"
@@ -805,10 +806,14 @@ def _find_and_propose(
     recover_listing: CustomerListing | None = None,
 ) -> dict[str, Any]:
     config = site_config_from_row(row).for_customer(int(customer.id))
+    codes = _article_codes(session, customer)
     review_listing_id = int(recover_listing.id) if recover_listing is not None else None
     remembered = confirmed_link(session, int(row.id), int(product.id))
     if remembered is not None:
-        captured = _capture_url(config, remembered.url, http_get, product, session=session) or {}
+        captured = (
+            _capture_url(config, remembered.url, http_get, product, session=session, codes=codes)
+            or {}
+        )
         remembered_url = str(captured.get("url") or remembered.url)
         if recover_listing is not None:
             if (
@@ -876,6 +881,7 @@ def _find_and_propose(
                 site_id=int(row.id),
             ),
             session=session,
+            codes=codes,
         )
     finally:
         _SITEMAP_READ.reset(sitemap_token)
@@ -970,6 +976,12 @@ def _find_and_propose(
     return {"created": created, "proposed": True, "reason": None}
 
 
+def _article_codes(session: Session, customer: DimCustomer) -> ArticleCodeIndex | None:
+    if not isinstance(session, Session):
+        return None
+    return ArticleCodeIndex.load(session, str(customer.tenant_id), int(customer.id))
+
+
 def _store_proposal(
     session: Session,
     *,
@@ -1058,8 +1070,16 @@ def _search_candidates(
     allow_fallback: bool = True,
     known_urls: list[str] | None = None,
     session: Session | None = None,
+    codes: ArticleCodeIndex | None = None,
 ) -> list[dict[str, Any]]:
+    # The customer's own article code is what its site search knows best after the barcode.
+    own_codes = [code.upper() for code in codes.codes_for(int(product.id))] if codes else []
     queries = _identity_queries(product)
+    queries = [
+        *[item for item in queries if item[0] == "barcode"],
+        *[(HOW_ARTICLE_CODE, code) for code in own_codes],
+        *[item for item in queries if item[0] != "barcode"],
+    ]
     found: list[dict[str, Any]] = []
     seen: set[str] = set()
     identity_cut = False
@@ -1079,7 +1099,9 @@ def _search_candidates(
                 if url in seen:
                     continue
                 seen.add(url)
-                captured = _capture_url(config, url, http_get, product, token=query, session=session)
+                captured = _capture_url(
+                    config, url, http_get, product, token=query, session=session, codes=codes
+                )
                 if captured is not None:
                     captured["reviewable"] = True
                     found.append(captured)
@@ -1098,7 +1120,7 @@ def _search_candidates(
             or config.product_url_pattern
             or ""
         )
-        tokens = _sitemap_hit_tokens(product)
+        tokens = [*_sitemap_hit_tokens(product), *own_codes]
         sitemap_urls = (
             _sitemap_urls(
                 origin,
@@ -1127,7 +1149,14 @@ def _search_candidates(
                 "",
             )
             captured = _capture_url(
-                config, url, http_get, product, token=token or None, sitemap_page=True, session=session
+                config,
+                url,
+                http_get,
+                product,
+                token=token or None,
+                sitemap_page=True,
+                session=session,
+                codes=codes,
             )
             if captured is not None:
                 captured["reviewable"] = bool(token)
@@ -1150,7 +1179,10 @@ def _capture_url(
     *,
     sitemap_page: bool = False,
     session: Session | None = None,
+    codes: ArticleCodeIndex | None = None,
+    identity: str | None = None,
 ) -> dict[str, Any] | None:
+    """Read one page for ``product``. ``identity`` is a decision the caller already made."""
     status, body = _sitemap_page_http(http_get, url) if sitemap_page else _http(http_get, url)
     if status != 200 or not body:
         return None
@@ -1159,14 +1191,18 @@ def _capture_url(
     if data is not None:
         json_facts = page_facts_from_json(data)
         json_how = (
-            catalogue_corroboration(session, str(product.tenant_id), product, json_facts)
+            catalogue_corroboration(
+                session, str(product.tenant_id), product, json_facts, codes=codes, url=url
+            )
             if session is not None
             else corroboration(json_facts, product)
         )
         if json_how:
             facts = json_facts
-    how = (
-        catalogue_corroboration(session, str(product.tenant_id), product, facts)
+    how = identity or (
+        catalogue_corroboration(
+            session, str(product.tenant_id), product, facts, codes=codes, url=url
+        )
         if session is not None
         else corroboration(facts, product)
     )
@@ -1538,6 +1574,7 @@ def _propose_cached_pages_for_other_products(
     proposed_ids: list[int] = []
     skip = already_proposed or set()
     config = site_config_from_row(row).for_customer(int(customer.id))
+    codes = _article_codes(session, customer)
     rejected_cache: dict[int, set[str]] = {}
     for product_id in remaining:
         if product_id == current_product_id or product_id in skip:
@@ -1563,7 +1600,7 @@ def _propose_cached_pages_for_other_products(
             if url in rejected:
                 continue
             captured = _capture_url(
-                config, url, http_get, product, sitemap_page=True, session=session
+                config, url, http_get, product, sitemap_page=True, session=session, codes=codes
             )
             if captured is not None and captured.get("corroboration"):
                 matches.append(captured)
@@ -1705,22 +1742,19 @@ def _sitemap_urls(
     if matched or not allow_fallback:
         return matched[:_SITEMAP_CORROBORATE]
     fallback = [
-        loc
-        for loc in locs
-        if loc not in matched
-        and _same_site(loc, origin)
-        and _product_like_url(loc, page_id_pattern)
+        loc for loc in locs if _same_site(loc, origin) and _product_like_url(loc, page_id_pattern)
     ]
-    preferred = _preferred_fallback_urls(fallback, known_urls or [])
-    pool = preferred or fallback
+    # Nothing in the sitemap names this product. Pages shaped like the ones already found here are
+    # worth a look, and so is a sitemap small enough to open completely. A few arbitrary pages of a
+    # large one are not: the matching run opens the likely pages once, for all products
+    # (``match_run``).
+    pool = _preferred_fallback_urls(fallback, known_urls or [])
+    if not pool and len(fallback) <= _SITEMAP_CORROBORATE:
+        pool = fallback
     if pool and product_id:
         start = int(product_id) % len(pool)
         pool = pool[start:] + pool[:start]
-    for loc in pool:
-        matched.append(loc)
-        if len(matched) >= _SITEMAP_CORROBORATE:
-            break
-    return matched[:_SITEMAP_CORROBORATE]
+    return pool[:_SITEMAP_CORROBORATE]
 
 
 def _patterns_for(url: str, token: str) -> dict[str, str]:

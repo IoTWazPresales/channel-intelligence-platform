@@ -1,6 +1,6 @@
 'use client';
 
-import { Alert, Box, Button, Divider, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, Divider, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { useState } from 'react';
 
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
@@ -10,7 +10,7 @@ import { Panel } from '@/features/workbench-ui/Panel';
 import {
   customerLabel, type CustomerPick, discoveryError, discoveryRunActive, fetchDiscoveryCustomerOptions, previewAllowed,
   previewBlockReason, previewIdFromConflict, type PreviewRequest, useCancelDiscoveryPreview, useDiscoveryCapabilities,
-  useDiscoveryCurrent, useStartDiscoveryPreview, visiblePreviewId,
+  useDiscoveryCurrent, useStartDiscoveryPreview, useUnlinkedSites, visiblePreviewId, waitText,
 } from './discoveryApi';
 import { DiscoveryPreview } from './DiscoveryPreview';
 import { SiteCandidatesQueue } from './SiteCandidatesQueue';
@@ -36,6 +36,7 @@ function DiscoveryWorkspace({ canEdit, includeQueue }: { canEdit: boolean; inclu
   const [siteCustomer, setSiteCustomer] = useState<CustomerPick | null>(null);
   const [unlinkedCustomer, setUnlinkedCustomer] = useState<CustomerPick | null>(null);
   const [unlinkedSite, setUnlinkedSite] = useState('');
+  const unlinkedSites = useUnlinkedSites(unlinkedCustomer?.id ?? null);
   const [domain, setDomain] = useState('');
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [dismissedId, setDismissedId] = useState<string | null>(null);
@@ -109,7 +110,9 @@ function DiscoveryWorkspace({ canEdit, includeQueue }: { canEdit: boolean; inclu
             {running && activeId ? (
               <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
                 <Typography variant="body2" data-testid="discovery-running">
-                  Running since {startedLabel ?? 'the start of this preview'}
+                  {run?.status === 'queued'
+                    ? waitText(run.waiting_for)
+                    : `Running since ${startedLabel ?? 'the start of this preview'}`}
                   {who ? ` · ${who}` : ''}
                   {run && run.progress.total > 0 ? ` · ${run.progress.done} of ${run.progress.total}` : ''}
                 </Typography>
@@ -140,6 +143,7 @@ function DiscoveryWorkspace({ canEdit, includeQueue }: { canEdit: boolean; inclu
                 <Button variant="outlined" aria-label="Discover all reporting customers" disabled={disabled('reporting')}
                   onClick={() => begin({ scope: 'reporting' })}>Discover</Button>
               </Stack>
+              <Typography variant="caption" color="text.secondary">Customers that already have a confirmed site are skipped.</Typography>
               {blockReason('reporting') ? (
                 <Typography variant="caption" color="text.secondary" data-testid="discover-reporting-reason">
                   {blockReason('reporting')}
@@ -167,16 +171,26 @@ function DiscoveryWorkspace({ canEdit, includeQueue }: { canEdit: boolean; inclu
             </Stack>
             <Stack spacing={1}>
               <Typography variant="subtitle2">Link listings with no product</Typography>
-              <Typography variant="caption" color="text.secondary">Match only one customer and one site. This does not search the rest of the tenant.</Typography>
+              <Typography variant="caption" color="text.secondary">Optional. Matching runs by itself; use this to check one customer and one site again now.</Typography>
               <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} alignItems={{ md: 'flex-start' }}>
                 <Box sx={{ flex: 1, minWidth: 0 }}>
                   <EntitySearchAutocomplete<CustomerPick> label="Customer for unlinked listings" size="small"
-                    value={unlinkedCustomer} onChange={setUnlinkedCustomer} fetchOptions={fetchDiscoveryCustomerOptions}
+                    value={unlinkedCustomer} fetchOptions={fetchDiscoveryCustomerOptions}
+                    onChange={(row) => { setUnlinkedCustomer(row); setUnlinkedSite(''); }}
                     getOptionLabel={customerLabel} disabled={busy} />
                 </Box>
-                <TextField size="small" label="Site key" value={unlinkedSite} disabled={busy}
+                <TextField select size="small" label="Site" value={unlinkedSite} sx={{ flex: 1 }}
+                  disabled={busy || !unlinkedSites.data?.items.length}
                   onChange={(event) => setUnlinkedSite(event.target.value)}
-                  helperText="The listing marketplace, such as takealot" sx={{ flex: 1 }} />
+                  helperText={unlinkedSites.isError
+                    ? 'The sites could not be loaded.'
+                    : unlinkedSites.data && unlinkedSites.data.items.length === 0
+                      ? 'This customer has no listings without a product.'
+                      : 'Sites where this customer has listings without a product'}>
+                  {(unlinkedSites.data?.items ?? []).map((row) => (
+                    <MenuItem key={row.site_key} value={row.site_key}>{row.display_name} ({row.unlinked})</MenuItem>
+                  ))}
+                </TextField>
                 <Button variant="outlined" aria-label="Discover listings with no product" disabled={disabled('unlinked_listings')}
                   onClick={() => unlinkedCustomer && unlinkedSite.trim() && begin({
                     scope: 'unlinked_listings', customer_id: unlinkedCustomer.id, site_key: unlinkedSite.trim(),

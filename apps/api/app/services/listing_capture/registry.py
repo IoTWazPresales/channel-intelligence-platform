@@ -862,7 +862,16 @@ def _review_html_destination(
     except ValueError:
         return "url_outside_site"
     facts = page_facts_from_html(body)
-    how = catalogue_corroboration(session, site.tenant_id, product, facts)
+    from app.services.listing_capture.web_discovery.matching import ArticleCodeIndex
+
+    how = catalogue_corroboration(
+        session,
+        site.tenant_id,
+        product,
+        facts,
+        codes=ArticleCodeIndex.load(session, str(site.tenant_id), int(listing.customer_id)),
+        url=final_url,
+    )
     if how is None:
         return "identity_mismatch"
     if site.id is None:

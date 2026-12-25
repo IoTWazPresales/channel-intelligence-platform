@@ -13,7 +13,7 @@ LISTING_STATUSES: tuple[str, ...] = (
 )
 LISTING_STATUS_SET: frozenset[str] = frozenset(LISTING_STATUSES)
 
-LISTING_SOURCES: tuple[str, ...] = ("manual", "csv_import", "feed_proposal")
+LISTING_SOURCES: tuple[str, ...] = ("manual", "csv_import", "feed_proposal", "discovery")
 LISTING_SOURCE_SET: frozenset[str] = frozenset(LISTING_SOURCES)
 
 LISTING_PARSE_STATUSES: tuple[str, ...] = ("ok", "parse_failed", "skipped")

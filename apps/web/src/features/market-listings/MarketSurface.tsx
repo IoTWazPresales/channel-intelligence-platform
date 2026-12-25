@@ -186,6 +186,7 @@ const SOURCE_LABEL: Record<string, string> = {
   csv_import: 'CSV',
   feed_proposal: 'Feed proposal',
   auto_finder: 'Auto-finder',
+  discovery: 'Automatic matching',
 };
 
 function fmtFetched(value: unknown): string {

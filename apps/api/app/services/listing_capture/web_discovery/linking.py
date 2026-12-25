@@ -1,7 +1,8 @@
 """Exact catalogue-wide identity decisions and write-free unlinked-listing previews.
 
-Stock codes, titles and brands are evidence only. Identity keys come from the
-existing listing-capture normalisers; no fuzzy matching is used.
+Titles and brands are evidence only. A stock code decides only as one of the customer's own
+confirmed article codes (``matching``). Identity keys come from the existing listing-capture
+normalisers; no fuzzy matching is used.
 """
 
 from __future__ import annotations
@@ -35,6 +36,10 @@ from app.services.listing_capture.identity import (
 )
 from app.services.listing_capture.links import listing_link_state
 from app.services.listing_capture.web_discovery.homepage import parse_home
+from app.services.listing_capture.web_discovery.matching import (
+    ArticleCodeIndex,
+    match_page_or_url,
+)
 from app.services.listing_capture.web_discovery.polite import DEFAULT_SPACING_SECONDS
 from app.services.listing_capture.web_discovery.scoring import REASON_BLOCKED
 from app.services.listing_capture.web_discovery.search_parsers import detect_block
@@ -139,59 +144,110 @@ def decide(
     facts: dict[str, Any] | None,
     index: CatalogueIndex,
     expected_product_id: int | None = None,
+    *,
+    codes: ArticleCodeIndex | None = None,
+    url: str | None = None,
 ) -> LinkDecision:
-    """Decide from exact keys across the tenant's entire catalogue.
+    """Decide from exact keys across the tenant's entire catalogue (``matching.match_page_or_url``).
 
     Conflicting keys at the same tier are ambiguous even if each key individually
     identifies one product. An ambiguous barcode never falls through to a model.
+    ``codes`` adds the customer's own article codes, read from the page and from ``url``.
     """
-    facts = deepcopy(facts or {})
-    evidence: dict[str, Any] = {
-        "facts": facts,
-        "expected_product_id": expected_product_id,
-        "matched_keys": {},
-    }
-    if expected_product_id is not None and expected_product_id not in index.products:
-        return LinkDecision(NONE, reason="product_not_found", evidence=evidence)
+    return match_page_or_url(
+        facts, index, codes=codes, url=url, expected_product_id=expected_product_id
+    )
 
-    for how, values, normalise, lookup in (
-        ("gtin", facts.get("barcodes") or [], barcode_key, index.barcodes),
-        ("model", facts.get("models") or [], model_key, index.models),
-    ):
-        matches: dict[str, list[int]] = {}
-        for value in values:
-            key = normalise(value)
-            if not key or (how == "model" and len(key) < _MIN_MODEL):
-                continue
-            ids = lookup.get(key, set())
-            if ids:
-                matches[key] = sorted(ids)
-        if not matches:
-            continue
-        evidence["matched_keys"] = matches
-        candidates = sorted({pid for ids in matches.values() for pid in ids})
-        if len(candidates) != 1:
-            return LinkDecision(
-                QUEUE,
-                candidates=candidates,
-                reason="ambiguous_identity",
-                evidence=evidence,
-            )
-        product_id = candidates[0]
-        if expected_product_id is not None and product_id != expected_product_id:
-            return LinkDecision(
-                QUEUE,
-                candidates=candidates,
-                reason="identity_mismatch",
-                evidence=evidence,
-            )
-        return LinkDecision(
-            AUTO_LINK,
-            product_id=product_id,
-            how=how,
-            evidence=evidence,
+
+def unread_page_decision(
+    index: CatalogueIndex,
+    codes: ArticleCodeIndex | None,
+    url: str,
+    evidence: dict[str, Any],
+) -> LinkDecision:
+    """The page was not read: only a code in the stored URL can still say which product it is."""
+    decision = match_page_or_url(None, index, codes=codes, url=url)
+    merged = {**evidence, **decision.evidence, "page_read": False}
+    if decision.reason == "no_identity_on_page":
+        return LinkDecision(QUEUE, reason="page_unreadable", evidence=merged)
+    return LinkDecision(
+        decision.outcome,
+        product_id=decision.product_id,
+        how=decision.how,
+        candidates=decision.candidates,
+        reason=decision.reason,
+        evidence=merged,
+    )
+
+
+def read_page_decision(
+    index: CatalogueIndex,
+    codes: ArticleCodeIndex | None,
+    url: str,
+    facts: dict[str, Any],
+    evidence: dict[str, Any],
+    expected_product_id: int | None = None,
+) -> LinkDecision:
+    """The page was read: decide from the page, with the codes in its URL as further evidence."""
+    exact = match_page_or_url(
+        facts, index, codes=codes, url=url, expected_product_id=expected_product_id
+    )
+    return LinkDecision(
+        exact.outcome,
+        product_id=exact.product_id,
+        how=exact.how,
+        candidates=exact.candidates,
+        reason=exact.reason,
+        evidence={**exact.evidence, **evidence, "facts": deepcopy(facts)},
+    )
+
+
+def previously_rejected(
+    session: Session,
+    *,
+    tenant_id: str,
+    site_id: int,
+    site_key: str,
+    customer_id: int,
+    product_id: int,
+    url: str,
+    external_id: str | None = None,
+) -> bool:
+    """A person already said no to this page for this product, or undid the automatic link."""
+    links = session.execute(
+        select(ListingLink.status, ListingLink.evidence).where(
+            ListingLink.tenant_id == tenant_id,
+            ListingLink.site_id == int(site_id),
+            ListingLink.product_id == int(product_id),
+            ListingLink.url == url,
         )
-    return LinkDecision(QUEUE, reason="no_identity_on_page", evidence=evidence)
+    ).all()
+    for status, evidence in links:
+        if status == LINK_REJECTED or ((evidence or {}).get("undo") or {}).get("undone_at"):
+            return True
+    if session.scalar(
+        select(ListingLinkQueue.id)
+        .where(
+            ListingLinkQueue.tenant_id == tenant_id,
+            ListingLinkQueue.site_id == int(site_id),
+            ListingLinkQueue.product_id == int(product_id),
+            ListingLinkQueue.status == QUEUE_NOT_ON_SITE,
+        )
+        .limit(1)
+    ):
+        return True
+    seeds = session.execute(
+        select(CstListingSeed.external_id, CstListingSeed.raw_json).where(
+            CstListingSeed.customer_id == int(customer_id),
+            CstListingSeed.marketplace == site_key,
+            CstListingSeed.product_id == int(product_id),
+            CstListingSeed.status == "rejected",
+        )
+    ).all()
+    return any(
+        (external_id and seed_external == external_id) or (raw or {}).get("url") == url
+        for seed_external, raw in seeds
+    )
 
 
 def feed_seed_decision(
@@ -249,6 +305,49 @@ def _previously_decided(
     ) is not None
 
 
+def read_listing_page(
+    getter: Any, url: str, *, gate_key: str, spacing: float
+) -> tuple[dict[str, Any], dict[str, Any] | None, Any]:
+    """Fetch one stored page: ``(evidence, facts or None when it was not read, fetched)``."""
+    fetched = getter.get(url, gate_key=gate_key, spacing=spacing)
+    evidence: dict[str, Any] = {
+        "facts": {},
+        "http_status": fetched.status,
+        "title": parse_home(fetched.body or "").title,
+        "refused": fetched.refused,
+        "final_url": fetched.final_url,
+    }
+    if fetched.refused is None and detect_block(int(fetched.status or 0), fetched.body or ""):
+        evidence["blocked"] = True
+        return evidence, None, fetched
+    if fetched.status == 200 and fetched.body and not fetched.refused:
+        return evidence, page_facts_from_html(fetched.body), fetched
+    return evidence, None, fetched
+
+
+def listing_entry(
+    listing: CustomerListing,
+    decision: LinkDecision,
+    index: CatalogueIndex,
+    *,
+    customer_name: str = "",
+    site_id: int | None,
+) -> dict[str, Any]:
+    """The preview row Apply re-checks. The automatic run builds the same row."""
+    return {
+        "item_id": f"l-{listing.id}",
+        "listing_id": int(listing.id),
+        "customer_id": int(listing.customer_id),
+        "customer_name": str(customer_name or ""),
+        "site_id": site_id,
+        "marketplace": listing.marketplace,
+        "external_id": listing.external_id,
+        "url": listing.url,
+        "listing_state": listing_link_state(listing),
+        **decision.to_dict(index),
+    }
+
+
 def link_unlinked_listings(
     session: Session,
     tenant_id: str,
@@ -261,6 +360,7 @@ def link_unlinked_listings(
     index = index or CatalogueIndex.load(session, tenant_id)
     if index.tenant_id != tenant_id:
         raise ValueError("catalogue tenant mismatch")
+    codes_by_customer: dict[int, ArticleCodeIndex] = {}
     statement = (
         select(CustomerListing, DimCustomer.name)
         .join(DimCustomer, DimCustomer.id == CustomerListing.customer_id)
@@ -291,14 +391,24 @@ def link_unlinked_listings(
         else:
             decision = feed_seed_decision(session, listing, index)
             if decision is None:
-                evidence: dict[str, Any] = {
-                    "facts": {},
-                    "http_status": None,
-                    "title": None,
-                    "refused": "site_not_stored",
-                }
-                if site is not None:
-                    fetched = getter.get(
+                owner = int(listing.customer_id)
+                if owner not in codes_by_customer:
+                    codes_by_customer[owner] = ArticleCodeIndex.load(session, tenant_id, owner)
+                codes = codes_by_customer[owner]
+                if site is None:
+                    decision = LinkDecision(
+                        QUEUE,
+                        reason="page_unreadable",
+                        evidence={
+                            "facts": {},
+                            "http_status": None,
+                            "title": None,
+                            "refused": "site_not_stored",
+                        },
+                    )
+                else:
+                    evidence, facts, _fetched = read_listing_page(
+                        getter,
                         listing.url,
                         gate_key=site.site_key,
                         spacing=float(
@@ -307,59 +417,32 @@ def link_unlinked_listings(
                             else DEFAULT_SPACING_SECONDS
                         ),
                     )
-                    evidence.update(
-                        http_status=fetched.status,
-                        title=parse_home(fetched.body or "").title,
-                        refused=fetched.refused,
-                        final_url=fetched.final_url,
-                    )
-                    if fetched.refused is None and detect_block(int(fetched.status or 0), fetched.body or ""):
-                        decision = LinkDecision(
-                            "blocked_by_site",
-                            reason=REASON_BLOCKED,
-                            evidence=evidence,
-                        )
-                    elif fetched.status == 200 and fetched.body and not fetched.refused:
-                        facts = page_facts_from_html(fetched.body)
-                        exact = decide(facts, index)
-                        decision = LinkDecision(
-                            exact.outcome,
-                            product_id=exact.product_id,
-                            how=exact.how,
-                            candidates=exact.candidates,
-                            reason=exact.reason,
-                            evidence={**exact.evidence, **evidence, "facts": facts},
-                        )
-                if decision is None:
-                    decision = LinkDecision(
-                        QUEUE, reason="page_unreadable", evidence=evidence
-                    )
-            if decision.product_id is not None and site is not None:
-                rejected = session.scalar(
-                    select(ListingLink.id).where(
-                        ListingLink.tenant_id == tenant_id,
-                        ListingLink.site_id == site.id,
-                        ListingLink.product_id == decision.product_id,
-                        ListingLink.url == listing.url,
-                        ListingLink.status == LINK_REJECTED,
-                    )
+                    if facts is not None:
+                        decision = read_page_decision(index, codes, listing.url, facts, evidence)
+                    else:
+                        decision = unread_page_decision(index, codes, listing.url, evidence)
+                        if decision.reason == "page_unreadable" and evidence.get("blocked"):
+                            decision = LinkDecision(
+                                "blocked_by_site", reason=REASON_BLOCKED, evidence=evidence
+                            )
+            if (
+                decision.product_id is not None
+                and site is not None
+                and previously_rejected(
+                    session,
+                    tenant_id=tenant_id,
+                    site_id=int(site.id),
+                    site_key=site.site_key,
+                    customer_id=int(listing.customer_id),
+                    product_id=int(decision.product_id),
+                    url=listing.url,
+                    external_id=listing.external_id,
                 )
-                if rejected is not None:
-                    decision = LinkDecision(
-                        NONE, reason="rejected_before", evidence=decision.evidence
-                    )
+            ):
+                decision = LinkDecision(NONE, reason="rejected_before", evidence=decision.evidence)
         result.append(
-            {
-                "item_id": f"l-{listing.id}",
-                "listing_id": int(listing.id),
-                "customer_id": int(listing.customer_id),
-                "customer_name": str(customer_name or ""),
-                "site_id": site_id,
-                "marketplace": listing.marketplace,
-                "external_id": listing.external_id,
-                "url": listing.url,
-                "listing_state": listing_link_state(listing),
-                **decision.to_dict(index),
-            }
+            listing_entry(
+                listing, decision, index, customer_name=str(customer_name or ""), site_id=site_id
+            )
         )
     return result

@@ -61,6 +61,7 @@ def two_customers(monkeypatch):
     }
     monkeypatch.setattr(preview, "load_discovery_settings", lambda _s, _t: make_settings())
     monkeypatch.setattr(preview, "_load_customers", lambda _s, _t, _r: list(customers))
+    monkeypatch.setattr(preview, "_without_confirmed_site", lambda _s, _t, rows: (rows, []))
     monkeypatch.setattr(cand, "read_context", lambda _s, customer: contexts[int(customer.id)])
     return customers
 

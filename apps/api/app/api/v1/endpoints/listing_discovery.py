@@ -281,11 +281,47 @@ def post_preview(body: PreviewBody, user: dict = Depends(require_roles(Role.STEW
     return JSONResponse(status_code=202, content={"preview_id": preview_id, "status": web_preview.STATUS_QUEUED})
 
 
+# What a person would call the work a queued run waits behind. The longest matching prefix wins.
+WORK_LABELS = {
+    "imports.": "an import",
+    "reports.": "a scheduled report",
+    "customers.": "a customer merge",
+    "distributors.": "a distributor merge",
+    "listing_capture.poll_listings": "price checks",
+    "listing_capture.fetch_now": "price checks",
+    "listing_capture.autoconfigure_sites": "price reading setup",
+    "listing_capture.match_listings": "product page matching",
+    "listing_capture.start_matching": "product page matching",
+    "listing_capture.discovery_preview": "another discovery run",
+    "listing_capture.competition_preview": "a competition search",
+}
+
+
+def waiting_for() -> dict[str, Any]:
+    """Why a queued run has not started: the worker is busy, not running, or about to take it."""
+    from app.worker.liveness import running_tasks
+
+    running = running_tasks()
+    if running is None:
+        return {"reason": "worker_not_running", "label": None, "since": None}
+    if not running:
+        return {"reason": "starting", "label": None, "since": None}
+    task = running[0]
+    name = str(task.get("name") or "")
+    known = [prefix for prefix in WORK_LABELS if name.startswith(prefix)]
+    return {
+        "reason": "worker_busy",
+        "label": WORK_LABELS[max(known, key=len)] if known else "other background work",
+        "since": task.get("since"),
+    }
+
+
 def _run_summary(plan: dict[str, Any] | None) -> dict[str, Any] | None:
     if plan is None:
         return None
     request = plan.get("request") if isinstance(plan.get("request"), dict) else {}
     return {
+        "waiting_for": waiting_for() if plan.get("status") == web_preview.STATUS_QUEUED else None,
         "preview_id": plan.get("preview_id"),
         "status": plan.get("status"),
         "progress": plan.get("progress") or {"done": 0, "total": 0},
@@ -308,6 +344,72 @@ def get_current(user: dict = Depends(get_current_user)):
     except web_preview.StoreUnavailable:
         return _error(503, "store_unavailable", "The preview store is not reachable. Try again shortly.")
     return {"run": _run_summary(plan)}
+
+
+@router.get("/unlinked-sites")
+def get_unlinked_sites(customer_id: int = Query(...), user: dict = Depends(get_current_user)):
+    """The sites one customer has listings with no product on, for the optional rerun."""
+    from sqlalchemy import func, select
+
+    from app.models.listing_capture import CustomerListing
+    from app.models.listing_site import ListingSite
+
+    tenant_id = tenant_id_from_user(user)
+    site_key = func.lower(func.trim(CustomerListing.marketplace))
+    with SessionLocal() as session:
+        rows = session.execute(
+            select(ListingSite.site_key, ListingSite.display_name, func.count(CustomerListing.id))
+            .join(CustomerListing, site_key == ListingSite.site_key)
+            .join(DimCustomer, DimCustomer.id == CustomerListing.customer_id)
+            .where(
+                ListingSite.tenant_id == tenant_id,
+                DimCustomer.tenant_id == tenant_id,
+                CustomerListing.customer_id == customer_id,
+                CustomerListing.product_id.is_(None),
+            )
+            .group_by(ListingSite.site_key, ListingSite.display_name)
+            .order_by(ListingSite.display_name)
+        ).all()
+    return {
+        "items": [
+            {"site_key": key, "display_name": name or key, "unlinked": int(count)}
+            for key, name, count in rows
+        ]
+    }
+
+
+@router.get("/matching")
+def get_matching(user: dict = Depends(get_current_user)):
+    """The latest automatic matching run of every customer and site. Read only."""
+    from sqlalchemy import select
+
+    from app.services.listing_capture.match_schedule import list_runs
+
+    tenant_id = tenant_id_from_user(user)
+    try:
+        runs = list_runs(tenant_id)
+    except Exception:  # noqa: BLE001 - the run store is optional for reading the page
+        logger.exception("matching runs could not be read")
+        return _error(503, "store_unavailable", "The matching runs could not be read. Try again shortly.")
+    ids = {int(run["customer_id"]) for run in runs}
+    names: dict[int, str] = {}
+    if ids:
+        with SessionLocal() as session:
+            names = {
+                int(key): name
+                for key, name in session.execute(
+                    select(DimCustomer.id, DimCustomer.name).where(
+                        DimCustomer.tenant_id == tenant_id, DimCustomer.id.in_(ids)
+                    )
+                ).all()
+            }
+    return {
+        "items": [
+            {**run, "customer_name": names[int(run["customer_id"])]}
+            for run in runs
+            if int(run["customer_id"]) in names
+        ]
+    }
 
 
 @router.get("/previews/{preview_id}")
