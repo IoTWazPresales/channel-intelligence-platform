@@ -436,7 +436,7 @@ describe('OverviewHub', () => {
     expect(screen.getByTestId('layout-grid')).toHaveAttribute('data-editable', 'false');
   });
 
-  it('Tidy up sorts by kind with line and bar charts at half width', () => {
+  it('Tidy up sorts by kind; a line and a bar chart each fill a row of their own', () => {
     const table = w('table');
     const bar = w('bar');
     const line = w('line');
@@ -447,9 +447,10 @@ describe('OverviewHub', () => {
     const lineBox = boxOf(`w:${line.id}`);
     const barBox = boxOf(`w:${bar.id}`);
     const tableBox = boxOf(`w:${table.id}`);
-    // Line before bar (same half-width row), then the table full width below them, then stock.
-    expect(lineBox).toMatchObject({ x: 0, w: 6 });
-    expect(barBox).toMatchObject({ x: 6, w: 6, y: lineBox.y });
+    // Line, then the bar below it (they never share a row), then the table, then stock.
+    expect(lineBox).toMatchObject({ x: 0, w: 12 });
+    expect(barBox).toMatchObject({ x: 0, w: 12 });
+    expect(barBox.y).toBeGreaterThan(lineBox.y);
     expect(tableBox).toMatchObject({ x: 0, w: 12 });
     expect(tableBox.y).toBeGreaterThan(barBox.y);
     expect(boxOf('stock').y).toBeGreaterThan(tableBox.y);

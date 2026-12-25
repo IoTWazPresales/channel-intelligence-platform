@@ -2,7 +2,8 @@
  * Overview home grid (home restyle 2026-12-03): one 12-column grid holding every widget of the home dashboard plus three
  * built-in tiles (Needs attention, Stock health, Pinned reports). Each person's arrangement is their own UI layout
  * (`user_ui_layout`, key `dashboard.home.grid`), one entry per dashboard. The dashboard's own `layout_json` is the job
- * default's starting arrangement and is never written from here; it only decides the reading order of the default.
+ * default's starting arrangement and is never written from here. Without a saved arrangement the grid shows the Tidy up
+ * order; the dashboard's own arrangement only decides the order of tiles of the same kind.
  *
  * Heights: content tiles (Needs attention, KPIs, tables, Stock health, Pinned reports) take the rows their measured
  * content needs (`FitRows`, from `rowsForPx`), recomputed when the data changes. Charts fill a fixed box. A height the
@@ -46,12 +47,17 @@ export function tileKeyOf(id: number | string): string {
   return typeof id === 'number' ? widgetKey(id) : id;
 }
 
-/** Tidy up order (spec B6). `other` (pies, combos, scatter, pivot) sits with the half-width charts. */
+/** Tidy up order (spec B6), also the default. `other` is every chart that is not line/area, bars or a ranking. */
 export const KIND_ORDER: TileKind[] = ['attention', 'kpi', 'trend', 'bars', 'ranked', 'other', 'table', 'stock', 'pinned'];
 
+/** Width of a tile in columns. A KPI's is its width when it is alone in its row (see `rowsOf`). */
 const KIND_WIDTH: Record<TileKind, number> = { attention: 12, kpi: 4, trend: 6, bars: 6, ranked: 6, other: 6, table: 12, stock: 8, pinned: 4 };
-/** Tiles share a row only with their own group: KPIs in thirds, charts in halves, Stock health beside Pinned reports. */
-const KIND_ROW: Record<TileKind, string> = { attention: 'full', kpi: 'third', trend: 'half', bars: 'half', ranked: 'half', other: 'half', table: 'full', stock: 'stock', pinned: 'stock' };
+/**
+ * Tiles share a row only with their own group: KPIs together, line/area together, bars with rankings, other charts
+ * together, Stock health beside Pinned reports. A fixed-height line chart never sits beside a ranking that grows.
+ */
+const KIND_ROW: Record<TileKind, string> = { attention: 'full', kpi: 'kpi', trend: 'trend', bars: 'bars', ranked: 'bars', other: 'other', table: 'full', stock: 'stock', pinned: 'stock' };
+const MAX_KPIS_IN_ROW = 4;
 /** Charts fill a fixed box: this is their height when the dashboard gives none. Content tiles start here until measured. */
 const KIND_HEIGHT: Record<TileKind, number> = { attention: 6, kpi: 3, trend: 8, bars: 9, ranked: 9, other: 8, table: 9, stock: 9, pinned: 3 };
 /**
@@ -140,65 +146,83 @@ export function tileHeight(t: HomeTile, fit: FitRows): number {
   return typeof h === 'number' && h >= HOME_MIN_H ? Math.round(h) : KIND_HEIGHT[t.kind];
 }
 
+type PackedRow = { t: HomeTile; w: number }[];
+
+/** Row sizes for `n` KPIs: as few rows as fit, as even as possible, the fuller rows first (5 = 3 + 2). */
+function kpiRowSizes(n: number): number[] {
+  const rows = Math.ceil(n / MAX_KPIS_IN_ROW);
+  return Array.from({ length: rows }, (_, i) => Math.floor(n / rows) + (i < n % rows ? 1 : 0));
+}
+
+/** Tiles, in order, split into rows that each hold one group and fill the width (a single KPI does not). */
+function rowsOf(tiles: HomeTile[]): PackedRow[] {
+  const runs: HomeTile[][] = [];
+  for (const t of tiles) {
+    const run = runs[runs.length - 1];
+    if (run && KIND_ROW[run[0].kind] === KIND_ROW[t.kind]) run.push(t);
+    else runs.push([t]);
+  }
+  return runs.flatMap((run) => {
+    if (run[0].kind === 'kpi') {
+      let from = 0;
+      return kpiRowSizes(run.length).map((size) => {
+        const w = size === 1 ? KIND_WIDTH.kpi : COLS / size;
+        const row = run.slice(from, from + size).map((t) => ({ t, w }));
+        from += size;
+        return row;
+      });
+    }
+    const rows: PackedRow[] = [];
+    let used = COLS;
+    for (const t of run) {
+      const w = KIND_WIDTH[t.kind];
+      if (used + w > COLS) {
+        rows.push([]);
+        used = 0;
+      }
+      rows[rows.length - 1].push({ t, w });
+      used += w;
+    }
+    for (const row of rows) if (row.length === 1) row[0].w = COLS;
+    return rows;
+  });
+}
+
 /**
- * Lay tiles out left to right at their kind's width (attention and tables full, line/area and bars half, KPIs a third,
- * Stock health two thirds, Pinned reports one third), each row holding one group only (`KIND_ROW`).
- * - Charts in a row share the row's height (the shorter chart is centred by its card); a chart alone in its row is
- *   widened to the full row. A content-sized tile in a chart row (ranked bars) keeps its own height and does not stretch
- *   the chart beside it.
- * - KPIs stay a third wide even when fewer than three share the row, and share the row's height.
+ * Lay tiles out left to right, each row holding one group only (`KIND_ROW`): attention and tables full width, charts in
+ * halves, Stock health two thirds beside Pinned reports one third.
+ * - Consecutive KPIs form even rows of up to four that fill the width and share the row's height; a single KPI stays a
+ *   third wide.
+ * - Charts in a row share the row's height (the shorter chart is centred by its card); a tile alone in its row is
+ *   widened to the full row. A ranking keeps its own height and does not stretch the bar chart beside it.
  * - Every other tile keeps its own height; the next row starts below the tallest.
  */
 export function packTiles(tiles: HomeTile[], heightOf: (t: HomeTile) => number, startY = 0): HomeLayout {
+  const sharesHeight = (t: HomeTile) => t.kind === 'kpi' || !isFitTile(t);
   const out: HomeLayout = {};
   let y = startY;
-  let row: { t: HomeTile; w: number }[] = [];
-  const close = () => {
-    if (!row.length) return;
-    const group = KIND_ROW[row[0].t.kind];
-    const used = row.reduce((n, r) => n + r.w, 0);
-    if (used < COLS && group !== 'third') {
-      const spare = COLS - used;
-      const each = Math.floor(spare / row.length);
-      row = row.map((r, i) => ({ ...r, w: r.w + each + (i === row.length - 1 ? spare - each * row.length : 0) }));
-    }
-    const shared = group === 'half' || group === 'third';
-    const tallest = Math.max(...row.map((r) => heightOf(r.t)));
-    // KPIs share the row's height; in a chart row only the fixed-box charts do (a ranked tile is as tall as its rows).
-    const sharers = row.filter((r) => group === 'third' || !FIT_KINDS.has(r.t.kind));
-    const shareHeight = sharers.length ? Math.max(...sharers.map((r) => heightOf(r.t))) : tallest;
+  for (const row of rowsOf(tiles)) {
+    const sharedHeight = Math.max(0, ...row.filter((r) => sharesHeight(r.t)).map((r) => heightOf(r.t)));
     let x = 0;
-    for (const r of row) {
-      const own = group === 'half' && FIT_KINDS.has(r.t.kind);
-      out[r.t.key] = { x, y, w: r.w, h: shared && !own ? shareHeight : heightOf(r.t) };
-      x += r.w;
+    for (const { t, w } of row) {
+      out[t.key] = { x, y, w, h: sharesHeight(t) ? sharedHeight : heightOf(t) };
+      x += w;
     }
-    y += tallest;
-    row = [];
-  };
-  let x = 0;
-  for (const t of tiles) {
-    const w = KIND_WIDTH[t.kind];
-    if (x + w > COLS || (row.length && KIND_ROW[row[0].t.kind] !== KIND_ROW[t.kind])) {
-      close();
-      x = 0;
-    }
-    row.push({ t, w });
-    x += w;
+    y += Math.max(...row.map((r) => heightOf(r.t)));
   }
-  close();
   return out;
 }
 
-export function defaultLayout(tiles: HomeTile[], fit: FitRows): HomeLayout {
-  return packTiles(tiles, (t) => tileHeight(t, fit));
-}
-
-/** Tidy up (spec B6): a stable sort by kind, then the default packing. Heights go back to their content. */
+/** Tidy up (spec B6): a stable sort by kind, then packed into rows. Heights go back to their content. */
 export function tidyLayout(tiles: HomeTile[], fit: FitRows): HomeLayout {
   const rank = (t: HomeTile) => KIND_ORDER.indexOf(t.kind);
   const sorted = tiles.map((t, i) => ({ t, i })).sort((a, b) => rank(a.t) - rank(b.t) || a.i - b.i).map(({ t }) => t);
   return packTiles(sorted, (t) => tileHeight(t, fit));
+}
+
+/** The arrangement when the person has saved none, and after "Reset to job default": the same as Tidy up. */
+export function defaultLayout(tiles: HomeTile[], fit: FitRows): HomeLayout {
+  return tidyLayout(tiles, fit);
 }
 
 function overlaps(a: GridBox, b: GridBox) {

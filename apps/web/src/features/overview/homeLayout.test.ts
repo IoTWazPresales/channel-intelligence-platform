@@ -76,7 +76,7 @@ describe('home tiles', () => {
 });
 
 describe('default arrangement (spec B5)', () => {
-  it('attention full width, line/area and bars in half-width pairs, tables full, stock 2/3 beside pinned 1/3', () => {
+  it('attention full width, a line/area pair and a bar/ranking pair at half width, tables full, stock 2/3 beside pinned 1/3', () => {
     const line = widget('line');
     const area = widget('area');
     const bar = widget('bar');
@@ -165,13 +165,102 @@ describe('ranked bars (board D9)', () => {
     expect(rowsForPx(760, 'ranked')).toBe(18);
   });
 
-  it('a tall ranked tile beside a line chart does not stretch the chart to its height', () => {
-    const line = widget('line');
+  it('a tall ranking beside a bar chart does not stretch the chart to its height', () => {
+    const bar = widget('bar');
     const hbar = widget('hbar');
-    const l = defaultLayout(homeTiles([line, hbar]), { [`w:${hbar.id}`]: 18 });
+    const l = defaultLayout(homeTiles([bar, hbar]), { [`w:${hbar.id}`]: 18 });
     expect(l[`w:${hbar.id}`]).toMatchObject({ w: 6, h: 18 });
-    expect(l[`w:${line.id}`].w).toBe(6);
-    expect(l[`w:${line.id}`].h).toBeLessThan(18);
+    expect(l[`w:${bar.id}`]).toMatchObject({ w: 6, h: 9, y: l[`w:${hbar.id}`].y });
+  });
+});
+
+describe('rows', () => {
+  it.each([
+    [1, [4]],
+    [2, [6, 6]],
+    [3, [4, 4, 4]],
+    [4, [3, 3, 3, 3]],
+    [5, [4, 4, 4, 6, 6]],
+    [6, [4, 4, 4, 4, 4, 4]],
+    [7, [3, 3, 3, 3, 4, 4, 4]],
+    [9, [4, 4, 4, 4, 4, 4, 4, 4, 4]],
+  ])('%i KPIs take widths %j', (n, widths) => {
+    const kpis = Array.from({ length: n }, () => widget('kpi'));
+    const l = defaultLayout(homeTiles(kpis), {});
+    expect(kpis.map((k) => l[`w:${k.id}`].w)).toEqual(widths);
+  });
+
+  it('line/area, bars and other charts never share a row with each other; one alone fills the width', () => {
+    const [line, bar, pie] = [widget('line'), widget('bar'), widget('pie')];
+    const l = defaultLayout(homeTiles([pie, bar, line]), {});
+    const boxes = [line, bar, pie].map((w) => l[`w:${w.id}`]);
+    for (const b of boxes) expect(b).toMatchObject({ x: 0, w: 12 });
+    expect(boxes[0].y).toBeLessThan(boxes[1].y);
+    expect(boxes[1].y).toBeLessThan(boxes[2].y);
+  });
+});
+
+/** The widgets of each starter in apps/api/app/services/dashboard_templates.py: visual, then layout x, y, w, h. */
+const STARTERS: Record<string, Array<[WidgetVisual, number, number, number, number]>> = {
+  account_overview: [
+    ['kpi', 0, 0, 4, 5], ['kpi', 4, 0, 4, 5], ['kpi', 8, 0, 4, 5], ['line', 0, 5, 8, 8], ['hbar', 8, 5, 4, 8],
+    ['hbar', 0, 13, 12, 8], ['kpi', 0, 21, 6, 5], ['kpi', 6, 21, 6, 5], ['table', 0, 26, 12, 10],
+  ],
+  sellthrough_stock: [
+    ['kpi', 0, 0, 6, 5], ['kpi', 6, 0, 6, 5], ['hbar', 0, 5, 6, 8], ['line', 6, 5, 6, 8], ['kpi', 0, 13, 6, 5],
+    ['kpi', 6, 13, 6, 5], ['table', 0, 18, 12, 8],
+  ],
+  cpor_cases: [
+    ['kpi', 0, 0, 3, 5], ['kpi', 3, 0, 3, 5], ['kpi', 6, 0, 3, 5], ['kpi', 9, 0, 3, 5], ['hbar', 0, 5, 4, 8],
+    ['table', 4, 5, 8, 8], ['bar', 0, 13, 6, 8], ['hbar', 6, 13, 6, 8],
+  ],
+  my_accounts: [
+    ['kpi', 0, 0, 6, 5], ['kpi', 6, 0, 6, 5], ['hbar', 0, 5, 12, 8], ['line', 0, 13, 12, 8], ['kpi', 0, 21, 6, 5],
+    ['kpi', 6, 21, 6, 5], ['hbar', 0, 26, 12, 8], ['table', 0, 34, 12, 8],
+  ],
+};
+
+describe.each(Object.keys(STARTERS))('starter %s', (name) => {
+  const widgets = STARTERS[name].map(([visual, x, y, w, h]) =>
+    widget(visual, { layout_json: { x, y, w, h }, definition_v2: { v: 1, query: { measures: ['m'] } } }),
+  );
+  const tiles = homeTiles(splitHome(widgets).grid);
+  // The starter's rankings measure 13 and 10 rows, in turn.
+  const ranked = tiles.filter((t) => t.kind === 'ranked').map((t, i): [string, number] => [t.key, i % 2 ? 10 : 13]);
+  const fit: Record<string, number> = { attention: 5, stock: 7, pinned: 2, ...Object.fromEntries(ranked) };
+  const l = effectiveLayout(tiles, null, fit);
+
+  it('opens in the Tidy up arrangement when nothing is saved, rankings at their content height', () => {
+    expect(l).toEqual(tidyLayout(tiles, fit));
+    expect(Object.keys(l).sort()).toEqual(tiles.map((t) => t.key).sort());
+    for (const [key, rows] of ranked) expect(l[key].h).toBe(rows);
+  });
+
+  it('has no overlap and nothing outside the grid', () => {
+    const boxes = Object.values(l);
+    boxes.forEach((a, i) => {
+      expect(a.x + a.w).toBeLessThanOrEqual(12);
+      for (const b of boxes.slice(i + 1)) {
+        expect(a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y).toBe(false);
+      }
+    });
+  });
+
+  it('fills every row unless it holds one KPI, and puts no line chart beside a ranking', () => {
+    const rows = new Map<number, typeof tiles>();
+    for (const t of tiles) rows.set(l[t.key].y, [...(rows.get(l[t.key].y) ?? []), t]);
+    for (const row of rows.values()) {
+      const kinds = row.map((t) => t.kind);
+      const singleKpi = row.length === 1 && kinds[0] === 'kpi';
+      if (!singleKpi) expect(row.reduce((n, t) => n + l[t.key].w, 0)).toBe(12);
+      if (kinds.includes('kpi')) expect(new Set(row.map((t) => l[t.key].h)).size).toBe(1);
+      if (kinds.includes('trend')) expect(kinds.every((k) => k === 'trend')).toBe(true);
+    }
+  });
+
+  it('leaves a saved layout exactly as saved', () => {
+    const saved = Object.fromEntries([...tiles].reverse().map((t, i) => [t.key, { x: 0, y: i * 6, w: 7, h: 6, sized: true as const }]));
+    expect(effectiveLayout(tiles, saved, fit)).toEqual(saved);
   });
 });
 
