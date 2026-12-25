@@ -15,11 +15,16 @@ const LINEUP_LEGACY_REDIRECTS: Record<string, string> = {
 
 /** Redirect target on the incoming origin. Next's internal URL can use the bound listener
  *  instead of the incoming authority (BACKLOG-266), so take the request Host header, never a
- *  forwarded host or a query value. Path and query are carried as-is. */
+ *  forwarded host or a query value. Setting `host` without a port keeps the old port, so the
+ *  internal port is cleared first; a port in the Host header is kept. Path and query are carried
+ *  as-is. */
 function incomingUrl(request: NextRequest): URL {
   const url = new URL(request.url);
   const host = request.headers.get('host');
-  if (host) url.host = host;
+  if (host) {
+    url.port = '';
+    url.host = host;
+  }
   return url;
 }
 

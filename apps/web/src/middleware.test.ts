@@ -157,6 +157,32 @@ describe('legacy Inventory redirects through the installed Next adapter', () => 
     expect(response.headers.get('location')).toBe(origin + target);
   });
 
+  it.each(
+    ['cip.example.test', 'cip.example.test:8443'].flatMap(host => [
+      ['/', '/brief'],
+      ['/dashboard?zone=attention', '/brief?zone=attention'],
+      ['/exceptions', '/brief'],
+      ['/getting-started', '/brief'],
+      ['/sell-out?product=42', '/stock?product=42&lens=movement'],
+      ['/plan-vs-executed', '/stock?lens=execution'],
+      ['/shipping?product=42', '/supply/shipments?product=42'],
+      ['/buy-plans?product=42', '/lineup/cases?product=42'],
+      ['/stock?lens=cover&family=Notebook', '/inventory?family=Notebook'],
+      ['/stock/cover?product=42', '/inventory?product=42'],
+      ['/stock?lens=inbound&product=42', '/supply/shipments?product=42'],
+    ].map(([path, target]) => [host, path, target])),
+  )('takes the port from Host %s, never the internal :3000, for %s', async (host, path, target) => {
+    const { adapter } = await import('next/dist/server/web/adapter');
+    const { response, waitUntil } = await adapter({
+      page: '/middleware',
+      request: { url: `https://localhost:3000${path}`, method: 'GET', headers: { host }, signal: new AbortController().signal },
+      handler: async req => middleware(req),
+    });
+    await waitUntil;
+    expect(response.status).toBe(307);
+    expect(response.headers.get('location')).toBe(`https://${host}${target}`);
+  });
+
   it.each([
     ['/stock?lens=movement&family=Notebook', null],
     ['/stock?lens=execution', null],
