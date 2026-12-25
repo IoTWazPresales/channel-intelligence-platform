@@ -4259,7 +4259,8 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 
 | Field | Detail |
 |-------|--------|
-| **Status / parked** | Deferred tonight · 2026-11-25 |
+| **Status / parked** | Code landed 25 Dec 2026 (`e7d875e8`); waits for Warren to switch on "Scheduled discovery" |
+| **Update 25 Dec 2026** | Matching and price-reading setup now start by themselves after a site is confirmed, a listing is added without a product or an article code is confirmed, and in the daily run. The daily run needs the "Scheduled discovery" setting, which is off. Sites confirmed and listings added before this deploy start only with that daily run or a new trigger. Stored-URL dry run (no fetches): 31 Amazon links by article code, 60 to review (Takealot 22, Evetech 18, Amazon 20). Hifi live dry run: 87 pages, 18 of 41 stocked products, all by barcode; the other 23 were not found in its sitemap. After switching on, check those numbers against what the app linked. |
 | **Effort** | Medium |
 | **Source** | `docs/audits/RECOVERY_AUDIT_20261124.md`; `docs/handoffs/2026-11-24/RULES.md`. t455u: live database writes stay a STOP. |
 | **Idea** | After Warren approves: schedule setting, worker restart, confirmations, then reader gaps (script-built pages, unlinked listings). |
@@ -5153,4 +5154,14 @@ Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery f
 **Tests** — All four starters in `dashboard_templates.py` with rankings of 13 and 10 rows: no overlap, every row filled unless it holds one KPI, no line chart beside a ranking, a saved layout unchanged.
 
 **Behaviour to retain** — A saved layout and any widget `layout_json` are never changed by these rules. Content measuring (`FitBox`, `fitRows`) is unchanged. Two rankings side by side keep their own heights, so the shorter one can leave space below it.
+
+---
+
+## BACKLOG-339 — Live stack stopped at once with no log line (open, 25 Dec 2026)
+
+**Status** — **Open.** Cause not known.
+
+**What happened** — At about 22:49 SAST the supervisor (pid 54916), API, worker, web and tunnel all stopped. No log names a reason, there was no stop flag and no reboot, and memory was free. The live app was down until the restart at 23:05. Shortly before, a Claude Code session had stopped two of its own test processes by id (7480 and 60624); no link was found, but it is not ruled out.
+
+**Next** — If it happens again, record which program started the supervisor and whether that program closed at the same time. Consider starting the supervisor from a scheduled task, and something outside it that notices it is gone.
 

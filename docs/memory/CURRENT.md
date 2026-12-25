@@ -1,6 +1,17 @@
 # CURRENT state
 
-## 25 Dec 2026 — Brief opens without gaps; public redirects without port 3000 (newest; `f5a80bee`, `5a9e658b`, pushed and deployed)
+## 25 Dec 2026 — Listings match and link by themselves (newest; `e7d875e8`, pushed and deployed)
+
+- **One rule** (`web_discovery/matching.py`) for discovery, unlinked listings and Apply: barcode, then full model, then the customer's confirmed, currently valid article code. Proposed, expired, shared or conflicting codes, and a page whose barcode or model disagrees with the code, go to the existing review queue.
+- **Runs** (`match_run.py`, `match_schedule.py`): start once after a site is confirmed, a listing is added without a product or an article code is confirmed, and in the daily run. Short steps on the worker; a paused or interrupted run continues by itself. Likely own-product pages are opened first and checked against all stocked products. Links carry their evidence and can be undone; rejected links are never remade.
+- **Screens:** Discover & link shows the matching runs; a rerun picks its site from a list; "Discover for all" skips and names customers with a confirmed site; a queued run says what it waits for.
+- **Dry runs (no writes):** stored URLs, all 8 reporting customers: 31 links (all Amazon, by article code), 60 to review (Takealot 22, Evetech 18, Amazon 20). Hifi live: 87 pages, 18 of 41 stocked products by barcode; the other 23 were not found in its sitemap.
+- **What is live now:** "Scheduled discovery" is off and was not changed. Until Warren switches it on, only a new site confirmation, unlinked listing or article code starts matching. The five sites confirmed earlier and the Amazon, Takealot and Evetech listings wait for the daily run. BACKLOG-279.
+- **Tests:** 33 new matching tests; listing, discovery, CST and Celery suites on `cip_test`; 143 web tests; `tsc` clean. 12 older tests still fail: 9 also fail on the untouched code, 3 fail because this machine's `.env` turns live fetch on. No migration, no writes to `cip` by the session.
+- **Deployed:** web BUILD_ID `VP58KoTiN04_XJoiWW_fU`; full supervisor restart at 23:05 SAST (pid 2996); all six components healthy, `status.json` and `/health/ready` say `cip`. The old stack had stopped by itself at about 22:49 (BACKLOG-339).
+- **Not checked:** the new screens in a signed-in browser, and a real automatic link on `cip`.
+
+## 25 Dec 2026 — Brief opens without gaps; public redirects without port 3000 (`f5a80bee`, `5a9e658b`, pushed and deployed)
 
 - **Brief (`f5a80bee`):** with no saved layout, a dashboard opens in the Tidy up arrangement, and "Reset to job default" gives the same. KPIs form even rows of up to four; line and area charts, bars with rankings, and other charts keep to their own rows. Saved layouts and widget `layout_json` are not touched. BACKLOG-338 done.
 - **Redirects (`5a9e658b`):** the internal port is cleared before the Host header is applied; a port in the Host header is kept. BACKLOG-266 has the follow-up.
