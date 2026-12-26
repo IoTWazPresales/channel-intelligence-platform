@@ -5184,8 +5184,20 @@ Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery f
 
 ---
 
-## BACKLOG-341 — Customer and distributor drawers are wider than a phone (open, 26 Dec 2026)
+## BACKLOG-341 — Customer and distributor drawers are wider than a phone (done, 27 Dec 2026)
 
-**Status** — **Open.** The detail drawers on `/admin/customers` (430 px) and `/admin/distributors` (460 px) have a fixed width. At 390 px the left edge is cut off, so labels lose their first letters. The buttons still work.
+**Status** — **Done** 27 Dec 2026. The shared drawer in `MasterDataGridShell.tsx` uses the full width under 600 px, so the products drawer is fixed too. Measured at 390 px: left edge at 0, 390 wide.
 
-**Next** — Use the full width on a phone.
+**What was wrong** — The detail drawers on `/admin/customers` (430 px) and `/admin/distributors` (460 px) have a fixed width. At 390 px the left edge is cut off, so labels lose their first letters. The buttons still work.
+
+---
+
+## BACKLOG-342 — Misread Amazon shelf prices are stored as real ones (open, 27 Dec 2026)
+
+**Status** — **Open.** Found while learning price endings. Amazon listings hold readings that cannot be prices: 19 on all 51 listings (9 Aug 2026), 3,520,911,266,375 on 45 listings (3,416 readings, 13 to 19 Oct) and 165,165 on 17 listings (1,340 readings, 7 Oct to 4 Nov). They are marked `ok`.
+
+**Effect** — Price endings are not affected: each different price counts once. The planner's "lower shelf price" and any listing price history can still read them for Amazon.
+
+**Next** — Check that the reader no longer makes them, then mark the old readings as failed. That is a write to `cip`, so it needs Warren's go.
+
+**TRIGGER** — Before Amazon shelf prices are used for a price decision.

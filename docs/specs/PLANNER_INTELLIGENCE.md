@@ -17,7 +17,10 @@
 | 7 | Stock PP, SPIV and Sell out PP cases count only in the widest average, labelled, and never for prices tried. |
 | 8 | The margin floor is off until a value is set. It is a flag only. |
 | 9 | One case can hold several lines for one product. Units are totalled per case and product. Prices are never averaged: each is listed. |
-| 10 | The distributor of a line-up item comes from the customer's current line-up lines for the same product. Several with the same margin use that margin. Different margins, or no distributor, skip the item and say why. |
+| 10 | The distributor of a line-up item comes from the customer's current line-up lines for the same product. Several with the same margin use that margin. Different margins, or no distributor, skip the item and say why. *Extended by 11.* |
+| 11 | (27 Dec 2026) When the line-up names no distributor, use those that shipped this product to this customer; when there are none, those that shipped anything to this customer in the last 12 months. Only current shipped rows count. The screen shows which source was used and names distributors whose margins differ. |
+| 12 | (27 Dec 2026) The promotion reserve is per product. There is no company-wide percentage. The Costs page gives a file of a quarter's line-up products without a SKU assumption, to fill in and upload. |
+| 13 | (27 Dec 2026) No suggested price, and no end of its range, reaches a price that did not clear stock at this customer for this product in the last 12 months, unless a price as high or higher sold there after it. Suggestions are real shop prices. See section 11. |
 
 **Found while building: the price that starts the chain.** The old reservation read `dap_evidence_local` as the shelf
 price before `msrp_local`. DAP is the *result* of the chain in dollars (`lineup_pricing.py`): across the line-ups on
@@ -286,6 +289,8 @@ Each phase ships alone. **No phase needs a migration.** The current head is `202
 
 One close result is encouraging, not proof. The backtest is the evidence.
 
+**Corrected 27 Dec 2026:** the planner now suggests **no price** here. See section 11.
+
 ## 7. Worked example B: thin history
 
 **Evetech, 90NR0MD1-M002N0 (FA608P), a Sell-Through PP planned for 11 to 24 January 2027, seen from 25 December 2026.** No past case for this product at any customer has been applied. Data VERIFIED Q11 and Q12.
@@ -355,7 +360,7 @@ This section wins over the design figures above.
 |---|---|---|---|
 | A uplift | 1.48 (0.38 to 4.18) from 62 | 1.31 (0.35 to 2.75) from 140 | More applied cases; correction 7; no double count |
 | A expected units | 168 (43 to 476) | 149 (39 to 313); settled 165 | Follows the uplift |
-| A price | 6,999 | 6,768 (6,153 to 7,472) | Correction 3: none of the tried prices cleared stock |
+| A price | 6,999 | 6,768 (6,153 to 7,472), then **none** (section 11) | Correction 3: none of the tried prices cleared stock. Correction 13: 6,768 is above the 6,499 that failed |
 | B uplift | 0.97 | 1.19 (0.31 to 3.23) from 155 | As for A |
 | B expected units | 17 (4 to 51) | 21 (6 to 57) | Follows the uplift |
 | B stock to add | 53 | 52 | Follows the uplift and dip |
@@ -370,3 +375,31 @@ This section wins over the design figures above.
 The learned uplift does not reduce the typical miss. It removes most of the under-prediction. Ranges are wide: the high end is about 10 times the low end.
 
 **Reservation by hand** (line-up item 1, 90NB0ZR2-M04860, Game, 653.7074 units). Today it is skipped: Game has no saved terms. With trial inputs of 8.9% margin, 10.6% rebate and 7% distributor margin (not saved): 5,999 / 1.15 x 0.911 x 0.894 x 0.93 / 18.61 = USD 212.3115 a unit; x units x 10% = USD 13,878.96. The planner gives 13,878.96. The old adding formula gave 13,468.07.
+
+## 11. Price, distributor and reserve fixes as built (27 Dec 2026)
+
+This section wins over section 10.
+
+**Price limit.** The limit is the lowest price with the result "did not clear stock" or "no sales" in the last 12 months. A past promotion that sold, ended later and was priced as high or higher removes a failed price from this rule. "Sold" means the result of a past promotion, not units sold at a shelf price. A source whose price reaches the limit is passed over and the next source is tried. It is never lowered to fit, because nothing shows that a lower price works. When a suggestion is under the limit but the top of its range is not, the top is cut to the highest shop price under the limit.
+
+**Shop prices.** An ending is the last two digits and the cents. It counts when at least 3 different prices use it, and at least half as many as the most used ending. Different prices are counted, not days or pages, so one repeated or misread price counts once. This customer's past promotion prices and 12 months of its shelf prices come first, then every customer's. The price is rounded down, by less than 100. On `cip` every customer learns 99.
+
+**Worked example A, Makro 90NB0ZT2-M00J00, 30 March to 6 April 2026.** 6,499 (January) and 6,999 (twice) did not clear stock, and nothing sold there later. The usual discount gives 6,768, which is above 6,499, so it is passed over. The planner shows no price and says "6,499 did not clear stock. A lower price has not been tried." The quantity does not change: 149 (39 to 313). The real case ran at 6,999 and settled at 165 units, about the expected number, but 272 were needed to reach 4 weeks of cover. By this rule that price did not clear stock either. Example B does not change: 29,999 (29,499 to 39,999).
+
+**Effect on `cip`** (27 Dec, read only, 861 customer and product pairs): 340 suggestions change. 333 drop by less than R100 to an ending in 99, 4 change only the top of the range, and 3 become "none": Makro 90NB0ZT2-M00J00 (6,768) and 90NB1502-M00J10 (22,845), and Game 90NB1542-M007D0 (7,443).
+
+**Distributor coverage on `cip`** (27 Dec, read only; items with a distributor, before and after):
+
+| Quarter | Items | Before | After: line-up / product shipped / customer shipped | More than one distributor |
+|---|---|---|---|---|
+| 2025Q1 | 126 | 0 | 0 / 95 / 31 | 38 |
+| 2025Q2 | 258 | 6 | 6 / 173 / 79 | 71 |
+| 2025Q3 | 192 | 16 | 16 / 146 / 30 | 41 |
+| 2025Q4 | 190 | 20 | 20 / 149 / 21 | 31 |
+| 2026Q1 | 221 | 0 | 0 / 202 / 19 | 36 |
+| 2026Q2 | 177 | 1 | 1 / 140 / 36 | 51 |
+| 2026Q3 | 199 | 0 | 0 / 154 / 45 | 23 |
+
+The reservation itself is still empty in every quarter: no customer or distributor terms are saved, and most products have no SKU assumption. An item with more than one distributor is skipped if their margins differ.
+
+**Reserve per product.** `GET /commercial-planner/sku-assumptions/lineup-gaps` counts the products per quarter; `lineup-gaps.csv` gives the file in the import's own columns. It fills in the product codes, the tenant's VAT, the latest stored exchange rate and that rate's currency (USD). PM cost, total reserve and the promotion share stay empty. In the upload, a row with all three empty is "not filled in yet" and is not saved; a row with only some of them still blocks.

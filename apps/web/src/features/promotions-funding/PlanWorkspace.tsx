@@ -52,6 +52,7 @@ import {
   quarterOf,
   type BudgetPosition,
 } from '@/features/promotions-funding/reservation';
+import { SkuGapsLink } from '@/features/promotions-funding/SkuGapsLink';
 import type { CporCaseDetail, CporCaseLine } from '@/features/promotions-funding/types';
 import {
   invalidateAfterCaseWrite,
@@ -774,6 +775,11 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
               figure="Planning"
               onClick={() => router.push('/commercial-planner')}
             />
+            {budgetRead.missingSku ? (
+              <Box sx={{ px: 1.5, pb: 1 }}>
+                <SkuGapsLink items={budgetRead.missingSku} period={budgetRead.period} />
+              </Box>
+            ) : null}
             <PanelRow
               severity="neutral"
               primary="Listings for these SKUs"

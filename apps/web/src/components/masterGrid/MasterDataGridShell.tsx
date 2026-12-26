@@ -503,13 +503,13 @@ export function MasterDataGridShell<TRow extends { id: number }>({
           onClose={drawer.onClose}
           sx={{
             '& .MuiDrawer-paper': {
-              width: drawer.width ?? 520,
+              width: { xs: '100%', sm: drawer.width ?? 520 },
               top: { xs: 56, sm: 64 },
               height: { xs: 'calc(100% - 56px)', sm: 'calc(100% - 64px)' },
             },
           }}
         >
-          <Box sx={{ p: 2, width: drawer.width ?? 520 }}>
+          <Box sx={{ p: 2 }}>
             {drawer.title ? (
               <Typography variant="h6" sx={{ mb: 1 }}>
                 {drawer.title}

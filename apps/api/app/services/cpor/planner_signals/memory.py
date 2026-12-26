@@ -12,17 +12,24 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from statistics import median
-from typing import Any
 
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session, load_only
 
 from app.models.commercial_planner import CommercialCustomerTerm
 from app.models.cpor import CporCase, CporCaseLine
+from app.models.dimensions import DimCustomer
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough as ST
 from app.models.listing_capture import CustomerListing, ListingObservation
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
 from app.services.cpor.line_file_values import line_srp
+from app.services.cpor.planner_sellthrough import (
+    _weekly_clause,
+    fill_reported_weeks,
+    run_rate_from_weekly,
+    srp_from_price,
+    weeks_in_window,
+)
 from app.services.cpor.planner_signals.compose import (
     DIP_WEEKS,
     NO_SALES,
@@ -32,13 +39,6 @@ from app.services.cpor.planner_signals.compose import (
     PastResult,
     past_misses,
     window_weeks,
-)
-from app.services.cpor.planner_sellthrough import (
-    _weekly_clause,
-    fill_reported_weeks,
-    run_rate_from_weekly,
-    srp_from_price,
-    weeks_in_window,
 )
 from app.services.cpor.promotion_type_vocab import CUSTOMER_SELL_THROUGH, promotion_family
 from app.services.lineup.cover_policy import weeks_from_term
@@ -337,6 +337,32 @@ def load_memory(
         for c in cases
     ]
     return Memory(results, past_misses(results))
+
+
+def price_points(
+    session: Session, *, tenant_id: str, as_of: date, results: Iterable[PastResult]
+) -> dict[int, set[float]]:
+    """Every different past promotion price and shelf price per customer, to learn price endings."""
+    out: dict[int, set[float]] = defaultdict(set)
+    for result in results:
+        if result.is_customer_promotion:
+            out[result.customer_id].update(result.prices)
+    for customer_id, price in session.execute(
+        select(CustomerListing.customer_id, ListingObservation.extracted_price)
+        .join(ListingObservation, ListingObservation.listing_id == CustomerListing.id)
+        .join(DimCustomer, DimCustomer.id == CustomerListing.customer_id)
+        .where(
+            DimCustomer.tenant_id == tenant_id,
+            ListingObservation.parse_status == "ok",
+            ListingObservation.extracted_price > 0,
+            ListingObservation.buy_box_own.isnot(False),
+            ListingObservation.fetched_at >= as_of - timedelta(days=365),
+            ListingObservation.fetched_at < as_of + timedelta(days=1),
+        )
+        .distinct()
+    ).all():
+        out[int(customer_id)].add(float(price))
+    return dict(out)
 
 
 def shelf_prices(

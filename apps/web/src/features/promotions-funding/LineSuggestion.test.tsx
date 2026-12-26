@@ -15,6 +15,22 @@ describe('LineSuggestion', () => {
     expect(screen.getByTestId('suggestion-flags')).toHaveTextContent('They do not stop a save');
   });
 
+  it('says when a price was rounded, not rounded, or kept under one that failed', () => {
+    const { rerender } = render(
+      <LineSuggestion
+        intel={lineIntelligence({ price: { rounding_note: 'Rounded down from 6,768: prices here usually end in 99', limit_note: 'Kept under 6,999, which did not clear stock here on C1' } })}
+        currency="ZAR"
+      />,
+    );
+    expect(screen.getByText(/Rounded down from 6,768/)).toBeInTheDocument();
+    expect(screen.getByText(/Kept under 6,999/)).toBeInTheDocument();
+    const reason = '6,499 did not clear stock. A lower price has not been tried.';
+    const none = lineIntelligence({ price: { suggested: null, low: null, high: null, evidence: null, empty_reason: reason } });
+    rerender(<LineSuggestion intel={none} currency="ZAR" />);
+    expect(screen.getByTestId('suggested-price')).toHaveTextContent(reason);
+    expect(priceHint(none)).toBe(reason);
+  });
+
   it('gives plain reasons instead of numbers when there is no evidence', () => {
     const none = { value: null, low: null, high: null };
     const intel = lineIntelligence({

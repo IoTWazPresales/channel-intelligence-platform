@@ -55,6 +55,7 @@ import {
   quarterOf,
   type BudgetPosition,
 } from '@/features/promotions-funding/reservation';
+import { SkuGapsLink } from '@/features/promotions-funding/SkuGapsLink';
 import {
   countPlanning,
   LIFECYCLE_STAGES,
@@ -654,6 +655,7 @@ function PlannerList({
               state={reserveState}
               caption={reserve.text}
               onClick={retryBudget}
+              action={<SkuGapsLink items={reserve.missingSku} period={reservePeriod} />}
             />
             <PlannerKpiCard
               testId="planner-kpi-support"

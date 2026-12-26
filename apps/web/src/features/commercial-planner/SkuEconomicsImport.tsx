@@ -40,7 +40,7 @@ type SkuImportPreviewRow = {
 type SkuImportPreviewResponse = {
   parse_errors: string[];
   rows: SkuImportPreviewRow[];
-  summary: { creates: number; updates: number; errors: number; blocking_errors: number };
+  summary: { creates: number; updates: number; skipped?: number; errors: number; blocking_errors: number };
   can_apply: boolean;
 };
 
@@ -63,6 +63,8 @@ export function SkuEconomicsImport() {
     void qc.invalidateQueries({ queryKey: ['commercial-plan-suggestions'] });
     void qc.invalidateQueries({ queryKey: ['plan-readiness'] });
     void qc.invalidateQueries({ queryKey: ['admin-products'] });
+    void qc.invalidateQueries({ queryKey: ['sku-assumption-gaps'] });
+    void qc.invalidateQueries({ queryKey: ['lineup', 'budget-position'] });
   };
 
   const previewSkuImport = useMutation({
@@ -181,7 +183,8 @@ export function SkuEconomicsImport() {
         <Stack spacing={1} sx={{ mb: 1 }}>
           <Typography variant="body2" color="text.secondary">
             Preview: {importPreview.summary.creates} create(s), {importPreview.summary.updates} update(s),{' '}
-            {importPreview.summary.blocking_errors} blocking error(s).
+            {importPreview.summary.blocking_errors} blocking error(s)
+            {importPreview.summary.skipped ? `, ${importPreview.summary.skipped} not filled in yet` : ''}.
           </Typography>
           <FormControlLabel
             control={

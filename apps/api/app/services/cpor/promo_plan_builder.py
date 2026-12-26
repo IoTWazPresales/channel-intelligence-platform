@@ -36,8 +36,19 @@ from app.services.commercial_planner.lineup_period_canonical import (
 from app.services.cpor import planner_sellthrough
 from app.services.cpor.intake_weighted_mac import suggest_sellthrough_mac
 from app.services.cpor.line_file_values import line_srp
-from app.services.cpor.planner_signals.compose import Plan, compose, lower_shelf_price
-from app.services.cpor.planner_signals.memory import Memory, load_memory, shelf_prices
+from app.services.cpor.planner_signals.compose import (
+    Plan,
+    PriceEndings,
+    compose,
+    lower_shelf_price,
+    price_endings,
+)
+from app.services.cpor.planner_signals.memory import (
+    Memory,
+    load_memory,
+    price_points,
+    shelf_prices,
+)
 from app.services.cpor.promotion_type_vocab import (
     DEFAULT_CUSTOMER_PROMOTION_TYPE,
     require_channel,
@@ -525,6 +536,7 @@ class PlannerSignals:
     memory_state: str = "used"
     shelf: dict[int, list[tuple[date, float]]] = field(default_factory=dict)
     shelf_state: str = "used"
+    endings: PriceEndings | None = None
     vat_rate: float | None = None
     margin_floor: float | None = None
     currency: str | None = None
@@ -564,6 +576,15 @@ def load_planner_signals(
         except Exception:
             logger.exception("planner shelf price read failed customer_id=%s", customer_id)
             out.shelf_state = "failed"
+    try:
+        with session.begin_nested():
+            points = price_points(
+                session, tenant_id=tenant_id, as_of=day, results=out.memory.results
+            )
+        out.endings = price_endings(points, int(customer_id or 0))
+    except Exception:
+        # Without endings the plain figure is shown, and the line says it is not rounded.
+        logger.exception("planner price endings read failed customer_id=%s", customer_id)
     return out
 
 
@@ -604,6 +625,7 @@ def _line_intelligence(
         margin_floor=signals.margin_floor,
         line_price=line_price,
         as_of=signals.as_of,
+        endings=signals.endings,
     )
 
 

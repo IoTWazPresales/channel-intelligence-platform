@@ -17,6 +17,12 @@ const edge = vi.hoisted(() => ({
   download: vi.fn(),
 }));
 
+const search = vi.hoisted(() => ({ value: '' }));
+vi.mock('next/navigation', async (original) => ({
+  ...(await original<typeof import('next/navigation')>()),
+  useSearchParams: () => new URLSearchParams(search.value),
+}));
+
 vi.mock('@/lib/api', () => ({
   apiGet: edge.get,
   apiPost: edge.post,
@@ -29,6 +35,14 @@ vi.mock('@/lib/api', () => ({
 const clients: QueryClient[] = [];
 const previewPath = '/api/v1/commercial-planner/sku-assumptions/import-preview';
 const applyPath = '/api/v1/commercial-planner/sku-assumptions/import-apply';
+const gapsPath = '/api/v1/commercial-planner/sku-assumptions/lineup-gaps';
+const quarters = {
+  quarters: [
+    { period_label: '2026Q3', products: 77, missing: 77 },
+    { period_label: '2026Q2', products: 101, missing: 85 },
+    { period_label: '2025Q1', products: 58, missing: 0 },
+  ],
+};
 const confirmation = 'I confirm applying these SKU economics changes to the database.';
 
 function preview(canApply = true) {
@@ -94,7 +108,8 @@ function upload(name = 'costs.csv') {
 describe('Costs page', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    edge.get.mockResolvedValue([]);
+    search.value = '';
+    edge.get.mockImplementation(async (path: string) => (path === gapsPath ? quarters : []));
     edge.postForm.mockImplementation(async (path: string) => {
       if (path === previewPath) return preview();
       if (path === applyPath) return { applied_creates: 1, applied_updates: 0, summary: {} };
@@ -155,7 +170,56 @@ describe('Costs page', () => {
       expect(invalidate).toHaveBeenCalledWith({ queryKey: [key] });
     }
     expect(screen.queryByRole('button', { name: 'Apply import' })).not.toBeInTheDocument();
-    expect(edge.get).not.toHaveBeenCalled();
+    expect(edge.get.mock.calls.every(([path]) => path === gapsPath)).toBe(true);
+    // The counts and the planner's reservation are read again after an upload.
+    for (const key of [['sku-assumption-gaps'], ['lineup', 'budget-position']]) {
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: key });
+    }
+  });
+
+  it('downloads the products without a SKU assumption for the quarter in the link', async () => {
+    search.value = 'quarter=2026Q2';
+    renderPage();
+    expect(await screen.findByTestId('sku-gaps-count')).toHaveTextContent(
+      '85 of 101 line-up products for 2026Q2 have no SKU assumption.',
+    );
+    fireEvent.click(screen.getByTestId('sku-gaps-download'));
+    await waitFor(() =>
+      expect(edge.download).toHaveBeenCalledWith(
+        `${gapsPath}.csv?period_label=2026Q2`,
+        'sku_assumptions_missing_2026Q2.csv',
+      ),
+    );
+  });
+
+  it('starts on the newest quarter, and a complete or unknown quarter has nothing to download', async () => {
+    renderPage();
+    expect(await screen.findByTestId('sku-gaps-count')).toHaveTextContent('77 of 77 line-up products for 2026Q3');
+    cleanup();
+    search.value = 'quarter=2025Q1';
+    renderPage();
+    expect(await screen.findByTestId('sku-gaps-count')).toHaveTextContent('All 58 line-up products for 2025Q1');
+    expect(screen.getByTestId('sku-gaps-download')).toBeDisabled();
+    cleanup();
+    search.value = 'quarter=2027Q1';
+    renderPage();
+    expect(await screen.findByTestId('sku-gaps-count')).toHaveTextContent('No line-up for 2027Q1. Choose another quarter.');
+    expect(screen.getByTestId('sku-gaps-download')).toBeDisabled();
+  });
+
+  it('says when the quarters could not be loaded, and still offers the upload', async () => {
+    edge.get.mockRejectedValue(new Error('boom'));
+    renderPage();
+    expect(await screen.findByText('The line-up quarters could not be loaded.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Upload SKU economics file' })).toBeEnabled();
+  });
+
+  it('counts rows that are not filled in yet', async () => {
+    const some = preview();
+    edge.postForm.mockResolvedValue({ ...some, summary: { ...some.summary, skipped: 84 } });
+    renderPage();
+    upload();
+    expect(await screen.findByText(/Preview: 1 create/)).toHaveTextContent('84 not filled in yet');
   });
 
   it('keeps a blocking preview from being confirmed or applied', async () => {

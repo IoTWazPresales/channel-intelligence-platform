@@ -28,10 +28,12 @@ import { fmtMoney } from '@/features/promotions-funding/format';
 import { LineSuggestion, priceHint, quantityHint } from '@/features/promotions-funding/LineSuggestion';
 import {
   quarterOf,
+  missingSkuItems,
   reservationText,
   type ReservationCoverage,
   type ReservationStatus,
 } from '@/features/promotions-funding/reservation';
+import { SkuGapsLink } from '@/features/promotions-funding/SkuGapsLink';
 import { UsedPromotionTypes } from '@/features/promotions-funding/UsedPromotionTypes';
 import { useLineIdentifierPreference } from '@/features/tenant/useLineIdentifierPreference';
 import { TenantConfigNotice, userFacingError } from '@/features/workbench-ui/TenantConfigNotice';
@@ -687,7 +689,11 @@ export function PromoPlanBuilderPanel() {
                 budgetCheck.reservation_status,
                 budgetCheck.reservation_coverage,
                 budgetCheck.period_label ?? periodLabel,
-              )}
+              )}{' '}
+              <SkuGapsLink
+                items={missingSkuItems(budgetCheck.reservation_coverage)}
+                period={budgetCheck.period_label ?? periodLabel}
+              />
             </Typography>
           ) : null}
           {basis?.window_start && basis.window_end ? (

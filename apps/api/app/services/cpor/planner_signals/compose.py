@@ -7,7 +7,8 @@ evidence. A flag never blocks, and a figure without evidence is None with a plai
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import cached_property
@@ -32,6 +33,9 @@ DIP_WEEKS = 4
 # A figure whose newest input is older than this is flagged. It is still used.
 OLD_DATA_DAYS = 28
 LOWER_PRICE_DAYS = 14
+# A price ending counts once this many different prices use it, and at least half as many as the
+# most used one. Different prices, so one price repeated on many pages or days counts once.
+MIN_ENDING_PRICES = 3
 
 SOLD = "sold"
 TOO_SLOW = "too_slow"
@@ -313,6 +317,60 @@ def stock_at_start(figures: dict[str, Any], start: date) -> float:
     return max(0.0, stock)
 
 
+@dataclass(frozen=True)
+class PriceEndings:
+    """How shop prices end here: the last two digits and the cents, as 99.0 for 6,499."""
+
+    values: tuple[float, ...]
+    source: str  # "customer" or "all"
+
+
+def price_endings(
+    prices: Mapping[int, Iterable[float]], customer_id: int
+) -> PriceEndings | None:
+    """Usual endings of this customer's past and shelf prices, else of every customer's."""
+
+    def usual(values: Iterable[float]) -> tuple[float, ...]:
+        counts = Counter(round(v % 100, 2) for v in {round(float(v), 2) for v in values} if v > 0)
+        top = max(counts.values(), default=0)
+        return tuple(
+            sorted(e for e, n in counts.items() if n >= MIN_ENDING_PRICES and 2 * n >= top)
+        )
+
+    own = usual(prices.get(customer_id, ()))
+    if own:
+        return PriceEndings(own, "customer")
+    every = usual(v for values in prices.values() for v in values)
+    return PriceEndings(every, "all") if every else None
+
+
+def round_down(price: float, endings: PriceEndings | None) -> float | None:
+    """The highest price at or under this one with a usual ending. None: there is none."""
+    if endings is None:
+        return None
+    found = [
+        round(math.floor((price - ending) / 100 + 1e-9) * 100 + ending, 2)
+        for ending in endings.values
+    ]
+    return max((p for p in found if p > 0), default=None)
+
+
+def _price_text(price: float) -> str:
+    return f"{price:,.0f}" if float(price).is_integer() else f"{price:,.2f}"
+
+
+def _failed_price(tried: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """The lowest price that did not clear stock, unless one as high or higher sold after it."""
+    sold = [row for row in tried if row["outcome"] == SOLD]
+    failed = [
+        row
+        for row in tried
+        if row["outcome"] in (TOO_SLOW, NO_SALES)
+        and not any(s["price"] >= row["price"] and s["to"] > row["to"] for s in sold)
+    ]
+    return min(failed, key=lambda row: row["price"], default=None)
+
+
 def _whole(value: float, low: float | None, high: float | None) -> dict[str, int | None]:
     return {
         "value": round(value),
@@ -329,8 +387,14 @@ def suggest_price(
     regular_price: float | None,
     currency: str | None,
     as_of: date,
+    endings: PriceEndings | None = None,
 ) -> dict[str, Any]:
-    """The first source with data: prices that sold here, lower shelf prices, the usual discount."""
+    """The first source with data: prices that sold here, lower shelf prices, the usual discount.
+
+    No tier, and no end of its range, reaches a price that did not clear stock here in the last
+    12 months, unless a price as high or higher sold here after that. A source that would is passed
+    over; it is not lowered, because nothing shows that a lower price works.
+    """
     year_ago = as_of - timedelta(days=365)
     here = sorted(
         (
@@ -370,31 +434,63 @@ def suggest_price(
         "regular_price": regular_price,
         "tried": tried,
         "best_tried": None,
+        # The lowest price that did not clear stock. Everything suggested is under it.
+        "must_be_under": None,
+        "limit_note": None,
+        "rounding_note": None,
         "evidence": None,
         "empty_reason": None,
     }
+    failed = _failed_price(tried)
+    limit = math.inf if failed is None else float(failed["price"])
+    if failed is not None:
+        out["must_be_under"] = limit
 
-    def answer(tier: str, price: float, low: float, high: float, evidence: str) -> dict[str, Any]:
+    def shop(price: float) -> float:
+        return round_down(price, endings) or round(price, 2)
+
+    def answer(tier: str, price: float, low: float, high: float, evidence: str) -> bool:
+        """Fill in the suggestion. False: this source is at or above a price that failed here."""
+        shown = shop(price)
+        if shown >= limit:
+            return False
+        top = shop(high)
+        if failed is not None and top >= limit:
+            top = max(shown, round_down(limit - 0.01, endings) or shown)
+            out["limit_note"] = (
+                f"Kept under {_price_text(limit)}, which did not clear stock here "
+                f"on {failed['case_code']}"
+            )
         out.update(
             tier=tier,
-            suggested=round(price, 2),
-            low=round(low, 2),
-            high=round(high, 2),
+            suggested=shown,
+            low=min(shop(low), shown),
+            high=top,
             evidence=evidence,
         )
-        return out
+        if endings is None or round_down(price, endings) is None:
+            out["rounding_note"] = "Not rounded: no past or shelf prices show how prices end here"
+        elif shown != round(price, 2):
+            ends = " or ".join(f"{e:05.2f}".removesuffix(".00") for e in endings.values)
+            whose = "here" if endings.source == "customer" else "at all customers"
+            out["rounding_note"] = (
+                f"Rounded down from {_price_text(round(price))}: "
+                f"prices {whose} usually end in {ends}"
+            )
+        return True
 
-    sold = [row["price"] for row in tried if row["outcome"] == SOLD]
+    sold = [row["price"] for row in tried if row["outcome"] == SOLD and row["price"] < limit]
     if sold:
-        # The lower middle one, so the suggestion is always a price that was really used.
+        # The lower middle one, so the suggestion starts from a price that was really used.
         many = "" if len(sold) == 1 else "s"
-        return answer(
+        answer(
             TIER_TRIED,
             median_low(sold),
             min(sold),
             max(sold),
             f"Middle of {len(sold)} price{many} that sold here in the last 12 months",
         )
+        return out
     scored = [row for row in tried if row["uplift"] is not None]
     if any(row["outcome"] in (TOO_SLOW, NO_SALES) for row in tried):
         best = max(
@@ -404,27 +500,36 @@ def suggest_price(
         )
         if best is not None:
             out["best_tried"] = {**best, "note": DID_NOT_CLEAR}
-    if shelf:
-        return answer(
-            TIER_SHELF,
-            shelf["price"],
-            shelf["low"],
-            shelf["current"],
-            f"Shelf price seen here from {shelf['from']} to {shelf['to']} while units sold. "
-            f"The price now is {shelf['current']:,.0f}",
-        )
+    if shelf and answer(
+        TIER_SHELF,
+        shelf["price"],
+        shelf["low"],
+        shelf["current"],
+        f"Shelf price seen here from {shelf['from']} to {shelf['to']} while units sold. "
+        f"The price now is {shelf['current']:,.0f}",
+    ):
+        return out
     discount = usual_discount(plan, results)
     if regular_price and discount:
         whose = "this customer" if discount["group"] == "customer" else "all customers"
-        return answer(
+        if answer(
             TIER_DISCOUNT,
             regular_price * (1 - discount["value"]),
             regular_price * (1 - discount["high"]),
             regular_price * (1 - discount["low"]),
             f"Regular price less {discount['value']:.0%}, the middle discount of "
             f"{discount['results']} past prices at {whose}",
+        ):
+            return out
+    if failed is None:
+        out["empty_reason"] = NO_PRICE_EVIDENCE
+    else:
+        lower = any(row["price"] < limit for row in tried)
+        out["empty_reason"] = f"{_price_text(limit)} did not clear stock. " + (
+            "A lower price was tried, but is not known to have cleared it."
+            if lower
+            else "A lower price has not been tried."
         )
-    out["empty_reason"] = NO_PRICE_EVIDENCE
     return out
 
 
@@ -596,6 +701,7 @@ def compose(
     line_price: float | None,
     as_of: date,
     landed_units: float = 0.0,
+    endings: PriceEndings | None = None,
 ) -> dict[str, Any]:
     price = suggest_price(
         plan,
@@ -604,6 +710,7 @@ def compose(
         regular_price=figures.get("srp"),
         currency=currency,
         as_of=as_of,
+        endings=endings,
     )
     quantity = suggest_quantity(
         plan,

@@ -159,6 +159,11 @@ from app.services.commercial_planner.read_model import (
     product_specs_from_json,
     specs_json_flat_string_map,
 )
+from app.services.commercial_planner.lineup_period_canonical import normalize_period_label
+from app.services.commercial_planner.sku_assumption_gaps import (
+    lineup_quarters,
+    missing_products_csv,
+)
 from app.services.commercial_planner.sku_economics_import import (
     apply_sku_economics_import,
     build_template_csv,
@@ -1707,6 +1712,35 @@ async def sku_economics_import_template():
         content=build_template_csv().encode("utf-8"),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="sku_economics_template.csv"'},
+    )
+
+
+@router.get("/sku-assumptions/lineup-gaps")
+async def sku_assumption_lineup_gaps(db: AsyncSession = Depends(get_db)):
+    """Quarters with a line-up, and how many of their products have no SKU assumption."""
+    return {"quarters": await db.run_sync(lineup_quarters)}
+
+
+@router.get("/sku-assumptions/lineup-gaps.csv")
+async def sku_assumption_lineup_gaps_csv(
+    period_label: str = Query(min_length=1, max_length=32),
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    """Those products in the import's own columns, to fill in and upload."""
+    quarter = normalize_period_label(period_label)
+    if quarter is None or not re.fullmatch(r"\d{4}Q[1-4]", quarter):
+        raise HTTPException(status_code=400, detail="period_label must be a quarter such as 2026Q2")
+    tenant_id = tenant_id_from_user(user)
+    text_out = await db.run_sync(
+        lambda sync: missing_products_csv(sync, period_label=quarter, tenant_id=tenant_id)
+    )
+    return Response(
+        content=text_out.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="sku_assumptions_missing_{quarter}.csv"'
+        },
     )
 
 

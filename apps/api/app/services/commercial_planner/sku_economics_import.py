@@ -34,6 +34,13 @@ TEMPLATE_HEADERS: list[str] = [
     "campaign_support_reserve_split_pct",
 ]
 
+# What a person fills in on a downloaded file. With all of these empty the row is not filled in yet.
+_FILL_IN_COLUMNS = (
+    "controlled_cost_amount",
+    "reserve_total_pct",
+    "campaign_support_reserve_split_pct",
+)
+
 # Optional CSV columns (ignored for persistence; no DB fields required).
 _IGNORED_OPTIONAL_HEADERS = frozenset({"notes", "source_reference", "valid_from", "valid_to"})
 
@@ -279,6 +286,12 @@ async def preview_sku_economics_import(db: AsyncSession, content: bytes) -> dict
             continue
         seen_product[pid] = i
 
+        if not any(row.get(column) for column in _FILL_IN_COLUMNS):
+            msgs.append("Not filled in yet: nothing is saved for this row")
+            preview_rows.append(_row_shell(i, row, pid, method, "skip", msgs, False, None, None))
+            summary["skipped"] += 1
+            continue
+
         amt = _parse_money(row.get("controlled_cost_amount", ""))
         if amt is None or amt <= 0:
             blocking = True
@@ -366,7 +379,7 @@ async def preview_sku_economics_import(db: AsyncSession, content: bytes) -> dict
 
 
 def _empty_summary() -> dict[str, int]:
-    return {"creates": 0, "updates": 0, "errors": 0, "blocking_errors": 0}
+    return {"creates": 0, "updates": 0, "skipped": 0, "errors": 0, "blocking_errors": 0}
 
 
 def _row_shell(

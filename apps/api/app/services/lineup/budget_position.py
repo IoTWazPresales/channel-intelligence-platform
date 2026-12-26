@@ -63,7 +63,7 @@ def _period_labels(session: Session, column: Any, period_label: str | None) -> l
     return [s for s in stored if period_labels_equivalent(s, period_label)]
 
 
-def _lineup_items(
+def lineup_items(
     session: Session, *, period_label: str | None, limit: int
 ) -> tuple[list[_Item], bool]:
     """Line-up plan items of the period, else its current imported line-up lines.
@@ -126,17 +126,25 @@ def derive_planned_reservations_sync(
     input is skipped and counted under one reason; every customer and distributor without terms is
     named, whatever reason their items were skipped for.
     """
-    items, limit_reached = _lineup_items(session, period_label=period_label, limit=limit)
+    items, limit_reached = lineup_items(session, period_label=period_label, limit=limit)
     inputs = terms.load_reservation_inputs(session, [(i.customer_id, i.product_id) for i in items])
     planned: list[dict[str, Any]] = []
     skipped: dict[str, dict[str, Any]] = {}
     no_customer_terms: Counter[int] = Counter()
     no_distributor_terms: Counter[int] = Counter()
+    margins_differ: Counter[tuple[int, ...]] = Counter()
+    sources: Counter[str] = Counter()
     for item in items:
+        source = inputs.distributor_source.get((item.customer_id, item.product_id))
+        if source is not None:
+            sources[source] += 1
         if item.customer_id not in inputs.customer_terms:
             no_customer_terms[item.customer_id] += 1
-        for did in inputs.distributor_margin(item.customer_id, item.product_id).missing_ids:
+        distributor = inputs.distributor_margin(item.customer_id, item.product_id)
+        for did in distributor.missing_ids:
             no_distributor_terms[did] += 1
+        if distributor.differing_ids:
+            margins_differ[distributor.differing_ids] += 1
         economics, reason = terms.reserve_item(
             inputs, customer_id=item.customer_id, product_id=item.product_id, units=item.units
         )
@@ -156,6 +164,7 @@ def derive_planned_reservations_sync(
                 "period_label": item.period_label,
                 "target_srp_local": economics["planned_srp_local"],
                 "srp_source": SRP_BASIS,
+                "distributor_source": source,
             }
         )
 
@@ -182,6 +191,22 @@ def derive_planned_reservations_sync(
         "skipped": sorted(skipped.values(), key=lambda r: -r["items"]),
         "missing_customer_terms": _named(no_customer_terms, inputs.customer_names),
         "missing_distributor_terms": _named(no_distributor_terms, inputs.distributor_names),
+        # Every item with a distributor, used or not: where that distributor came from.
+        "distributor_sources": dict(sources),
+        "differing_distributors": [
+            {
+                "items": n,
+                "distributors": [
+                    {
+                        "id": i,
+                        "name": inputs.distributor_names.get(i),
+                        "margin_pct": inputs.distributor_terms[i],
+                    }
+                    for i in ids
+                ],
+            }
+            for ids, n in margins_differ.most_common()
+        ],
         "srp_basis": SRP_BASIS,
     }
 

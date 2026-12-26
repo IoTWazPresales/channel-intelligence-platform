@@ -1,6 +1,7 @@
 """Database-free regressions for PR #92 quantity and workbook review findings."""
 
 from contextlib import closing
+from datetime import date
 from io import BytesIO
 import json
 from types import SimpleNamespace
@@ -105,12 +106,17 @@ def test_explicit_profile_order_still_takes_priority_and_empty_maps_fail():
 def test_sku_suggestion_targets_one_live_layer_in_preview_and_apply(
     monkeypatch, other_distributor, other_quarter
 ):
-    case = CporCase(channel="reseller", currency_code="ZAR", id=1, customer_id=1)
+    case = CporCase(
+        channel="reseller", currency_code="ZAR", id=1, customer_id=1,
+        window_start=date(2026, 3, 30), window_end=date(2026, 4, 6),
+    )
 
     def line(ident, product=1, qty=0, remark=None, distributor=1, quarter="26Q1"):
         return CporCaseLine(
             id=ident, case_id=case.id, product_id=product, estimate_qty=qty,
             remark=remark, distributor_id=distributor, pod_quarter=quarter, srp=100,
+            # Filled by the planner before, so Apply may refresh it. A typed quantity is kept.
+            cost_evidence_json={"planner": {quantities.SUGGESTED_QTY_KEY: qty}},
         )
 
     retired = line(10, remark="[split into layers]")

@@ -193,7 +193,10 @@ describe('planned reservation and promotion types', () => {
       reservation_status: 'partial',
       reservation_coverage: {
         status: 'partial', items_total: 177, items_used: 38, units_total: 9, units_used: 3,
-        skipped: [{ reason: 'missing_distributor_terms', items: 139, units: 6 }],
+        skipped: [
+          { reason: 'missing_distributor_terms', items: 100, units: 6 },
+          { reason: 'missing_sku_assumption', items: 39, units: 6 },
+        ],
         missing_distributor_terms: [{ id: 4, name: 'Distributor Four', items: 139 }],
       },
       tracks: { money: { status: 'partial', planned_reservation_usd: 500, drawn_cpor_usd: 900 } },
@@ -202,6 +205,7 @@ describe('planned reservation and promotion types', () => {
     await proposeFromSeed();
     expect(screen.getByTestId('b4-reservation')).toHaveTextContent('covers 38 of 177 line-up items for 2026Q2');
     expect(screen.getByTestId('b4-reservation')).toHaveTextContent('No terms for Distributor Four.');
+    expect(screen.getByTestId('sku-gaps-link')).toHaveAttribute('href', '/costs?quarter=2026Q2');
     expect(screen.queryByTestId('b4-over-budget-warn')).not.toBeInTheDocument();
     expect(screen.getByTestId('b4-create-case')).toBeEnabled();
   });

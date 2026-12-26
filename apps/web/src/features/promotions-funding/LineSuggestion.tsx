@@ -22,6 +22,8 @@ export type LineIntelligence = {
     regular_price: number | null;
     evidence: string | null;
     empty_reason: string | null;
+    limit_note?: string | null;
+    rounding_note?: string | null;
     best_tried: { price: number; case_code: string; note: string } | null;
     tried: {
       case_id: number;
@@ -159,6 +161,8 @@ export function LineSuggestion({ intel, currency }: { intel: LineIntelligence; c
           />
         )}
         {price.evidence ? <Note>{price.evidence}. Including VAT.</Note> : null}
+        {price.rounding_note ? <Note>{price.rounding_note}.</Note> : null}
+        {price.limit_note ? <Note>{price.limit_note}.</Note> : null}
         {price.best_tried ? (
           <Note>
             {price.best_tried.note}: {money(price.best_tried.price)} on {price.best_tried.case_code}

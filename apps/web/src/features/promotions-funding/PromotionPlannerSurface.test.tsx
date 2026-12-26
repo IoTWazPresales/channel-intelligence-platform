@@ -221,6 +221,18 @@ describe('PromotionPlannerSurface', () => {
     expect(gap).toHaveTextContent(/partial, so a gap would be false/);
   });
 
+  it('links the missing SKU assumptions to the Costs page for that quarter', async () => {
+    budgetOverride = () => ({
+      reservation_status: 'not_configured',
+      reservation_coverage: coverage(0, { skipped: [{ reason: 'missing_sku_assumption', items: 139, units: 5 }] }),
+      tracks: { money: { planned_reservation_usd: null, drawn_cpor_usd: 0 } },
+    });
+    renderPlanner();
+    const link = await screen.findByTestId('sku-gaps-link');
+    expect(link).toHaveAttribute('href', '/costs?quarter=2026Q4');
+    expect(screen.getByTestId('planner-kpi-reserve')).toContainElement(link);
+  });
+
   it('shows a failed reservation read as a failure with a retry, not as missing or zero', async () => {
     budgetOverride = () => new Error('boom');
     renderPlanner();

@@ -248,6 +248,9 @@ describe('AdminCustomersPage phase1 behaviors', () => {
     const openBtn = await screen.findByRole('button', { name: 'Open' });
     fireEvent.click(openBtn);
     expect(await screen.findByText('Customer details')).toBeInTheDocument();
+    // BACKLOG-341: the drawer uses the full width on a phone.
+    const css = Array.from(document.querySelectorAll('style'), (el) => el.textContent).join('');
+    expect(css).toMatch(/@media \(min-width:0px\)\{[^{}]*\.MuiDrawer-paper\{[^{}]*width:100%/);
     expect(await screen.findByText(/Customer code:/)).toBeInTheDocument();
   });
 

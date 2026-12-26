@@ -25,6 +25,7 @@ export function PlannerKpiCard({
   failureNote = 'Could not be loaded. Click to retry.',
   severity = 'neutral',
   onClick,
+  action,
 }: {
   testId: string;
   label: string;
@@ -36,6 +37,8 @@ export function PlannerKpiCard({
   failureNote?: string;
   severity?: 'neutral' | 'good' | 'warn';
   onClick?: () => void;
+  /** A link under the caption. Not for a card that is itself a button. */
+  action?: ReactNode;
 }) {
   const theme = useTheme();
   const sev = severity === 'warn' ? theme.palette.warning.main : severity === 'good' ? theme.palette.success.main : null;
@@ -99,6 +102,7 @@ export function PlannerKpiCard({
       >
         {state === 'empty' ? failureNote : state === 'loading' ? 'Loading…' : caption}
       </Typography>
+      {interactive ? null : action}
     </Paper>
   );
 }

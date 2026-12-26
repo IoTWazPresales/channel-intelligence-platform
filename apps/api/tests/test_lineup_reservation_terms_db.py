@@ -6,7 +6,7 @@ Real SQL on cip_test inside ``rolled_back_async_session``: nothing is written fo
 from __future__ import annotations
 
 import secrets
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from app.api.v1.endpoints import lineup as endpoint
@@ -18,6 +18,7 @@ from app.models.commercial_planner import (
 )
 from app.models.customer_report_config import CustomerReportConfig
 from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
+from app.models.facts import FactInboundShipment
 from app.models.lineup import FactLineupPlanItem
 from app.services.budget_ledger import _reserve_parts
 from app.services.cpor.promo_plan_builder import derive_planned_reservation_sync
@@ -109,6 +110,28 @@ class World:
                 customer_id=customer.id,
                 product_id=product.id,
                 distributor_id=None if distributor is None else distributor.id,
+                **values,
+            )
+        )
+
+    async def shipment(self, customer, product, distributor, *, days_ago=30, **over):
+        values = {
+            "line_state": "shipped",
+            "ship_confirm_date": date.today() - timedelta(days=days_ago),
+            **over,
+        }
+        return await self.add(
+            FactInboundShipment(
+                tenant_id=self.tag,
+                source_key=self._next("S"),
+                fact_upsert_key=self._next("K"),
+                report_type="shipped",
+                raw_source_row={},
+                product_resolution_status="resolved",
+                distributor_resolution_status="resolved",
+                customer_id=customer.id,
+                product_id=product.id,
+                distributor_id=distributor.id,
                 **values,
             )
         )
@@ -237,6 +260,83 @@ async def test_distributor_comes_from_the_customers_current_lines(world, margins
         assert planned[0]["reserved_amount"] == pytest.approx(RESERVE_PER_UNIT * 100)
     else:
         assert planned == [] and _reasons(coverage) == {reason: 1}
+
+
+@pytest.mark.anyio
+async def test_distributor_order_is_lineup_then_product_then_customer_shipments(world):
+    customer, product, other = (
+        await world.customer(),
+        await world.product(),
+        await world.product(),
+    )
+    named, by_product, by_customer = [await world.distributor(m) for m in (0.01, 0.02, 0.03)]
+    await world.line(customer, product, None)
+    await world.item(customer, product)
+
+    async def used():
+        planned, coverage = await world.derive()
+        if not planned:
+            return _reasons(coverage)
+        source = planned[0]["distributor_source"]
+        assert coverage["distributor_sources"] == {source: 1}
+        return source, round(planned[0]["revenue"] / 100 / (SELL_IN / (1 - DISTI)), 4)
+
+    assert await used() == {terms.NO_DISTRIBUTOR: 1}
+    await world.shipment(customer, other, by_customer)
+    assert await used() == ("shipped_customer", 0.97)
+    # Any age counts for the product itself.
+    await world.shipment(customer, product, by_product, days_ago=900)
+    assert await used() == ("shipped_product", 0.98)
+    await world.line(customer, product, named)
+    assert await used() == ("lineup", 0.99)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"line_state": "open_order", "ship_confirm_date": None},
+        {"line_state": "closed_shipped"},
+        {"superseded_by_fact_id": 1},
+        {"days_ago": 366},
+        {"days_ago": -1},
+    ],
+)
+async def test_only_current_shipped_rows_of_the_last_year_name_a_customers_distributor(world, over):
+    customer, product = await world.customer(), await world.product()
+    await world.line(customer, product, None)
+    await world.item(customer, product)
+    await world.shipment(customer, await world.product(), await world.distributor(), **over)
+    # Another customer's shipment of the same product is not this customer's.
+    await world.shipment(await world.customer(), product, await world.distributor())
+    _planned, coverage = await world.derive()
+    assert _reasons(coverage) == {terms.NO_DISTRIBUTOR: 1}
+    # The same row, shipped and current, does name one.
+    await world.shipment(customer, await world.product(), await world.distributor())
+    assert (await world.derive())[1]["status"] == "ok"
+
+
+@pytest.mark.anyio
+async def test_several_shipping_distributors_need_one_margin_and_are_named(world):
+    customer, product = await world.customer(), await world.product()
+    await world.line(customer, product, None)
+    await world.item(customer, product)
+    first, second = await world.distributor(0.07), await world.distributor(0.07)
+    await world.shipment(customer, product, first)
+    await world.shipment(customer, product, second)
+    planned, _coverage = await world.derive()
+    assert planned[0]["reserved_amount"] == pytest.approx(RESERVE_PER_UNIT * 100)
+    third = await world.distributor(0.05)
+    await world.shipment(customer, product, third)
+    planned, coverage = await world.derive()
+    assert planned == [] and _reasons(coverage) == {terms.DISTRIBUTOR_MARGINS_DIFFER: 1}
+    named = coverage["differing_distributors"]
+    assert [row["items"] for row in named] == [1]
+    assert {(d["name"], d["margin_pct"]) for d in named[0]["distributors"]} == {
+        (first.name, 0.07),
+        (second.name, 0.07),
+        (third.name, 0.05),
+    }
 
 
 @pytest.mark.anyio

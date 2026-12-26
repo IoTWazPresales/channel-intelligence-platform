@@ -215,6 +215,9 @@ describe('AdminDistributorsPage phase1', () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     expect(await screen.findByText('Distributor details')).toBeInTheDocument();
+    // BACKLOG-341: the drawer uses the full width on a phone.
+    const css = Array.from(document.querySelectorAll('style'), (el) => el.textContent).join('');
+    expect(css).toMatch(/@media \(min-width:0px\)\{[^{}]*\.MuiDrawer-paper\{[^{}]*width:100%/);
     expect(screen.getByText('Linkage health')).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: 'Import distributor master' })[0]);
     fireEvent.click(screen.getAllByRole('button', { name: 'Import distributor inventory' })[0]);

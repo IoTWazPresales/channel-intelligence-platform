@@ -51,7 +51,7 @@ def quantity(plan=PLAN, results=(), figures=FIGURES, cover=4.0, **over):
     )
 
 
-def price(results=(), shelf=None, regular=1000.0, plan=PLAN):
+def price(results=(), shelf=None, regular=1000.0, plan=PLAN, **over):
     return c.suggest_price(
         plan,
         results=list(results),
@@ -59,6 +59,7 @@ def price(results=(), shelf=None, regular=1000.0, plan=PLAN):
         regular_price=regular,
         currency="ZAR",
         as_of=date(2026, 5, 31),
+        **over,
     )
 
 
@@ -169,7 +170,7 @@ def test_only_a_price_that_sold_is_suggested_and_it_is_a_real_price():
     rows = [
         past(100, prices=(900.0,)),
         past(110, prices=(800.0,)),
-        past(120, prices=(500.0,), outcome=c.TOO_SLOW),
+        past(120, prices=(950.0,), outcome=c.TOO_SLOW),
     ]
     out = price(rows)
     assert (out["tier"], out["suggested"], out["low"], out["high"]) == ("tried_here", 800, 800, 900)
@@ -224,6 +225,136 @@ def test_lower_shelf_price_needs_fourteen_days_and_sales():
     assert c.lower_shelf_price(seen, {day: 0.0}) is None
     assert c.lower_shelf_price([(day, 90.0), seen[-1]], {day: 3.0}) is None
     assert c.lower_shelf_price([], {}) is None
+
+
+# --- never at or above a price that did not clear stock
+
+
+NINES = c.PriceEndings((99.0,), "customer")
+
+
+def failed_at(n: int, *prices: float, **over) -> c.PastResult:
+    return past(n, 0.5, prices=prices, outcome=c.TOO_SLOW, **over)
+
+
+def discounts(cut: float, count: int = 3) -> list[c.PastResult]:
+    """Past prices of another product at another customer: only the usual discount comes of them."""
+    return [
+        past(n, customer_id=9, product_id=9, prices=(100 - cut,), regular_price=100.0)
+        for n in range(count)
+    ]
+
+
+def nothing(out: dict) -> bool:
+    return out["suggested"] is out["low"] is out["high"] is out["tier"] is None
+
+
+def test_both_prices_failed_and_the_usual_discount_lands_between_them():
+    """6,499 and 6,999 both failed, the regular price is 7,999."""
+    rows = [failed_at(100, 6499.0), failed_at(110, 6999.0), *discounts(15)]
+    out = price(rows, regular=7999.0, endings=NINES)
+    assert nothing(out)
+    assert out["empty_reason"] == "6,499 did not clear stock. A lower price has not been tried."
+    assert out["must_be_under"] == 6499
+    assert out["best_tried"]["note"] == c.DID_NOT_CLEAR
+
+
+def test_a_usual_discount_under_the_failed_price_is_suggested_and_its_range_is_cut():
+    rows = [failed_at(100, 6999.0), *discounts(10, 1), *discounts(20, 1), *discounts(30, 1)]
+    out = price(rows, regular=7999.0, endings=NINES)
+    # 7,999 less 20% is 6,399.20. The top of the range would have been 7,039.
+    assert (out["tier"], out["suggested"], out["high"]) == ("usual_discount", 6399, 6899)
+    assert "Kept under 6,999" in out["limit_note"]
+
+
+@pytest.mark.parametrize("outcome", [c.TOO_SLOW, c.NO_SALES])
+def test_a_price_that_sold_before_a_lower_one_failed_is_not_suggested(outcome):
+    rows = [past(100, prices=(900.0,)), past(110, 0.5, prices=(800.0,), outcome=outcome)]
+    out = price(rows)
+    assert nothing(out)
+    assert out["empty_reason"] == "800 did not clear stock. A lower price has not been tried."
+
+
+def test_the_range_of_sold_prices_leaves_out_those_at_or_above_the_failed_one():
+    rows = [
+        past(100, prices=(700.0,)),
+        past(105, prices=(900.0,)),
+        past(110, prices=(1000.0,)),
+        failed_at(120, 900.0),
+    ]
+    out = price(rows)
+    assert (out["suggested"], out["low"], out["high"]) == (700, 700, 700)
+
+
+def test_a_later_sale_at_that_price_or_higher_lifts_the_limit():
+    later = [failed_at(100, 800.0), past(110, prices=(900.0,))]
+    assert (price(later)["suggested"], price(later)["must_be_under"]) == (900, None)
+    lower = [failed_at(100, 800.0), past(110, prices=(700.0,))]
+    assert (price(lower)["suggested"], price(lower)["must_be_under"]) == (700, 800)
+
+
+def test_a_shelf_price_at_or_above_the_failed_one_is_passed_over_and_its_range_is_cut():
+    shelf = {"price": 850.0, "low": 750.0, "current": 1000.0, "from": "a", "to": "b"}
+    blocked = price([failed_at(100, 850.0)], shelf=shelf)
+    assert nothing(blocked) and "850 did not clear" in blocked["empty_reason"]
+    under = price([failed_at(100, 900.0)], shelf=shelf, endings=NINES)
+    assert (under["tier"], under["low"], under["suggested"], under["high"]) == (
+        "lower_shelf_price_here",
+        699,
+        799,
+        899,
+    )
+
+
+def test_a_lower_price_with_no_known_result_is_not_called_untried():
+    out = price([failed_at(100, 800.0), past(110, prices=(700.0,), outcome=c.UNKNOWN)])
+    assert out["empty_reason"].startswith("800 did not clear stock. A lower price was tried")
+
+
+def test_a_failed_price_older_than_a_year_does_not_count():
+    old = failed_at(1, 500.0, start=date(2025, 1, 1), end=date(2025, 1, 7))
+    assert price([old, past(100, prices=(900.0,))])["suggested"] == 900
+
+
+# --- realistic shop prices
+
+
+def test_a_suggestion_is_rounded_down_to_the_usual_ending():
+    out = price(discounts(15), regular=7999.0, endings=NINES)  # 6,799.15
+    assert (out["low"], out["suggested"], out["high"]) == (6799, 6799, 6799)
+    out = price(discounts(16), regular=7999.0, endings=NINES)  # 6,719.16
+    assert out["suggested"] == 6699
+    assert out["rounding_note"] == "Rounded down from 6,719: prices here usually end in 99"
+    # Rounded down onto the failed price is still at the failed price.
+    assert nothing(price([failed_at(100, 6699.0), *discounts(16)], regular=7999.0, endings=NINES))
+
+
+def test_without_evidence_the_plain_figure_shows_and_says_so():
+    for endings, regular in ((None, 7999.0), (NINES, 100.0)):  # 84 has no 99 under it
+        out = price(discounts(16), regular=regular, endings=endings)
+        assert out["suggested"] == round(regular * 0.84, 2)
+        assert out["rounding_note"].startswith("Not rounded")
+
+
+def test_endings_come_from_this_customer_first_then_from_everyone():
+    own = {1: [199.0, 299.0, 399.0], 9: [150.0, 250.0, 350.0, 450.0]}
+    assert c.price_endings(own, 1) == c.PriceEndings((99.0,), "customer")
+    assert c.price_endings(own, 2) == c.PriceEndings((50.0, 99.0), "all")
+    assert c.price_endings({1: [199.0, 299.0]}, 1) is None
+    assert c.price_endings({}, 1) is None
+
+
+def test_a_rare_ending_and_one_repeated_price_are_not_usual():
+    nines = [n * 100 + 99.0 for n in range(10)]
+    rare = [110.0, 210.0, 310.0]
+    assert c.price_endings({1: [*nines, *rare, *[19.0] * 50]}, 1).values == (99.0,)
+
+
+def test_cents_are_part_of_the_ending():
+    cents = c.price_endings({1: [199.95, 299.95, 399.95]}, 1)
+    assert cents.values == (99.95,)
+    assert c.round_down(450.0, cents) == 399.95
+    assert c.round_down(399.95, cents) == 399.95
 
 
 # --- flags
@@ -367,6 +498,8 @@ def example(key: str, start: date, end: date, landed: float = 0.0):
         line_price=None,
         as_of=date.fromisoformat(data["as_of"]),
         landed_units=landed,
+        # Learned on cip from this customer's own past and shelf prices.
+        endings=NINES,
     )
 
 
@@ -385,8 +518,9 @@ def test_worked_example_a_good_history():
         (6999.0, "too_slow"),
     ]
     assert p["best_tried"]["price"] == 6499
-    assert p["tier"] == "usual_discount"
-    assert (round(p["low"]), round(p["suggested"]), round(p["high"])) == (6153, 6768, 7472)
+    # The usual discount gives 6,768, above the 6,499 that did not clear stock. So: nothing.
+    assert nothing(p)
+    assert p["empty_reason"] == "6,499 did not clear stock. A lower price has not been tried."
     assert "will_not_clear" in {f["key"] for f in out["flags"]}
 
 
