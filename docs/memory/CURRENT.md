@@ -1,12 +1,15 @@
 # CURRENT state
 
-## 26 Dec 2026 — Planner phases 1 and 2 built, NOT deployed (newest)
+## 26 Dec 2026 — Planner phases 1 and 2 built and deployed (newest; `65c6601f`)
 
-- **Phase 1** `2f034643` and **Phase 2** (the commit that adds this note) are on `feat/cpor-import-centre-20261211`. No migration, no writes to `cip`. Choices, worked examples, backtest and the hand calculation: `docs/specs/PLANNER_INTELLIGENCE.md` section 10.
+- **Phase 1** `2f034643`, **Phase 2** `49986dcc` and the banner fix `65c6601f` are on `feat/cpor-import-centre-20261211`. No migration, no writes to `cip`. Choices, worked examples, backtest and the hand calculation: `docs/specs/PLANNER_INTELLIGENCE.md` section 10.
 - **API tests on `cip_test`:** 1,282 passed, 5 failed; the same 5 (listing discovery) failed before this work.
 - **Web tests:** all 347 files pass; `tsc` is clean.
 - **Screens** viewed at 1280x800 and 390x844 against read-only `cip` data, with empty, partial and failed states. Fixed: a banner on every promotions page still asked for company-wide reservation margins. Left: BACKLOG-341.
-- **Import jobs:** none is running. The 66 `pending` jobs never started; the newest change was 1702 on 22 Dec.
+- **Deployed:** web BUILD_ID `I0qdeM2c4dYMn62eeo481`; API, worker and web restarted through the supervisor at 17:18 SAST (supervisor pid 2996 and public address unchanged). At 17:21 all six components were healthy, API and worker on `cip`, public login 200. `cip-deploy.ps1` was not used: it refuses while `apps/web/tsconfig.listing-recovery-e2e.json` shows as changed (line endings only).
+- **Not checked:** the live app in a signed-in browser.
+- **Next (Warren):** confirm terms and target cover on Terms & assumptions, and the five promotion types.
+- **Import jobs:** none was running at the restart. The 66 `pending` jobs never started; the newest change was 1702 on 22 Dec.
 - **Reservation on `cip`:** 0 of 177 items for 2026Q2. No customer or distributor terms are saved, 139 items have no SKU assumption, and only 1 item's line-up lines name a distributor. Saving terms alone will not fill it.
 
 ## 26 Dec 2026 — Historical CPOR apply corrected, job 1714 ready for Warren (`d106f039`, pushed and deployed)
