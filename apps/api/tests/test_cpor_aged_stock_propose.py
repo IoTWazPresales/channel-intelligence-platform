@@ -203,9 +203,10 @@ def test_evidence_is_sellthrough_only_and_keeps_cover_grains_apart():
 
     class Session:
         def __init__(self):
-            # Reported weeks, first week seen, then the window rows. Nothing else is read.
+            # Reported weeks, promotions in them, first week seen, then the window rows.
             self.plan = [
                 _Result(rows=[(d,) for d in reversed(weeks)]),
+                _Result(rows=[]),
                 _Result(rows=[(81, weeks[0])]),
                 _Result(rows=[(81, d, "week", "weekly", 1, 40, "North") for d in weeks]),
             ]
@@ -233,7 +234,9 @@ def test_evidence_is_sellthrough_only_and_keeps_cover_grains_apart():
     assert evidence["competitor_price"]["mapped"] is False
     assert evidence["competitor_price"]["price"] is None
     assert evidence["observed_cover"]["distributor_product_weeks"] is None
-    assert all("fact_customer_sellthrough" in sql for sql in statements)
+    figures = [sql for sql in statements if "cpor_case.window_start" not in sql]
+    assert len(figures) == 3
+    assert all("fact_customer_sellthrough" in sql for sql in figures)
     assert not any(
         "competitor" in sql or "weeks_of_cover" in sql or "listing" in sql for sql in statements
     )
@@ -258,7 +261,7 @@ def test_competitor_prices_are_not_read_for_the_planner():
     assert evidence["observed_cover"]["writes_target_cover"] is False
 
 
-def test_high_observed_cover_adds_surplus_units_and_does_not_block(monkeypatch):
+def test_high_observed_cover_is_flagged_and_does_not_block(monkeypatch):
     import app.services.cpor.promo_plan_builder as mod
 
     monkeypatch.setattr(
@@ -333,12 +336,10 @@ def test_high_observed_cover_adds_surplus_units_and_does_not_block(monkeypatch):
         line_specs=[{"product_id": 81, "srp": 10, "estimate_qty": 1, "pod_quarter": "2026Q4"}],
     )
     line = out["lines"][0]
-    # Sell-through run rate over the horizon is 13. Cover surplus is 40 - 6*1 = 34.
-    # The suggestion is the mean of those two.
-    assert line["suggested_estimate_qty"] == 23.5
+    # One a week over the 13 week quarter. Spare stock is a flag, not more expected sales.
+    assert line["suggested_estimate_qty"] == 13
+    assert line["intelligence"]["quantity"]["basis"] == "expected_units"
     assert line["quantity_evidence"]["blocks"] is False
-    assert "cip_qty_forecast" in line["flags"]
-    assert "cip_qty_cover" in line["flags"]
     assert "observed_cover_high" in line["flags"]
     assert line["cover"]["weeks"] == 6
     assert line["cover"]["source"] == "tenant_default"

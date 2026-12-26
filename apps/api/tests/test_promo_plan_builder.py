@@ -150,7 +150,7 @@ def test_build_promo_plan_draft_emits_per_line_mac_and_units(monkeypatch):
     seed = SimpleNamespace(
         id=10,
         customer_id=7,
-        promotion_type="instant_rebate",
+        promotion_type="Sell-Through PP",
         window_start=date(2026, 4, 1),
         window_end=date(2026, 6, 30),
         channel="reseller",
@@ -206,7 +206,7 @@ def test_build_promo_plan_draft_emits_per_line_mac_and_units(monkeypatch):
 
     out = build_promo_plan_draft(FakeSession(), seed_case_id=10, period_label="26Q2")
     assert len(out["lines"]) == 2
-    # Expected units: sell-through run rate (10 and 5 a week) times the 13 week horizon.
+    # Expected units: sell-through run rate (10 and 5 a week) times the 13 weeks of the case.
     assert out["lines"][0]["suggested_estimate_qty"] == 130
     assert out["lines"][1]["suggested_estimate_qty"] == 65
     assert out["lines"][0]["volume"]["source"] == "customer_sellthrough_run_rate"
@@ -467,7 +467,7 @@ def test_build_promo_plan_draft_from_customer_period_same_customer_only(monkeypa
     assert evidence["competitor_price"]["price"] is None
     assert evidence["observed_cover"]["writes_target_cover"] is False
     assert evidence["observed_cover"]["flag"] is None
-    assert out["uncovered"] == ["uplift_from_claim_evidence"]
+    assert out["uncovered"] == ["deliveries_before_the_start"]
 
 
 def test_load_promotion_line_evidence_failed_read_is_not_an_honest_empty(caplog):

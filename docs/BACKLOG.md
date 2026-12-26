@@ -5174,3 +5174,10 @@ Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery f
 
 **Next** — If it happens again, record which program started the supervisor and whether that program closed at the same time. Consider starting the supervisor from a scheduled task, and something outside it that notices it is gone.
 
+---
+
+## BACKLOG-340 — Three callers still add the trade margins together (open, 26 Dec 2026)
+
+**Status** — **Open**, left alone on Warren's instruction. Plan line economics (`endpoints/commercial_planner.py`), product rankings (`commercial_planner/intelligence/product_rankings.py`) and support bias (`cpor/support_bias.py`) use `calculator.compute_line_economics`, which adds the margins. The reservation applies them one after another.
+
+**TRIGGER** — Warren asks for one margin formula everywhere.

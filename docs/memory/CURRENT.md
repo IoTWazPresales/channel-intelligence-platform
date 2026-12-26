@@ -1,6 +1,13 @@
 # CURRENT state
 
-## 26 Dec 2026 — Historical CPOR apply corrected, job 1714 ready for Warren (newest; `d106f039`, pushed and deployed)
+## 26 Dec 2026 — Planner phases 1 and 2 built, NOT deployed (newest)
+
+- **Phase 1** `2f034643` and **Phase 2** (the commit that adds this note) are on `feat/cpor-import-centre-20261211`. No migration, no writes to `cip`. Choices, worked examples, backtest and the hand calculation: `docs/specs/PLANNER_INTELLIGENCE.md` section 10.
+- **API tests on `cip_test`:** 1,282 passed, 5 failed; the same 5 (listing discovery) failed before this work.
+- **Still to do:** the full web suite result was not read; web build and supervisor restart (check for a running import first; 66 jobs are `pending`, 1702 among them, not looked into); view the terms-saved, terms-empty, terms-failed and terms-distributor screens, the customer and distributor drawers and planner defaults.
+- **Reservation on `cip`:** 0 of 177 items for 2026Q2. No customer or distributor terms are saved, 139 items have no SKU assumption, and only 1 item's line-up lines name a distributor. Saving terms alone will not fill it.
+
+## 26 Dec 2026 — Historical CPOR apply corrected, job 1714 ready for Warren (`d106f039`, pushed and deployed)
 
 - **What changed:** see BACKLOG-307. Apply now gives one correct case per code, keeps a person's decisions, saves the old values and gives the same result twice. The summary, the apply and the screens give plain reasons for held cases and for cases to check. No migration.
 - **Rehearsal on `cip_test` (rolled back), as matched today:** 1,335 cases; 393 load (131 new, 60 changed, 202 with only the file record added) and 942 are held. Units, support and result totals equal the file exactly. The second run changed nothing. The same checks run read-only on `cip` hold the same 942. With a stand-in for every name not matched yet: 1,057 load and 278 are held; totals equal the file and the second run changed nothing.

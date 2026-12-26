@@ -1,58 +1,26 @@
-"""Suggested quantities from customer sell-through only (N-0088, then Warren 2026-11-19).
+"""Filling the case estimate from the suggestion. The rule itself: unit/test_planner_signals.py.
 
-The suggestion is the mean of the positive signals: expected units (the customer's sell-through
-run rate over the horizon) and units of customer stock above the cover target. This customer's
-earlier cases and the line-up/forecast comparables are not planner sources any more, and a missing
-figure is ``None``, not a zero.
+A quantity somebody typed is never overwritten. Retired lines stay retired.
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import pytest
 from app.db.session_sync import SessionLocal
-from app.services.cpor.promo_plan_builder import (
-    blend_cip_quantity,
-    cover_surplus_units,
-)
+from app.services.cpor.promo_plan_builder import SUGGESTED_QTY_KEY, _quantity_was_typed
 from sqlalchemy import text
 
 
-def test_run_rate_units_alone_are_the_suggestion():
-    pack = blend_cip_quantity(forecast_units=40, cover_surplus_units=None, spec_units=4)
-    assert pack["suggested_estimate_qty"] == 40
-    assert pack["blocks"] is False
-    assert pack["signals"] == [{"source": "forecast", "units": 40.0}]
-
-
-def test_cover_surplus_changes_a_run_rate_that_would_otherwise_win():
-    pack = blend_cip_quantity(forecast_units=40.0, cover_surplus_units=90.0, spec_units=4.0)
-    assert pack["suggested_estimate_qty"] == round((40.0 + 90.0) / 2, 4)
-    assert pack["blocks"] is False
-    assert [item["source"] for item in pack["signals"]] == ["forecast", "cover"]
-    assert "cip_qty_cover" in pack["flags"]
-    assert pack["history_units"] is None  # earlier cases are not a planner source
-
-
-def test_cover_surplus_is_used_when_the_run_rate_is_zero():
-    pack = blend_cip_quantity(forecast_units=0, cover_surplus_units=90, spec_units=4)
-    assert pack["suggested_estimate_qty"] == 90
-    assert pack["fallback"] is None
-    assert pack["blocks"] is False
-
-
-def test_zero_surplus_is_not_pulled_into_the_mean():
-    assert cover_surplus_units(6, 1, 6) == 0.0
-    pack = blend_cip_quantity(forecast_units=12, cover_surplus_units=0, spec_units=1)
-    assert pack["suggested_estimate_qty"] == 12
-    assert pack["signals"] == [{"source": "forecast", "units": 12.0}]
-
-
-def test_no_sellthrough_units_is_missing_even_with_a_line_estimate():
-    own = blend_cip_quantity(forecast_units=None, cover_surplus_units=None, spec_units=4)
-    assert own["suggested_estimate_qty"] is None and own["fallback"] is None
-    missing = blend_cip_quantity(forecast_units=None, cover_surplus_units=None, spec_units=0)
-    assert missing["suggested_estimate_qty"] is None
-    assert missing["unavailable_reason"] == "no_sellthrough_units"
-    assert missing["blocks"] is False
+@pytest.mark.parametrize(
+    "estimate,applied,typed",
+    [(0, None, False), (12, None, True), (12, 12, False), (15, 12, True)],
+)
+def test_a_quantity_is_typed_unless_the_planner_put_it_there(estimate, applied, typed):
+    evidence = None if applied is None else {"planner": {SUGGESTED_QTY_KEY: applied}}
+    line = SimpleNamespace(estimate_qty=estimate, cost_evidence_json=evidence)
+    assert _quantity_was_typed(line) is typed
 
 
 def test_apply_skips_voided_and_split_lines_before_preview_and_write(monkeypatch):
@@ -66,7 +34,10 @@ def test_apply_skips_voided_and_split_lines_before_preview_and_write(monkeypatch
     from app.models.dimensions import DimCustomer, DimProduct
     from sqlalchemy import select
 
+    seen: list[date | None] = []
+
     def fake_draft(session, **kwargs):
+        seen.append(kwargs["as_of"])
         return {
             "lines": [
                 {
@@ -93,8 +64,8 @@ def test_apply_skips_voided_and_split_lines_before_preview_and_write(monkeypatch
             session.add(customer)
             session.flush()
             customer_id = customer.id
-        product_ids = list(session.scalars(select(DimProduct.id).limit(3)))
-        while len(product_ids) < 3:
+        product_ids = list(session.scalars(select(DimProduct.id).limit(4)))
+        while len(product_ids) < 4:
             product = DimProduct(
                 tenant_id="cip-qty",
                 sku=f"Q{uuid.uuid4().hex[:8]}",
@@ -130,21 +101,33 @@ def test_apply_skips_voided_and_split_lines_before_preview_and_write(monkeypatch
                 remark=remark,
             )
 
-        live = make_line(product_ids[0], 4, None)
+        live = make_line(product_ids[0], 0, None)
+        typed = make_line(product_ids[3], 4, None)
         voided = make_line(product_ids[1], 0, "[voided] retired")
         split = make_line(product_ids[2], 0, "[split into layers]")
-        session.add_all([live, voided, split])
+        session.add_all([live, typed, voided, split])
         session.flush()
         preview = builder.preview_cip_quantities(session, case_id=int(case.id))
         preview_ids = {int(row["line_id"]) for row in preview["lines"]}
         assert int(live.id) in preview_ids
         assert int(voided.id) not in preview_ids
         assert int(split.id) not in preview_ids
+        # A case that has started is judged on what was known before it.
+        case.window_start = date(2020, 1, 6)
+        builder.preview_cip_quantities(session, case_id=int(case.id))
+        case.window_start = date(2999, 1, 1)
+        builder.preview_cip_quantities(session, case_id=int(case.id))
+        assert seen[-2:] == [date(2020, 1, 6), None]
         written = builder.apply_cip_quantities(session, case)
         written_ids = {int(row["line_id"]) for row in written["lines"]}
         assert float(voided.estimate_qty or 0) == 0.0
         assert float(split.estimate_qty or 0) == 0.0
         assert float(live.estimate_qty or 0) == 40.0
+        assert float(typed.estimate_qty) == 4.0
+        assert written["kept"] == [{"line_id": int(typed.id), "estimate_qty": 4.0}]
+        # A second run may refresh its own figure, and still leaves the typed one.
+        again = builder.apply_cip_quantities(session, case)
+        assert [row["line_id"] for row in again["lines"]] == [int(live.id)]
         assert int(voided.id) not in written_ids
         assert int(split.id) not in written_ids
         session.rollback()

@@ -4,9 +4,10 @@ Compose is the primary surface. Optional create-from-draft writes a **draft** CP
 via the existing case/line path (no parallel economics ledger). Create carries operator
 edits (D-051–D-053).
 
-Price, cost, stock and expected units for a line come from the customer's own
+Price, cost, stock and run rate for a line come from the customer's own
 ``fact_customer_sellthrough`` rows; see ``planner_sellthrough`` for the definitions. A figure
-sell-through does not carry is returned as missing with a reason. The planned reservation of the
+sell-through does not carry is returned as missing with a reason. The suggested price and quantity
+come from ``planner_signals``, with ranges and evidence. The planned reservation of the
 budget check is the line-up's own (``lineup.budget_position``), with what it covers. See
 ``docs/specs/PLANNER_INTELLIGENCE.md``.
 """
@@ -14,6 +15,7 @@ budget check is the line-up's own (``lineup.budget_position``), with what it cov
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
@@ -34,6 +36,8 @@ from app.services.commercial_planner.lineup_period_canonical import (
 from app.services.cpor import planner_sellthrough
 from app.services.cpor.intake_weighted_mac import suggest_sellthrough_mac
 from app.services.cpor.line_file_values import line_srp
+from app.services.cpor.planner_signals.compose import Plan, compose, lower_shelf_price
+from app.services.cpor.planner_signals.memory import Memory, load_memory, shelf_prices
 from app.services.cpor.promotion_type_vocab import (
     DEFAULT_CUSTOMER_PROMOTION_TYPE,
     require_channel,
@@ -73,6 +77,7 @@ DEFAULT_PROPOSAL_PROMOTION_TYPE = DEFAULT_CUSTOMER_PROMOTION_TYPE
 # The operator typed the planned support, so the line-up reservation is not used.
 RESERVATION_TYPED = "typed"
 MONEY_STATUS_NOT_AVAILABLE = "not_available"
+SUGGESTED_QTY_KEY = "suggested_estimate_qty"
 
 
 def window_from_period_label(period_label: str | None) -> tuple[date, date]:
@@ -500,80 +505,130 @@ def load_promotion_line_evidence(
 
 
 QUANTITY_FORMULA = (
-    "Mean of the positive signals: expected units from this customer's sell-through run rate "
-    "over the horizon, and units of customer stock above the cover target. A missing signal "
-    "is left out. Reported zero sales stays zero; without sell-through units the suggestion is "
-    "not available. Nothing here blocks a save."
+    "Expected units: run rate a week, times the weeks of the promotion, times the usual uplift. "
+    "Stock to add: expected units and the cover target, less the stock at the start. A Sell-Through "
+    "promotion uses expected units, a stock promotion uses stock to add, and any other type is "
+    "yours to choose. Nothing here blocks a save."
 )
+NO_AUTOMATIC_CHOICE = "no_automatic_choice_for_type"
 
 
-def cover_surplus_units(
-    soh_units: float | None,
-    weekly_rate: float | None,
-    target_weeks: float | None,
-) -> float | None:
-    """Units of reported stock above the cover target. None when cover cannot be measured."""
-    if soh_units is None or weekly_rate is None or target_weeks is None:
-        return None
-    rate = float(weekly_rate)
-    target = float(target_weeks)
-    if rate <= 0 or target <= 0:
-        return None
-    surplus = float(soh_units) - rate * target
-    if surplus <= 0:
-        return 0.0
-    return round(surplus, 4)
+@dataclass
+class PlannerSignals:
+    """Past promotions, shelf prices and settings, read once for the whole draft."""
+
+    as_of: date
+    plan_type: str
+    window_start: date
+    window_end: date
+    memory: Memory = field(default_factory=lambda: Memory([], []))
+    memory_state: str = "used"
+    shelf: dict[int, list[tuple[date, float]]] = field(default_factory=dict)
+    shelf_state: str = "used"
+    vat_rate: float | None = None
+    margin_floor: float | None = None
+    currency: str | None = None
 
 
-def blend_cip_quantity(
+def load_planner_signals(
+    session: Session,
     *,
-    forecast_units: float | None,
-    cover_surplus_units: float | None,
-    spec_units: float,
-) -> dict[str, Any]:
-    """Suggested line quantity from sell-through only. Flags explain the inputs. They never block.
+    tenant_id: str,
+    customer_id: int | None,
+    product_ids: list[int],
+    plan_type: str,
+    window_start: date,
+    window_end: date,
+    as_of: date | None = None,
+) -> PlannerSignals:
+    """A failed read marks its own signal as failed. The rest of the draft still loads."""
+    day = as_of or date.today()
+    out = PlannerSignals(day, plan_type, window_start, window_end)
+    out.vat_rate = tenant_profile.configured_vat_rate_pct(tenant_id)
+    out.margin_floor = tenant_profile.planner_margin_floor_pct(tenant_id)
+    out.currency = tenant_profile.tenant_currency_code(tenant_id)
+    try:
+        with session.begin_nested():
+            out.memory = load_memory(
+                session, tenant_id=tenant_id, as_of=day, vat_rate=out.vat_rate
+            )
+    except Exception:
+        logger.exception("planner past promotions read failed customer_id=%s", customer_id)
+        out.memory_state = "failed"
+    if customer_id is not None:
+        try:
+            with session.begin_nested():
+                out.shelf = shelf_prices(
+                    session, customer_id=int(customer_id), product_ids=product_ids, as_of=day
+                )
+        except Exception:
+            logger.exception("planner shelf price read failed customer_id=%s", customer_id)
+            out.shelf_state = "failed"
+    return out
 
-    ``forecast_units`` is the sell-through run rate over the horizon (``None`` when the customer has
-    no weekly sell-through for the product). ``spec_units`` is accepted for compatibility but
-    never supplies a suggestion: a seed or payload estimate is not sell-through evidence.
-    """
-    del spec_units
-    signals: list[tuple[str, float]] = []
-    forecast = None if forecast_units is None else float(forecast_units)
-    if forecast is not None and forecast > 0:
-        signals.append(("forecast", forecast))
-    if cover_surplus_units is not None and float(cover_surplus_units) > 0:
-        signals.append(("cover", float(cover_surplus_units)))
-    fallback: str | None = None
-    unavailable_reason: str | None = None
-    qty: float | None
-    if signals:
-        qty = sum(units for _, units in signals) / len(signals)
-    elif forecast is not None:
-        qty = 0.0
-    else:
-        qty = None
-        unavailable_reason = "no_sellthrough_units"
-    flags = [f"cip_qty_{name}" for name, _ in signals]
-    if qty is None:
-        flags.append("cip_qty_unavailable")
-    if fallback:
-        flags.append(f"cip_qty_{fallback}")
-    return {
-        "suggested_estimate_qty": None if qty is None else round(float(qty), 4),
-        "unavailable_reason": unavailable_reason,
-        "signals": [{"source": name, "units": round(float(units), 4)} for name, units in signals],
-        "fallback": fallback,
-        "cover_surplus_units": (
-            None if cover_surplus_units is None else round(float(cover_surplus_units), 4)
+
+def _line_intelligence(
+    signals: PlannerSignals,
+    *,
+    customer_id: int | None,
+    product_id: int,
+    figures: dict[str, Any],
+    weekly_units: dict[date, float],
+    cover_weeks: float | None,
+    cover_source: str | None,
+    line_price: float | None,
+) -> dict[str, Any]:
+    shelf = lower_shelf_price(signals.shelf.get(int(product_id), []), weekly_units)
+    state = signals.shelf_state
+    if state != "failed":
+        state = "used" if shelf else "no_data"
+    return compose(
+        # No customer: id 0 matches nobody, so only the widest groups can count.
+        Plan(
+            int(customer_id or 0),
+            int(product_id),
+            signals.plan_type,
+            signals.window_start,
+            signals.window_end,
         ),
-        # Earlier cases are not a planner source: the key stays so the screens read it as missing.
-        "history_units": None,
-        "history_line_count": 0,
-        "forecast_units": None if forecast is None else round(forecast, 4),
+        results=signals.memory.results,
+        misses=signals.memory.misses,
+        figures=figures,
+        cover_weeks=cover_weeks,
+        cover_source=cover_source,
+        shelf=shelf,
+        shelf_state=state,
+        memory_state=signals.memory_state,
+        currency=signals.currency,
+        vat_rate=signals.vat_rate,
+        margin_floor=signals.margin_floor,
+        line_price=line_price,
+        as_of=signals.as_of,
+    )
+
+
+def _quantity_evidence(intelligence: dict[str, Any]) -> dict[str, Any]:
+    """The figure that fills the case estimate, or None with the reason."""
+    quantity = intelligence["quantity"]
+    basis = quantity["basis"]
+    value = None if basis is None else quantity[basis]["value"]
+    reason: str | None = None
+    if value is None:
+        if quantity["expected_units"]["value"] is None:
+            reason = "no_sellthrough_units"
+        elif basis is None:
+            reason = NO_AUTOMATIC_CHOICE
+        else:
+            reason = "no_reported_stock"
+    return {
+        "suggested_estimate_qty": None if value is None else float(value),
+        "basis": basis,
+        "unavailable_reason": reason,
+        "forecast_units": quantity["run_rate_only_units"],
+        "history_line_count": quantity["uplift"]["results"],
         "blocks": False,
         "formula": QUANTITY_FORMULA,
-        "flags": flags,
+        "flags": ["cip_qty_unavailable"] if value is None else [],
     }
 
 
@@ -585,6 +640,7 @@ def _compose_suggestion_row(
     customer_id: int | None,
     horizon_weeks: int,
     period_label: str | None,
+    signals: PlannerSignals,
     book: planner_sellthrough.SellthroughBook | None = None,
     tenant_id: str = "default",
 ) -> dict[str, Any]:
@@ -656,15 +712,22 @@ def _compose_suggestion_row(
         book=book,
     )
     observed = evidence.get("observed_cover") or {}
-    quantity = blend_cip_quantity(
-        forecast_units=volume.get("forecast_units"),
-        cover_surplus_units=cover_surplus_units(
-            observed.get("soh_units"),
-            observed.get("weekly_rate"),
-            float(weeks) if weeks is not None else None,
-        ),
-        spec_units=float(spec.get("estimate_qty") or 0),
+    weekly_units: dict[date, float] = {}
+    if customer_id is not None:
+        weekly_units, _stock = planner_sellthrough.weekly_units_and_stock(
+            book.window_rows.get(pid, [])
+        )
+    intelligence = _line_intelligence(
+        signals,
+        customer_id=customer_id,
+        product_id=pid,
+        figures=figures,
+        weekly_units=weekly_units,
+        cover_weeks=float(weeks) if weeks is not None else None,
+        cover_source=cover_source,
+        line_price=float(spec["srp"]) if spec.get("srp") else None,
     )
+    quantity = _quantity_evidence(intelligence)
     flags = list(cost_json.get("flags") or [])
     if observed.get("flag") == "high_cover":
         flags.append("observed_cover_high")
@@ -690,6 +753,7 @@ def _compose_suggestion_row(
         "srp_source": srp_source,
         "suggested_estimate_qty": quantity["suggested_estimate_qty"],
         "quantity_evidence": quantity,
+        "intelligence": intelligence,
         "suggested_cost_basis": cost_json.get("cost_basis"),
         "suggested_cost_source": cost_json.get("cost_source"),
         "cover": {
@@ -759,11 +823,15 @@ def build_promo_plan_draft(
     extra_lines: list[dict[str, Any]] | None = None,
     line_specs: list[dict[str, Any]] | None = None,
     tenant_id: str = "default",
+    plan_window: tuple[date, date] | None = None,
+    promotion_type: str | None = None,
+    as_of: date | None = None,
 ) -> dict[str, Any]:
     """Compose a promotion-plan draft for operator review / case authoring.
 
     Seed case id remains the B4 path. Customer + period proposes without a seed.
     Returns per-line suggestion rows (D-051). Server is stateless on dirty flags (D-052).
+    ``as_of``: use only what was known on that day. Default: everything known now.
     """
     if seed_case_id is None and (customer_id is None or not period_label):
         raise ValueError("missing_seed_or_customer_period")
@@ -774,13 +842,17 @@ def build_promo_plan_draft(
 
     window_start: date | None = seed.window_start if seed is not None else None
     window_end: date | None = seed.window_end if seed is not None else None
+    # The quarter is only an assumption: a promotion rarely runs for the whole of it.
+    window_assumed = plan_window is None and window_start is None
+    if plan_window is not None:
+        window_start, window_end = plan_window
     if window_start is None and period_label:
         window_start, window_end = window_from_period_label(period_label)
 
-    # Earlier cases are not a planner source (sell-through only), so no comparables are read.
+    # Past promotions are read by ``planner_signals``. This older comparables block stays empty.
     # ``comparable_limit`` stays on the signature for the endpoints that pass it.
     del comparable_limit
-    comparables = {"items": [], "error": "not_a_sellthrough_source", "same_customer_only": True}
+    comparables = {"items": [], "error": "see_line_intelligence", "same_customer_only": True}
 
     # A planned support the operator typed wins. None means nothing could be calculated.
     reserved: float | None
@@ -888,16 +960,34 @@ def build_promo_plan_draft(
         period_label=period_label,
         tenant_id=tenant_id,
     )
+    plan_type = (
+        promotion_type or (seed.promotion_type if seed is not None else None) or ""
+    ).strip()
+    type_assumed = not plan_type
+    plan_type = plan_type or DEFAULT_PROPOSAL_PROMOTION_TYPE
     # One sell-through read for every product in the draft, not one per line.
     book = planner_sellthrough.read_book(
         session,
         tenant_id=tenant_id,
         customer_id=int(effective_customer) if effective_customer is not None else None,
         product_ids=[int(spec["product_id"]) for spec in specs],
+        as_of=as_of,
+    )
+    today = as_of or date.today()
+    signals = load_planner_signals(
+        session,
+        tenant_id=tenant_id,
+        customer_id=int(effective_customer) if effective_customer is not None else None,
+        product_ids=[int(spec["product_id"]) for spec in specs],
+        plan_type=plan_type,
+        window_start=window_start or today,
+        window_end=window_end or window_start or today,
+        as_of=today,
     )
     suggestion_rows = [
         _compose_suggestion_row(
             session,
+            signals=signals,
             seed=seed,
             spec=spec,
             customer_id=effective_customer,
@@ -915,8 +1005,6 @@ def build_promo_plan_draft(
         if r.get("suggested_estimate_qty") is not None
     ]
     suggested_estimate: float | None = sum(estimates) if estimates else None
-    if (suggested_estimate is None or suggested_estimate <= 0) and volume.get("forecast_units"):
-        suggested_estimate = float(volume["forecast_units"])
 
     seed_lines: list[dict[str, Any]] = []
     if seed is not None:
@@ -953,6 +1041,9 @@ def build_promo_plan_draft(
         else (window_end.isoformat() if window_end else None),
         "window_start": window_start.isoformat() if window_start else None,
         "window_end": window_end.isoformat() if window_end else None,
+        "window_assumed": window_assumed,
+        "promotion_type": plan_type,
+        "promotion_type_assumed": type_assumed,
         "customer_id": int(effective_customer) if effective_customer is not None else None,
         "product_set_source": product_set_source,
         "seed_lines": seed_lines,
@@ -973,13 +1064,16 @@ def build_promo_plan_draft(
             "to write a draft CPOR case"
         ),
         "notes": [
-            "Price, cost, stock and expected units come from the customer's "
+            "Price, cost, stock and run rate come from the customer's "
             "sell-through (units sold, unit sell price, MAC or cost, reported stock). A figure "
             "it does not carry is shown as not available, with the reason, and is not filled from "
             "another source.",
-            "Expected units are the mean weekly units over the latest "
+            "The run rate is the mean weekly units over the latest "
             f"{planner_sellthrough.run_rate_weeks()} "
-            "reported weeks times the horizon. Cover is reported stock divided by that run rate.",
+            "reported weeks, less weeks out of stock or inside another promotion. Cover is "
+            "reported stock divided by that run rate.",
+            "Uplift and the suggested price come from past promotions and shelf prices. Each one "
+            "shows its evidence, or the reason there is none.",
             "The planned reservation comes from the line-up, with each customer's and "
             "distributor's own terms. Items that could not be calculated are listed. A planned "
             "support figure typed by the operator is used as entered.",
@@ -987,11 +1081,10 @@ def build_promo_plan_draft(
             "Dirty-flag is client-owned; Refresh must not clobber dirty cells",
             "Customer+period product set is the products this customer's sell-through reports; "
             "never other customers",
-            "Suggested quantity is the mean of expected units and units above the cover target. "
-            "Flags do not block.",
+            QUANTITY_FORMULA,
         ],
         "uncovered": [
-            "uplift_from_claim_evidence",
+            "deliveries_before_the_start",
         ],
     }
 
@@ -1085,6 +1178,7 @@ def create_case_from_promo_draft(
     confirm_over_budget: bool = False,
     actor: str | None = None,
     lines: list[dict[str, Any]] | None = None,
+    plan_window: tuple[date, date] | None = None,
     stock_action: str | None = None,
     case_origin: str | None = None,
     case_name_override: str | None = None,
@@ -1116,6 +1210,8 @@ def create_case_from_promo_draft(
         horizon_weeks=horizon_weeks,
         line_specs=None,
         tenant_id=tenant_id,
+        plan_window=plan_window,
+        promotion_type=promotion_type,
     )
     seed = session.get(CporCase, int(seed_case_id)) if seed_case_id is not None else None
     if seed_case_id is not None and seed is None:
@@ -1160,7 +1256,7 @@ def create_case_from_promo_draft(
         tenant = seed.tenant_id or tenant_id or "default"
         resolved_channel = (seed.channel or "").strip() or require_channel(tenant, channel)
         promo = (seed.promotion_type or "").strip() or require_promotion_type(tenant, promotion_type)
-        win_start, win_end = seed.window_start, seed.window_end
+        win_start, win_end = plan_window or (seed.window_start, seed.window_end)
         cid = int(seed.customer_id)
         origin = "proposed_by_cip"
         case_name = f"B4 draft from {seed.case_code}"
@@ -1176,7 +1272,7 @@ def create_case_from_promo_draft(
         tenant = tenant_id or "default"
         resolved_channel = require_channel(tenant, channel)
         promo = require_promotion_type(tenant, promotion_type)
-        win_start, win_end = window_from_period_label(period_label)
+        win_start, win_end = plan_window or window_from_period_label(period_label)
         cid = int(customer_id)  # type: ignore[arg-type]
         origin = "proposed_by_cip"
         case_name = f"Proposed {period_label}"
@@ -1289,6 +1385,10 @@ def create_case_from_promo_draft(
             (row for row in (draft.get("lines") or []) if int(row.get("product_id") or 0) == pid),
             None,
         )
+        # Remember a quantity taken from the suggestion, so a later refresh may update it.
+        suggested = (draft_line or {}).get("suggested_estimate_qty")
+        if "estimate_qty" not in dirty and suggested is not None and float(suggested) == estimate:
+            cost_evidence["planner"][SUGGESTED_QTY_KEY] = estimate
         evidence = _promotion_evidence_for_written_line(
             session,
             draft_line=draft_line,
@@ -1398,6 +1498,7 @@ def _quantity_public_row(row: dict[str, Any]) -> dict[str, Any]:
         "product_id": row.get("product_id"),
         "suggested_estimate_qty": row.get("suggested_estimate_qty"),
         "quantity_evidence": evidence,
+        "intelligence": row.get("intelligence"),
         "flags": list(row.get("flags") or []),
         "blocks": False,
     }
@@ -1451,6 +1552,8 @@ def preview_cip_quantities(
         customer_id=int(case.customer_id),
         tenant_id=tenant_id,
         line_specs=[_spec_from_seed_line(line) for line in eligible],
+        # A case that has started must not learn from its own result.
+        as_of=case.window_start if case.window_start <= date.today() else None,
     )
     return {
         "case_id": int(case.id),
@@ -1460,13 +1563,25 @@ def preview_cip_quantities(
     }
 
 
+def _quantity_was_typed(line: CporCaseLine) -> bool:
+    """A quantity that is there and that this planner did not put there."""
+    current = float(line.estimate_qty or 0)
+    if current <= 0:
+        return False
+    applied = ((line.cost_evidence_json or {}).get("planner") or {}).get(SUGGESTED_QTY_KEY)
+    return applied is None or float(applied) != current
+
+
 def apply_cip_quantities(
     session: Session,
     case: CporCase,
     *,
     tenant_id: str = "default",
 ) -> dict[str, Any]:
-    """Write each SKU target's suggested quantity and recompute support. Does not block."""
+    """Fill empty quantities, and refresh ones this planner filled before. Does not block.
+
+    A quantity somebody typed is kept and reported in ``kept``.
+    """
     from app.services.cpor.pivot import is_voided_line
     from app.services.cpor.recompute import recompute_case_line
 
@@ -1477,6 +1592,7 @@ def apply_cip_quantities(
     }
     written: list[dict[str, Any]] = []
     unavailable: list[dict[str, Any]] = []
+    kept: list[dict[str, Any]] = []
     for line in eligible:
         if is_voided_line(line):
             continue
@@ -1492,7 +1608,16 @@ def apply_cip_quantities(
                 }
             )
             continue
-        line.estimate_qty = float(row.get("suggested_estimate_qty"))
+        if _quantity_was_typed(line):
+            kept.append({"line_id": int(line.id), "estimate_qty": float(line.estimate_qty)})
+            continue
+        line.estimate_qty = float(row["suggested_estimate_qty"])
+        evidence = dict(line.cost_evidence_json or {})
+        evidence["planner"] = {
+            **(evidence.get("planner") or {}),
+            SUGGESTED_QTY_KEY: float(line.estimate_qty),
+        }
+        line.cost_evidence_json = evidence
         recompute_case_line(session, line, case=case, write_event=False)
         written.append(
             {
@@ -1509,4 +1634,5 @@ def apply_cip_quantities(
         "formula": QUANTITY_FORMULA,
         "lines": written,
         "unavailable": unavailable,
+        "kept": kept,
     }

@@ -1,3 +1,5 @@
+import type { LineIntelligence } from '@/features/promotions-funding/LineSuggestion';
+
 export type DirtyField =
   | 'estimate_qty'
   | 'cost_basis'
@@ -57,6 +59,7 @@ export function evidenceCaption(evidence: PromotionEvidence | null | undefined):
 }
 
 export type SuggestionLine = {
+  intelligence?: LineIntelligence | null;
   row_key: string;
   seed_line_id?: number | null;
   product_id: number;
@@ -67,7 +70,7 @@ export type SuggestionLine = {
   customer_id?: number | null;
   pod_quarter?: string | null;
   srp?: number | null;
-  suggested_estimate_qty?: number;
+  suggested_estimate_qty?: number | null;
   suggested_cost_basis?: number | null;
   suggested_cost_source?: string | null;
   cover?: { weeks?: number | null; source?: string; override_weeks?: number | null };
@@ -77,6 +80,7 @@ export type SuggestionLine = {
 };
 
 export type PlannerRow = {
+  intelligence?: LineIntelligence | null;
   row_key: string;
   seed_line_id: number | null;
   product_id: number;
@@ -115,6 +119,7 @@ export function hydratePlannerRows(lines: SuggestionLine[]): PlannerRow[] {
     const qty = Number(line.suggested_estimate_qty ?? 0);
     return {
       row_key: identityKey(line),
+      intelligence: line.intelligence ?? null,
       seed_line_id: line.seed_line_id ?? null,
       product_id: line.product_id,
       product_sku: line.product_sku ?? null,

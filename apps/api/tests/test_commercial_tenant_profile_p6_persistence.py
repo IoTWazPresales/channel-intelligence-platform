@@ -229,3 +229,13 @@ def test_locale_lists_round_trip_and_do_not_wipe_currency() -> None:
     with pytest.raises(ValueError, match="monitored_timezones"):
         profile.save_tenant_profile_overrides("acme", {"monitored_timezones": ["Not/AZone"]})
 
+
+def test_planner_margin_floor_is_off_until_saved_and_can_be_cleared() -> None:
+    assert profile.planner_margin_floor_pct("acme") is None
+    profile.save_tenant_profile_overrides("acme", {"planner_margin_floor_pct": "0.05"})
+    assert profile.planner_margin_floor_pct("acme") == 0.05
+    for bad in ("0", "1", "five"):
+        with pytest.raises(ValueError, match="planner_margin_floor_pct"):
+            profile.save_tenant_profile_overrides("acme", {"planner_margin_floor_pct": bad})
+    profile.save_tenant_profile_overrides("acme", {"planner_margin_floor_pct": ""})
+    assert profile.planner_margin_floor_pct("acme") is None

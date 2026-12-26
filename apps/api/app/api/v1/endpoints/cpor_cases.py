@@ -1503,7 +1503,7 @@ def get_cip_quantities(case_id: int, user: dict = Depends(get_current_user)) -> 
 
 @router.post("/cases/{case_id}/cip-quantities")
 def post_cip_quantities(case_id: int, user: dict = Depends(_require_cpor_planner)) -> dict[str, Any]:
-    """Fill estimate qty from the suggestion. Flags are returned and never block the write."""
+    """Fill empty estimates from the suggestion. A typed quantity is kept. Flags never block."""
     actor = _actor(user)
     with SessionLocal() as session:
         case = _load_case(session, case_id, user)
@@ -1525,6 +1525,7 @@ def post_cip_quantities(case_id: int, user: dict = Depends(_require_cpor_planner
             actor=actor,
             payload={
                 "line_count": len(result.get("lines") or []),
+                "kept_line_ids": [row["line_id"] for row in result.get("kept") or []],
                 "blocks": False,
             },
             user=user,
@@ -2035,6 +2036,17 @@ def cpor_payment_recon(
         return recon[case.id]
 
 
+def _plan_window(start: date | None, end: date | None) -> tuple[date, date] | None:
+    """Both dates or neither. Without them the planner uses the quarter and says so."""
+    if start is None and end is None:
+        return None
+    if start is None or end is None:
+        raise HTTPException(status_code=400, detail="Give both a start and an end date")
+    if end < start:
+        raise HTTPException(status_code=400, detail="window_end must be >= window_start")
+    return start, end
+
+
 @router.get("/intelligence/promo-plan-draft")
 def cpor_promo_plan_draft(
     seed_case_id: int | None = Query(default=None, ge=1),
@@ -2045,14 +2057,19 @@ def cpor_promo_plan_draft(
     period_label: str | None = Query(default=None),
     horizon_weeks: int = Query(default=13, ge=1, le=52),
     comparable_limit: int = Query(default=10, ge=1, le=50),
+    window_start: date | None = Query(default=None),
+    window_end: date | None = Query(default=None),
+    promotion_type: str | None = Query(default=None),
     user: dict = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Compose a promo plan: seed case (B4) or customer_id + period_label.
 
-    Sell-through only: price, cost, stock and expected units come from the customer's own
-    sell-through. A figure it does not carry is ``null`` with a reason in each line's ``missing``.
-    ``comparable_limit`` is accepted and unused (earlier cases are not a planner source).
+    Price, cost, stock and run rate come from the customer's own sell-through. A figure it does
+    not carry is ``null`` with a reason in each line's ``missing``. Each line's ``intelligence``
+    holds the suggested price and quantity with ranges and evidence. ``comparable_limit`` is
+    accepted and unused.
     """
+    plan_window = _plan_window(window_start, window_end)
     with SessionLocal() as session:
         try:
             return build_promo_plan_draft(
@@ -2066,6 +2083,8 @@ def cpor_promo_plan_draft(
                 horizon_weeks=horizon_weeks,
                 comparable_limit=comparable_limit,
                 tenant_id=tenant_id_from_user(user),
+                plan_window=plan_window,
+                promotion_type=promotion_type,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2090,6 +2109,9 @@ class PromoPlanRecomputeBody(BaseModel):
     period_label: str | None = None
     horizon_weeks: int = Field(default=13, ge=1, le=52)
     comparable_limit: int = Field(default=10, ge=1, le=50)
+    window_start: date | None = None
+    window_end: date | None = None
+    promotion_type: str | None = None
     lines: list[PromoPlanDraftLineSpec] = Field(default_factory=list)
 
 
@@ -2099,6 +2121,7 @@ def cpor_promo_plan_recompute(
     user: dict = Depends(_require_cpor_planner),
 ) -> dict[str, Any]:
     """Recompute per-line suggestions for the given identities. Dirty merge is client-owned (D-052)."""
+    plan_window = _plan_window(body.window_start, body.window_end)
     with SessionLocal() as session:
         try:
             return build_promo_plan_draft(
@@ -2113,6 +2136,8 @@ def cpor_promo_plan_recompute(
                 comparable_limit=body.comparable_limit,
                 line_specs=[row.model_dump() for row in body.lines] if body.lines else None,
                 tenant_id=tenant_id_from_user(user),
+                plan_window=plan_window,
+                promotion_type=body.promotion_type,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2142,6 +2167,8 @@ class PromoPlanCreateFromDraftBody(BaseModel):
     planned_revenue_usd: float | None = Field(default=None, ge=0)
     horizon_weeks: int = Field(default=13, ge=1, le=52)
     confirm_over_budget: bool = False
+    window_start: date | None = None
+    window_end: date | None = None
     lines: list[PromoPlanCreateLineBody] | None = None
 
 
@@ -2152,6 +2179,7 @@ def cpor_promo_plan_create_case(
 ) -> dict[str, Any]:
     """B4 — write a draft CPOR case from compose output (existing case/line path)."""
     actor = _actor(user)
+    plan_window = _plan_window(body.window_start, body.window_end)
 
     def _record_event_for_user(
         session,
@@ -2187,6 +2215,7 @@ def cpor_promo_plan_create_case(
                 confirm_over_budget=body.confirm_over_budget,
                 actor=actor,
                 lines=[row.model_dump() for row in body.lines] if body.lines is not None else None,
+                plan_window=plan_window,
                 generate_case_code=_generate_case_code,
                 record_event=_record_event_for_user,
                 recompute_case_line=recompute_case_line,

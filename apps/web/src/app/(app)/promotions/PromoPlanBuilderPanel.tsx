@@ -4,6 +4,10 @@ import {
   Alert,
   Box,
   Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   IconButton,
   MenuItem,
   Popover,
@@ -21,7 +25,9 @@ import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
 import { invalidateAfterCaseWrite } from '@/features/promotions-funding/calendarClashKeys';
 import { fmtMoney } from '@/features/promotions-funding/format';
+import { LineSuggestion, priceHint, quantityHint } from '@/features/promotions-funding/LineSuggestion';
 import {
+  quarterOf,
   reservationText,
   type ReservationCoverage,
   type ReservationStatus,
@@ -51,7 +57,30 @@ function sellthroughCaption(evidence?: PromotionEvidence | null): string {
   return `Customer cover ${cover.weeks}w${cover.flag === 'high_cover' ? ' (high)' : ''}`;
 }
 
+/** The suggestion beside a cell. It opens the evidence. */
+function SuggestionCell({ row, kind, onOpen }: { row?: PlannerRow; kind: 'price' | 'quantity'; onOpen: (key: string) => void }) {
+  if (!row?.intelligence) return null;
+  const text = kind === 'price' ? priceHint(row.intelligence) : quantityHint(row.intelligence);
+  return (
+    <Button
+      size="small"
+      variant="text"
+      onClick={() => onOpen(row.row_key)}
+      data-testid={`b4-${kind}-hint-${row.product_id}`}
+      title={text}
+      sx={{ justifyContent: 'flex-start', textAlign: 'left', whiteSpace: 'nowrap', overflow: 'hidden', maxWidth: '100%', px: 0.5 }}
+    >
+      {text}
+    </Button>
+  );
+}
+
 type DraftPayload = {
+  window_start?: string | null;
+  window_end?: string | null;
+  window_assumed?: boolean;
+  promotion_type?: string | null;
+  promotion_type_assumed?: boolean;
   lines?: SuggestionLine[];
   suggested_estimate_qty?: number | null;
   budget_check?: {
@@ -147,7 +176,12 @@ export function PromoPlanBuilderPanel() {
   const typeMissing =
     vocabQuery.isSuccess && Array.isArray(vocabQuery.data?.cpor_promotion_types) && typeOptions.length === 0;
   const [seedCaseId, setSeedCaseId] = useState('');
-  const [periodLabel, setPeriodLabel] = useState('2026Q2');
+  const [periodLabel, setPeriodLabel] = useState(() => quarterOf(new Date().toISOString()));
+  const [windowStart, setWindowStart] = useState('');
+  const [windowEnd, setWindowEnd] = useState('');
+  const [basis, setBasis] = useState<DraftPayload | null>(null);
+  const [openRow, setOpenRow] = useState<string | null>(null);
+  const [draftError, setDraftError] = useState<string | null>(null);
   const [addProductId, setAddProductId] = useState('');
   const [addDistributorId, setAddDistributorId] = useState('');
   const [rows, setRows] = useState<PlannerRow[]>([]);
@@ -160,6 +194,7 @@ export function PromoPlanBuilderPanel() {
   const applyDraft = useCallback((payload: DraftPayload, mode: 'replace' | 'merge') => {
     const incoming = payload.lines ?? [];
     setBudgetCheck(payload.budget_check);
+    setBasis(payload);
     setProductSetSource((payload as { product_set_source?: string | null }).product_set_source ?? null);
     setRows((prev) => {
       const next = mode === 'merge' ? mergePromoPlanSuggestions(prev, incoming) : hydratePlannerRows(incoming);
@@ -174,10 +209,14 @@ export function PromoPlanBuilderPanel() {
     !seedKeepsOwn &&
     ((channelOptions.length > 1 && channel === '') || (typeOptions.length > 1 && promotionType === ''));
 
+  const windowHalf = Boolean(windowStart) !== Boolean(windowEnd);
+  const windowBad = windowHalf || (Boolean(windowStart) && windowEnd < windowStart);
+
   const loadDraft = useCallback(
     async (mode: 'replace' | 'merge', extra?: PlannerRow[]) => {
       if (!canCompose) return;
       setDraftLoading(true);
+      setDraftError(null);
       try {
         const working = extra ?? rows;
         const period = periodLabel.trim() || null;
@@ -185,6 +224,11 @@ export function PromoPlanBuilderPanel() {
         const body: Record<string, unknown> = {
           period_label: period,
         };
+        if (windowStart && windowEnd) {
+          body.window_start = windowStart;
+          body.window_end = windowEnd;
+        }
+        if (promotionType && !seedKeepsOwn) body.promotion_type = promotionType;
         if (/^\d+$/.test(seedCaseId)) body.seed_case_id = Number(seedCaseId);
         if (customer?.id) body.customer_id = customer.id;
         if (mode === 'merge' || (extra && extra.length)) {
@@ -197,14 +241,19 @@ export function PromoPlanBuilderPanel() {
           if (typeof body.seed_case_id === 'number') sp.set('seed_case_id', String(body.seed_case_id));
           if (typeof body.customer_id === 'number') sp.set('customer_id', String(body.customer_id));
           if (period) sp.set('period_label', period);
+          for (const key of ['window_start', 'window_end', 'promotion_type']) {
+            if (body[key]) sp.set(key, String(body[key]));
+          }
           payload = await apiGet<DraftPayload>(`/api/v1/cpor/intelligence/promo-plan-draft?${sp.toString()}`);
         }
         applyDraft(payload, mode);
+      } catch (err) {
+        setDraftError(userFacingError(err));
       } finally {
         setDraftLoading(false);
       }
     },
-    [applyDraft, canCompose, customer, periodLabel, rows, seedCaseId],
+    [applyDraft, canCompose, customer, periodLabel, promotionType, rows, seedCaseId, seedKeepsOwn, windowEnd, windowStart],
   );
 
   const createFromDraft = useMutation({
@@ -215,6 +264,7 @@ export function PromoPlanBuilderPanel() {
         ...(channel ? { channel } : {}),
         ...(promotionType ? { promotion_type: promotionType } : {}),
         period_label: periodLabel.trim() || null,
+        ...(windowStart && windowEnd ? { window_start: windowStart, window_end: windowEnd } : {}),
         confirm_over_budget: true,
         lines: toCreateLines(rows),
       }),
@@ -251,18 +301,23 @@ export function PromoPlanBuilderPanel() {
       ),
       { field: 'product_name', headerName: 'Product', minWidth: 160, editable: false, flex: 1 },
       {
-        field: 'distributor_id',
-        headerName: 'Distributor',
+        field: 'srp',
+        headerName: 'SRP',
         minWidth: 110,
         editable: true,
-        cellClassRules: { 'cip-cell-dirty': (p) => Boolean(p.data?.dirty_fields.includes('distributor_id')) },
+        valueFormatter: (p) => (p.value == null ? 'Not available yet' : String(p.value)),
+        cellClassRules: { 'cip-cell-dirty': (p) => Boolean(p.data?.dirty_fields.includes('srp')) },
       },
       {
-        field: 'pod_quarter',
-        headerName: 'POD qtr',
-        minWidth: 100,
-        editable: true,
-        cellClassRules: { 'cip-cell-dirty': (p) => Boolean(p.data?.dirty_fields.includes('pod_quarter')) },
+        colId: 'price_hint',
+        headerName: 'Suggested price',
+        minWidth: 200,
+        editable: false,
+        sortable: false,
+        filter: false,
+        cellRenderer: (p: ICellRendererParams<PlannerRow>) => (
+          <SuggestionCell row={p.data} kind="price" onOpen={setOpenRow} />
+        ),
       },
       {
         field: 'estimate_qty',
@@ -275,6 +330,31 @@ export function PromoPlanBuilderPanel() {
             : String(p.value ?? 'Not available yet')
         ),
         cellClassRules: { 'cip-cell-dirty': (p) => Boolean(p.data?.dirty_fields.includes('estimate_qty')) },
+      },
+      {
+        colId: 'quantity_hint',
+        headerName: 'Suggested quantity',
+        minWidth: 220,
+        editable: false,
+        sortable: false,
+        filter: false,
+        cellRenderer: (p: ICellRendererParams<PlannerRow>) => (
+          <SuggestionCell row={p.data} kind="quantity" onOpen={setOpenRow} />
+        ),
+      },
+      {
+        field: 'distributor_id',
+        headerName: 'Distributor',
+        minWidth: 110,
+        editable: true,
+        cellClassRules: { 'cip-cell-dirty': (p) => Boolean(p.data?.dirty_fields.includes('distributor_id')) },
+      },
+      {
+        field: 'pod_quarter',
+        headerName: 'POD qtr',
+        minWidth: 100,
+        editable: true,
+        cellClassRules: { 'cip-cell-dirty': (p) => Boolean(p.data?.dirty_fields.includes('pod_quarter')) },
       },
       {
         field: 'cost_basis',
@@ -295,14 +375,6 @@ export function PromoPlanBuilderPanel() {
         cellRenderer: MacExplainCell,
       },
       {
-        field: 'srp',
-        headerName: 'SRP',
-        minWidth: 110,
-        editable: true,
-        valueFormatter: (p) => (p.value == null ? 'Not available yet' : String(p.value)),
-        cellClassRules: { 'cip-cell-dirty': (p) => Boolean(p.data?.dirty_fields.includes('srp')) },
-      },
-      {
         field: 'cover_weeks',
         headerName: 'Cover wks',
         minWidth: 110,
@@ -314,15 +386,14 @@ export function PromoPlanBuilderPanel() {
         field: 'evidence_caption',
         headerName: 'Evidence',
         minWidth: 320,
-        width: 460,
         editable: false,
-        pinned: 'right',
         tooltipValueGetter: (p) => (p.value == null || p.value === '' ? '' : String(p.value)),
       },
       {
         headerName: 'Reset',
         colId: 'reset',
-        minWidth: 90,
+        minWidth: 72,
+        maxWidth: 72,
         pinned: 'right',
         sortable: false,
         filter: false,
@@ -353,6 +424,8 @@ export function PromoPlanBuilderPanel() {
     [lineId],
   );
 
+  const shown = rows.find((row) => row.row_key === openRow) ?? null;
+
   return (
     <Box
       data-testid="promo-plan-builder-b4"
@@ -364,10 +437,9 @@ export function PromoPlanBuilderPanel() {
         Create promotion plan
       </Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-        Pick a customer and period. Lines are the products that customer’s own sell-through reports. Price,
-        cost, stock and expected units all come from that sell-through and nothing else; a figure it does not
-        carry shows as not available yet. The Evidence column shows customer cover, and the suggested quantity
-        comes from the sell-through run rate and the cover target. Flags do not block.
+        Pick a customer, a period and the promotion dates. Lines are the products that customer’s own
+        sell-through reports. SRP is the price they report now. The suggested price and quantity come from
+        their sell-through, past promotions and shelf prices: press one to see its evidence. Flags do not block.
       </Typography>
       {channelMissing || typeMissing ? (
         <TenantConfigNotice
@@ -407,6 +479,27 @@ export function PromoPlanBuilderPanel() {
           onChange={(e) => setPeriodLabel(e.target.value)}
           inputProps={{ 'data-testid': 'b4-period-label' }}
           sx={{ width: 140 }}
+        />
+        <TextField
+          size="small"
+          type="date"
+          label="Starts"
+          value={windowStart}
+          onChange={(e) => setWindowStart(e.target.value)}
+          InputLabelProps={{ shrink: true }}
+          inputProps={{ 'data-testid': 'b4-window-start' }}
+          sx={{ width: 160 }}
+        />
+        <TextField
+          size="small"
+          type="date"
+          label="Ends"
+          value={windowEnd}
+          onChange={(e) => setWindowEnd(e.target.value)}
+          error={windowBad}
+          InputLabelProps={{ shrink: true }}
+          inputProps={{ 'data-testid': 'b4-window-end' }}
+          sx={{ width: 160 }}
         />
         <TextField
           size="small"
@@ -454,7 +547,7 @@ export function PromoPlanBuilderPanel() {
           size="small"
           data-testid="b4-build-draft"
           onClick={() => void loadDraft('replace')}
-          disabled={!canCompose || draftLoading || !periodLabel.trim()}
+          disabled={!canCompose || draftLoading || !periodLabel.trim() || windowBad}
         >
           {draftLoading ? 'Building…' : 'Propose from evidence'}
         </Button>
@@ -462,7 +555,7 @@ export function PromoPlanBuilderPanel() {
           size="small"
           data-testid="b4-refresh-suggestions"
           onClick={() => void loadDraft('merge')}
-          disabled={rows.length === 0 || draftLoading}
+          disabled={rows.length === 0 || draftLoading || windowBad}
         >
           Refresh suggestions
         </Button>
@@ -470,7 +563,7 @@ export function PromoPlanBuilderPanel() {
           size="small"
           variant="contained"
           data-testid="b4-create-case"
-          disabled={rows.length === 0 || createFromDraft.isPending || !canCompose || choiceMissing}
+          disabled={rows.length === 0 || createFromDraft.isPending || !canCompose || choiceMissing || windowBad}
           onClick={() => {
             const over = Boolean(budgetCheck?.over_budget_warn);
             if (
@@ -551,6 +644,16 @@ export function PromoPlanBuilderPanel() {
           Add line
         </Button>
       </Stack>
+      {windowBad ? (
+        <Typography variant="caption" color="error" component="div" sx={{ mb: 1 }}>
+          {windowHalf ? 'Give both a start and an end date, or neither.' : 'The end date is before the start date.'}
+        </Typography>
+      ) : null}
+      {draftError ? (
+        <Alert severity="error" sx={{ mb: 1 }} data-testid="b4-draft-error">
+          The suggestions could not be loaded. {draftError}
+        </Alert>
+      ) : null}
       {createMsg ? (
         <Alert
           severity={createIsError ? 'warning' : 'success'}
@@ -587,6 +690,14 @@ export function PromoPlanBuilderPanel() {
               )}
             </Typography>
           ) : null}
+          {basis?.window_start && basis.window_end ? (
+            <Typography variant="caption" color="text.secondary" component="div" data-testid="b4-suggestion-basis" sx={{ mb: 1 }}>
+              Suggested for {basis.promotion_type}
+              {basis.promotion_type_assumed ? ' (assumed, no type chosen)' : ''}, {basis.window_start} to {basis.window_end}
+              {basis.window_assumed ? '. No dates given, so the whole quarter is used.' : '.'} Press Refresh suggestions
+              after a change.
+            </Typography>
+          ) : null}
           <EnterpriseDataGrid
             rowData={rows}
             columnDefs={colDefs}
@@ -610,6 +721,31 @@ export function PromoPlanBuilderPanel() {
           across Refresh; Reset restores the suggestion.
         </Typography>
       )}
+      <Dialog open={shown != null} onClose={() => setOpenRow(null)} maxWidth="sm" fullWidth>
+        {shown?.intelligence ? (
+          <>
+            <DialogTitle>{shown.product_name ?? shown.product_sku ?? `Product ${shown.product_id}`}</DialogTitle>
+            <DialogContent>
+              <LineSuggestion intel={shown.intelligence} currency={shown.intelligence.price.currency} />
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setOpenRow(null)}>Close</Button>
+              <Button
+                variant="contained"
+                disabled={shown.intelligence.price.suggested == null}
+                data-testid="b4-use-price"
+                onClick={() => {
+                  const value = shown.intelligence?.price.suggested;
+                  setRows((prev) => prev.map((r) => (r.row_key === shown.row_key ? markDirty(r, 'srp', value) : r)));
+                  setOpenRow(null);
+                }}
+              >
+                Use this price
+              </Button>
+            </DialogActions>
+          </>
+        ) : null}
+      </Dialog>
     </Box>
   );
 }

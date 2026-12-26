@@ -143,6 +143,7 @@ describe('SettingsPage semantic overlay gate', () => {
       'tenant-profile-customer-rebate',
       'tenant-profile-distributor-margin',
       'tenant-profile-below-srp-tolerance',
+      'tenant-profile-planner-margin-floor',
     ]) {
       const el = (await screen.findByTestId(id)) as HTMLInputElement;
       expect(el.value).toBe('');

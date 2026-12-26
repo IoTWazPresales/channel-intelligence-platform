@@ -73,6 +73,7 @@ type TenantCommercialProfile = {
   overrides_present: string[];
   vat_rate_pct?: number | null;
   below_srp_tolerance?: number | null;
+  planner_margin_floor_pct?: number | null;
   vat_rate_not_configured?: boolean;
   vat_rate_by_country?: Record<string, number>;
   currency_code?: string | null;
@@ -174,6 +175,7 @@ export default function SettingsPage() {
   // Opus R-05: shown only when the tenant set it; never pre-filled with a country rate.
   const [vatRatePct, setVatRatePct] = useState('');
   const [belowSrpTolerance, setBelowSrpTolerance] = useState('');
+  const [marginFloor, setMarginFloor] = useState('');
   const [vatRows, setVatRows] = useState<VatCountryRow[]>([]);
   const [currencyCode, setCurrencyCode] = useState('');
   const [monitoredCurrencies, setMonitoredCurrencies] = useState<string[]>([]);
@@ -210,6 +212,9 @@ export default function SettingsPage() {
       && typeof tenantProfileQuery.data.below_srp_tolerance === 'number'
     ) {
       setBelowSrpTolerance(String(tenantProfileQuery.data.below_srp_tolerance));
+    }
+    if (typeof tenantProfileQuery.data.planner_margin_floor_pct === 'number') {
+      setMarginFloor(String(tenantProfileQuery.data.planner_margin_floor_pct));
     }
     setVatRows(recordToVatRows(tenantProfileQuery.data.vat_rate_by_country));
     setCurrencyCode(tenantProfileQuery.data.currency_code ?? '');
@@ -260,6 +265,9 @@ export default function SettingsPage() {
         below_srp_tolerance: belowSrpTolerance.trim()
           ? Number(belowSrpTolerance)
           : clearOrOmit('below_srp_tolerance'),
+        planner_margin_floor_pct: marginFloor.trim()
+          ? Number(marginFloor)
+          : clearOrOmit('planner_margin_floor_pct'),
         vat_rate_by_country: vatRows.some((row) => row.country || row.rate)
           ? vatRowsToRecord(vatRows)
           : clearOrOmit('vat_rate_by_country'),
@@ -491,6 +499,17 @@ export default function SettingsPage() {
               placeholder="Not set"
               helperText="Currency units a shelf price must be under SRP before it counts as below. Not set means that comparison is not configured. 0 means any amount under."
               inputProps={{ 'data-testid': 'tenant-profile-below-srp-tolerance', min: 0, step: 0.01 }}
+            />
+            <TextField
+              label="Planner margin floor"
+              type="number"
+              value={marginFloor}
+              onChange={(ev) => setMarginFloor(ev.target.value)}
+              disabled={!isAdmin}
+              fullWidth
+              placeholder="Not set"
+              helperText="As a fraction of 1. The planner flags a price that leaves a dealer less than this. It never blocks. Not set means the check is off."
+              inputProps={{ 'data-testid': 'tenant-profile-planner-margin-floor', min: 0.001, max: 0.99, step: 0.005 }}
             />
             <LocaleSettingsFields
               disabled={!isAdmin}

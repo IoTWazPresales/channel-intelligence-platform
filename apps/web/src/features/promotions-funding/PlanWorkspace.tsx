@@ -58,6 +58,7 @@ import {
   invalidateClashSummary,
 } from '@/features/promotions-funding/calendarClashKeys';
 import { apiDownloadBlob, apiGet, apiPatch, apiPost } from '@/lib/api';
+import { LineSuggestion, type LineIntelligence } from '@/features/promotions-funding/LineSuggestion';
 import { CapabilityLedger } from '@/features/workbench-ui/CapabilityLedger';
 import { EntityContextPanel, KeyValueList } from '@/features/workbench-ui/EntityContextPanel';
 import { HeadlineFigure, HeadlineStrip } from '@/features/workbench-ui/HeadlineFigure';
@@ -74,17 +75,8 @@ type ProductPick = { id: number; sku: string; name: string };
 
 type CipQtyLine = {
   line_id: number | null;
-  suggested_estimate_qty?: number;
-  quantity_evidence?: {
-    formula?: string;
-    blocks?: boolean;
-    signals?: { source: string; units: number }[];
-    fallback?: string | null;
-    forecast_units?: number;
-    history_units?: number | null;
-    history_line_count?: number;
-    cover_surplus_units?: number | null;
-  };
+  suggested_estimate_qty?: number | null;
+  intelligence?: LineIntelligence | null;
   flags?: string[];
   blocks?: boolean;
 };
@@ -252,10 +244,15 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
 
   const applyQty = useMutation({
     mutationFn: () =>
-      apiPost<{ lines?: CipQtyLine[]; blocks?: boolean }>(`/api/v1/cpor/cases/${caseId}/cip-quantities`, {}),
+      apiPost<{ lines?: CipQtyLine[]; kept?: unknown[]; blocks?: boolean }>(`/api/v1/cpor/cases/${caseId}/cip-quantities`, {}),
     onSuccess: async (res) => {
       const n = res?.lines?.length ?? 0;
-      setToast(`Filled ${n} line${n === 1 ? '' : 's'} from the sell-through run rate and cover. Flags do not block.`);
+      const kept = res?.kept?.length ?? 0;
+      setToast(
+        `Filled ${n} line${n === 1 ? '' : 's'} with the suggested quantity.${
+          kept ? ` ${kept} typed ${kept === 1 ? 'quantity was' : 'quantities were'} kept.` : ''
+        }`,
+      );
       await qc.invalidateQueries({ queryKey: ['cpor', 'case', caseId] });
       await qc.invalidateQueries({ queryKey: ['cpor', 'cip-quantities', caseId] });
       await refetch();
@@ -681,7 +678,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
             <Tooltip
               title={
                 editable
-                  ? 'Fills each line from the sell-through run rate and cover. Flags do not block.'
+                  ? 'Fills empty lines with the suggested quantity. A quantity you typed is kept.'
                   : 'Line quantities can be filled in draft or rejected only.'
               }
               arrow
@@ -694,7 +691,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
                   onClick={() => applyQty.mutate()}
                   data-testid="plan-use-cip-qty"
                 >
-                  Use CIP quantities
+                  Use suggested quantities
                 </Button>
               </span>
             </Tooltip>
@@ -842,6 +839,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
       <LineEvidencePanel
         line={line}
         suggestion={line ? qtyById.get(line.id) : undefined}
+        suggestionState={qtyPreview.status}
         caseCode={data.case_code}
         currency={ccy}
         caseId={caseId}
@@ -1054,6 +1052,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
 function LineEvidencePanel({
   line,
   suggestion,
+  suggestionState,
   caseCode,
   currency,
   caseId,
@@ -1061,6 +1060,7 @@ function LineEvidencePanel({
 }: {
   line: CporCaseLine | null;
   suggestion?: CipQtyLine;
+  suggestionState: 'pending' | 'error' | 'success';
   caseCode: string;
   currency: string | null;
   caseId: number;
@@ -1144,45 +1144,22 @@ function LineEvidencePanel({
               ]}
             />
           </Box>
-          <Box>
-            <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-              CIP quantity
+          {suggestion?.intelligence ? (
+            <LineSuggestion intel={suggestion.intelligence} currency={currency ?? null} />
+          ) : (
+            <Typography variant="body2" color="text.secondary" data-testid="suggestion-missing">
+              {suggestionState === 'error'
+                ? 'The suggested price and quantity could not be loaded.'
+                : suggestionState === 'pending'
+                  ? 'Loading the suggested price and quantity…'
+                  : 'No suggestion for this line. Another line of the same product carries it.'}
             </Typography>
-            <KeyValueList
-              items={[
-                { k: 'Suggested units', v: suggestion?.suggested_estimate_qty ?? '—' },
-                {
-                  k: 'Sell-through run rate × horizon',
-                  v: suggestion?.quantity_evidence?.forecast_units ?? '—',
-                },
-                // The server sends no history today. The row stays for a payload that does.
-                ...(suggestion?.quantity_evidence?.history_units == null &&
-                (suggestion?.quantity_evidence?.history_line_count ?? 0) === 0
-                  ? []
-                  : [
-                      {
-                        k: 'This customer’s history',
-                        v: suggestion?.quantity_evidence?.history_units ?? '—',
-                      },
-                    ]),
-                { k: 'Cover surplus', v: suggestion?.quantity_evidence?.cover_surplus_units ?? '—' },
-                {
-                  k: 'Blocks a save',
-                  v: suggestion?.quantity_evidence?.blocks === false || suggestion?.blocks === false ? 'No' : '—',
-                },
-              ]}
-            />
-            {suggestion?.quantity_evidence?.formula ? (
-              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75 }}>
-                {suggestion.quantity_evidence.formula}
-              </Typography>
-            ) : null}
-            {(suggestion?.flags ?? []).includes('observed_cover_high') ? (
-              <Typography variant="caption" color="warning.main" sx={{ display: 'block', mt: 0.75 }}>
-                High cover is a flag. It does not block a save and it does not change the cover target.
-              </Typography>
-            ) : null}
-          </Box>
+          )}
+          {(suggestion?.flags ?? []).includes('observed_cover_high') ? (
+            <Typography variant="caption" color="warning.main" sx={{ display: 'block' }}>
+              High cover is a flag. It does not block a save and it does not change the cover target.
+            </Typography>
+          ) : null}
           {(line.flags ?? []).length ? (
             <Alert severity="warning" variant="outlined">
               {line.flags.map((f) => (

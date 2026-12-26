@@ -514,7 +514,7 @@ function PlannerList({
       label: 'Funding gaps',
       value: reserve.gap == null ? null : fmtCompact(reserve.gap, 'USD'),
       state: reserveState === 'ready' && reserve.gap == null ? 'unavailable' : reserveState,
-      tone: 'warning',
+      tone: reserve.gap ? 'warning' : 'neutral',
       caption:
         reserveState === 'empty'
           ? 'Could not be loaded. Click to retry.'

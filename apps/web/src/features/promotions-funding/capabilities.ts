@@ -3,9 +3,9 @@ import type { CapabilityItem } from '@/features/workbench-ui/CapabilityLedger';
 /** Honest production capability table — same jobs as the lab, no N-0010 jargon (I5). */
 export const PLANNER_CAPABILITIES: CapabilityItem[] = [
   {
-    label: 'Propose a plan from the sell-through run rate, reported stock, cover target and sell-through MAC',
+    label: 'Propose a plan from the sell-through run rate, past promotions, reported stock, cover target and sell-through MAC',
     state: 'partial',
-    note: 'Build a plan from the customer and period using the sell-through run rate, reported stock, the cover target and sell-through MAC. Use CIP quantities fills each line from the sell-through run rate and cover. Flags do not block. A seed case is optional. Slow or unsold stock can raise a draft promotion, or a move or return that is not a support claim.',
+    note: 'Build a plan from the customer and period using the sell-through run rate, past promotions, shelf prices, reported stock, the cover target and sell-through MAC. Use suggested quantities fills empty lines and keeps what you typed. Flags do not block. A seed case is optional. Slow or unsold stock can raise a draft promotion, or a move or return that is not a support claim.',
   },
   {
     label: 'Create and edit plans manually (lines, layers, parameters)',
@@ -20,7 +20,7 @@ export const PLANNER_CAPABILITIES: CapabilityItem[] = [
   {
     label: 'Evidence behind each line in one view',
     state: 'live',
-    note: 'Each line shows the sell-through run rate over the horizon, cover surplus and the suggested cost. High cover does not write cover policy and does not block a save. Uplift from claim evidence is not derived.',
+    note: 'Each line shows a suggested price and quantity with a range and its evidence, and the suggested cost. Deliveries before the start are not counted yet. High cover does not write cover policy and does not block a save. Uplift from claim evidence is not derived.',
   },
   {
     label: 'Export in the customer’s promotion-plan format',

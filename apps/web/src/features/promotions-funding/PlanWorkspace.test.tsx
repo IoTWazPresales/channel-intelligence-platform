@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
 
+import { lineIntelligence } from './lineSuggestion.fixture';
 import { PlanWorkspace } from './PlanWorkspace';
 
 vi.mock('next/navigation', () => ({
@@ -51,6 +52,7 @@ const baseCase = {
 };
 
 let detail: Record<string, unknown> = baseCase;
+const intelligence = lineIntelligence;
 let cipQty: Record<string, unknown> = { lines: [] };
 
 vi.mock('@/lib/api', () => ({
@@ -165,23 +167,23 @@ describe('PlanWorkspace approve / FX (N-0044, ported from CporCaseWorkspace)', (
     expect(await screen.findByTestId('plan-fx-basis')).toHaveTextContent('manual override: Hedge contract');
   });
 
-  it('fills CIP quantities on a draft and does not block', async () => {
+  it('fills suggested quantities on a draft and says which typed ones it kept', async () => {
     detail = { ...baseCase, status: 'draft', allowed_next: ['proposed', 'cancelled'], needs_reapproval: false };
     const { apiPost } = await import('@/lib/api');
-    vi.mocked(apiPost).mockResolvedValueOnce({ lines: [{ line_id: 1, blocks: false }], blocks: false });
+    vi.mocked(apiPost).mockResolvedValueOnce({ lines: [{ line_id: 1, blocks: false }], kept: [{ line_id: 2 }], blocks: false });
     renderWorkspace();
     const button = await screen.findByTestId('plan-use-cip-qty');
     expect(button).toBeEnabled();
     await userEvent.hover(button.parentElement ?? button);
     expect(await screen.findByRole('tooltip')).toHaveTextContent(
-      'Fills each line from the sell-through run rate and cover. Flags do not block.',
+      'Fills empty lines with the suggested quantity. A quantity you typed is kept.',
     );
     fireEvent.click(button);
     await waitFor(() =>
       expect(vi.mocked(apiPost)).toHaveBeenCalledWith('/api/v1/cpor/cases/77/cip-quantities', {}),
     );
     expect(
-      await screen.findByText('Filled 1 line from the sell-through run rate and cover. Flags do not block.'),
+      await screen.findByText('Filled 1 line with the suggested quantity. 1 typed quantity was kept.'),
     ).toBeInTheDocument();
   });
 
@@ -250,13 +252,7 @@ describe('PlanWorkspace approve / FX (N-0044, ported from CporCaseWorkspace)', (
           line_id: 9,
           suggested_estimate_qty: 12,
           blocks: false,
-          quantity_evidence: {
-            forecast_units: 88,
-            history_units: null,
-            history_line_count: 0,
-            cover_surplus_units: 3,
-            blocks: false,
-          },
+          intelligence: intelligence(),
         },
       ],
     };
@@ -268,14 +264,12 @@ describe('PlanWorkspace approve / FX (N-0044, ported from CporCaseWorkspace)', (
     expect(ledger).toHaveTextContent('sell-through MAC');
     expect(ledger).not.toHaveTextContent(/lineup/i);
     expect(ledger).not.toHaveTextContent(/forecast/i);
-    expect(ledger).not.toHaveTextContent(/history/i);
     fireEvent.click(await screen.findByRole('button', { name: /SKU-9/ }));
-    expect(await screen.findByText('Sell-through run rate × horizon')).toBeInTheDocument();
-    expect(screen.getByText('Cover surplus')).toBeInTheDocument();
+    expect(await screen.findByText('Suggested price')).toBeInTheDocument();
+    expect(screen.getByText('Suggested quantity')).toBeInTheDocument();
     expect(screen.getByText('Cost suggestion')).toBeInTheDocument();
-    expect(screen.getByText('88')).toBeInTheDocument();
-    expect(screen.queryByText('Forecast')).not.toBeInTheDocument();
-    expect(screen.queryByText(/This customer.s history/)).not.toBeInTheDocument();
+    expect(screen.getByTestId('expected-units')).toHaveTextContent('149');
+    expect(screen.getByTestId('tried-prices')).toHaveTextContent('Did not clear stock');
   });
 
   it('edits FX mode and the proposed rate on a draft through the existing PATCH', async () => {

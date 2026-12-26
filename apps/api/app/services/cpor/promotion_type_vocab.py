@@ -48,6 +48,17 @@ def promotion_family(promotion_type: str | None) -> str | None:
     return _FAMILY_BY_NORMALISED_TYPE.get(_normalise_type(promotion_type))
 
 
+# Warren, 26 Dec 2026: a stock promotion's quantity is the stock to add, not the units sold.
+# It is not a customer promotion, so it stays out of PROMOTION_FAMILIES and both family filters.
+STOCK_PURCHASE_TYPES: tuple[str, ...] = ("Stock PP", "Stock PP (Direct)", "Stock PP (In-Direct)")
+_STOCK_PURCHASE: frozenset[str] = frozenset(_normalise_type(t) for t in STOCK_PURCHASE_TYPES)
+
+
+def is_stock_purchase_type(promotion_type: str | None) -> bool:
+    """Exact match after case/whitespace normalisation, like ``promotion_family``."""
+    return _normalise_type(promotion_type) in _STOCK_PURCHASE
+
+
 def promotion_family_types(family: str) -> tuple[str, ...]:
     """The stored types of one family. Raises KeyError for an unknown family."""
     return PROMOTION_FAMILIES[family]

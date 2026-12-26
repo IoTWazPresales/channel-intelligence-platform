@@ -337,3 +337,36 @@ Answered on 2026-12-26; see section 0. Decision 1 is replaced by correction 1. J
 | Promotions were run on products already moving, or already dying | Cannot be separated with this data. Stated in the drawer help text. |
 | Old files look current | `old_data` flag and a date on every signal |
 | Reported price is used as proof of promotion price | Not used for that (D3.1). `promo_load_recon` needs its own review. |
+
+## 10. Phase 2 as built (26 Dec 2026)
+
+This section wins over the design figures above.
+
+- **Past results:** one per case and product. Only Sell-Through promotions feed the type, customer and product steps; every type counts in "All past promotions, every type". A step with the same results as the one before is dropped, so nothing counts twice.
+- **Weeks:** a week belongs to a window when at least 4 of its days (or the whole short window) are inside. 75% of the window's weeks must be reported. The base is up to 8 weeks from the 84 days before, at least 4.
+- **Uplift** is smoothed by half a unit on both sides. The **range** is the middle 80% of past misses, each case judged only from earlier ones; it needs 10 misses. The dip can only lower refill.
+- **Price:** tier 1 is a real price that sold in the last 12 months. Tier 2 is the latest 14 days or more below today's shelf price while units sold. Tier 3 is the regular price less the median of at least 3 past discounts. Otherwise "No price evidence", with the best price tried.
+- **Quantity used:** Sell-Through PP takes expected units; the three Stock PP types take stock to add; other types get none. Typed quantities are kept and listed.
+- A case that has started is judged on what was known at its start. Inbound stock is "not checked" until Phase 3.
+
+**Worked examples** (fixed in `tests/fixtures/planner_worked_examples.json`)
+
+| | Design | Built | Why it changed |
+|---|---|---|---|
+| A uplift | 1.48 (0.38 to 4.18) from 62 | 1.31 (0.35 to 2.75) from 140 | More applied cases; correction 7; no double count |
+| A expected units | 168 (43 to 476) | 149 (39 to 313); settled 165 | Follows the uplift |
+| A price | 6,999 | 6,768 (6,153 to 7,472) | Correction 3: none of the tried prices cleared stock |
+| B uplift | 0.97 | 1.19 (0.31 to 3.23) from 155 | As for A |
+| B expected units | 17 (4 to 51) | 21 (6 to 57) | Follows the uplift |
+| B stock to add | 53 | 52 | Follows the uplift and dip |
+
+**Backtest** (read only on `cip`, each case predicted from earlier-ended ones)
+
+| | Lines | Range held | Typical miss, run rate | Typical miss, learned | Predicted / actual, run rate | Predicted / actual, learned |
+|---|---|---|---|---|---|---|
+| All | 136 | 96 of 124 (77%) | 1.69x | 1.72x | 0.61 | 0.85 |
+| Sell-Through PP | 76 | 53 of 70 (76%) | 1.65x | 1.76x | 0.66 | 0.92 |
+
+The learned uplift does not reduce the typical miss. It removes most of the under-prediction. Ranges are wide: the high end is about 10 times the low end.
+
+**Reservation by hand** (line-up item 1, 90NB0ZR2-M04860, Game, 653.7074 units). Today it is skipped: Game has no saved terms. With trial inputs of 8.9% margin, 10.6% rebate and 7% distributor margin (not saved): 5,999 / 1.15 x 0.911 x 0.894 x 0.93 / 18.61 = USD 212.3115 a unit; x units x 10% = USD 13,878.96. The planner gives 13,878.96. The old adding formula gave 13,468.07.

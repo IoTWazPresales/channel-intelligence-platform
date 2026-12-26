@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PromoPlanBuilderPanel } from './PromoPlanBuilderPanel';
 
 const { get, post, put } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
-vi.mock('@/lib/api', () => ({ apiGet: get, apiPost: post, apiPut: put }));
+vi.mock('@/lib/api', () => ({ apiGet: get, apiPost: post, apiPut: put, safeDisplayError: (e: unknown) => String(e) }));
 vi.mock('@/features/tenant/useLineIdentifierPreference', () => ({
   useLineIdentifierPreference: () => ({ columns: () => [] }),
 }));
@@ -71,6 +71,36 @@ async function proposeFromSeed() {
   fireEvent.click(screen.getByTestId('b4-build-draft'));
   await waitFor(() => expect(screen.getByTestId('b4-draft-summary')).toBeInTheDocument());
 }
+
+describe('planned dates', () => {
+  it('sends both dates with the draft and the case, says what was assumed, and shows a failed load', async () => {
+    get.mockImplementation(async (url: string) => (
+      String(url).includes('promo-plan-draft')
+        ? { lines: [draftLine], window_start: '2026-10-01', window_end: '2026-12-31', window_assumed: true,
+            promotion_type: 'Sell-Through PP', promotion_type_assumed: true }
+        : {}
+    ));
+    post.mockResolvedValue({ case_id: 9, case_code: 'C9', budget_status: 'ok', line_ids: [1] });
+    renderPanel();
+    await proposeFromSeed();
+    expect(screen.getByTestId('b4-suggestion-basis')).toHaveTextContent('assumed, no type chosen');
+    expect(screen.getByTestId('b4-suggestion-basis')).toHaveTextContent('the whole quarter is used');
+
+    fireEvent.change(screen.getByTestId('b4-window-start'), { target: { value: '2027-01-11' } });
+    expect(screen.getByTestId('b4-create-case')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('b4-window-end'), { target: { value: '2027-01-24' } });
+    fireEvent.click(screen.getByTestId('b4-create-case'));
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/v1/cpor/intelligence/promo-plan-draft/create-case',
+        expect.objectContaining({ window_start: '2027-01-11', window_end: '2027-01-24' }),
+      ),
+    );
+    get.mockRejectedValue(new Error('offline'));
+    fireEvent.click(screen.getByTestId('b4-build-draft'));
+    expect(await screen.findByTestId('b4-draft-error')).toHaveTextContent('could not be loaded');
+  });
+});
 
 describe('create-from-planner channel and promotion type', () => {
   it('sends the chosen channel and promotion type on create', async () => {

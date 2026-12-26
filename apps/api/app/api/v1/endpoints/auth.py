@@ -595,6 +595,7 @@ class TenantCommercialProfileUpdate(BaseModel):
     monitored_currency_codes: list[str] | None = None
     monitored_timezones: list[str] | None = None
     below_srp_tolerance: float | None = None
+    planner_margin_floor_pct: float | None = None
     profit_reservation_margins: dict[str, float | None] | None = None
     cpor_promotion_types: list[str] | None = None
     cpor_channels: list[str] | None = None

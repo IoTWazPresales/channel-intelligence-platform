@@ -131,8 +131,13 @@ class FakeSession:
         return None
 
 
+def _is_promotion_weeks(sql: str) -> bool:
+    """The run rate leaves out weeks inside a promotion. That is dates and products, no figure."""
+    return sql.startswith("select distinct cpor_case_line.product_id, cpor_case.window_start")
+
+
 def _assert_sellthrough_only(session: FakeSession, *, must_read: bool = True) -> None:
-    joined = "\n".join(session.statements)
+    joined = "\n".join(s for s in session.statements if not _is_promotion_weeks(s))
     if must_read:
         assert SELLTHROUGH in joined
     for table in DROPPED:
@@ -377,6 +382,11 @@ def _draft(monkeypatch: pytest.MonkeyPatch, session: FakeSession, **kw: Any) -> 
 
 
 class _DraftSession(FakeSession):
+    """The line figures without any planner signal: every signal read fails."""
+
+    def begin_nested(self) -> Any:
+        raise RuntimeError("signal read refused")
+
     def _run(self, stmt: Any) -> _Rows:
         sql = _sql(stmt)
         if "cpor_case_line.ttl_support_usd" in sql:
@@ -390,6 +400,7 @@ def _assert_draft_sources(session: FakeSession) -> None:
         s
         for s in session.statements
         if "cpor_case_line.ttl_support_usd" not in s  # spend already drawn
+        and not _is_promotion_weeks(s)
     )
     assert SELLTHROUGH in joined
     for table in DROPPED:
@@ -407,8 +418,6 @@ def test_draft_rows_carry_only_sellthrough_price_cost_stock_and_units(monkeypatc
     assert seven["suggested_cost_source"] == "cst_reported"
     assert seven["volume"]["forecast_units"] == pytest.approx(20.0 * 13)
     assert seven["promotion_evidence"]["observed_cover"]["soh_units"] == pytest.approx(90.0)
-    assert seven["quantity_evidence"]["history_units"] is None
-    assert seven["quantity_evidence"]["fallback"] is None
     # product 9 has no sell-through figures at all: missing, with reasons, never filled
     nine = rows[9]
     assert nine["srp"] is None
@@ -444,35 +453,44 @@ def test_an_operator_entered_reservation_is_still_honoured(monkeypatch):
     assert out["budget_check"]["reservation_status"] == "typed"
 
 
-def test_suggested_quantity_blends_run_rate_and_cover_surplus_only():
-    out = builder.blend_cip_quantity(
-        forecast_units=260.0,
-        cover_surplus_units=60.0,
-        spec_units=0.0,
+def test_failed_signal_reads_leave_the_line_figures_intact(monkeypatch):
+    out = _draft(monkeypatch, _DraftSession(_book_data()), promotion_type="Sell-Through PP")
+    row = out["lines"][0]
+    intel = row["intelligence"]
+    states = {s["key"]: s["state"] for s in intel["signals"]}
+    assert states["past_promotions"] == states["shelf_price"] == "failed"
+    assert states["sell_through"] == states["stock"] == "used"
+    assert states["inbound"] == "not_checked"
+    assert "could not be read" in intel["price"]["empty_reason"]
+    # The plain run rate over the 13 week quarter still answers.
+    assert intel["quantity"]["expected_units"]["value"] == 260
+    assert row["srp"] == pytest.approx(250.0)
+    assert out["window_assumed"] is True and out["promotion_type_assumed"] is False
+
+
+def test_a_given_window_and_type_replace_the_quarter(monkeypatch):
+    out = _draft(
+        monkeypatch,
+        _DraftSession(_book_data()),
+        plan_window=(date(2026, 3, 2), date(2026, 3, 15)),
+        promotion_type="Stock PP (In-Direct)",
     )
-    assert out["suggested_estimate_qty"] == pytest.approx(160.0)
-    assert [s["source"] for s in out["signals"]] == ["forecast", "cover"]
-    assert out["history_units"] is None
-    assert out["fallback"] is None
+    row = out["lines"][0]
+    assert out["window_assumed"] is False
+    assert (out["window_start"], out["window_end"]) == ("2026-03-02", "2026-03-15")
+    # 2 weeks x 20 = 40 expected, plus 4 weeks of cover, less the 90 in stock.
+    assert row["intelligence"]["quantity"]["expected_units"]["value"] == 40
+    assert row["suggested_estimate_qty"] == 30.0
+    assert row["quantity_evidence"]["basis"] == "stock_to_add"
 
 
-def test_suggested_quantity_is_missing_when_sellthrough_gives_no_units():
-    out = builder.blend_cip_quantity(forecast_units=None, cover_surplus_units=None, spec_units=0.0)
+def test_other_types_get_no_automatic_quantity(monkeypatch):
+    out = _draft(monkeypatch, _DraftSession(_book_data()), promotion_type="Sell out PP")
+    row = out["lines"][0]
+    assert row["suggested_estimate_qty"] is None
+    assert row["quantity_evidence"]["unavailable_reason"] == builder.NO_AUTOMATIC_CHOICE
+    assert row["intelligence"]["quantity"]["expected_units"]["value"] == 260
     assert out["suggested_estimate_qty"] is None
-    assert out["forecast_units"] is None
-
-
-def test_an_existing_line_estimate_is_not_a_sellthrough_quantity_fallback():
-    out = builder.blend_cip_quantity(forecast_units=None, cover_surplus_units=None, spec_units=40.0)
-    assert out["suggested_estimate_qty"] is None
-    assert out["fallback"] is None
-    assert out["unavailable_reason"] == "no_sellthrough_units"
-
-
-def test_reported_zero_sales_is_available_and_does_not_reuse_a_case_estimate():
-    out = builder.blend_cip_quantity(forecast_units=0.0, cover_surplus_units=None, spec_units=40.0)
-    assert out["suggested_estimate_qty"] == 0.0
-    assert out["unavailable_reason"] is None
 
 
 @pytest.mark.parametrize("price,expected", [(250.0, 250.0), (None, None)])
@@ -493,9 +511,7 @@ def test_recompute_ignores_seed_or_payload_prices_and_estimates(monkeypatch, pri
     row = out["lines"][0]
     assert row["srp"] == expected
     assert row["srp_source"] == (st.SOURCE_LABEL if expected is not None else None)
-    assert row["suggested_estimate_qty"] == pytest.approx(
-        135.0
-    )  # mean of 260 expected and 10 surplus
+    assert row["suggested_estimate_qty"] == pytest.approx(260.0)  # 20 a week for 13 weeks
     _assert_draft_sources(session)
 
 

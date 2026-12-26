@@ -1,6 +1,8 @@
-"""Customer sell-through is the only source for the promotion planner (Warren 2026-11-19).
+"""Customer sell-through is the base of every promotion planner figure (Warren 2026-11-19).
 
-Price, cost, stock and expected units for the planner come from ``fact_customer_sellthrough``
+Past promotions and shelf prices may adjust it since 2026-12-26: see ``planner_signals``.
+
+Price, cost, stock and run rate for the planner come from ``fact_customer_sellthrough``
 for one customer and one product: units sold, ``unit_sell_price``, ``unit_cost``, ``unit_mac``
 and ``reported_soh``. Line-ups, demand forecasts, shopper listings, competitor prices, distributor
 cover, shipments, buy plans, distributor sell-out, SKU assumptions and earlier cases are not read
@@ -16,7 +18,9 @@ Definitions (one place, so every planner path agrees):
   any row names a site, chain rows with no site are the collapsed grain and are left out.
   A reported week with no row for the product counts as zero once the product has been seen there,
   except when the last stock reported before it was under one week of sales: then the product was
-  out of stock and the week is left out. Under ``THIN_RUN_RATE_WEEKS`` weeks the rate is ``thin``.
+  out of stock and the week is left out. Weeks inside a customer promotion of the same product
+  there are left out too, unless that leaves none. Under ``THIN_RUN_RATE_WEEKS`` weeks the rate is
+  ``thin``.
   A product with no row at all in the window has no run rate.
 * **Stock**: each site's latest ``reported_soh`` inside the same window, counted once.
 * **Cover**: stock divided by the run rate. Missing when the run rate is zero or unknown.
@@ -41,8 +45,10 @@ from typing import Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.models.cpor import CporCase, CporCaseLine
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough as ST
 from app.services.commercial_tenant_profile import _env_int
+from app.services.cpor.promotion_type_vocab import CUSTOMER_SELL_THROUGH, promotion_family
 from app.services.store_dc.rules import is_weekly, norm_label, weekly_rate, weeks_of_cover
 
 RUN_RATE_WEEKS_ENV = "PLANNER_SELLTHROUGH_RUN_RATE_WEEKS"
@@ -172,6 +178,23 @@ def fill_reported_weeks(
     return filled, zero, out
 
 
+def weeks_in_window(weeks: Iterable[date], start: date, end: date) -> list[date]:
+    """Reported weeks that belong to a date window: 4 days or more inside it, or the whole window.
+
+    When a short window falls across two weeks, the one with the most days counts.
+    """
+    need = min(4, (end - start).days + 1)
+    inside: dict[date, int] = {}
+    for week in weeks:
+        days = (min(end, week + timedelta(days=6)) - max(start, week)).days + 1
+        if days > 0:
+            inside[week] = days
+    whole = sorted(w for w, days in inside.items() if days >= need)
+    if whole or not inside:
+        return whole
+    return [max(sorted(inside), key=lambda w: inside[w])]
+
+
 def figures_from_rows(
     window_rows: Iterable[Any],
     price_row: tuple[Any, Any] | None,
@@ -181,12 +204,14 @@ def figures_from_rows(
     vat_rate: float | None = None,
     customer_weeks: Iterable[Any] | None = None,
     first_seen: Any | None = None,
+    promotion_weeks: Iterable[Any] = (),
 ) -> dict[str, Any]:
     """Every planner figure for one customer and product.
 
     ``customer_weeks``: the weekly periods this customer reported in the window. Without them only
     the weeks that have a row for the product are used. ``first_seen``: the product's first weekly
-    period at this customer, which can be before the window.
+    period at this customer, which can be before the window. ``promotion_weeks``: weeks inside a
+    customer promotion of this product here.
 
     ``window_rows``: ``(period, grain, kind, units, soh, site)`` inside the run-rate window.
     ``price_row``: ``(period, unit_sell_price[, vat_basis])`` of the latest positive price, or ``None``.
@@ -204,7 +229,14 @@ def figures_from_rows(
         weekly, weeks_zero, weeks_out = fill_reported_weeks(
             window_rows, weekly, customer_weeks=customer_weeks, first_seen=first_seen
         )
+    all_weeks = dict(weekly)
+    promoted = set(promotion_weeks) & set(weekly)
+    inside_promotion = bool(promoted) and len(promoted) == len(weekly)
+    if promoted and not inside_promotion:
+        weekly = {week: units for week, units in weekly.items() if week not in promoted}
     rate, used = run_rate_from_weekly(weekly, window_weeks)
+    soh_as_of = max((item[0] for item in latest_soh.values()), default=None)
+    customer_last = max([*(customer_weeks or []), *([last_week] if last_week else [])], default=None)
     soh = sum(item[1] for item in latest_soh.values()) if latest_soh else None
     weeks = weeks_of_cover(soh, rate)
 
@@ -268,11 +300,18 @@ def figures_from_rows(
         "weeks_used": used,
         "weeks_zero": len(weeks_zero),
         "weeks_out_of_stock": len(weeks_out),
+        "weeks_in_promotion": 0 if inside_promotion else len(promoted),
+        "run_rate_inside_promotion": inside_promotion,
         "thin_run_rate": rate is not None and used < THIN_RUN_RATE_WEEKS,
         "window_weeks": int(window_weeks),
         "units_reason": units_reason,
         "soh_units": None if soh is None else float(soh),
         "soh_reason": soh_reason,
+        "soh_as_of": _iso(soh_as_of),
+        "units_since_stock": 0.0
+        if soh_as_of is None
+        else float(sum(units for week, units in all_weeks.items() if week > soh_as_of)),
+        "customer_last_week": _iso(customer_last),
         "cover_weeks": None if weeks is None else float(weeks),
         "cover_reason": cover_reason,
         "last_reported_week": _iso(last_week),
@@ -314,19 +353,66 @@ def _weekly_clause() -> Any:
     )
 
 
-def _scope(tenant_id: str, customer_id: int) -> list[Any]:
-    return [ST.tenant_id == tenant_id, ST.customer_id == int(customer_id)]
+def _scope(tenant_id: str, customer_id: int, as_of: date | None = None) -> list[Any]:
+    """``as_of`` hides every week that had not ended by that day, to replay a past plan."""
+    scope = [ST.tenant_id == tenant_id, ST.customer_id == int(customer_id)]
+    if as_of is not None:
+        scope.append(ST.period_start_date <= as_of - timedelta(days=6))
+    return scope
+
+
+def promotion_weeks(
+    session: Session,
+    *,
+    tenant_id: str,
+    customer_id: int,
+    product_ids: Iterable[int],
+    weeks: Iterable[date],
+) -> dict[int, set[date]]:
+    """Reported weeks inside a customer promotion that ran, per product."""
+    weeks = sorted(weeks)
+    if not weeks:
+        return {}
+    out: dict[int, set[date]] = {}
+    for product_id, start, end, kind in session.execute(
+        select(
+            CporCaseLine.product_id,
+            CporCase.window_start,
+            CporCase.window_end,
+            CporCase.promotion_type,
+        )
+        .join(CporCase, CporCase.id == CporCaseLine.case_id)
+        .where(
+            CporCase.tenant_id == tenant_id,
+            CporCase.customer_id == int(customer_id),
+            CporCase.intelligence_exclude.is_(False),
+            CporCase.superseded_by_case_id.is_(None),
+            CporCase.status.in_(("approved", "active", "ended", "settled")),
+            CporCase.window_end >= weeks[0],
+            CporCase.window_start <= weeks[-1] + timedelta(days=6),
+            CporCaseLine.product_id.in_([int(p) for p in product_ids]),
+        )
+        .distinct()
+    ).all():
+        if promotion_family(kind) == CUSTOMER_SELL_THROUGH:
+            out.setdefault(int(product_id), set()).update(weeks_in_window(weeks, start, end))
+    return out
 
 
 def reported_weeks(
-    session: Session, *, tenant_id: str, customer_id: int, window_weeks: int
+    session: Session,
+    *,
+    tenant_id: str,
+    customer_id: int,
+    window_weeks: int,
+    as_of: date | None = None,
 ) -> list[date]:
     """The customer's most recent weekly periods, newest first."""
     return [
         row[0]
         for row in session.execute(
             select(ST.period_start_date)
-            .where(*_scope(tenant_id, customer_id), _weekly_clause())
+            .where(*_scope(tenant_id, customer_id, as_of), _weekly_clause())
             .distinct()
             .order_by(ST.period_start_date.desc())
             .limit(max(1, int(window_weeks)))
@@ -387,6 +473,7 @@ class SellthroughBook:
     vat_rate: float | None = None
     customer_weeks: list[date] | None = None
     first_seen: dict[int, date] = field(default_factory=dict)
+    promotion_weeks: dict[int, set[date]] = field(default_factory=dict)
     window_rows: dict[int, list[Any]] = field(default_factory=dict)
     price_rows: dict[int, tuple[Any, ...]] = field(default_factory=dict)
     cost_rows: dict[int, tuple[Any, ...]] = field(default_factory=dict)
@@ -413,6 +500,7 @@ class SellthroughBook:
             vat_rate=self.vat_rate,
             customer_weeks=self.customer_weeks,
             first_seen=self.first_seen.get(pid),
+            promotion_weeks=self.promotion_weeks.get(pid, ()),
         )
 
 
@@ -426,6 +514,7 @@ def read_book(
     cutoff: date | None = None,
     cutoff_known: bool = False,
     want: Iterable[str] = ("window", "price", "cost"),
+    as_of: date | None = None,
 ) -> SellthroughBook:
     """Read window rows, latest price and latest cost for the products. All from sell-through.
 
@@ -442,7 +531,11 @@ def read_book(
         return book
     if "window" in parts and not cutoff_known:
         book.customer_weeks = reported_weeks(
-            session, tenant_id=tenant_id, customer_id=int(customer_id), window_weeks=weeks
+            session,
+            tenant_id=tenant_id,
+            customer_id=int(customer_id),
+            window_weeks=weeks,
+            as_of=as_of,
         )
         cutoff = window_cutoff(
             session,
@@ -452,8 +545,15 @@ def read_book(
             weeks=book.customer_weeks,
         )
     book.cutoff = cutoff
-    scope = _scope(tenant_id, int(customer_id))
+    scope = _scope(tenant_id, int(customer_id), as_of)
     if "window" in parts and cutoff is not None:
+        book.promotion_weeks = promotion_weeks(
+            session,
+            tenant_id=tenant_id,
+            customer_id=int(customer_id),
+            product_ids=ids,
+            weeks=book.customer_weeks or [],
+        )
         for pid, first in session.execute(
             select(ST.product_id, func.min(ST.period_start_date))
             .where(*scope, ST.product_id.in_(ids), _weekly_clause())

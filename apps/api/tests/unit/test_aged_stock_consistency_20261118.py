@@ -22,10 +22,11 @@ def _session(cfg, scalar_calls):
     # 40 units on hand, 1 sold a week: 40 weeks of cover against a 6 week target.
     class Session:
         def __init__(self):
-            # Sell-through only: the reported weeks, the first week seen, then the window rows.
+            # The reported weeks, promotions in them, the first week seen, then the window rows.
             weeks = [date(2026, 10, 5), date(2026, 10, 12), date(2026, 10, 19), date(2026, 10, 26)]
             self.plan = [
                 _Result(rows=[(d,) for d in reversed(weeks)]),
+                _Result(rows=[]),
                 _Result(rows=[(81, weeks[0])]),
                 _Result(rows=[(81, d, "week", "weekly", 1, 40, "North") for d in weeks]),
             ]

@@ -161,6 +161,7 @@ TENANT_PROFILE_OVERRIDE_KEYS: tuple[str, ...] = (
     "stock_gap_highlight_units",
     "soh_tolerance_pct",
     "below_srp_tolerance",
+    "planner_margin_floor_pct",
     "week_calendar",
     "business_calendar",
     "vat_rate_pct",
@@ -1261,6 +1262,17 @@ def save_tenant_profile_overrides(tenant_id: str, overrides: dict[str, object]) 
                 raise ValueError("below_srp_tolerance: must be 0 or more currency units")
             clean[key] = amount
             continue
+        if key == "planner_margin_floor_pct":
+            if raw is None or str(raw).strip() == "":
+                continue
+            try:
+                floor = float(str(raw).strip())
+            except (TypeError, ValueError) as exc:
+                raise ValueError("planner_margin_floor_pct: a fraction of 1 is required") from exc
+            if not (0 < floor < 1):
+                raise ValueError("planner_margin_floor_pct: must be more than 0 and less than 1")
+            clean[key] = floor
+            continue
         if key == "soh_tolerance_pct":
             if raw is None or str(raw).strip() == "":
                 continue
@@ -1330,6 +1342,7 @@ def profile_snapshot(tenant_id: str = "default") -> dict[str, object]:
         "stock_gap_highlight_units": stock_gap_highlight_units(tenant_id),
         "soh_tolerance_pct": soh_tolerance_pct(tenant_id),
         "below_srp_tolerance": below_srp_tolerance(tenant_id),
+        "planner_margin_floor_pct": planner_margin_floor_pct(tenant_id),
         "week_calendar": week_calendar(tenant_id),
         "business_calendar": business_calendar_config(tenant_id),
         "vat_rate_pct": configured_vat_rate_pct(tenant_id),
@@ -1386,6 +1399,16 @@ def below_srp_tolerance(tenant_id: str = "default") -> float | None:
     if not (0 <= amount <= BELOW_SRP_TOLERANCE_MAX):
         return None
     return amount
+
+
+def planner_margin_floor_pct(tenant_id: str = "default") -> float | None:
+    """Dealer margin under which the planner shows a flag. Unset means the check is off."""
+    raw = load_tenant_profile_overrides(tenant_id).get("planner_margin_floor_pct")
+    try:
+        floor = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return floor if 0 < floor < 1 else None
 
 
 def soh_tolerance_pct(tenant_id: str = "default") -> float:
