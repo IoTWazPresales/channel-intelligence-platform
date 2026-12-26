@@ -1,6 +1,19 @@
 # CURRENT state
 
-## 26 Dec 2026 — Planner phases 1 and 2 built and deployed (newest; `65c6601f`)
+## 27 Dec 2026 — Planner fixes: price limit, distributor from shipments, reserve per product (newest; `eaf62394`, deployed)
+
+- **What changed:** `docs/specs/PLANNER_INTELLIGENCE.md` section 11 has the rules, worked example A, the coverage table and the price effect. No migration, no writes to `cip`.
+- **Reservation on `cip`:** still 0 in every quarter. Every line-up item now has a distributor (before: 1 of 177 for 2026Q2). Still missing: all customer and distributor terms, and SKU assumptions for 85 of 101 products in 2026Q2.
+- **Round trip on `cip_test`** (rolled back): 2 products without an assumption gave no reservation; one row filled in gave USD 4,101.30 (1 of 2 items); both gave USD 5,741.82 (2 of 2).
+- **API tests on `cip_test`:** the usual suite has 1,258 passed and the same 5 listing discovery failures as before. A second run of 16 files that use this code passes, after `test_cpor_quantity_export_review.py` was brought up to date: phase 2 (`49986dcc`) had broken three of its tests and the suite list did not include it.
+- **Not tested:** the other API test files. A wider run was stopped: `test_product_line_rls_parity_n0065_db.py` locks whole tables for over 15 minutes and must run alone. This work does not touch row security.
+- **Web tests:** 346 of 348 files passed in the full run. The other two timed out under load and pass alone. `tsc` is clean.
+- **Screens** viewed at 1280x800 and 390x844 against read-only `cip` data. At 390 px both drawers start at 0 and are 390 wide.
+- **Deployed:** web BUILD_ID `bviR_5A_jFMbd-HFEyBxX`; API, worker and web restarted one by one through the supervisor from 01:46 SAST (supervisor pid 2996 and public address unchanged). All six components healthy, API and worker on `cip`, public login 200. No import was running. `cip-deploy.ps1` was not used, for the reason given below.
+- **Not checked:** the live app in a signed-in browser.
+- **Next (Warren):** save terms and margins on Terms & assumptions, then fill in and upload the Costs page file for the quarter. BACKLOG-342 (misread Amazon prices) needs a decision.
+
+## 26 Dec 2026 — Planner phases 1 and 2 built and deployed (`65c6601f`)
 
 - **Phase 1** `2f034643`, **Phase 2** `49986dcc` and the banner fix `65c6601f` are on `feat/cpor-import-centre-20261211`. No migration, no writes to `cip`. Choices, worked examples, backtest and the hand calculation: `docs/specs/PLANNER_INTELLIGENCE.md` section 10.
 - **API tests on `cip_test`:** 1,282 passed, 5 failed; the same 5 (listing discovery) failed before this work.
