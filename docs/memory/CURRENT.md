@@ -1,11 +1,14 @@
 # CURRENT state
 
-## 26 Dec 2026 — Historical CPOR apply corrected, job 1714 ready for Warren (newest; pushed)
+## 26 Dec 2026 — Historical CPOR apply corrected, job 1714 ready for Warren (newest; `d106f039`, pushed and deployed)
 
 - **What changed:** see BACKLOG-307. Apply now gives one correct case per code, keeps a person's decisions, saves the old values and gives the same result twice. The summary, the apply and the screens give plain reasons for held cases and for cases to check. No migration.
 - **Rehearsal on `cip_test` (rolled back), as matched today:** 1,335 cases; 393 load (131 new, 60 changed, 202 with only the file record added) and 942 are held. Units, support and result totals equal the file exactly. The second run changed nothing. The same checks run read-only on `cip` hold the same 942. With a stand-in for every name not matched yet: 1,057 load and 278 are held; totals equal the file and the second run changed nothing.
 - **What changes on `cip` when applied today:** 40 existing cases change status (35 settled to ended, 4 ended to settled, C24C10329 ended to draft). No case changes dates or rate.
 - **Tests:** 35 new API tests; 32 of the first 34 fail on the old code and the other two guard unchanged behaviour. 651 related API tests, 328 web tests and `tsc` pass.
+- **Matching to get right:** 17 stored lines have the distributor Dgstore (id 17), and job 1714 still has "DG store" unmatched. Map it to Dgstore: any other distributor adds a second copy of those lines. For the same reason FA608PM-91610G0W in C26759823 belongs to product 4959, as on stored line 2931. A stored line that no file row matches is named in the case's notes after Apply.
+- **Deployed:** web BUILD_ID `YdXnaAofjFSD6UXCEUf3t`; API, worker and web restarted one by one through the supervisor at 12:59 SAST on 26 Dec (supervisor pid 2996 kept, public address unchanged). At 13:01 all components were healthy, the API and worker reported `cip`, and the public login page answered 200.
+- **Not checked:** the new notes and "Not in file" in a signed-in browser; tests only.
 - **Not done:** no fresh backup of `cip` (the EIF guard refused the command; it was not retried). Take one before applying.
 - **Next (Warren):** back up, finish matching names on job 1714, then Apply. Do not validate again first; it is not needed.
 
