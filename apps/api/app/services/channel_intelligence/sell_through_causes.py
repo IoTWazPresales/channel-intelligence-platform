@@ -37,6 +37,7 @@ from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough, sold_unit_price
 from app.models.facts import FactInboundShipment, FactInventoryDistributor
+from app.services.cpor.line_file_values import line_srp
 
 OUTLOOK_WEEKS = 26
 PRICE_MOVE = 0.05  # a 5% difference counts as a price difference
@@ -78,6 +79,7 @@ def load_outlook(
             CporCaseLine.estimate_qty,
             CporCaseLine.result_qty,
             CporCaseLine.srp,
+            CporCaseLine.not_in_file,
         )
         .join(CporCaseLine, CporCaseLine.case_id == CporCase.id)
         .where(
@@ -103,7 +105,7 @@ def load_outlook(
                 "end": r.window_end,
                 "planned_units": float(r.estimate_qty or 0),
                 "actual_units": float(r.result_qty) if r.result_qty is not None else None,
-                "srp": float(r.srp) if r.srp is not None else None,
+                "srp": line_srp(r),
             }
         )
     sh = FactInboundShipment

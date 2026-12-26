@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase
+from app.services.cpor.historical_import import case_rules
 from app.services.cpor.waterfall import (
     compute_line_waterfall,
     compute_support_unit,
@@ -87,7 +88,6 @@ def validate_parsed_rows(
     When session provided: FLAG case_code collisions with origin='native' live cases.
     """
     annotated: list[dict[str, Any]] = []
-    grain_seen: dict[str, list[int]] = defaultdict(list)
     case_roe: dict[str, set[str]] = defaultdict(set)
     case_blockers: dict[str, list[str]] = defaultdict(list)
 
@@ -106,17 +106,6 @@ def validate_parsed_rows(
         flags.extend(parity_check_row(r))
 
         case_code = str(r.get("case_code") or "").strip()
-        grain = "|".join(
-            [
-                case_code.upper(),
-                str(r.get("sales_model_token") or "").upper(),
-                str(r.get("distributor_token") or "").upper(),
-                str(r.get("pod_quarter") or "").upper(),
-                str(r.get("channel") or ""),
-            ]
-        )
-        grain_seen[grain].append(int(r.get("source_row_number") or 0))
-
         roe = r.get("roe_snapshot")
         if roe is not None:
             case_roe[case_code].add(str(roe))
@@ -135,26 +124,18 @@ def validate_parsed_rows(
         r["flags_json"] = {"flags": sorted(set(flags))}
         annotated.append(r)
 
-    duplicate_grains = {k: v for k, v in grain_seen.items() if len(v) > 1}
-    # Note: workbook intentionally has multiple POD layers — grain includes pod_quarter,
-    # so true duplicates are same layer twice. Flag those only.
-    for grain, row_nums in duplicate_grains.items():
-        case_code = grain.split("|", 1)[0]
-        for row in annotated:
-            g = "|".join(
-                [
-                    str(row.get("case_code") or "").upper(),
-                    str(row.get("sales_model_token") or "").upper(),
-                    str(row.get("distributor_token") or "").upper(),
-                    str(row.get("pod_quarter") or "").upper(),
-                    str(row.get("channel") or ""),
-                ]
-            )
-            if g == grain:
-                fl = list((row.get("flags_json") or {}).get("flags") or [])
-                fl.append("duplicate_line_grain")
-                row["flags_json"] = {"flags": sorted(set(fl))}
+    # Same product, distributor, POD quarter and start date, but other figures. Rows that only split
+    # one quantity are added together at apply, and rows that are not loaded cannot clash.
+    loadable: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in annotated:
+        if not r.get("skip_apply"):
+            loadable[str(r.get("case_code") or "").strip()].append(r)
+    for case_code, case_rows in loadable.items():
+        for group in case_rules.group_rows(case_rows).values():
+            if case_rules.line_differences(group):
                 case_blockers[case_code].append("duplicate_line_grain")
+                for r in group:
+                    r["flags_json"] = {"flags": sorted({*r["flags_json"]["flags"], "duplicate_line_grain"})}
 
     for case_code, roes in case_roe.items():
         if len(roes) > 1:

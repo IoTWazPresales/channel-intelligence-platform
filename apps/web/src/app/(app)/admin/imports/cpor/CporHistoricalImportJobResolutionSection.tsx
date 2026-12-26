@@ -65,7 +65,9 @@ import {
   invalidateCporHistoricalStewardQueries,
   type CporEntityTabId,
   type CporPlanClass,
+  describeBlockReason,
 } from './cporHistoricalSteward.config';
+import { CaseNotes } from './CaseNotes';
 import { CporProvisionalCustomerAction } from './CporProvisionalCustomerAction';
 import { useCporCandidatesPage } from './useCporCandidatesPage';
 
@@ -607,12 +609,14 @@ function HistoricalWorkspace({
               <summary>Case reasons (a case can have several)</summary>
               {Object.entries(summaryQuery.data.case_blockers).map(([reason, codes]) => (
                 <details key={reason}>
-                  <summary>{reason.replace(/_/g, ' ')} ({codes.length})</summary>
+                  <summary>{describeBlockReason(reason)} ({codes.length})</summary>
                   {codes.join(', ')}
                 </details>
               ))}
+              <CaseNotes title="Held cases: what differs" notes={summaryQuery.data.held_notes} />
             </details>
           ) : null}
+          <CaseNotes title="Cases that load, but need a check" notes={summaryQuery.data.review_notes} />
         </Alert>
       ) : null}
 

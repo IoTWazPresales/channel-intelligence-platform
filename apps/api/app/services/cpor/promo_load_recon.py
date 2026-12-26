@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimProduct
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough, sold_unit_price
+from app.services.cpor.line_file_values import line_srp
 from app.services.cpor.pivot import is_voided_line
 
 # Relative |cst_price - expected| / expected
@@ -35,7 +36,7 @@ def _f(v: Any) -> float | None:
 
 def _expected_shelf_price(line: CporCaseLine) -> float | None:
     """Preferred expected retail/dealer shelf for price check."""
-    for cand in (line.dealer_price, line.srp):
+    for cand in (line.dealer_price, line_srp(line)):
         p = _f(cand)
         if p is not None and p > 0:
             return p
@@ -248,7 +249,7 @@ def build_promo_load_recon(
         for ln in lines:
             expected = _expected_shelf_price(ln)
             support_unit = _f(ln.support_unit)
-            srp = _f(ln.srp)
+            srp = line_srp(ln)
             if expected is not None:
                 break
 

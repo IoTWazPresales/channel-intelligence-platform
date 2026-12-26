@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.listing_capture import CustomerListing
+from app.services.cpor.line_file_values import line_srp
 
 # ZAR tolerance for float/cent noise on scraped vs case SRP.
 _PRICE_TOLERANCE = 1.0
@@ -213,11 +214,16 @@ def _resolve_covering_bars(
             continue
         if not _covers(case.window_start, case.window_end, as_of):
             continue
+        applied_srp = line_srp(line)
+        if applied_srp is None:
+            # The file gave no SRP. Another line of the case may still have one.
+            seen_case_ids.discard(int(case.id))
+            continue
         bars.append(
             {
                 "case": case,
                 "line": line,
-                "srp": float(line.srp),
+                "srp": applied_srp,
                 "kind": _band_kind(getattr(case, "promotion_type", None)),
                 "line_window_start": case.window_start,
                 "line_window_end": case.window_end,

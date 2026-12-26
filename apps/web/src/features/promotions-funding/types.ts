@@ -63,9 +63,11 @@ export type CporCaseLine = {
   product_name: string | null;
   distributor_id: number | null;
   pod_quarter: string | null;
-  srp: number;
+  srp: number | null;
   vat_rate: number;
-  dealer_margin_pct: number;
+  dealer_margin_pct: number | null;
+  /** Columns the imported file left empty. They are not 0. */
+  not_in_file?: string[];
   margin_source: string;
   cost_basis: number | null;
   cost_source: string | null;
@@ -113,6 +115,8 @@ export type CporCaseDetail = {
   intelligence_exclude?: boolean;
   needs_reapproval?: boolean;
   last_comment?: string | null;
+  /** What the last historical import asked a person to check. */
+  import_review?: string[];
 };
 
 export type SupportBiasRead = {

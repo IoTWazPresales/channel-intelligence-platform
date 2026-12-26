@@ -22,6 +22,7 @@ from app.models.commercial_planner import (
 )
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer, DimProduct
+from app.services.cpor.line_file_values import line_margin, line_srp
 from app.services.commercial_planner.calculator import (
     CommercialCalcInputs,
     compute_line_economics,
@@ -88,7 +89,7 @@ def _planned_campaign_reserve_for_line(
             "flags": ["missing_sku_economics"],
             "included": False,
         }
-    srp = _f(line.srp, 0.0) or 0.0
+    srp = line_srp(line) or 0.0
     if srp <= 0:
         return {
             "planned_usd": None,
@@ -97,7 +98,7 @@ def _planned_campaign_reserve_for_line(
         }
 
     tenant_margins = margins or {}
-    cust_m = _f(line.dealer_margin_pct)
+    cust_m = line_margin(line)
     if cust_m is None:
         cust_m = _f(cust_term.customer_margin_pct if cust_term else None, tenant_margins.get("customer_margin_pct"))
     cust_r = _f(cust_term.customer_rebate_pct if cust_term else None, tenant_margins.get("customer_rebate_pct"))
@@ -173,6 +174,7 @@ def build_support_bias(
                 CporCaseLine.support_usd,
                 CporCaseLine.srp,
                 CporCaseLine.dealer_margin_pct,
+                CporCaseLine.not_in_file,
                 CporCaseLine.vat_rate,
             )
         )

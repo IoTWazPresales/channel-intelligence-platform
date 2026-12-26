@@ -58,6 +58,11 @@ import { LifecycleRail } from '@/features/workbench-ui/LifecycleRail';
 import { Panel, PanelRow } from '@/features/workbench-ui/Panel';
 import { StatusChip } from '@/features/workbench-ui/controls';
 
+/** The imported file had no value here. The stored 0 is not a price or a margin. */
+function notInFile(line: CporCaseLine | undefined, field: string): string | null {
+  return line?.not_in_file?.includes(field) ? 'Not in file' : null;
+}
+
 type ProductPick = { id: number; sku: string; name: string };
 
 type CipQtyLine = {
@@ -313,7 +318,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
         type: 'rightAligned',
         width: 115,
         editable,
-        valueFormatter: (p) => fmtMoney(p.value as number, ccy),
+        valueFormatter: (p) => notInFile(p.data, 'srp') ?? fmtMoney(p.value as number, ccy),
         cellClass: editable ? 'lab-editable' : undefined,
       },
       {
@@ -322,7 +327,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
         type: 'rightAligned',
         width: 95,
         editable,
-        valueFormatter: (p) => fmtPct(p.value as number),
+        valueFormatter: (p) => notInFile(p.data, 'dealer_margin_pct') ?? fmtPct(p.value as number),
         valueParser: (p) => {
           const n = Number(String(p.newValue).replace('%', ''));
           return n > 1 ? n / 100 : n;
@@ -503,6 +508,19 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
         <Alert severity="warning" data-testid="plan-needs-reapproval">
           Needs reapproval (over budget). Money ceiling exceeded or reapproval required — reapprove
           with over-budget confirmation, or reduce support / raise the tenant money ceiling.
+        </Alert>
+      ) : null}
+
+      {data.import_review?.length ? (
+        <Alert severity="warning" data-testid="plan-import-review">
+          Check this imported case:
+          <Stack component="ul" sx={{ pl: 2, m: 0 }}>
+            {data.import_review.map((note) => (
+              <Typography component="li" variant="body2" key={note}>
+                {note}
+              </Typography>
+            ))}
+          </Stack>
         </Alert>
       ) : null}
 
@@ -691,7 +709,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
                       {l.product_name}
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                      {l.product_sku} · SRP {fmtMoney(l.srp, ccy)}
+                      {l.product_sku} · SRP {notInFile(l, 'srp') ?? fmtMoney(l.srp, ccy)}
                     </Typography>
                     <Stack direction="row" spacing={2} sx={{ mt: 0.75 }}>
                       <Typography variant="caption">
@@ -1098,8 +1116,8 @@ function LineEvidencePanel({
             </Typography>
             <KeyValueList
               items={[
-                { k: 'Promo SRP', v: fmtMoney(line.srp, currency) },
-                { k: 'Dealer %', v: fmtPct(line.dealer_margin_pct) },
+                { k: 'Promo SRP', v: notInFile(line, 'srp') ?? fmtMoney(line.srp, currency) },
+                { k: 'Dealer %', v: notInFile(line, 'dealer_margin_pct') ?? fmtPct(line.dealer_margin_pct) },
                 { k: 'Dealer price', v: fmtMoney(line.dealer_price, currency) },
                 { k: 'Cost basis', v: `${fmtMoney(line.cost_basis, currency)} · ${line.cost_source ?? '—'}` },
                 { k: 'Support / unit', v: <b>{fmtMoney(line.support_unit, currency)}</b> },

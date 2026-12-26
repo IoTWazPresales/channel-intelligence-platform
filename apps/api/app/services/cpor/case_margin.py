@@ -27,6 +27,7 @@ from app.models.commercial_planner import (
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimProduct
 from app.services.commercial_planner.lineup_pricing import LineupPricingInputs, compute_lineup_pricing
+from app.services.cpor.line_file_values import line_margin, line_rate, line_srp, not_in_file_flags
 from app.services.cpor.pivot import is_voided_line
 from app.services.profit_definition import FIGURE_LABELS, HEADLINE_COST_BASIS, compute_profit, profit_payload
 
@@ -57,14 +58,17 @@ def _line_margin(
         flags.append("no_distributor_margin_term")
     if roe is None or roe <= 0:
         flags.append("no_case_roe")
+    # No price from a 0 that only means "not in the file": no DAP, so no margin for the line.
+    missing = not_in_file_flags(line)
+    flags.extend(missing)
 
     dap: float | None = None
-    if roe is not None and roe > 0:
+    if roe is not None and roe > 0 and not missing:
         pricing = compute_lineup_pricing(
             LineupPricingInputs(
-                srp_inc_vat_local=_f(line.srp) or 0.0,
+                srp_inc_vat_local=line_srp(line) or 0.0,
                 vat_rate_pct=_f(line.vat_rate),
-                dealer_margin_pct=_f(line.dealer_margin_pct) or 0.0,
+                dealer_margin_pct=line_margin(line) or 0.0,
                 rebate_pct=rebate_pct or 0.0,
                 distributor_margin_pct=distributor_margin_pct or 0.0,
                 import_tax_pct=0.0,
@@ -144,7 +148,8 @@ def build_case_margin(session: Session, case: CporCase) -> dict[str, Any]:
         dt = dist_terms.get(int(ln.distributor_id)) if ln.distributor_id is not None else None
         row = _line_margin(
             ln,
-            roe=roe,
+            # A case whose rows gave different rates has none; each line then uses its own.
+            roe=_f(line_rate(ln, case.roe_snapshot)),
             sku=skus.get(int(ln.product_id)),
             rebate_pct=rebate,
             distributor_margin_pct=_f(dt.distributor_margin_pct) if dt is not None else None,

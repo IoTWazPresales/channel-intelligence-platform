@@ -23,7 +23,7 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
 
@@ -136,7 +136,10 @@ class CporCaseLine(Base, TimestampMixin):
     ttl_support_usd: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
     ttl_result_usd: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
     remark: Mapped[str | None] = mapped_column(Text, nullable=True)
-    source_snapshot_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # Holds every original file row of an imported line, so it is read only when asked for.
+    source_snapshot_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True, deferred=True)
+    # Columns the imported file left empty (see ``services/cpor/line_file_values.py``).
+    not_in_file: Mapped[list | None] = column_property(source_snapshot_json["not_in_file"])
 
     case: Mapped["CporCase"] = relationship("CporCase", back_populates="lines")
 

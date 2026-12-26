@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.cpor_historical import CporHistoricalMappingProfile
 from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
+from app.services.cpor.line_file_values import line_margin, line_rate, line_srp
 from app.services.cpor.pivot import is_voided_line
 from app.services.export_literal_guard import force_text_cells
 
@@ -277,17 +278,17 @@ def canonical_rows_for_case(session: Session, case_id: int) -> list[dict[str, An
                 "distributor_token": dist_token,
                 "pod_quarter": line.pod_quarter,
                 "product_line": product_line,
-                "srp": _number(line.srp),
+                "srp": line_srp(line),
                 "estimate_qty": _number(line.estimate_qty),
                 "result_qty": _number(line.result_qty),
                 "cost_basis": _number(line.cost_basis),
                 "support_unit": _number(line.support_unit),
                 "ttl_support": _number(line.ttl_support),
-                "dealer_margin_pct": _number(line.dealer_margin_pct),
+                "dealer_margin_pct": line_margin(line),
                 "dealer_price": _number(line.dealer_price),
                 "soh_snapshot": _number(line.soh_snapshot),
                 "vat_rate": _number(line.vat_rate),
-                "roe_snapshot": _number(case.roe_snapshot),
+                "roe_snapshot": _number(line_rate(line, case.roe_snapshot)),
                 "support_usd": _number(line.support_usd),
                 "ttl_support_usd": _number(line.ttl_support_usd),
                 "ttl_result": _number(line.ttl_result),

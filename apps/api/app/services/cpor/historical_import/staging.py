@@ -4,10 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app.models.cpor_historical import ImportCporHistoricalStagingLine
+from app.models.cpor_historical import (
+    ImportCporHistoricalStagingLine,
+    ImportCporHistoricalTokenSurrogate,
+)
+from app.models.ingestion import ImportJob
+from app.services.cpor.historical_import.resolve import CARRIED_FROM_JOBS_KEY
+from app.services.cpor.historical_import.token_surrogate import surrogate_key
 from app.utils.json_safe import to_jsonable
 
 _STAGING_UPSERT_COLS = (
@@ -101,6 +108,94 @@ def _row_to_values(job_id: int, row: dict[str, Any]) -> dict[str, Any]:
         "source_snapshot_json": to_jsonable(row.get("source_snapshot_json")),
         "raw_source_row": to_jsonable(row.get("raw_source_row") or {}),
     }
+
+
+_CHOICES = (
+    ("customer", "customer_token", "resolved_customer_id"),
+    ("distributor", "distributor_token", "resolved_distributor_id"),
+    ("product", "sales_model_token", "resolved_product_id"),
+)
+
+
+def carry_person_choices(db: Session, job: ImportJob, rows: list[dict[str, Any]]) -> dict[str, int]:
+    """Put the name choices a person made before onto the same rows of this validate.
+
+    The upsert below replaces every column, so without this a second validate, or a new job with
+    the same rows, forgets them. A token surrogate exists only for a name that was once listed as
+    unmatched, so a surrogate together with a matched id means a person chose it. A row whose name
+    text changed keeps nothing: it is matched again, or goes back to review.
+    """
+    line, surrogate = ImportCporHistoricalStagingLine, ImportCporHistoricalTokenSurrogate
+    by_key = {str(r["source_key"]): r for r in rows if r.get("source_key")}
+    keys = list(by_key)
+    earlier: list[Any] = []
+    for i in range(0, len(keys), 5000):
+        earlier += db.execute(
+            select(
+                line.source_key,
+                line.import_job_id,
+                line.flags_json,
+                *(getattr(line, name) for _, *names in _CHOICES for name in names),
+            )
+            .join(ImportJob, ImportJob.id == line.import_job_id)
+            .where(line.source_key.in_(keys[i : i + 5000]), ImportJob.tenant_id == job.tenant_id)
+        ).all()
+    jobs = {int(e.import_job_id) for e in earlier}
+    listed = {
+        (int(jid), str(entity), str(token))
+        for jid, entity, token in db.execute(
+            select(surrogate.import_job_id, surrogate.entity, surrogate.token).where(
+                surrogate.import_job_id.in_(jobs | {int(job.id)})
+            )
+        )
+    }
+    kept = {entity: 0 for entity, _, _ in _CHOICES}
+    tokens: set[tuple[str, str]] = set()
+    sources: set[int] = set()
+    for old in earlier:
+        row, jid = by_key[old.source_key], int(old.import_job_id)
+        for entity, token_name, id_name in _CHOICES:
+            token = getattr(old, token_name)
+            if not token or row.get(token_name) != token:
+                continue
+            key = surrogate_key(entity, token)
+            if (jid, *key) not in listed:
+                continue
+            flags = old.flags_json or {}
+            if getattr(old, id_name) is not None:
+                row[id_name] = getattr(old, id_name)
+                kept[entity] += 1
+            elif entity == "product" and flags.get("steward_ignore_reason_code"):
+                # A person set the product aside as not in the catalogue.
+                row["skip_apply"] = True
+                row["flags_json"] = {
+                    **(row.get("flags_json") or {}),
+                    "diagnostics": flags.get("diagnostics") or [],
+                    "steward_ignore_reason_code": flags["steward_ignore_reason_code"],
+                }
+            else:
+                continue
+            tokens.add(key)
+            sources.add(jid)
+    own = int(job.id)
+    new_tokens = [k for k in sorted(tokens) if (own, *k) not in listed]
+    if new_tokens:
+        db.execute(
+            pg_insert(surrogate)
+            .values([{"import_job_id": own, "entity": e, "token": t} for e, t in new_tokens])
+            .on_conflict_do_nothing()
+        )
+    meta = dict(job.staged_metadata or {})
+    chain = {int(j) for j in meta.get(CARRIED_FROM_JOBS_KEY) or []} | sources
+    # A job that itself took rows over passes on where their approvals are.
+    for other in db.scalars(select(ImportJob).where(ImportJob.id.in_(sources - {own}))):
+        chain |= {int(j) for j in (other.staged_metadata or {}).get(CARRIED_FROM_JOBS_KEY) or []}
+    chain.discard(own)
+    if chain:
+        meta[CARRIED_FROM_JOBS_KEY] = sorted(chain)
+        job.staged_metadata = meta
+    db.flush()
+    return kept
 
 
 def upsert_historical_staging_lines(

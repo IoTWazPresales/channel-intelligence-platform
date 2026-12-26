@@ -25,6 +25,7 @@ from app.models.cpor import CporCase, CporCaseLine
 from app.models.customer_report_config import CustomerReportConfig
 from app.models.dimensions import DimCompetitorBrand, DimCompetitorProduct, DimCustomer, DimProduct
 from app.models.facts import FactCompetitorMapping, FactCompetitorPrice
+from app.services.cpor.line_file_values import line_srp
 from app.services import commercial_tenant_profile as tenant_profile
 from app.services.commercial_planner.lineup_period_canonical import (
     normalize_period_label,
@@ -94,6 +95,7 @@ _CASE_LINE_PROPOSE_READ = (
     CporCaseLine.distributor_id,
     CporCaseLine.pod_quarter,
     CporCaseLine.srp,
+    CporCaseLine.not_in_file,
     CporCaseLine.estimate_qty,
 )
 
@@ -238,7 +240,7 @@ def _spec_from_seed_line(line: CporCaseLine) -> dict[str, Any]:
         "seed_line_id": int(line.id),
         "product_id": int(line.product_id),
         "distributor_id": int(line.distributor_id) if line.distributor_id is not None else None,
-        "srp": float(line.srp) if line.srp is not None else None,
+        "srp": line_srp(line),
         "estimate_qty": float(line.estimate_qty or 0),
         "pod_quarter": line.pod_quarter,
         "cover_override": None,
@@ -929,7 +931,7 @@ def build_promo_plan_draft(
                     "distributor_id": int(line.distributor_id)
                     if line.distributor_id is not None
                     else None,
-                    "srp": float(line.srp) if line.srp is not None else None,
+                    "srp": line_srp(line),
                     "estimate_qty": float(line.estimate_qty or 0),
                     "pod_quarter": line.pod_quarter,
                 }

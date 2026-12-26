@@ -35,6 +35,7 @@ import { invalidateAfterCaseWrite } from '@/features/promotions-funding/calendar
 import { apiGet, apiPost, apiPostFormData, safeDisplayError } from '@/lib/api';
 
 import { ImportFileUploadZone } from '../ImportFileUploadZone';
+import { CaseNotes } from './CaseNotes';
 import { CporHistoricalImportJobResolutionSection } from './CporHistoricalImportJobResolutionSection';
 import { CporPaymentImportJobResolutionSection } from './CporPaymentImportJobResolutionSection';
 import {
@@ -45,6 +46,7 @@ import {
 import {
   CPOR_HISTORICAL_STEWARD_CONFIG,
   invalidateCporHistoricalStewardQueries,
+  describeBlockReason,
 } from './cporHistoricalSteward.config';
 import { fetchCporMappingState, saveCporFieldMapping, type CporImportSlug } from './cporImportMappingApi';
 import { applyCporPaymentJob, cporPaymentQueryKeys, fetchCporPaymentSummary } from './cporPaymentImportApi';
@@ -370,7 +372,14 @@ export function CporImportFlow({
 
   const blockingErrors = blockingErrorsFromJob(job, slug);
   const histApply = ((job?.staged_metadata?.cpor_historical as Record<string, unknown> | undefined)?.apply ?? null) as
-    | { applied_cases?: number; blocked_cases?: number; blocked_detail?: Record<string, string[]> }
+    | {
+        applied_cases?: number;
+        blocked_cases?: number;
+        blocked_detail?: Record<string, string[]>;
+        outcomes?: { created: number; updated: number; source_record_only: number; unchanged: number };
+        held_notes?: Record<string, string[]>;
+        review?: Record<string, string[]>;
+      }
     | null;
   const paymentApplied =
     paymentApplyResult ??
@@ -610,6 +619,15 @@ export function CporImportFlow({
               data-testid="cpor-import-apply-result"
             >
               Applied {histApply.applied_cases ?? 0} case(s); {histApply.blocked_cases ?? 0} blocked.
+              {histApply.outcomes ? (
+                <Typography variant="body2" data-testid="cpor-import-apply-outcomes">
+                  {histApply.outcomes.created} created · {histApply.outcomes.updated} updated ·{' '}
+                  {histApply.outcomes.source_record_only} with only the file record updated ·{' '}
+                  {histApply.outcomes.unchanged} unchanged
+                </Typography>
+              ) : null}
+              <CaseNotes title="Held cases: what differs" notes={histApply.held_notes} />
+              <CaseNotes title="Loaded cases that need a check" notes={histApply.review} />
               {Object.keys(histApply.blocked_detail ?? {}).length > 0 ? (
                 <Stack component="ul" sx={{ pl: 2, m: 0, mt: 0.5 }} data-testid="cpor-import-blocked-cases">
                   {Object.entries(histApply.blocked_detail ?? {})
@@ -682,24 +700,4 @@ export function CporImportFlow({
       ) : null}
     </Stack>
   );
-}
-
-function describeBlockReason(reason: string): string {
-  if (reason.includes('native_collision')) return 'this case ID belongs to a case created in CIP, which is never overwritten';
-  if (reason.startsWith('unresolved_product')) return 'product not resolved';
-  if (reason.startsWith('unresolved_customer')) return 'customer not resolved';
-  if (reason.startsWith('unresolved_distributor')) return 'distributor not resolved';
-  if (reason === 'case_code_collision_native') return 'this case ID belongs to a case created in CIP';
-  const applyError = /^apply error:(?:[A-Za-z]+Error:)?(.*)$/.exec(reason);
-  if (applyError) {
-    const detail = applyError[1].trim();
-    if (detail === 'channel not configured' || detail === 'channel_not_configured') {
-      return 'not written: no CPOR channels are set up (Settings)';
-    }
-    if (detail.startsWith('unknown channel=') || detail.startsWith('unknown_channel=')) {
-      return `not written: channel "${detail.split('=')[1]}" is not one of the CPOR channels set up in Settings`;
-    }
-    return `not written: ${detail.replace(/_/g, ' ')}`;
-  }
-  return reason.replace(/_/g, ' ');
 }

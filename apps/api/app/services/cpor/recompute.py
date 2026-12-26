@@ -13,13 +13,52 @@ from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporCaseEvent, CporCaseLine
 from app.services.cpor.config import STORAGE_QUANTIZE
-from app.services.cpor.waterfall import compute_line_waterfall, quantize_money
+from app.services.cpor.line_file_values import line_rate, not_in_file_flags
+from app.services.cpor.waterfall import (
+    compute_line_waterfall,
+    compute_support_usd,
+    compute_ttl_result,
+    compute_ttl_support,
+    compute_ttl_usd,
+    quantize_money,
+)
 
 
 def _q(value) -> float | None:
     if value is None:
         return None
     return float(quantize_money(value, STORAGE_QUANTIZE))
+
+
+def _from_file_support(line: CporCaseLine, rate: Any, flags: list[str]) -> dict[str, Any]:
+    """An imported line whose file gave no SRP or margin has no waterfall. The file's dealer price
+    and support per unit stay; only the totals follow the quantities. Without a support per unit
+    every stored figure stays."""
+    out = {
+        name: getattr(line, name)
+        for name in (
+            "dealer_price",
+            "support_unit",
+            "ttl_support",
+            "support_usd",
+            "ttl_result",
+            "ttl_support_usd",
+            "ttl_result_usd",
+        )
+    }
+    if line.support_unit is not None:
+        support_usd, rate_flags = compute_support_usd(line.support_unit, rate)
+        ttl_support = compute_ttl_support(line.support_unit, line.estimate_qty)
+        ttl_result = compute_ttl_result(line.support_unit, line.result_qty)
+        out.update(
+            ttl_support=ttl_support,
+            ttl_result=ttl_result,
+            support_usd=support_usd,
+            ttl_support_usd=compute_ttl_usd(ttl_support, rate),
+            ttl_result_usd=compute_ttl_usd(ttl_result, rate),
+        )
+        flags = [*flags, *rate_flags]
+    return {**out, "flags": flags}
 
 
 def recompute_case_line(
@@ -35,22 +74,27 @@ def recompute_case_line(
     if case is None:
         raise ValueError(f"cpor_case id={line.case_id} not found for line id={line.id}")
 
-    result = compute_line_waterfall(
-        srp=line.srp,
-        vat_rate=line.vat_rate,
-        dealer_margin_pct=line.dealer_margin_pct,
-        cost_basis=line.cost_basis,
-        estimate_qty=line.estimate_qty,
-        result_qty=line.result_qty,
-        case_roe=case.roe_snapshot,
-        channel=case.channel or "reseller",
-    )
+    rate = line_rate(line, case.roe_snapshot)
+    missing = not_in_file_flags(line)
+    if missing:
+        result = _from_file_support(line, rate, missing)
+    else:
+        result = compute_line_waterfall(
+            srp=line.srp,
+            vat_rate=line.vat_rate,
+            dealer_margin_pct=line.dealer_margin_pct,
+            cost_basis=line.cost_basis,
+            estimate_qty=line.estimate_qty,
+            result_qty=line.result_qty,
+            case_roe=rate,
+            channel=case.channel or "reseller",
+        )
 
     changed: dict[str, Any] = {}
     line.dealer_price = _q(result["dealer_price"])
     changed["dealer_price"] = line.dealer_price
 
-    if result["support_unit"] is None:
+    if result["support_unit"] is None and not missing:
         line.support_unit = None
         line.ttl_support = None
         line.support_usd = None
@@ -104,7 +148,7 @@ def recompute_case_line(
             "ttl_result_usd": line.ttl_result_usd,
         },
         "full_precision": {
-            "dealer_price": str(result["dealer_price"]),
+            "dealer_price": str(result["dealer_price"]) if result["dealer_price"] is not None else None,
             "support_unit": str(result["support_unit"]) if result["support_unit"] is not None else None,
             "ttl_support": str(result["ttl_support"]) if result["ttl_support"] is not None else None,
             "ttl_result": str(result["ttl_result"]) if result["ttl_result"] is not None else None,

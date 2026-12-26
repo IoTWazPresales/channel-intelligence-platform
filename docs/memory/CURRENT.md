@@ -1,6 +1,15 @@
 # CURRENT state
 
-## 25 Dec 2026 — Listings match and link by themselves (newest; `e7d875e8`, pushed and deployed)
+## 26 Dec 2026 — Historical CPOR apply corrected, job 1714 ready for Warren (newest; pushed)
+
+- **What changed:** see BACKLOG-307. Apply now gives one correct case per code, keeps a person's decisions, saves the old values and gives the same result twice. The summary, the apply and the screens give plain reasons for held cases and for cases to check. No migration.
+- **Rehearsal on `cip_test` (rolled back), as matched today:** 1,335 cases; 393 load (131 new, 60 changed, 202 with only the file record added) and 942 are held. Units, support and result totals equal the file exactly. The second run changed nothing. The same checks run read-only on `cip` hold the same 942. With a stand-in for every name not matched yet: 1,057 load and 278 are held; totals equal the file and the second run changed nothing.
+- **What changes on `cip` when applied today:** 40 existing cases change status (35 settled to ended, 4 ended to settled, C24C10329 ended to draft). No case changes dates or rate.
+- **Tests:** 35 new API tests; 32 of the first 34 fail on the old code and the other two guard unchanged behaviour. 651 related API tests, 328 web tests and `tsc` pass.
+- **Not done:** no fresh backup of `cip` (the EIF guard refused the command; it was not retried). Take one before applying.
+- **Next (Warren):** back up, finish matching names on job 1714, then Apply. Do not validate again first; it is not needed.
+
+## 25 Dec 2026 — Listings match and link by themselves (`e7d875e8`, pushed and deployed)
 
 - **One rule** (`web_discovery/matching.py`) for discovery, unlinked listings and Apply: barcode, then full model, then the customer's confirmed, currently valid article code. Proposed, expired, shared or conflicting codes, and a page whose barcode or model disagrees with the code, go to the existing review queue.
 - **Runs** (`match_run.py`, `match_schedule.py`): start once after a site is confirmed, a listing is added without a product or an article code is confirmed, and in the daily run. Short steps on the worker; a paused or interrupted run continues by itself. Likely own-product pages are opened first and checked against all stocked products. Links carry their evidence and can be undone; rejected links are never remade.

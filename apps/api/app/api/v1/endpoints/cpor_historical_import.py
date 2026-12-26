@@ -21,11 +21,11 @@ from app.models.cpor_historical import CporHistoricalMappingProfile, ImportCporH
 from app.models.ingestion import ImportJob
 from app.utils.json_safe import to_jsonable
 from app.services.steward_audit import record_steward_audit_sync
-from app.services.cpor.historical_import.apply_sync import run_cpor_historical_apply_sync
+from app.services.cpor.historical_import.apply_sync import ALREADY_RUNNING_MESSAGE, run_cpor_historical_apply_sync
+from app.services.cpor.historical_import.case_state import check_cases
 from app.services.cpor.historical_import.pipeline import ensure_default_mapping_profile
 from app.services.cpor.historical_import.resolution_plan import build_cpor_historical_resolution_plan_sync
 from app.services.cpor.historical_import.resolve import (
-    historical_case_blockers,
     previous_product_reviews,
     list_unresolved_candidates,
     map_staging_token,
@@ -40,7 +40,11 @@ from app.services.imports.import_background_slots import (
 )
 from app.services.imports.import_dispatch import enqueue_import_worker_task
 from app.services.imports.import_job_background_metadata import ACTIVE_CELERY_STATES, read_main_celery_state
-from app.services.imports.import_pipeline_dispatch_claim import claim_import_pipeline_dispatch
+from app.services.imports.import_pipeline_dispatch_claim import (
+    PipelineDispatchBusyError,
+    claim_import_pipeline_dispatch,
+    claim_import_pipeline_dispatch_sync,
+)
 from app.ingestion.pipeline import process_import_job_sync
 from app.services.task_run_ledger import (
     ENTITY_IMPORT_JOB,
@@ -376,39 +380,24 @@ def historical_job_summary(
 ) -> dict[str, Any]:
     with SessionLocal() as db:
         job = _get_job_sync(db, job_id)
-        staging_count = (
-            db.scalar(
-                select(func.count())
-                .select_from(ImportCporHistoricalStagingLine)
-                .where(ImportCporHistoricalStagingLine.import_job_id == job_id)
-            )
-            or 0
-        )
-        rows = list(
+        staged = list(
             db.scalars(
                 select(ImportCporHistoricalStagingLine).where(
-                    ImportCporHistoricalStagingLine.import_job_id == job_id,
-                    ImportCporHistoricalStagingLine.skip_apply.is_(False),
+                    ImportCporHistoricalStagingLine.import_job_id == job_id
                 )
             ).all()
         )
+        rows = [r for r in staged if not r.skip_apply]
         unresolved = list_unresolved_candidates(db, job_id=job_id, rows=rows)
         reviews = previous_product_reviews(db, job, rows)
-        by_case: dict[str, list[ImportCporHistoricalStagingLine]] = {}
-        for r in rows:
-            code = (r.case_code or "").strip()
-            if code:
-                by_case.setdefault(code, []).append(r)
-        recheck = set(reviews)
+        # The same checks as apply, so the numbers here are what apply will do.
+        checks = check_cases(db, job, staged, reviews)
         reasons: dict[str, list[str]] = {}
-        blocked = 0
-        for code, case_rows in by_case.items():
-            blockers = historical_case_blockers(case_rows, recheck)
-            if blockers:
-                blocked += 1
-                for reason in blockers:
-                    reasons.setdefault(reason, []).append(code)
-        ready = len(by_case) - blocked
+        for code, check in checks.items():
+            for reason in check.blockers:
+                reasons.setdefault(reason, []).append(code)
+        blocked = sum(1 for c in checks.values() if c.blockers)
+        ready = len(checks) - blocked
         db.commit()  # persist any newly get-or-created token surrogate ids (D-014)
         hist = (job.staged_metadata or {}).get("cpor_historical") or {}
         return {
@@ -416,7 +405,7 @@ def historical_job_summary(
             "stage": job.stage,
             "status": job.status,
             "file_name": job.file_name,
-            "staging_count": staging_count,
+            "staging_count": len(staged),
             # Reuse the complete result already computed here for small worklists.
             # Larger jobs retain server-side pagination and classification filters.
             "candidate_snapshot": unresolved if sum(map(len, unresolved.values())) <= 500 else None,
@@ -425,6 +414,8 @@ def historical_job_summary(
             "cases_ready": ready,
             "cases_blocked": blocked,
             "case_blockers": reasons,
+            "held_notes": {code: c.notes for code, c in checks.items() if c.blockers and c.notes},
+            "review_notes": {code: c.review for code, c in checks.items() if not c.blockers and c.review},
             "previous_products": list(reviews.values()),
             "cpor_historical": hist,
         }
@@ -653,7 +644,7 @@ def historical_bulk_map_token(
             payload={
                 "updated": updated,
                 "token_count": len(tokens),
-                **({"tokens": tokens} if body.entity == "product" else {}),
+                "tokens": tokens,
                 **({"reviewed_targets": targets, "alias_ids": aliases} if reviewed else {}),
             },
             db=db,
@@ -714,7 +705,23 @@ def historical_apply(
         )
     actor = _actor(user)
     with SessionLocal() as db:
-        job = _get_job_sync(db, job_id)
+        _get_job_sync(db, job_id)
+        # Locks the job row, so of two requests at once only one passes.
+        try:
+            job = claim_import_pipeline_dispatch_sync(db, job_id)
+        except PipelineDispatchBusyError:
+            running = db.get(ImportJob, job_id)
+            applying = running is not None and running.import_mode == "apply"
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "error": "apply_already_running" if applying else "job_busy",
+                    "message": ALREADY_RUNNING_MESSAGE
+                    if applying
+                    else "This job is still being validated. Apply it when validation has finished.",
+                },
+            ) from None
         if (job.stage or "") not in ("validated", "loaded"):
             raise HTTPException(
                 status_code=409,
@@ -723,17 +730,13 @@ def historical_apply(
                     "message": f"Job stage must be validated before apply (got {job.stage})",
                 },
             )
-        job.status = "running"
         job.import_mode = "apply"
-        from datetime import datetime, timezone
-
         meta = dict(job.staged_metadata or {})
         hist = dict(meta.get("cpor_historical") or {})
         hist["apply_actor"] = actor
         if user.get("email"):
             hist["apply_actor_email"] = user.get("email")
         meta["cpor_historical"] = hist
-        meta["pipeline_queued_at"] = datetime.now(timezone.utc).isoformat()
         job.staged_metadata = meta
         db.commit()
 

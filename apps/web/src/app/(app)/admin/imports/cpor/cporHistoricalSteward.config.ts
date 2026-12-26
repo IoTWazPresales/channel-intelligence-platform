@@ -73,6 +73,36 @@ export type CporPlanClass =
   | 'no_match'
   | 'needs_review';
 
+const BLOCK_REASONS: Record<string, string> = {
+  native_collision: 'this case ID belongs to a case created in CIP, which is never overwritten',
+  case_code_collision_native: 'this case ID belongs to a case created in CIP, which is never overwritten',
+  unresolved_product: 'product not resolved',
+  unresolved_customer: 'customer not resolved',
+  unresolved_distributor: 'distributor not resolved',
+  duplicate_line_grain: 'rows for the same line have different figures',
+  multiple_customers: 'the case covers more than one customer',
+  edited_in_cip: 'a person changed this case in CIP after the last import',
+  previous_product_mapping: 'an earlier product choice needs confirmation',
+  status_unknown: 'no row gives a status that can be used',
+};
+
+export function describeBlockReason(reason: string): string {
+  if (BLOCK_REASONS[reason]) return BLOCK_REASONS[reason];
+  if (reason.includes('native_collision')) return BLOCK_REASONS.native_collision;
+  const applyError = /^apply[ _]error:(?:[A-Za-z]+Error:)?(.*)$/.exec(reason);
+  if (applyError) {
+    const detail = applyError[1].trim();
+    if (detail === 'channel not configured' || detail === 'channel_not_configured') {
+      return 'not written: no CPOR channels are set up (Settings)';
+    }
+    if (detail.startsWith('unknown channel=') || detail.startsWith('unknown_channel=')) {
+      return `not written: channel "${detail.split('=')[1]}" is not one of the CPOR channels set up in Settings`;
+    }
+    return `not written: ${detail.replace(/_/g, ' ')}`;
+  }
+  return reason.replace(/_/g, ' ');
+}
+
 export type PreviousProduct = {
   id: number;
   token: string;
@@ -84,6 +114,10 @@ export type PreviousProduct = {
 
 export type CporHistoricalSummary = {
   case_blockers?: Record<string, string[]>;
+  /** Plain reasons for a held case, by case code. */
+  held_notes?: Record<string, string[]>;
+  /** Cases that load, but that a person should check. */
+  review_notes?: Record<string, string[]>;
   previous_products?: PreviousProduct[];
   id: number;
   stage: string;

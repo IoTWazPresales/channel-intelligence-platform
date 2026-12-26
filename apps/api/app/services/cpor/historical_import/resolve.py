@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.models.cpor_historical import ImportCporHistoricalStagingLine
 from app.models.ingestion import ImportJob
 from app.models.steward_audit import StewardAuditEvent
+from app.services.cpor.historical_import import case_rules
 from app.services.cpor.historical_import.product_evidence import corroborate_product_twins
 from app.services.cpor.historical_import.token_surrogate import (
     get_or_create_token_surrogate,
@@ -57,6 +58,9 @@ _HIGH_SCORE = 0.90
 _MEDIUM_SCORE = 0.70
 _MAX_SUGGESTIONS = 5
 _MIN_PREFIX_LEN = 3
+
+# Jobs whose rows, and a person's name choices on them, this job took over.
+CARRIED_FROM_JOBS_KEY = "cpor_carried_from_jobs"
 
 PLAN_CLASS_ORDER: tuple[PlanClass, ...] = (
     "ready_to_map",
@@ -1010,7 +1014,6 @@ def case_apply_blockers(row: ImportCporHistoricalStagingLine) -> list[str]:
     flags = list((row.flags_json or {}).get("flags") or [])
     for f in (
         "case_code_collision_native",
-        "duplicate_line_grain",
         "missing_window",
         "missing_customer_token",
         "missing_product_token",
@@ -1037,6 +1040,10 @@ def historical_case_blockers(
     blocked = {reason for row in rows for reason in case_apply_blockers(row)}
     if len({row.resolved_customer_id for row in rows if row.resolved_customer_id}) > 1:
         blocked.add("multiple_customers")
+    # Checked on the matched products, not read from the flag that validate stored: rows that only
+    # split one quantity are added together, so they are not duplicates.
+    if case_rules.describe_line_conflicts(rows):
+        blocked.add("duplicate_line_grain")
     if any(((row.sales_model_token or "").strip(), row.resolved_product_id) in recheck for row in rows):
         blocked.add("previous_product_mapping")
     return sorted(blocked)
@@ -1061,8 +1068,10 @@ def previous_product_reviews(
     if not grouped:
         return {}
     approved = set()
+    # Approvals follow the rows when a new job takes them over (``staging.carry_person_choices``).
+    carried = (job.staged_metadata or {}).get(CARRIED_FROM_JOBS_KEY) or []
     for event in db.scalars(select(StewardAuditEvent).where(
-        StewardAuditEvent.import_job_id == job.id,
+        StewardAuditEvent.import_job_id.in_([job.id, *carried]),
         StewardAuditEvent.tenant_id == job.tenant_id,
         StewardAuditEvent.importer == "cpor",
         StewardAuditEvent.entity_type == "product",

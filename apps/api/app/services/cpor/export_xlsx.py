@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
+from app.services.cpor.line_file_values import line_margin, line_rate, line_srp, not_in_file_flags
 from app.services.cpor.pivot import build_case_pivot, is_voided_line
 
 # Presentation contract (Warren-confirmed 2026-07-09) — Reseller sheet header row
@@ -76,7 +77,7 @@ def _line_flags(line: CporCaseLine) -> list[str]:
     for f in ev.get("flags") or []:
         if f not in flags:
             flags.append(str(f))
-    return flags
+    return flags + not_in_file_flags(line)
 
 
 def build_cpor_case_workbook_bytes(session: Session, case_id: int) -> tuple[bytes, str, dict[str, Any]]:
@@ -134,16 +135,16 @@ def build_cpor_case_workbook_bytes(session: Session, case_id: int) -> tuple[byte
                 case.window_end.isoformat() if case.window_end else None,
                 case.status,
                 case.export_version,
-                _f(case.roe_snapshot),
+                _f(line_rate(line, case.roe_snapshot)),
                 prod.sku if prod else None,
                 prod.name if prod else None,
                 prod.product_line if prod else None,
                 dist_label,
                 line.pod_quarter,
                 _f(line.soh_snapshot),
-                _f(line.srp),
+                line_srp(line),
                 _f(line.vat_rate),
-                _f(line.dealer_margin_pct),
+                line_margin(line),
                 _f(line.dealer_price),
                 _f(line.cost_basis),
                 line.cost_source,

@@ -14,7 +14,10 @@ from app.models.ingestion import ImportJob
 from app.services.cpor.import_column_choice import job_column_choice, profile_with_column_choice
 from app.services.cpor.historical_import.profile_defaults import asus_default_profile_dict
 from app.services.cpor.historical_import.resolve import resolve_staging_entities
-from app.services.cpor.historical_import.staging import upsert_historical_staging_lines
+from app.services.cpor.historical_import.staging import (
+    carry_person_choices,
+    upsert_historical_staging_lines,
+)
 from app.services.cpor.historical_import.validate import parse_and_validate_historical_workbook
 from app.services.imports.import_job_background_metadata import persist_clear_background_task_metadata
 from app.utils.json_safe import to_jsonable
@@ -105,6 +108,7 @@ def process_cpor_historical_import(db: Session, job: ImportJob, data: bytes) -> 
         db.flush()
         return {"ok": False, "error": job.error_summary}
 
+    kept_choices = carry_person_choices(db, job, result["rows"])
     written = upsert_historical_staging_lines(db, job_id=int(job.id), rows=result["rows"])
     resolve_stats = resolve_staging_entities(db, job_id=int(job.id))
 
@@ -121,6 +125,9 @@ def process_cpor_historical_import(db: Session, job: ImportJob, data: bytes) -> 
         "case_count": len(validation.get("cases") or []),
         "case_blockers": validation.get("case_blockers") or {},
         "resolve_stats": resolve_stats,
+        "kept_choices": kept_choices,
+        # Apply reads rows in this order (sheet, then row number).
+        "sheet_order": list(dict.fromkeys(str(r["sheet_name"]) for r in result["rows"])),
     }
     job.staged_metadata = to_jsonable(meta)
     job.stage = STAGE_VALIDATED

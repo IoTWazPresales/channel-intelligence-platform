@@ -44,6 +44,15 @@ from app.services.cpor.lifecycle import (
     target_status,
     workflow_status_for,
 )
+from app.services.cpor.line_file_values import (
+    MARGIN,
+    SRP,
+    line_margin,
+    line_srp,
+    mark_given,
+    not_in_file,
+    split_file_marks,
+)
 from app.services.cpor.line_window import default_line_window, follow_case_window
 from app.services.cpor.pivot import build_case_pivot
 from app.services.cpor.norms_and_comparable import build_comparable_cases, build_support_norms
@@ -245,9 +254,10 @@ def _line_json(line: CporCaseLine, product: DimProduct | None = None) -> dict[st
         "pod_quarter": line.pod_quarter,
         "window_start": line_ws.isoformat() if line_ws else None,
         "window_end": line_we.isoformat() if line_we else None,
-        "srp": float(line.srp) if line.srp is not None else None,
+        "srp": line_srp(line),
         "vat_rate": float(line.vat_rate) if line.vat_rate is not None else None,
-        "dealer_margin_pct": float(line.dealer_margin_pct) if line.dealer_margin_pct is not None else None,
+        "dealer_margin_pct": line_margin(line),
+        "not_in_file": sorted(not_in_file(line)),
         "margin_source": line.margin_source,
         "cost_basis": float(line.cost_basis) if line.cost_basis is not None else None,
         "cost_source": line.cost_source,
@@ -266,6 +276,19 @@ def _line_json(line: CporCaseLine, product: DimProduct | None = None) -> dict[st
         "remark": line.remark,
         "flags": flags,
     }
+
+
+def _import_review(session: Session, case: CporCase) -> list[str]:
+    """What the last historical import asked a person to look at on this case."""
+    if case.origin != "historical_import":
+        return []
+    payload = session.scalar(
+        select(CporCaseEvent.payload_json)
+        .where(CporCaseEvent.case_id == case.id, CporCaseEvent.event_type == "historical_import")
+        .order_by(CporCaseEvent.id.desc())
+        .limit(1)
+    )
+    return list((payload or {}).get("review") or [])
 
 
 def _case_json(
@@ -1044,6 +1067,7 @@ def get_case(case_id: int, user: dict = Depends(get_current_user)):
             open_assumption_count=open_assumptions,
             evidence_basis=basis,
         )
+        out["import_review"] = _import_review(session, case)
         return out
 
 
@@ -1442,6 +1466,7 @@ def patch_line(
             if k == "cost_source" and "cost_basis" in data:
                 continue
             setattr(line, k, v)
+        mark_given(line, {SRP, MARGIN} & set(data))
         try:
             session.flush()
         except IntegrityError:
@@ -1579,7 +1604,12 @@ def split_layers(
                 remark=src.remark,
                 window_start=src.window_start,
                 window_end=src.window_end,
+                source_snapshot_json=split_file_marks(src),
             )
+            if new_line.source_snapshot_json is not None:
+                # No waterfall for this layer: it keeps the file's figures per unit.
+                new_line.dealer_price = src.dealer_price
+                new_line.support_unit = src.support_unit
             session.add(new_line)
             try:
                 session.flush()

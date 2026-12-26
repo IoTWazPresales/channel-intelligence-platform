@@ -185,6 +185,39 @@ describe('PlanWorkspace approve / FX (N-0044, ported from CporCaseWorkspace)', (
     ).toBeInTheDocument();
   });
 
+  it('shows a figure the imported file did not give as not in file, and what to check', async () => {
+    detail = {
+      ...baseCase,
+      import_review: ['The rows give different statuses (ended 1, settled 2).'],
+      lines: [
+        {
+          id: 9,
+          product_id: 1,
+          product_sku: 'SKU-9',
+          product_name: 'Monitor',
+          distributor_id: null,
+          pod_quarter: '26Q4',
+          srp: null,
+          vat_rate: 0.15,
+          dealer_margin_pct: null,
+          not_in_file: ['dealer_margin_pct', 'srp'],
+          margin_source: 'historical_import',
+          cost_basis: 50,
+          cost_source: 'historical_import',
+          estimate_qty: 4,
+          dealer_price: 90,
+          support_unit: 10,
+          ttl_support: 40,
+          flags: ['no_distributor'],
+        },
+      ],
+    };
+    renderWorkspace();
+    expect(await screen.findByTestId('plan-import-review')).toHaveTextContent('different statuses');
+    fireEvent.click(await screen.findByRole('button', { name: /SKU-9/ }));
+    await waitFor(() => expect(screen.getAllByText('Not in file').length).toBeGreaterThanOrEqual(2));
+  });
+
   it('labels the run-rate figure and hides unused history on the line drawer', async () => {
     detail = {
       ...baseCase,
