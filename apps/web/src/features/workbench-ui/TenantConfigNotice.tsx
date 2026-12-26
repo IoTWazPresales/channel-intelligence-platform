@@ -19,7 +19,7 @@ const SENTENCE: Record<string, string> = {
   vat_rate_not_configured: 'VAT rate is not set.',
   business_calendar_not_configured: 'Business calendar is not set.',
   business_calendar_day_not_covered: 'The business calendar does not cover the reporting day.',
-  profit_reservation_margins_not_configured: 'Profit reservation margins are not set.',
+  profit_reservation_margins_not_configured: 'Company margins for support comparisons are not set.',
   customer_terms_not_configured: 'This customer has no saved margin and rebate, so a case line has no dealer margin.',
   channel_not_configured: 'No channel is saved for this tenant.',
   promotion_type_not_configured: 'No promotion type is saved for this tenant.',
@@ -36,6 +36,9 @@ const FIX_AT: Record<string, { href: string; label: string }> = {
 };
 
 const SETTINGS = { href: '/settings', label: 'Open Settings' };
+
+/** Optional settings. The page-wide notice does not ask for them; a screen that needs one still can. */
+const OPTIONAL = new Set(['profit_reservation_margins_not_configured']);
 
 const CODE_KEY = /^[a-z0-9_]+_not_configured$/;
 
@@ -136,7 +139,7 @@ function observedKey(client: QueryClient): string {
     if ((mutationObservers.get(mutation) ?? 0) === 0) continue;
     for (const code of notConfiguredCodes(mutation.state.error)) found.add(code);
   }
-  return [...found].sort().join('|');
+  return [...found].filter((code) => !OPTIONAL.has(code)).sort().join('|');
 }
 
 function snapshot(client: QueryClient): string {

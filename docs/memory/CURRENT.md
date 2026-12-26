@@ -4,7 +4,9 @@
 
 - **Phase 1** `2f034643` and **Phase 2** (the commit that adds this note) are on `feat/cpor-import-centre-20261211`. No migration, no writes to `cip`. Choices, worked examples, backtest and the hand calculation: `docs/specs/PLANNER_INTELLIGENCE.md` section 10.
 - **API tests on `cip_test`:** 1,282 passed, 5 failed; the same 5 (listing discovery) failed before this work.
-- **Still to do:** the full web suite result was not read; web build and supervisor restart (check for a running import first; 66 jobs are `pending`, 1702 among them, not looked into); view the terms-saved, terms-empty, terms-failed and terms-distributor screens, the customer and distributor drawers and planner defaults.
+- **Web tests:** all 347 files pass; `tsc` is clean.
+- **Screens** viewed at 1280x800 and 390x844 against read-only `cip` data, with empty, partial and failed states. Fixed: a banner on every promotions page still asked for company-wide reservation margins. Left: BACKLOG-341.
+- **Import jobs:** none is running. The 66 `pending` jobs never started; the newest change was 1702 on 22 Dec.
 - **Reservation on `cip`:** 0 of 177 items for 2026Q2. No customer or distributor terms are saved, 139 items have no SKU assumption, and only 1 item's line-up lines name a distributor. Saving terms alone will not fill it.
 
 ## 26 Dec 2026 — Historical CPOR apply corrected, job 1714 ready for Warren (`d106f039`, pushed and deployed)

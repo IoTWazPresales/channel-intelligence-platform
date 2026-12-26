@@ -107,6 +107,24 @@ describe('ObservedTenantConfigNotice', () => {
     expect(await screen.findByTestId('tenant-config-notice')).toHaveTextContent('Currency is not set.');
   });
 
+  it('does not ask for the optional company margins on every page', async () => {
+    const client = new QueryClient();
+    client.setQueryData(['profile'], { profit_reservation_margins_not_configured: true, vat_rate_not_configured: true });
+    function Profile() {
+      useQuery({ queryKey: ['profile'], queryFn: async () => ({}), staleTime: Infinity });
+      return null;
+    }
+    renderWithProviders(
+      <QueryClientProvider client={client}>
+        <ObservedTenantConfigNotice />
+        <Profile />
+      </QueryClientProvider>,
+    );
+    const notice = await screen.findByTestId('tenant-config-notice');
+    expect(notice).toHaveTextContent('VAT rate is not set.');
+    expect(notice).not.toHaveTextContent('margins');
+  });
+
   it('shows a timezone error from the query the page is watching', async () => {
     renderObserved(<ErrorProbe />);
     expect(await screen.findByTestId('tenant-config-notice')).toHaveTextContent('Reporting timezone is not set.');

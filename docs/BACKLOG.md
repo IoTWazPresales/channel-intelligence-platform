@@ -5181,3 +5181,11 @@ Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery f
 **Status** — **Open**, left alone on Warren's instruction. Plan line economics (`endpoints/commercial_planner.py`), product rankings (`commercial_planner/intelligence/product_rankings.py`) and support bias (`cpor/support_bias.py`) use `calculator.compute_line_economics`, which adds the margins. The reservation applies them one after another.
 
 **TRIGGER** — Warren asks for one margin formula everywhere.
+
+---
+
+## BACKLOG-341 — Customer and distributor drawers are wider than a phone (open, 26 Dec 2026)
+
+**Status** — **Open.** The detail drawers on `/admin/customers` (430 px) and `/admin/distributors` (460 px) have a fixed width. At 390 px the left edge is cut off, so labels lose their first letters. The buttons still work.
+
+**Next** — Use the full width on a phone.
