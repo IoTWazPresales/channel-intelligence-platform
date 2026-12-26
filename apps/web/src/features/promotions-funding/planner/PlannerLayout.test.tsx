@@ -65,6 +65,8 @@ let clash: unknown = { clash_count: 2, promotion_count: 2, customer_count: 1, fr
 const apiGetMock = vi.fn(async (url: string) => {
   if (url.includes('/cpor/cases/counts')) return { total_current: 5, status_counts_current: { active: 2, approved: 1, draft: 1, ended: 1 } };
   if (url.includes('/customer-calendar/clashes/summary')) return clash;
+  if (url.includes('/lineup/budget-position'))
+    return { reservation_status: 'no_lineup', reservation_coverage: { items_total: 0, items_used: 0, skipped: [] }, tracks: { money: { planned_reservation_usd: null, drawn_cpor_usd: 0 } } };
   if (url.includes('/cpor/cases')) {
     if (failMain && !url.includes('status=')) throw new Error('boom');
     if (url.includes('status=')) return { ...listPayload, items: [], total: 0 };
@@ -134,13 +136,15 @@ describe('planner layout (mock-up)', () => {
     await waitFor(() => expect(within(cards[0]).getByTestId('kpi-value')).toHaveTextContent('2'));
   });
 
-  it('shows Planned reserve and Actual support as "Not available yet" with a reason, never as a number', async () => {
+  it('shows a missing Planned reserve and Actual support as "Not available yet" with a reason, never as a number', async () => {
     renderPlanner();
     for (const key of ['reserve', 'support']) {
       const card = await screen.findByTestId(`planner-kpi-${key}`);
-      expect(card).toHaveAttribute('data-state', 'unavailable');
+      await waitFor(() => expect(card).toHaveAttribute('data-state', 'unavailable'));
       expect(within(card).getByTestId('kpi-value')).toHaveTextContent('Not available yet');
-      expect(within(card).getByTestId('kpi-caption').textContent).toMatch(/sell-through/i);
+      await waitFor(() =>
+        expect(within(card).getByTestId('kpi-caption').textContent).toMatch(key === 'reserve' ? /No line-up for \d{4}Q\d/ : /sell-through/i),
+      );
       expect(card).not.toHaveTextContent(/R\s?0|\b0\b/);
     }
   });
@@ -271,7 +275,7 @@ describe('planner layout (mock-up)', () => {
     renderPlanner();
     for (const key of ['low-stock', 'funding-gaps']) {
       const card = await screen.findByTestId(`planner-queue-card-${key}`);
-      expect(card).toHaveAttribute('data-state', 'unavailable');
+      await waitFor(() => expect(card).toHaveAttribute('data-state', 'unavailable'));
       expect(within(card).getByTestId('queue-value')).toHaveTextContent('Not available yet');
       expect(within(card).getByTestId('queue-note').textContent?.length).toBeGreaterThan(10);
     }

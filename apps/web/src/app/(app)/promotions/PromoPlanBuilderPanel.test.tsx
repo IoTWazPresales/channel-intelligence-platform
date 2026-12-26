@@ -4,8 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { PromoPlanBuilderPanel } from './PromoPlanBuilderPanel';
 
-const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
-vi.mock('@/lib/api', () => ({ apiGet: get, apiPost: post }));
+const { get, post, put } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
+vi.mock('@/lib/api', () => ({ apiGet: get, apiPost: post, apiPut: put }));
 vi.mock('@/features/tenant/useLineIdentifierPreference', () => ({
   useLineIdentifierPreference: () => ({ columns: () => [] }),
 }));
@@ -145,5 +145,48 @@ describe('create-from-planner channel and promotion type', () => {
     expect(notice).toHaveTextContent(/no promotion type is saved for this tenant/i);
     expect((screen.getByTestId('b4-channel') as HTMLInputElement).value).toBe('');
     expect((screen.getByTestId('b4-promotion-type') as HTMLInputElement).value).toBe('');
+  });
+});
+
+describe('planned reservation and promotion types', () => {
+  const withBudget = (budget_check: object, used: object = { saved: [], suggested: [] }) =>
+    get.mockImplementation(async (url: string) => {
+      if (String(url).includes('promotion-types/used')) return used;
+      if (String(url).includes('/auth/me')) return { role: 'admin' };
+      if (String(url).includes('tenant-commercial-profile')) return { cpor_channels: ['reseller'], cpor_promotion_types: [] };
+      return { lines: [draftLine], budget_check };
+    });
+
+  it('says a partial reservation is partial and names who has no terms', async () => {
+    withBudget({
+      period_label: '2026Q2',
+      reservation_status: 'partial',
+      reservation_coverage: {
+        status: 'partial', items_total: 177, items_used: 38, units_total: 9, units_used: 3,
+        skipped: [{ reason: 'missing_distributor_terms', items: 139, units: 6 }],
+        missing_distributor_terms: [{ id: 4, name: 'Distributor Four', items: 139 }],
+      },
+      tracks: { money: { status: 'partial', planned_reservation_usd: 500, drawn_cpor_usd: 900 } },
+    });
+    renderPanel();
+    await proposeFromSeed();
+    expect(screen.getByTestId('b4-reservation')).toHaveTextContent('covers 38 of 177 line-up items for 2026Q2');
+    expect(screen.getByTestId('b4-reservation')).toHaveTextContent('No terms for Distributor Four.');
+    expect(screen.queryByTestId('b4-over-budget-warn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('b4-create-case')).toBeEnabled();
+  });
+
+  it('saves a type already used on the tenant’s cases with one press, keeping the saved ones', async () => {
+    put.mockResolvedValue({});
+    withBudget({}, { saved: ['Kept'], suggested: [{ promotion_type: 'Used type', cases: 95 }] });
+    renderPanel();
+    const button = await screen.findByRole('button', { name: 'Save Used type (95 cases)' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(put).toHaveBeenCalledWith('/api/v1/auth/tenant-commercial-profile', {
+        cpor_promotion_types: ['Kept', 'Used type'],
+      }),
+    );
   });
 });

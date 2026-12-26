@@ -26,6 +26,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import NextLink from 'next/link';
 import { useMemo, useState } from 'react';
 
+import { typedRate } from '@/features/commercial-planner/commercialTerms';
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
 import {
   COMMON_SKU_COST_ISO_CODES,
@@ -130,13 +131,13 @@ export function PlannerDefaultsMaintenance() {
 
   const [custDlg, setCustDlg] = useState<'add' | 'edit' | null>(null);
   const [custPick, setCustPick] = useState<CustomerPick | null>(null);
-  const [custMargin, setCustMargin] = useState('0.12');
-  const [custRebate, setCustRebate] = useState('0.03');
+  const [custMargin, setCustMargin] = useState('');
+  const [custRebate, setCustRebate] = useState('');
   const [editCustId, setEditCustId] = useState<number | null>(null);
 
   const [distDlg, setDistDlg] = useState<'add' | 'edit' | null>(null);
   const [distPick, setDistPick] = useState<DistributorPick | null>(null);
-  const [distMargin, setDistMargin] = useState('0.08');
+  const [distMargin, setDistMargin] = useState('');
   const [editDistId, setEditDistId] = useState<number | null>(null);
 
   const [skuDlg, setSkuDlg] = useState<'add' | 'edit' | null>(null);
@@ -319,7 +320,7 @@ export function PlannerDefaultsMaintenance() {
       <Paper sx={{ p: 2 }}>
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.5 }}>
           <Typography variant="subtitle1">Customer commercial terms</Typography>
-          <Button size="small" variant="contained" onClick={() => { setCustDlg('add'); setEditCustId(null); setCustPick(null); setCustMargin('0.12'); setCustRebate('0.03'); }}>
+          <Button size="small" variant="contained" onClick={() => { setCustDlg('add'); setEditCustId(null); setCustPick(null); setCustMargin(''); setCustRebate(''); }}>
             Add
           </Button>
         </Stack>
@@ -370,7 +371,7 @@ export function PlannerDefaultsMaintenance() {
       <Paper sx={{ p: 2 }}>
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.5 }}>
           <Typography variant="subtitle1">Distributor commercial terms</Typography>
-          <Button size="small" variant="contained" onClick={() => { setDistDlg('add'); setEditDistId(null); setDistPick(null); setDistMargin('0.08'); }}>
+          <Button size="small" variant="contained" onClick={() => { setDistDlg('add'); setEditDistId(null); setDistPick(null); setDistMargin(''); }}>
             Add
           </Button>
         </Stack>
@@ -527,6 +528,14 @@ export function PlannerDefaultsMaintenance() {
             )}
             <TextField label="Customer margin (0-1)" value={custMargin} onChange={(e) => setCustMargin(e.target.value)} />
             <TextField label="Customer rebate (0-1)" value={custRebate} onChange={(e) => setCustRebate(e.target.value)} />
+            <Typography variant="caption" color="text.secondary">
+              Margin and rebate must both be known to save. An empty field is unknown, not 0. Proposed values with their
+              evidence are on{' '}
+              <Link component={NextLink} href="/admin/customer-commercial-terms">
+                Terms & assumptions
+              </Link>
+              .
+            </Typography>
             {saveCustomerTerm.isError ? <Alert severity="error">Save failed. Check values and duplicates.</Alert> : null}
           </Stack>
         </DialogContent>
@@ -534,7 +543,12 @@ export function PlannerDefaultsMaintenance() {
           <Button onClick={() => setCustDlg(null)}>Cancel</Button>
           <Button
             variant="contained"
-            disabled={(!custPick && editCustId == null) || saveCustomerTerm.isPending}
+            disabled={
+              (!custPick && editCustId == null) ||
+              saveCustomerTerm.isPending ||
+              typedRate(custMargin) == null ||
+              typedRate(custRebate) == null
+            }
             onClick={() => void saveCustomerTerm.mutateAsync().catch(() => undefined)}
           >
             Save
@@ -567,7 +581,7 @@ export function PlannerDefaultsMaintenance() {
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setDistDlg(null)}>Cancel</Button>
-          <Button variant="contained" disabled={!distPick || saveDistTerm.isPending} onClick={() => void saveDistTerm.mutateAsync().catch(() => undefined)}>
+          <Button variant="contained" disabled={!distPick || saveDistTerm.isPending || typedRate(distMargin) == null} onClick={() => void saveDistTerm.mutateAsync().catch(() => undefined)}>
             Save
           </Button>
         </DialogActions>

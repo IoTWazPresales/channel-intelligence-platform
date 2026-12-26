@@ -45,7 +45,14 @@ import {
   supportFromLines,
   type PlanStage,
 } from '@/features/promotions-funding/lifecycle';
-import type { CporCaseDetail, CporCaseLine, SupportBiasRead } from '@/features/promotions-funding/types';
+import {
+  budgetPositionKey,
+  budgetPositionUrl,
+  budgetUse,
+  quarterOf,
+  type BudgetPosition,
+} from '@/features/promotions-funding/reservation';
+import type { CporCaseDetail, CporCaseLine } from '@/features/promotions-funding/types';
 import {
   invalidateAfterCaseWrite,
   invalidateClashSummary,
@@ -140,11 +147,12 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
     enabled: caseId > 0,
   });
 
-  const { data: bias } = useQuery({
-    queryKey: ['cpor', 'support-bias', caseId],
-    queryFn: ({ signal }) =>
-      apiGet<SupportBiasRead>(`/api/v1/cpor/intelligence/support-bias?case_id=${caseId}`, { signal }),
-    enabled: caseId > 0,
+  // The line-up's reservation for the quarter this plan starts in, the same read as the planner's cards.
+  const budgetPeriod = data?.window_start ? quarterOf(data.window_start) : null;
+  const budget = useQuery({
+    queryKey: budgetPositionKey(budgetPeriod ?? ''),
+    queryFn: ({ signal }) => apiGet<BudgetPosition>(budgetPositionUrl(budgetPeriod!), { signal }),
+    enabled: budgetPeriod != null,
   });
 
   const editable = !!data && EDITABLE.has(data.status);
@@ -154,10 +162,15 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
   const support = data ? (data.ttl_support_zar ?? supportFromLines(lines)) : 0;
   const units = estimateQtyFromLines(lines);
   const flagCount = lines.reduce((n, l) => n + (l.flags?.length ?? 0), 0);
-  const plannedUsd = bias?.totals?.planned_usd ?? null;
-  const drawnUsd = bias?.totals?.actual_usd ?? null;
-  const budgetPct =
-    plannedUsd && plannedUsd > 0 && drawnUsd != null ? Math.round((drawnUsd / plannedUsd) * 100) : null;
+  const budgetRead = budgetUse(budget.data, budgetPeriod ?? '');
+  const budgetText = budget.isError
+    ? 'The reservation could not be loaded.'
+    : budget.isLoading
+      ? 'Loading…'
+      : budgetPeriod == null
+        ? 'This plan has no start date.'
+        : budgetRead.text;
+  const budgetPct = budgetRead.pct;
   const overBudget = budgetPct != null && budgetPct > 100;
 
   const patchLine = useMutation({
@@ -641,17 +654,12 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
           caption="Sum of line support"
         />
         <HeadlineFigure
-          label="Budget after this plan"
-          value={budgetPct == null ? '—' : `${budgetPct}%`}
+          label={budgetPeriod ? `Budget drawn, ${budgetPeriod}` : 'Budget drawn'}
+          testId="plan-budget"
+          value={budgetPct == null ? (budgetRead.status === 'partial' ? 'Partial' : '—') : `${budgetPct}%`}
           compact
           severity={overBudget ? 'bad' : budgetPct == null ? 'neutral' : 'good'}
-          caption={
-            plannedUsd == null
-              ? 'No lineup reservation for this case — not estimated'
-              : overBudget
-                ? 'Over lineup reservation — flagged, not blocked'
-                : `${bias?.reservation_source ?? 'lineup-derived'}`
-          }
+          caption={overBudget ? `Over the reservation: flagged, not blocked. ${budgetText}` : budgetText}
         />
         <HeadlineFigure
           label="On shelf today"
@@ -765,7 +773,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
             <PanelRow
               severity="neutral"
               primary="Lineup forecast & budget reservation"
-              secondary={plannedUsd == null ? 'No reservation in scope for this case' : `${bias?.reservation_source ?? 'derived_from_profit'}`}
+              secondary={budgetText}
               figure="Planning"
               onClick={() => router.push('/commercial-planner')}
             />
@@ -807,7 +815,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
               />
             ))}
             {overBudget ? (
-              <PanelRow severity="warning" primary="Budget" secondary={`Plan takes reservation to ${budgetPct}% — soft check`} />
+              <PanelRow severity="warning" primary="Budget" secondary={`${budgetPct}% of the ${budgetPeriod} reservation is drawn. Flag only.`} />
             ) : null}
             {!flagCount && !overBudget ? (
               <Stack direction="row" spacing={1} alignItems="center" sx={{ px: 1.5, py: 1 }}>

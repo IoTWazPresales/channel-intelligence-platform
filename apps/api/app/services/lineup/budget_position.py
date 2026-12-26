@@ -7,100 +7,183 @@ Planned reservation is **derived** from lineup draft lines × SKU economics (Q-0
 not loaded from historical budget facts. CPOR drawdown filters by ``pod_quarter``
 matching ``period_label`` (string join — no FK).
 
-SRP for reservation math comes from plan/lineup authoring evidence
-(``dap_evidence_local`` / ``msrp_local``), never from ``CommercialSkuAssumption``
-(which has cost + reserve % only — no SRP column).
+Margins are each customer's and distributor's own terms, and the SRP is the line-up's
+``msrp_local`` (see ``reservation_terms``).
 """
 
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
+from app.models.commercial_lineup import CommercialLineupCase, CommercialLineupLine
 from app.models.commercial_planner import CommercialSkuAssumption
 from app.models.cpor import CporCaseLine
 from app.models.lineup import FactLineupPlanItem
 from app.services import commercial_tenant_profile as tenant_profile
-from app.services.lineup.profit_reservation import compute_profit_with_reservation
-from app.services.lineup.reporting_gate import reporting_plan_items_clause
-
 from app.services.commercial_planner.lineup_period_canonical import (
     normalize_period_label,
     period_label_sql_variants,
     period_labels_equivalent,
 )
+from app.services.customer_reporting import reporting_customer_ids_select
+from app.services.lineup import reservation_terms as terms
+from app.services.lineup.reporting_gate import reporting_plan_items_clause
+
+# What the planned reservation covers. A partial one is too low by definition, so it is never
+# compared with money drawn and never blocks anything.
+RESERVATION_OK = "ok"
+RESERVATION_PARTIAL = "partial"
+RESERVATION_NOT_CONFIGURED = "not_configured"
+RESERVATION_NO_LINEUP = "no_lineup"
+
+SRP_BASIS = "commercial_lineup_msrp"
 
 
-def _positive_srp(*candidates: float | None) -> float | None:
-    """First positive SRP candidate; never fabricate."""
-    for raw in candidates:
-        if raw is None:
-            continue
-        try:
-            value = float(raw)
-        except (TypeError, ValueError):
-            continue
-        if value > 0:
-            return value
-    return None
+@dataclass(frozen=True)
+class _Item:
+    product_id: int
+    customer_id: int
+    units: float
+    period_label: str | None
+    source_id: int
 
 
-async def _srp_evidence_by_product(
-    db: AsyncSession,
-    product_ids: set[int],
-) -> dict[int, float]:
-    """Map product_id → SRP from commercial lineup evidence (dap preferred, else msrp)."""
-    if not product_ids:
-        return {}
-    from app.models.commercial_lineup import CommercialLineupLine
+def _period_labels(session: Session, column: Any, period_label: str | None) -> list[str] | None:
+    """The stored spellings of one quarter, or None for every period."""
+    if not period_label:
+        return None
+    stored = session.scalars(select(column).distinct()).all()
+    return [s for s in stored if period_labels_equivalent(s, period_label)]
 
-    stmt = (
-        select(
-            CommercialLineupLine.product_id,
-            CommercialLineupLine.dap_evidence_local,
-            CommercialLineupLine.msrp_local,
-            CommercialLineupLine.id,
-        )
+
+def _lineup_items(
+    session: Session, *, period_label: str | None, limit: int
+) -> tuple[list[_Item], bool]:
+    """Line-up plan items of the period, else its current imported line-up lines.
+
+    The period is applied in the query, before ``limit``, so an older quarter cannot push the
+    wanted one out. The second value says the limit was reached.
+    """
+    # Line-ups exist only for reporting customers: drafts of other customers are not reserved.
+    stmt = select(FactLineupPlanItem).where(reporting_plan_items_clause())
+    labels = _period_labels(session, FactLineupPlanItem.period_label, period_label)
+    rows: list[Any] = []
+    if labels != []:
+        if labels is not None:
+            stmt = stmt.where(FactLineupPlanItem.period_label.in_(labels))
+        rows = list(session.scalars(stmt.order_by(FactLineupPlanItem.id).limit(limit + 1)).all())
+    if rows:
+        return [
+            _Item(
+                int(i.product_id),
+                int(i.customer_id),
+                float(i.planned_volume_units or 0),
+                i.period_label,
+                int(i.id),
+            )
+            for i in rows[:limit]
+        ], len(rows) > limit
+
+    line, case = CommercialLineupLine, CommercialLineupCase
+    labels = _period_labels(session, case.period_label, period_label)
+    if labels == []:
+        return [], False
+    line_stmt = (
+        select(line.product_id, line.customer_id, line.quantity_units, case.period_label, line.id)
+        .join(case, case.id == line.case_id)
         .where(
-            CommercialLineupLine.product_id.in_(tuple(product_ids)),
+            case.superseded_by_case_id.is_(None),
+            line.product_id.is_not(None),
+            line.customer_id.in_(reporting_customer_ids_select()),
         )
-        .order_by(CommercialLineupLine.id.desc())
     )
-    out: dict[int, float] = {}
-    for pid, dap, msrp, _lid in (await db.execute(stmt)).all():
-        if pid is None:
-            continue
-        key = int(pid)
-        if key in out:
-            continue
-        srp = _positive_srp(
-            float(dap) if dap is not None else None,
-            float(msrp) if msrp is not None else None,
-        )
-        if srp is not None:
-            out[key] = srp
-    return out
+    if labels is not None:
+        line_stmt = line_stmt.where(case.period_label.in_(labels))
+    found = session.execute(line_stmt.order_by(line.id).limit(limit + 1)).all()
+    return [
+        _Item(int(pid), int(cid), float(qty or 0), label, int(lid))
+        for pid, cid, qty, label, lid in found[:limit]
+    ], len(found) > limit
 
 
-async def derive_planned_reservations_from_lineup(
-    db: AsyncSession,
+def derive_planned_reservations_sync(
+    session: Session,
     *,
     period_label: str | None = None,
     limit: int = 5000,
-) -> list[dict[str, Any]]:
-    """Build planned reservation rows from draft lineup items, else commercial lineup lines.
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The planned reservation of a period: one row per calculated item, plus what it covers.
 
-    Returns planned rows. Skip diagnostics are attached on the list via
-    ``__dict__``-style attribute ``_derive_diagnostics`` for ``build_budget_position``.
-    Prefer :func:`derive_planned_reservations_with_diagnostics` when callers need counts.
+    The one calculation behind the budget position and the planner's budget check. Margins come
+    from the customer's and distributor's own terms (``reservation_terms``). An item with a missing
+    input is skipped and counted under one reason; every customer and distributor without terms is
+    named, whatever reason their items were skipped for.
     """
-    planned, _diag = await derive_planned_reservations_with_diagnostics(
-        db, period_label=period_label, limit=limit
-    )
-    return planned
+    items, limit_reached = _lineup_items(session, period_label=period_label, limit=limit)
+    inputs = terms.load_reservation_inputs(session, [(i.customer_id, i.product_id) for i in items])
+    planned: list[dict[str, Any]] = []
+    skipped: dict[str, dict[str, Any]] = {}
+    no_customer_terms: Counter[int] = Counter()
+    no_distributor_terms: Counter[int] = Counter()
+    for item in items:
+        if item.customer_id not in inputs.customer_terms:
+            no_customer_terms[item.customer_id] += 1
+        for did in inputs.distributor_margin(item.customer_id, item.product_id).missing_ids:
+            no_distributor_terms[did] += 1
+        economics, reason = terms.reserve_item(
+            inputs, customer_id=item.customer_id, product_id=item.product_id, units=item.units
+        )
+        if economics is None:
+            entry = skipped.setdefault(str(reason), {"reason": reason, "items": 0, "units": 0.0})
+            entry["items"] += 1
+            entry["units"] = round(entry["units"] + item.units, 4)
+            continue
+        planned.append(
+            {
+                "product_id": item.product_id,
+                "customer_id": item.customer_id,
+                "reserved_amount": float(economics["reservation"]["total"]),
+                "revenue": float(economics["oem_sell_in_per_unit"]) * item.units,
+                "units": item.units,
+                "source_line_id": item.source_id,
+                "period_label": item.period_label,
+                "target_srp_local": economics["planned_srp_local"],
+                "srp_source": SRP_BASIS,
+            }
+        )
+
+    if not items:
+        status = RESERVATION_NO_LINEUP
+    elif not planned:
+        status = RESERVATION_NOT_CONFIGURED
+    elif skipped or limit_reached:
+        status = RESERVATION_PARTIAL
+    else:
+        status = RESERVATION_OK
+
+    def _named(counts: Counter[int], names: dict[int, str]) -> list[dict[str, Any]]:
+        rows = [{"id": i, "name": names.get(i), "items": n} for i, n in counts.items()]
+        return sorted(rows, key=lambda r: (-r["items"], str(r["name"])))
+
+    return planned, {
+        "status": status,
+        "items_total": len(items),
+        "items_used": len(planned),
+        "units_total": round(sum(i.units for i in items), 4),
+        "units_used": round(sum(p["units"] for p in planned), 4),
+        "limit_reached": limit_reached,
+        "skipped": sorted(skipped.values(), key=lambda r: -r["items"]),
+        "missing_customer_terms": _named(no_customer_terms, inputs.customer_names),
+        "missing_distributor_terms": _named(no_distributor_terms, inputs.distributor_names),
+        "srp_basis": SRP_BASIS,
+    }
 
 
 async def derive_planned_reservations_with_diagnostics(
@@ -109,143 +192,10 @@ async def derive_planned_reservations_with_diagnostics(
     period_label: str | None = None,
     limit: int = 5000,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Build planned reservations + skip diagnostics (missing SKU / missing SRP)."""
-    diagnostics: dict[str, Any] = {
-        "skipped_missing_sku": 0,
-        "skipped_missing_srp": 0,
-        "skipped_zero_qty": 0,
-        "srp_basis": "commercial_lineup_dap_or_msrp",
-        "note": (
-            "SRP from lineup authoring evidence only; "
-            "CommercialSkuAssumption has no target_srp_local"
-        ),
-    }
-
-    # Line-ups exist only for reporting customers: drafts of other customers are not reserved.
-    stmt = select(FactLineupPlanItem).where(reporting_plan_items_clause()).limit(limit)
-    items = list((await db.scalars(stmt)).all())
-    if period_label:
-        want = normalize_period_label(period_label)
-        items = [i for i in items if period_labels_equivalent(i.period_label, want)]
-
-    product_ids: set[int] = set()
-    # (product_id, customer_id, qty, period_label, source_id, srp_or_none)
-    raw_lines: list[tuple[int | None, int | None, float, str | None, int | None, float | None]] = []
-
-    if items:
-        for item in items:
-            product_ids.add(int(item.product_id))
-            raw_lines.append(
-                (
-                    int(item.product_id),
-                    int(item.customer_id),
-                    float(item.planned_volume_units or 0),
-                    item.period_label,
-                    int(item.id),
-                    None,  # resolve via commercial lineup evidence below
-                )
-            )
-        srp_by_pid = await _srp_evidence_by_product(db, product_ids)
-        raw_lines = [
-            (pid, cid, qty, plabel, source_id, srp_by_pid.get(pid) if pid is not None else None)
-            for pid, cid, qty, plabel, source_id, _ in raw_lines
-        ]
-    else:
-        # Fallback: commercial lineup (imported) — still no historical budget facts.
-        from app.models.commercial_lineup import CommercialLineupCase, CommercialLineupLine
-
-        case_stmt = select(CommercialLineupCase.id, CommercialLineupCase.period_label)
-        cases = list((await db.execute(case_stmt.limit(200))).all())
-        if period_label:
-            cases = [(cid, pl) for cid, pl in cases if period_labels_equivalent(pl, period_label)]
-        case_period = {int(cid): plabel for cid, plabel in cases}
-        if case_period:
-            line_stmt = select(CommercialLineupLine).where(
-                CommercialLineupLine.case_id.in_(tuple(case_period.keys())),
-                CommercialLineupLine.product_id.isnot(None),
-            ).limit(limit)
-            for line in (await db.scalars(line_stmt)).all():
-                pid = int(line.product_id) if line.product_id is not None else None
-                if pid is None:
-                    continue
-                product_ids.add(pid)
-                srp = _positive_srp(
-                    float(line.dap_evidence_local) if line.dap_evidence_local is not None else None,
-                    float(line.msrp_local) if line.msrp_local is not None else None,
-                )
-                raw_lines.append(
-                    (
-                        pid,
-                        int(line.customer_id) if line.customer_id is not None else None,
-                        float(line.quantity_units or 0),
-                        case_period.get(int(line.case_id)),
-                        int(line.id),
-                        srp,
-                    )
-                )
-
-    if not raw_lines:
-        return [], diagnostics
-
-    sku_by_pid: dict[int, CommercialSkuAssumption] = {}
-    if product_ids:
-        for sku in (
-            await db.scalars(
-                select(CommercialSkuAssumption).where(
-                    CommercialSkuAssumption.product_id.in_(tuple(product_ids))
-                )
-            )
-        ).all():
-            sku_by_pid[int(sku.product_id)] = sku
-
-    # Lineup rows carry no tenant id; the lineup reads the default tenant profile.
-    margins = tenant_profile.profit_reservation_margins("default")
-    diagnostics["profit_reservation_margins_not_configured"] = margins is None
-    diagnostics["skipped_margins_not_configured"] = 0
-
-    planned: list[dict[str, Any]] = []
-    for product_id, customer_id, qty, plabel, source_id, srp in raw_lines:
-        if product_id is None or qty <= 0:
-            diagnostics["skipped_zero_qty"] += 1
-            continue
-        sku = sku_by_pid.get(product_id)
-        if sku is None:
-            diagnostics["skipped_missing_sku"] += 1
-            continue
-        if srp is None or srp <= 0:
-            diagnostics["skipped_missing_srp"] += 1
-            continue
-        if margins is None:
-            diagnostics["skipped_margins_not_configured"] += 1
-            continue
-        economics = compute_profit_with_reservation(
-            net_requirement_units=qty,
-            target_srp_local=float(srp),
-            promo_srp_local=None,
-            controlled_cost_amount=float(sku.controlled_cost_amount),
-            reserve_total_pct=float(sku.reserve_total_pct),
-            promo_reserve_split_pct=float(sku.promo_reserve_split_pct),
-            customer_margin_pct=margins["customer_margin_pct"],
-            customer_rebate_pct=margins["customer_rebate_pct"],
-            distributor_margin_pct=margins["distributor_margin_pct"],
-            vat_rate_pct=float(sku.vat_rate_pct),
-            fx_plan_currency_per_cost_currency=float(sku.fx_plan_currency_per_cost_currency),
-        )
-        reserved = float((economics.get("reservation") or {}).get("total") or 0)
-        revenue = float(economics.get("oem_sell_in_per_unit") or 0) * qty
-        planned.append(
-            {
-                "product_id": product_id,
-                "customer_id": customer_id,
-                "reserved_amount": reserved,
-                "revenue": revenue,
-                "source_line_id": source_id,
-                "period_label": plabel,
-                "target_srp_local": float(srp),
-                "srp_source": "commercial_lineup_evidence",
-            }
-        )
-    return planned, diagnostics
+    """Async entry to :func:`derive_planned_reservations_sync`."""
+    return await db.run_sync(
+        lambda sync: derive_planned_reservations_sync(sync, period_label=period_label, limit=limit)
+    )
 
 
 async def build_budget_position(
@@ -262,17 +212,14 @@ async def build_budget_position(
     """
     planned = list(planned_reservations or [])
     derived = False
-    derive_diag: dict[str, Any] = {
-        "skipped_missing_sku": 0,
-        "skipped_missing_srp": 0,
-        "skipped_zero_qty": 0,
-    }
+    coverage: dict[str, Any] | None = None
     if auto_derive_from_lineup and not planned:
-        planned, derive_diag = await derive_planned_reservations_with_diagnostics(
+        planned, coverage = await derive_planned_reservations_with_diagnostics(
             db, period_label=period_label
         )
         derived = bool(planned)
 
+    reservation_status = coverage["status"] if coverage is not None else RESERVATION_OK
     reserved_money = sum(float(p.get("reserved_amount") or 0) for p in planned)
     planned_revenue = sum(float(p.get("revenue") or 0) for p in planned)
     reserved_pct = (reserved_money / planned_revenue) if planned_revenue > 0 else None
@@ -312,8 +259,10 @@ async def build_budget_position(
         drawn_zar_f = 0.0
         line_count = 0
 
-    remaining_money = reserved_money - drawn_usd_f
-    money_util = (drawn_usd_f / reserved_money) if reserved_money > 0 else None
+    # A partial reservation is too low, so comparing it with money drawn would be false.
+    comparable = reservation_status == RESERVATION_OK and bool(planned)
+    remaining_money = reserved_money - drawn_usd_f if comparable else None
+    money_util = (drawn_usd_f / reserved_money) if comparable and reserved_money > 0 else None
 
     try:
         sku_n = int(
@@ -323,16 +272,19 @@ async def build_budget_position(
     except Exception:
         sku_n = 0
 
-    if reserved_money > 0 and drawn_usd_f > reserved_money:
+    skip_reasons = {row["reason"] for row in (coverage or {}).get("skipped", [])}
+    if reservation_status == RESERVATION_PARTIAL:
+        money_status = RESERVATION_PARTIAL
+    elif reserved_money > 0 and drawn_usd_f > reserved_money:
         money_status = "over"
     elif reserved_money > 0:
         money_status = "ok"
     elif sku_n == 0:
         money_status = "missing_sku_economics"
-    elif int(derive_diag.get("skipped_margins_not_configured") or 0) > 0 and not planned:
-        money_status = "profit_reservation_margins_not_configured"
-    elif int(derive_diag.get("skipped_missing_srp") or 0) > 0 and not planned:
+    elif skip_reasons == {terms.MISSING_SRP}:
         money_status = "missing_srp"
+    elif reservation_status == RESERVATION_NOT_CONFIGURED:
+        money_status = RESERVATION_NOT_CONFIGURED
     else:
         money_status = "no_planned_reservation"
 
@@ -348,10 +300,10 @@ async def build_budget_position(
         "tenant_profile": profile,
         "tracks": {
             "money": {
-                "planned_reservation_usd": round(reserved_money, 4),
+                "planned_reservation_usd": round(reserved_money, 4) if planned else None,
                 "drawn_cpor_usd": round(drawn_usd_f, 4),
                 "drawn_cpor_zar_display": round(drawn_zar_f, 4),
-                "remaining_usd": round(remaining_money, 4),
+                "remaining_usd": None if remaining_money is None else round(remaining_money, 4),
                 "utilisation": money_util,
                 "status": money_status,
                 "binding": tenant_profile.CONSTRAINT_AXIS in ("money", "dual"),
@@ -367,7 +319,8 @@ async def build_budget_position(
         "sku_assumption_count": sku_n,
         "planned_line_count": len(planned),
         "planned_from_lineup_derived": derived,
-        "derive_diagnostics": derive_diag,
+        "reservation_status": reservation_status,
+        "reservation_coverage": coverage,
         "drawn_source": drawn_source if cpor_ok else "case_lines",
         "basis": (
             "planned=fact_lineup_plan_item×SKU economics×lineup SRP evidence (Q-002); "

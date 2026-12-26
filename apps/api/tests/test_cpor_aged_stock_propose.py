@@ -203,9 +203,10 @@ def test_evidence_is_sellthrough_only_and_keeps_cover_grains_apart():
 
     class Session:
         def __init__(self):
-            # Window cutoff, then the window rows. Nothing else is read.
+            # Reported weeks, first week seen, then the window rows. Nothing else is read.
             self.plan = [
                 _Result(rows=[(d,) for d in reversed(weeks)]),
+                _Result(rows=[(81, weeks[0])]),
                 _Result(rows=[(81, d, "week", "weekly", 1, 40, "North") for d in weeks]),
             ]
 

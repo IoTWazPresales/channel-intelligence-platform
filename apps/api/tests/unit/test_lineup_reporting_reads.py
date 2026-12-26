@@ -66,6 +66,11 @@ class _AsyncSession:
     def __init__(self) -> None:
         self.statements: list[Any] = []
 
+    async def run_sync(self, fn: Any) -> Any:
+        sync = _SyncSession()
+        sync.statements = self.statements
+        return fn(sync)
+
     async def execute(self, stmt: Any, *_a: Any, **_k: Any) -> _Rows:
         self.statements.append(stmt)
         return _Rows()
@@ -141,23 +146,11 @@ def test_budget_position_derivation_carries_reporting_predicate():
     _assert_reporting_only(reads[0])
 
 
-def test_planned_reservation_sync_reads_no_lineup_at_all():
-    """Warren 2026-11-19 (lane L4): the promotion planner is sell-through only.
-
-    ``derive_planned_reservation_sync`` used to read ``fact_lineup_plan_item`` (and carried the
-    reporting-customer restriction). It no longer reads any line-up: the planned reservation is
-    "not available" (see tests/unit/test_planner_sellthrough_sources.py). The reporting
-    restriction on the line-up screens and the async budget position is covered above.
-    """
+def test_planned_reservation_sync_carries_the_reporting_predicate():
+    """The planner's budget check reads the line-up again (Warren 2026-12-26), reporting only."""
     session = _SyncSession()
     out = promo_plan_builder.derive_planned_reservation_sync(session, limit=123)
-    assert session.statements == []
-    assert out["available"] is False
+    (sql,) = _plan_item_reads(session.statements)
+    _assert_reporting_only(sql)
+    assert out["available"] is False and out["status"] == "no_lineup"
     assert out["planned_reservation_usd"] is None
-
-
-def test_planned_reservation_sync_with_period_label_reads_nothing():
-    session = _SyncSession()
-    promo_plan_builder.derive_planned_reservation_sync(session, period_label="2026Q2")
-    assert _plan_item_reads(session.statements) == []
-    assert session.statements == []

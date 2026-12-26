@@ -203,19 +203,15 @@ def test_earlier_cases_and_lineups_are_not_a_product_source():
     assert not hasattr(builder, "PRODUCT_SET_CUSTOMER_HISTORY")
 
 
-# 2 + 3. planned reservation: no line-up, no SKU assumption -----------------------------------
+# 2 + 3. planned reservation: the line-up's own, never a line figure ----------------------------
 
 
-def test_planned_reservation_reads_nothing_and_says_not_available():
-    session = FakeSession({})
-    out = builder.derive_planned_reservation_sync(session, period_label="2026Q2", limit=50)
-    assert session.statements == []
-    assert out["available"] is False
+def test_planned_reservation_with_no_lineup_is_missing_not_zero():
+    out = builder.derive_planned_reservation_sync(FakeSession({}), period_label="2026Q2", limit=50)
+    assert out["available"] is False and out["status"] == "no_lineup"
     assert out["planned_reservation_usd"] is None
     assert out["planned_revenue_usd"] is None
-    assert out["reason"] == builder.RESERVATION_NOT_AVAILABLE
     assert out["from_lineup_derived"] is False
-    assert out["planned_line_count"] == 0
 
 
 def test_srp_evidence_and_lineup_price_helpers_are_gone():
@@ -364,6 +360,17 @@ def _draft(monkeypatch: pytest.MonkeyPatch, session: FakeSession, **kw: Any) -> 
     import app.services.budget_ledger as ledger
 
     monkeypatch.setattr(ledger, "used_usd", lambda *_a, **_k: None)
+    # The budget check reads the line-up on purpose; these tests are about the line figures.
+    monkeypatch.setattr(
+        builder,
+        "derive_planned_reservation_sync",
+        lambda *_a, **_k: {
+            "planned_reservation_usd": None,
+            "planned_revenue_usd": None,
+            "status": "no_lineup",
+            "coverage": {"items_total": 0},
+        },
+    )
     return builder.build_promo_plan_draft(
         session, customer_id=3, period_label="2026Q2", tenant_id="tenant-a", **kw
     )
@@ -425,9 +432,7 @@ def test_draft_budget_check_says_the_reservation_is_not_available(monkeypatch):
     assert out["budget_check"]["planned_from_lineup_derived"] is False
     assert out["budget_check"]["over_budget_warn"] is False
     assert out["budget_check"]["create_blocked"] is False
-    assert (
-        out["budget_check"]["reservation_not_available_reason"] == builder.RESERVATION_NOT_AVAILABLE
-    )
+    assert out["budget_check"]["reservation_status"] == "no_lineup"
 
 
 def test_an_operator_entered_reservation_is_still_honoured(monkeypatch):
@@ -436,6 +441,7 @@ def test_an_operator_entered_reservation_is_still_honoured(monkeypatch):
     money = out["budget_check"]["tracks"]["money"]
     assert money["status"] == "ok"
     assert money["planned_reservation_usd"] == pytest.approx(1000.0)
+    assert out["budget_check"]["reservation_status"] == "typed"
 
 
 def test_suggested_quantity_blends_run_rate_and_cover_surplus_only():

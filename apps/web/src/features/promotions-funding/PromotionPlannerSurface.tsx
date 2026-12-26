@@ -49,6 +49,13 @@ import { formatDualMoneyLine } from '@/features/cpor/fxDisplay';
 import { fmtCompact, fmtInt } from '@/features/promotions-funding/format';
 import { FundingChrome } from '@/features/promotions-funding/FundingChrome';
 import {
+  budgetPositionKey,
+  budgetPositionUrl,
+  budgetUse,
+  quarterOf,
+  type BudgetPosition,
+} from '@/features/promotions-funding/reservation';
+import {
   countPlanning,
   LIFECYCLE_STAGES,
   ORIGIN_LABEL,
@@ -57,6 +64,7 @@ import {
   stageTone,
   type PlanStage,
 } from '@/features/promotions-funding/lifecycle';
+import { UsedPromotionTypes } from '@/features/promotions-funding/UsedPromotionTypes';
 import { PlanWorkspace } from '@/features/promotions-funding/PlanWorkspace';
 import {
   awaitingCountUrl,
@@ -465,6 +473,21 @@ function PlannerList({
       ? null
       : PLANNING_STAGES.reduce((n, st) => n + (statusCount(baseCounts, st) ?? 0), 0);
   const liveCount = statusCount(baseCounts, 'active');
+  // The line-up's planned reservation for the current quarter. A partial one is labelled and never compared.
+  const reservePeriod = quarterOf(today);
+  const budget = useQuery({
+    queryKey: budgetPositionKey(reservePeriod),
+    queryFn: ({ signal }) => apiGet<BudgetPosition>(budgetPositionUrl(reservePeriod), { signal }),
+  });
+  const reserve = budgetUse(budget.data, reservePeriod);
+  const reserveState = budget.isLoading
+    ? 'loading'
+    : budget.isError
+      ? 'empty'
+      : reserve.planned == null
+        ? 'unavailable'
+        : 'ready';
+  const retryBudget = budget.isError ? () => void budget.refetch() : undefined;
   const queueCards: PlannerQueueCard[] = [
     {
       key: 'overdue',
@@ -489,9 +512,18 @@ function PlannerList({
     {
       key: 'funding-gaps',
       label: 'Funding gaps',
-      value: null,
-      state: 'unavailable',
-      caption: 'Needs the planned reserve, which is being rebuilt on customer sell-through; no gap is computed yet.',
+      value: reserve.gap == null ? null : fmtCompact(reserve.gap, 'USD'),
+      state: reserveState === 'ready' && reserve.gap == null ? 'unavailable' : reserveState,
+      tone: 'warning',
+      caption:
+        reserveState === 'empty'
+          ? 'Could not be loaded. Click to retry.'
+          : reserve.gap != null
+            ? `Support drawn above the ${reservePeriod} reservation.`
+            : reserve.status === 'partial'
+              ? `The ${reservePeriod} reservation is partial, so a gap would be false.`
+              : 'Needs a full reservation. Planned reserve says what is missing.',
+      onClick: retryBudget,
     },
     {
       key: 'evidence',
@@ -616,8 +648,12 @@ function PlannerList({
             <PlannerKpiCard
               testId="planner-kpi-reserve"
               label="Planned reserve"
-              state="unavailable"
-              caption="Needs the planned reserve from customer sell-through price, cost and units, which is being rebuilt; no total is shown."
+              value={fmtCompact(reserve.planned, 'USD')}
+              unit={reserve.status === 'partial' ? 'partial' : undefined}
+              severity={reserve.status === 'partial' ? 'warn' : 'neutral'}
+              state={reserveState}
+              caption={reserve.text}
+              onClick={retryBudget}
             />
             <PlannerKpiCard
               testId="planner-kpi-support"
@@ -1246,6 +1282,7 @@ function CreateCaseDialog({
           {notConfiguredCodes(create.error).length ? (
             <TenantConfigNotice codes={notConfiguredCodes(create.error)} />
           ) : null}
+          <UsedPromotionTypes />
           <EntitySearchAutocomplete<CustomerPick>
             label="Customer"
             value={cust}

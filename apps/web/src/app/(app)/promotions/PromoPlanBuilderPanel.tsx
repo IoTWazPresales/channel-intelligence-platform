@@ -20,6 +20,13 @@ import { useCallback, useMemo, useState } from 'react';
 import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
 import { invalidateAfterCaseWrite } from '@/features/promotions-funding/calendarClashKeys';
+import { fmtMoney } from '@/features/promotions-funding/format';
+import {
+  reservationText,
+  type ReservationCoverage,
+  type ReservationStatus,
+} from '@/features/promotions-funding/reservation';
+import { UsedPromotionTypes } from '@/features/promotions-funding/UsedPromotionTypes';
 import { useLineIdentifierPreference } from '@/features/tenant/useLineIdentifierPreference';
 import { TenantConfigNotice, userFacingError } from '@/features/workbench-ui/TenantConfigNotice';
 import { apiGet, apiPost } from '@/lib/api';
@@ -53,7 +60,9 @@ type DraftPayload = {
     planned_from_lineup_derived?: boolean;
     reservation_source?: string;
     drawn_source?: string;
-    reservation_not_available_reason?: string | null;
+    reservation_status?: ReservationStatus;
+    reservation_coverage?: ReservationCoverage | null;
+    period_label?: string | null;
     tracks?: {
       money?: { status?: string; planned_reservation_usd?: number | null; drawn_cpor_usd?: number };
     };
@@ -368,6 +377,7 @@ export function PromoPlanBuilderPanel() {
           ]}
         />
       ) : null}
+      <UsedPromotionTypes />
       {seedKeepsOwn ? (
         <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }} data-testid="b4-seed-keeps-channel">
           A seed case keeps its own channel and type.
@@ -562,12 +572,21 @@ export function PromoPlanBuilderPanel() {
             Lines: {rows.length} · source: {productSetSource ?? '—'} · budget status{' '}
             {String(budgetCheck?.tracks?.money?.status ?? '—')} · planned reservation USD{' '}
             {budgetCheck?.tracks?.money?.planned_reservation_usd == null
-              ? 'Not available yet (it needs line-up units and SKU assumptions, not sell-through)'
-              : String(budgetCheck.tracks.money.planned_reservation_usd)}{' '}
+              ? 'Not available yet'
+              : fmtMoney(budgetCheck.tracks.money.planned_reservation_usd)}{' '}
             ·{' '}
             {budgetCheck?.drawn_source === 'budget_ledger' ? 'ledger drawn' : 'drawn'} USD{' '}
-            {String(budgetCheck?.tracks?.money?.drawn_cpor_usd ?? 0)} · dirty cells survive Refresh
+            {fmtMoney(budgetCheck?.tracks?.money?.drawn_cpor_usd)} · typed cells survive Refresh
           </Typography>
+          {budgetCheck?.reservation_status ? (
+            <Typography variant="caption" color="text.secondary" component="div" data-testid="b4-reservation" sx={{ mb: 1 }}>
+              {reservationText(
+                budgetCheck.reservation_status,
+                budgetCheck.reservation_coverage,
+                budgetCheck.period_label ?? periodLabel,
+              )}
+            </Typography>
+          ) : null}
           <EnterpriseDataGrid
             rowData={rows}
             columnDefs={colDefs}

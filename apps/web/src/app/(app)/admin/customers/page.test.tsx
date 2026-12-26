@@ -405,7 +405,11 @@ describe('AdminCustomersPage phase1 behaviors', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open' }));
     fireEvent.click(await screen.findByTestId('customer-terms-create'));
     const dlg = await screen.findByRole('dialog', { name: /Create commercial terms/i });
+    // Nothing is pre-filled: with the rebate still unknown the terms cannot be saved.
+    expect((within(dlg).getByLabelText(/Rebate/i) as HTMLInputElement).value).toBe('');
     fireEvent.change(within(dlg).getByLabelText(/Customer margin/i), { target: { value: '0.11' } });
+    expect(within(dlg).getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.change(within(dlg).getByLabelText(/Rebate/i), { target: { value: '0.03' } });
     fireEvent.click(within(dlg).getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(mockState.apiPostMock).toHaveBeenCalledWith('/api/v1/commercial-planner/customer-terms', {

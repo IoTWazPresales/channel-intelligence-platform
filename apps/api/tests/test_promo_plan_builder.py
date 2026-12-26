@@ -109,14 +109,10 @@ def test_build_promo_plan_draft_case_not_found(monkeypatch):
 def _reservation_stub():
     return {
         "available": False,
-        "reason": "reservation_needs_lineup_and_sku_assumptions_not_in_sellthrough",
+        "status": "no_lineup",
+        "coverage": {"status": "no_lineup", "items_total": 0, "items_used": 0, "skipped": []},
         "planned_reservation_usd": None,
         "planned_revenue_usd": None,
-        "planned_line_count": 0,
-        "sku_assumption_count": None,
-        "skipped_missing_sku": 0,
-        "skipped_missing_srp": 0,
-        "reservation_source": "derived_from_profit",
         "from_lineup_derived": False,
     }
 

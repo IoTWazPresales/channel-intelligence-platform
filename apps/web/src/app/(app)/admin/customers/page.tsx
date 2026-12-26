@@ -1186,7 +1186,11 @@ function AdminCustomersPageContent() {
               </Button>
             ) : null}
             <Divider sx={{ my: 1 }} />
-            <CustomerCommercialTermsPanel customerId={selectedRow.id} customerCode={selectedRow.customer_code} />
+            <CustomerCommercialTermsPanel
+              customerId={selectedRow.id}
+              customerCode={selectedRow.customer_code}
+              customerName={selectedRow.customer_name}
+            />
             <Typography variant="subtitle2" sx={{ pt: 1 }}>
               Locations
             </Typography>

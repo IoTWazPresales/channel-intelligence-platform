@@ -4,12 +4,11 @@ Compose is the primary surface. Optional create-from-draft writes a **draft** CP
 via the existing case/line path (no parallel economics ledger). Create carries operator
 edits (D-051–D-053).
 
-Sell-through only (Warren 2026-11-19: "strictly sell-through for everything, drop the rest").
-Price, cost, stock and expected units for the planner come from the customer's own
-``fact_customer_sellthrough`` rows and nothing else; see ``planner_sellthrough`` for the
-definitions. Line-ups, demand forecasts, listings, competitor prices, distributor cover,
-shipments, buy plans, distributor sell-out, SKU assumptions and earlier cases are not read here.
-A figure sell-through does not carry is returned as missing with a reason.
+Price, cost, stock and expected units for a line come from the customer's own
+``fact_customer_sellthrough`` rows; see ``planner_sellthrough`` for the definitions. A figure
+sell-through does not carry is returned as missing with a reason. The planned reservation of the
+budget check is the line-up's own (``lineup.budget_position``), with what it covers. See
+``docs/specs/PLANNER_INTELLIGENCE.md``.
 """
 
 from __future__ import annotations
@@ -25,7 +24,6 @@ from app.models.cpor import CporCase, CporCaseLine
 from app.models.customer_report_config import CustomerReportConfig
 from app.models.dimensions import DimCompetitorBrand, DimCompetitorProduct, DimCustomer, DimProduct
 from app.models.facts import FactCompetitorMapping, FactCompetitorPrice
-from app.services.cpor.line_file_values import line_srp
 from app.services import commercial_tenant_profile as tenant_profile
 from app.services.commercial_planner.lineup_period_canonical import (
     normalize_period_label,
@@ -35,10 +33,15 @@ from app.services.commercial_planner.lineup_period_canonical import (
 )
 from app.services.cpor import planner_sellthrough
 from app.services.cpor.intake_weighted_mac import suggest_sellthrough_mac
+from app.services.cpor.line_file_values import line_srp
 from app.services.cpor.promotion_type_vocab import (
     DEFAULT_CUSTOMER_PROMOTION_TYPE,
     require_channel,
     require_promotion_type,
+)
+from app.services.lineup.budget_position import (
+    RESERVATION_PARTIAL,
+    derive_planned_reservations_sync,
 )
 from app.services.lineup.cover_policy import resolve_target_cover_weeks_sync
 from app.services.store_dc.rules import (
@@ -67,9 +70,8 @@ PRODUCT_SET_EXPLICIT = "line_specs"
 # A proposed plan is a customer promotion: the first customer sell-through type from the vocabulary
 # (Warren: "Correct, Sell through, sell out is disti to reseller and is still valuable but not here.").
 DEFAULT_PROPOSAL_PROMOTION_TYPE = DEFAULT_CUSTOMER_PROMOTION_TYPE
-# The planned reservation needs a line-up's planned units and the SKU's reserve percentages.
-# Customer sell-through carries neither, so there is no sell-through-only reservation.
-RESERVATION_NOT_AVAILABLE = "reservation_needs_lineup_and_sku_assumptions_not_in_sellthrough"
+# The operator typed the planned support, so the line-up reservation is not used.
+RESERVATION_TYPED = "typed"
 MONEY_STATUS_NOT_AVAILABLE = "not_available"
 
 
@@ -177,29 +179,21 @@ def derive_planned_reservation_sync(
     period_label: str | None = None,
     limit: int = 5000,
 ) -> dict[str, Any]:
-    """Planned reservation for the budget check: not available from customer sell-through.
+    """Planned reservation for the budget check: the budget position's own calculation, totalled.
 
-    The reservation was built from line-up planned units and SKU assumptions (reserve
-    percentages, controlled cost). Warren's rule is that the planner uses customer sell-through
-    only, and sell-through carries neither. Nothing is read and nothing is invented: the result
-    says so and every amount is ``None``, never ``0``.
-
-    What the caller shows: the planned reservation and the remaining budget as "Not available
-    yet", with ``reason``. Money already drawn is still shown. A planned support figure typed by
-    the operator is used as entered, and then the budget check runs on it.
+    ``status`` is ``ok``, ``partial``, ``not_configured`` or ``no_lineup`` and ``coverage`` says
+    which items were left out and why. With nothing calculated every amount is ``None``, never 0.
     """
-    del session, period_label, limit
+    planned, coverage = derive_planned_reservations_sync(
+        session, period_label=period_label, limit=limit
+    )
     return {
-        "available": False,
-        "reason": RESERVATION_NOT_AVAILABLE,
-        "planned_reservation_usd": None,
-        "planned_revenue_usd": None,
-        "planned_line_count": 0,
-        "sku_assumption_count": None,
-        "skipped_missing_sku": 0,
-        "skipped_missing_srp": 0,
-        "reservation_source": tenant_profile.RESERVATION_SOURCE,
-        "from_lineup_derived": False,
+        "available": bool(planned),
+        "status": coverage["status"],
+        "coverage": coverage,
+        "planned_reservation_usd": sum(p["reserved_amount"] for p in planned) if planned else None,
+        "planned_revenue_usd": sum(p["revenue"] for p in planned) if planned else None,
+        "from_lineup_derived": bool(planned),
     }
 
 
@@ -788,12 +782,22 @@ def build_promo_plan_draft(
     del comparable_limit
     comparables = {"items": [], "error": "not_a_sellthrough_source", "same_customer_only": True}
 
-    derived = derive_planned_reservation_sync(session, period_label=period_label)
-    # Only a figure the operator typed is a planned reservation. None means not available.
-    reserved: float | None = float(planned_support_usd) if planned_support_usd is not None else None
+    # A planned support the operator typed wins. None means nothing could be calculated.
+    reserved: float | None
     planned_rev: float | None = (
         float(planned_revenue_usd) if planned_revenue_usd is not None else None
     )
+    reservation_coverage: dict[str, Any] | None = None
+    if planned_support_usd is not None:
+        reserved = float(planned_support_usd)
+        reservation_status = RESERVATION_TYPED
+    else:
+        derived = derive_planned_reservation_sync(session, period_label=period_label)
+        reserved = derived["planned_reservation_usd"]
+        reservation_status = derived["status"]
+        reservation_coverage = derived["coverage"]
+        if planned_rev is None:
+            planned_rev = derived["planned_revenue_usd"]
 
     drawn_stmt = select(
         func.coalesce(func.sum(CporCaseLine.ttl_support_usd), 0),
@@ -814,7 +818,10 @@ def build_promo_plan_draft(
     if ledger_drawn is not None:
         drawn = ledger_drawn
         drawn_source = "budget_ledger"
-    remaining = None if reserved is None else reserved - drawn
+    # A partial reservation is too low by definition: comparing it with money drawn would be false,
+    # so it has no remaining figure and never warns or blocks.
+    partial = reservation_status == RESERVATION_PARTIAL
+    remaining = None if reserved is None or partial else reserved - drawn
     support_pct = (
         (reserved / planned_rev)
         if reserved and planned_rev is not None and planned_rev > 0
@@ -823,6 +830,8 @@ def build_promo_plan_draft(
 
     if reserved is None:
         money_status = MONEY_STATUS_NOT_AVAILABLE
+    elif partial:
+        money_status = RESERVATION_PARTIAL
     elif reserved > 0 and drawn > reserved:
         money_status = "over"
     elif reserved > 0:
@@ -862,16 +871,9 @@ def build_promo_plan_draft(
         "period_label_normalized": normalize_period_label(period_label),
         "reservation_source": tenant_profile.RESERVATION_SOURCE,
         "q002_reservation_source": tenant_profile.RESERVATION_SOURCE,
-        "planned_from_lineup_derived": False,
-        "reservation_not_available_reason": (
-            (derived.get("reason") or RESERVATION_NOT_AVAILABLE) if reserved is None else None
-        ),
-        "derive_diagnostics": {
-            "skipped_missing_sku": derived.get("skipped_missing_sku"),
-            "skipped_missing_srp": derived.get("skipped_missing_srp"),
-            "planned_line_count": derived.get("planned_line_count"),
-            "sku_assumption_count": derived.get("sku_assumption_count"),
-        },
+        "planned_from_lineup_derived": reserved is not None and planned_support_usd is None,
+        "reservation_status": reservation_status,
+        "reservation_coverage": reservation_coverage,
         "over_budget_warn": over_budget_warn,
         "create_blocked": bool(hard and over_budget_warn),
     }
@@ -971,16 +973,16 @@ def build_promo_plan_draft(
             "to write a draft CPOR case"
         ),
         "notes": [
-            "Sell-through only: price, cost, stock and expected units come from the customer's "
+            "Price, cost, stock and expected units come from the customer's "
             "sell-through (units sold, unit sell price, MAC or cost, reported stock). A figure "
             "it does not carry is shown as not available, with the reason, and is not filled from "
             "another source.",
             "Expected units are the mean weekly units over the latest "
             f"{planner_sellthrough.run_rate_weeks()} "
             "reported weeks times the horizon. Cover is reported stock divided by that run rate.",
-            "The planned reservation is not available from sell-through (it needs line-up units "
-            "and SKU "
-            "assumptions). A planned support figure typed by the operator is used as entered.",
+            "The planned reservation comes from the line-up, with each customer's and "
+            "distributor's own terms. Items that could not be calculated are listed. A planned "
+            "support figure typed by the operator is used as entered.",
             "Cover is session cover_override only — never writes commercial_customer_term",
             "Dirty-flag is client-owned; Refresh must not clobber dirty cells",
             "Customer+period product set is the products this customer's sell-through reports; "
@@ -1231,7 +1233,7 @@ def create_case_from_promo_draft(
     if margin is None:
         tenant_margins = tenant_profile.profit_reservation_margins(tenant)
         if tenant_margins is None:
-            raise ValueError("profit_reservation_margins_not_configured")
+            raise ValueError("customer_terms_not_configured")
         margin = tenant_margins["customer_margin_pct"]
         margin_source = "tenant_profile"
 

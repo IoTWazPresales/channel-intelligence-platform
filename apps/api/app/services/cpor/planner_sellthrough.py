@@ -14,6 +14,10 @@ Definitions (one place, so every planner path agrees):
   are the distinct weekly periods the customer has sent, counted back from its own latest week,
   so a customer whose last file is old still has a run rate. Site rows in one week add up; when
   any row names a site, chain rows with no site are the collapsed grain and are left out.
+  A reported week with no row for the product counts as zero once the product has been seen there,
+  except when the last stock reported before it was under one week of sales: then the product was
+  out of stock and the week is left out. Under ``THIN_RUN_RATE_WEEKS`` weeks the rate is ``thin``.
+  A product with no row at all in the window has no run rate.
 * **Stock**: each site's latest ``reported_soh`` inside the same window, counted once.
 * **Cover**: stock divided by the run rate. Missing when the run rate is zero or unknown.
 * **Price**: ``unit_sell_price`` of the latest reported week that has a positive price. When
@@ -44,6 +48,7 @@ from app.services.store_dc.rules import is_weekly, norm_label, weekly_rate, week
 RUN_RATE_WEEKS_ENV = "PLANNER_SELLTHROUGH_RUN_RATE_WEEKS"
 DEFAULT_RUN_RATE_WEEKS = 8
 MAX_RUN_RATE_WEEKS = 52
+THIN_RUN_RATE_WEEKS = 4
 
 VOLUME_SOURCE = "customer_sellthrough_run_rate"
 SOURCE_LABEL = "customer_sellthrough"
@@ -134,6 +139,39 @@ def run_rate_from_weekly(weekly: dict[Any, float], window_weeks: int) -> tuple[f
     return weekly_rate([weekly[p] for p in periods]), len(periods)
 
 
+def fill_reported_weeks(
+    rows: Iterable[Any],
+    weekly: dict[Any, float],
+    *,
+    customer_weeks: Iterable[Any],
+    first_seen: Any | None,
+) -> tuple[dict[Any, float], list[Any], list[Any]]:
+    """(weekly units with zero weeks added, weeks counted as zero, weeks out of stock)."""
+    if not weekly:
+        return weekly, [], []
+    rows = list(rows)
+    has_sites = any(norm_label(row[5]) for row in rows)
+    stock: dict[Any, float] = {}
+    for row in rows:
+        if row[4] is not None and (norm_label(row[5]) or not has_sites):
+            stock[row[0]] = stock.get(row[0], 0.0) + float(row[4])
+    one_week = weekly_rate(list(weekly.values())) or 0.0
+    start = min(weekly) if first_seen is None else min(first_seen, min(weekly))
+    filled = dict(weekly)
+    zero: list[Any] = []
+    out: list[Any] = []
+    for week in sorted(set(customer_weeks)):
+        if week in weekly or week < start:
+            continue
+        before = [w for w in stock if w < week]
+        if before and stock[max(before)] < one_week:
+            out.append(week)
+        else:
+            filled[week] = 0.0
+            zero.append(week)
+    return filled, zero, out
+
+
 def figures_from_rows(
     window_rows: Iterable[Any],
     price_row: tuple[Any, Any] | None,
@@ -141,8 +179,14 @@ def figures_from_rows(
     *,
     window_weeks: int,
     vat_rate: float | None = None,
+    customer_weeks: Iterable[Any] | None = None,
+    first_seen: Any | None = None,
 ) -> dict[str, Any]:
     """Every planner figure for one customer and product.
+
+    ``customer_weeks``: the weekly periods this customer reported in the window. Without them only
+    the weeks that have a row for the product are used. ``first_seen``: the product's first weekly
+    period at this customer, which can be before the window.
 
     ``window_rows``: ``(period, grain, kind, units, soh, site)`` inside the run-rate window.
     ``price_row``: ``(period, unit_sell_price[, vat_basis])`` of the latest positive price, or ``None``.
@@ -153,6 +197,13 @@ def figures_from_rows(
     window_rows = list(window_rows)
     has_any = bool(window_rows) or price_row is not None or cost_row is not None
     weekly, latest_soh = weekly_units_and_stock(window_rows)
+    last_week = max(weekly) if weekly else None
+    weeks_zero: list[Any] = []
+    weeks_out: list[Any] = []
+    if customer_weeks is not None:
+        weekly, weeks_zero, weeks_out = fill_reported_weeks(
+            window_rows, weekly, customer_weeks=customer_weeks, first_seen=first_seen
+        )
     rate, used = run_rate_from_weekly(weekly, window_weeks)
     soh = sum(item[1] for item in latest_soh.values()) if latest_soh else None
     weeks = weeks_of_cover(soh, rate)
@@ -199,7 +250,6 @@ def figures_from_rows(
             cost_vat_basis = cost_row[4] if len(cost_row) > 4 else None
     cost_reason = None if cost is not None else (NO_COST if has_any else NO_SELLTHROUGH)
 
-    last_week = max(weekly) if weekly else None
     return {
         "source": SOURCE_LABEL,
         "price": price,
@@ -216,6 +266,9 @@ def figures_from_rows(
         "cost_reason": cost_reason,
         "weekly_rate": None if rate is None else float(rate),
         "weeks_used": used,
+        "weeks_zero": len(weeks_zero),
+        "weeks_out_of_stock": len(weeks_out),
+        "thin_run_rate": rate is not None and used < THIN_RUN_RATE_WEEKS,
         "window_weeks": int(window_weeks),
         "units_reason": units_reason,
         "soh_units": None if soh is None else float(soh),
@@ -242,6 +295,9 @@ def volume_from_figures(
         "weekly_run_rate": None if rate is None else float(rate),
         "run_rate_weeks_used": int(figures.get("weeks_used") or 0),
         "run_rate_window_weeks": figures.get("window_weeks"),
+        "run_rate_weeks_zero": figures.get("weeks_zero"),
+        "run_rate_weeks_out_of_stock": figures.get("weeks_out_of_stock"),
+        "thin_run_rate": bool(figures.get("thin_run_rate")),
         "source": VOLUME_SOURCE,
         "available": available,
         "reason": None if available else figures.get("units_reason"),
@@ -262,22 +318,40 @@ def _scope(tenant_id: str, customer_id: int) -> list[Any]:
     return [ST.tenant_id == tenant_id, ST.customer_id == int(customer_id)]
 
 
-def window_cutoff(
+def reported_weeks(
     session: Session, *, tenant_id: str, customer_id: int, window_weeks: int
+) -> list[date]:
+    """The customer's most recent weekly periods, newest first."""
+    return [
+        row[0]
+        for row in session.execute(
+            select(ST.period_start_date)
+            .where(*_scope(tenant_id, customer_id), _weekly_clause())
+            .distinct()
+            .order_by(ST.period_start_date.desc())
+            .limit(max(1, int(window_weeks)))
+        ).all()
+    ]
+
+
+def window_cutoff(
+    session: Session,
+    *,
+    tenant_id: str,
+    customer_id: int,
+    window_weeks: int,
+    weeks: list[date] | None = None,
 ) -> date | None:
     """Window start: the Nth most recent weekly period this customer reported.
 
     A customer with no weekly rows falls back to its latest period of any grain (stock only).
     """
-    periods = session.execute(
-        select(ST.period_start_date)
-        .where(*_scope(tenant_id, customer_id), _weekly_clause())
-        .distinct()
-        .order_by(ST.period_start_date.desc())
-        .limit(max(1, int(window_weeks)))
-    ).all()
-    if periods:
-        return periods[-1][0]
+    if weeks is None:
+        weeks = reported_weeks(
+            session, tenant_id=tenant_id, customer_id=customer_id, window_weeks=window_weeks
+        )
+    if weeks:
+        return min(weeks)
     latest = session.execute(
         select(func.max(ST.period_start_date)).where(*_scope(tenant_id, customer_id))
     ).first()
@@ -311,6 +385,8 @@ class SellthroughBook:
     window_weeks: int
     cutoff: date | None = None
     vat_rate: float | None = None
+    customer_weeks: list[date] | None = None
+    first_seen: dict[int, date] = field(default_factory=dict)
     window_rows: dict[int, list[Any]] = field(default_factory=dict)
     price_rows: dict[int, tuple[Any, ...]] = field(default_factory=dict)
     cost_rows: dict[int, tuple[Any, ...]] = field(default_factory=dict)
@@ -335,6 +411,8 @@ class SellthroughBook:
             self.cost_rows.get(pid),
             window_weeks=self.window_weeks,
             vat_rate=self.vat_rate,
+            customer_weeks=self.customer_weeks,
+            first_seen=self.first_seen.get(pid),
         )
 
 
@@ -363,12 +441,25 @@ def read_book(
     if customer_id is None or not ids:
         return book
     if "window" in parts and not cutoff_known:
-        cutoff = window_cutoff(
+        book.customer_weeks = reported_weeks(
             session, tenant_id=tenant_id, customer_id=int(customer_id), window_weeks=weeks
+        )
+        cutoff = window_cutoff(
+            session,
+            tenant_id=tenant_id,
+            customer_id=int(customer_id),
+            window_weeks=weeks,
+            weeks=book.customer_weeks,
         )
     book.cutoff = cutoff
     scope = _scope(tenant_id, int(customer_id))
     if "window" in parts and cutoff is not None:
+        for pid, first in session.execute(
+            select(ST.product_id, func.min(ST.period_start_date))
+            .where(*scope, ST.product_id.in_(ids), _weekly_clause())
+            .group_by(ST.product_id)
+        ).all():
+            book.first_seen[int(pid)] = first
         for row in session.execute(
             select(
                 ST.product_id,

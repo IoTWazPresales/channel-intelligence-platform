@@ -11,7 +11,7 @@ export type PlannerQueueCard = {
   key: string;
   label: string;
   /** Real figure; null while it does not exist. Ignored unless `state` is `ready`. */
-  value: number | null;
+  value: number | string | null;
   /** ready / loading / empty (the request failed) / unavailable (no source exists yet). */
   state: 'ready' | 'loading' | 'empty' | 'unavailable';
   /** The one-line caption (ready) or reason (unavailable). */
@@ -58,7 +58,7 @@ export function PlannerQueueSection({
         >
           {cards.map((c) => {
             const interactive = Boolean(c.onClick) && c.state !== 'unavailable';
-            const warn = c.tone === 'warning' && c.state === 'ready' && (c.value ?? 0) > 0;
+            const warn = c.tone === 'warning' && c.state === 'ready' && c.value != null && c.value !== 0;
             return (
               <Box
                 key={c.key}

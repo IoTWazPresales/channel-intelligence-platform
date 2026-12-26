@@ -25,6 +25,7 @@ from app.services.cpor.case_supersession import (
     restore_case_supersession,
     supersede_case,
 )
+from app.services.commercial_planner.term_proposals import used_promotion_types
 from app.services.cpor.case_margin import build_case_margin
 from app.services.cpor.claim_evidence_apply import apply_claim_evidence_to_case
 from app.services.cpor.cost_suggestion import (
@@ -2316,6 +2317,19 @@ def promotion_types(
         tenant_id = tenant_id_from_user(user) if isinstance(user, dict) else "default"
         return {"promotion_types": list(tenant_promotion_types(tenant_id))}
     return {"promotion_types": list(_family_types_or_400(family)), "family": family.strip()}
+
+
+@router.get("/meta/promotion-types/used")
+def promotion_types_used(user: dict = Depends(get_current_user)) -> dict[str, Any]:
+    """Types stored on this tenant's own cases that are not in its saved list yet. Saves nothing."""
+    tenant_id = tenant_id_from_user(user)
+    saved = list(tenant_promotion_types(tenant_id))
+    with SessionLocal() as session:
+        used = used_promotion_types(session, tenant_id=tenant_id)
+    return {
+        "saved": saved,
+        "suggested": [row for row in used if row["promotion_type"] not in saved],
+    }
 
 
 # --- settlement (U5) ---------------------------------------------------------

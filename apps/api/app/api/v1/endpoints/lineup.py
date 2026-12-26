@@ -14,7 +14,6 @@ from app.api.deps import get_db
 from app.core.security import get_current_user
 from app.models.dimensions import DimChannel, DimCustomer, DimProduct
 from app.models.lineup import FactLineupPlanItem, LineupPlanItemEvent
-from app.services.commercial_tenant_profile import profit_reservation_margins
 from app.services.lineup.audit import record_lineup_approval_event
 from app.models.commercial_planner import CommercialSkuAssumption
 from app.services.lineup.bias_correction import volume_bias_by_bu
@@ -30,6 +29,7 @@ from app.services.lineup.net_requirement import (
     build_net_requirement_rows,
 )
 from app.services.lineup.profit_reservation import compute_profit_with_reservation
+from app.services.lineup.reservation_terms import load_reservation_inputs
 from app.services.lineup.reporting_gate import (
     customer_is_reporting,
     not_reporting_detail,
@@ -56,6 +56,9 @@ class BudgetPositionBody(BaseModel):
 
 class BuilderEconomicsBody(BaseModel):
     product_id: int
+    # Both are needed: the margins are this customer's and this distributor's own terms.
+    customer_id: int | None = None
+    distributor_id: int | None = None
     net_requirement_units: float = Field(ge=0)
     target_srp_local: float | None = None
     promo_srp_local: float | None = None
@@ -498,6 +501,10 @@ async def get_lineup_net_requirement(
         }
 
 
+def _cannot_calculate(code: str, message: str) -> HTTPException:
+    return HTTPException(status_code=400, detail={"code": code, "message": message})
+
+
 @router.post("/builder-economics")
 async def post_lineup_builder_economics(
     body: BuilderEconomicsBody,
@@ -522,10 +529,26 @@ async def post_lineup_builder_economics(
     srp = body.target_srp_local
     if srp is None or srp <= 0:
         raise HTTPException(status_code=400, detail="target_srp_local required (> 0)")
-    # Lineup rows carry no tenant id; the lineup builder reads the default tenant profile.
-    margins = profit_reservation_margins("default")
-    if margins is None:
-        raise HTTPException(status_code=400, detail="profit_reservation_margins_not_configured")
+    if body.customer_id is None or body.distributor_id is None:
+        raise _cannot_calculate(
+            "customer_and_distributor_required",
+            "The reservation cannot be calculated without a customer and a distributor. "
+            "Their own terms give the margins.",
+        )
+    customer_id, distributor_id = int(body.customer_id), int(body.distributor_id)
+    inputs = await db.run_sync(
+        lambda sync: load_reservation_inputs(
+            sync, [(customer_id, int(body.product_id))], extra_distributor_ids=[distributor_id]
+        )
+    )
+    terms = inputs.customer_terms.get(customer_id)
+    if terms is None:
+        name = inputs.customer_names.get(customer_id) or f"Customer {customer_id}"
+        raise _cannot_calculate("missing_customer_terms", f"{name} has no commercial terms.")
+    distributor_margin = inputs.margin_of([distributor_id]).margin_pct
+    if distributor_margin is None:
+        name = inputs.distributor_names.get(distributor_id) or f"Distributor {distributor_id}"
+        raise _cannot_calculate("missing_distributor_terms", f"{name} has no commercial terms.")
     return compute_profit_with_reservation(
         net_requirement_units=body.net_requirement_units,
         target_srp_local=float(srp),
@@ -533,9 +556,9 @@ async def post_lineup_builder_economics(
         controlled_cost_amount=float(sku.controlled_cost_amount),
         reserve_total_pct=float(sku.reserve_total_pct),
         promo_reserve_split_pct=float(sku.promo_reserve_split_pct),
-        customer_margin_pct=margins["customer_margin_pct"],
-        customer_rebate_pct=margins["customer_rebate_pct"],
-        distributor_margin_pct=margins["distributor_margin_pct"],
+        customer_margin_pct=terms[0],
+        customer_rebate_pct=terms[1],
+        distributor_margin_pct=distributor_margin,
         vat_rate_pct=float(sku.vat_rate_pct),
         fx_plan_currency_per_cost_currency=float(sku.fx_plan_currency_per_cost_currency),
         normal_price_share=body.normal_price_share,

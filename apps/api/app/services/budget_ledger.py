@@ -769,58 +769,24 @@ def load_historical_settled(session: Session, *, actor: str = "historical_import
 
 
 def _reserve_parts(session: Session, item: Any) -> tuple[float | None, float | None]:
-    """Campaign and non-campaign reserve from the same lineup economics."""
-    from app.models.commercial_lineup import CommercialLineupLine
-    from app.models.commercial_planner import CommercialSkuAssumption
-    from app.services.commercial_tenant_profile import profit_reservation_margins
-    from app.services.lineup.profit_reservation import compute_profit_with_reservation
+    """Campaign and non-campaign reserve of one line-up item, by the budget position's own rule.
 
-    sku = session.scalar(
-        select(CommercialSkuAssumption).where(CommercialSkuAssumption.product_id == int(item.product_id))
-    )
-    if sku is None:
-        return None, None
-    line = session.scalar(
-        select(CommercialLineupLine)
-        .where(CommercialLineupLine.product_id == int(item.product_id))
-        .order_by(CommercialLineupLine.id.desc())
-    )
-    srp = None
-    if line is not None:
-        for raw in (line.dap_evidence_local, line.msrp_local):
-            if raw is not None and float(raw) > 0:
-                srp = float(raw)
-                break
-    if srp is None:
-        return None, None
-    qty = float(item.planned_volume_units or 0)
-    if qty <= 0:
-        return None, None
-    # Lineup plan items carry no tenant id; the lineup reads the default tenant profile.
-    margins = profit_reservation_margins("default")
-    if margins is None:
-        return None, None
-    economics = compute_profit_with_reservation(
-        net_requirement_units=qty,
-        target_srp_local=srp,
-        promo_srp_local=None,
-        controlled_cost_amount=float(sku.controlled_cost_amount),
-        reserve_total_pct=float(sku.reserve_total_pct),
-        promo_reserve_split_pct=float(sku.promo_reserve_split_pct),
-        customer_margin_pct=margins["customer_margin_pct"],
-        customer_rebate_pct=margins["customer_rebate_pct"],
-        distributor_margin_pct=margins["distributor_margin_pct"],
-        vat_rate_pct=float(sku.vat_rate_pct),
-        fx_plan_currency_per_cost_currency=float(sku.fx_plan_currency_per_cost_currency),
-    )
-    reservation = economics.get("reservation") or {}
+    ``(None, None)`` when an input is missing: the customer's or distributor's terms, the SRP or
+    the SKU assumption. The caller then writes no reserve entry.
+    """
+    from app.services.lineup.reservation_terms import load_reservation_inputs, reserve_item
 
-    def _round(value: Any) -> float | None:
-        if value is None:
-            return None
-        return round(float(value), 4)
-
-    return _round(reservation.get("campaign_support")), _round(reservation.get("non_campaign"))
+    customer_id, product_id = int(item.customer_id), int(item.product_id)
+    economics, _reason = reserve_item(
+        load_reservation_inputs(session, [(customer_id, product_id)]),
+        customer_id=customer_id,
+        product_id=product_id,
+        units=float(item.planned_volume_units or 0),
+    )
+    if economics is None:
+        return None, None
+    reservation = economics["reservation"]
+    return reservation["campaign_support"], reservation["non_campaign"]
 
 
 def _reserve_net(session: Session, lineup_item_id: int, tag: str) -> tuple[float, int | None]:

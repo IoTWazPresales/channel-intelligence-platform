@@ -1,21 +1,11 @@
 'use client';
 
-import {
-  Alert,
-  Button,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  Paper,
-  Stack,
-  TextField,
-  Typography,
-} from '@mui/material';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { Alert, Button, Paper, Stack, Typography } from '@mui/material';
+import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
 
-import { apiGet, apiPatch, apiPost } from '@/lib/api';
+import { DistributorTermsDialog } from '@/features/commercial-planner/CommercialTermsDialogs';
+import { apiGet } from '@/lib/api';
 
 export type DistributorTermRow = {
   id: number;
@@ -28,11 +18,11 @@ export type DistributorTermRow = {
 type Props = {
   distributorId: number;
   distributorCode: string;
+  distributorName?: string;
 };
 
-export function DistributorCommercialTermsPanel({ distributorId, distributorCode }: Props) {
-  const qc = useQueryClient();
-  const { data, isLoading, isError, error, refetch } = useQuery({
+export function DistributorCommercialTermsPanel({ distributorId, distributorCode, distributorName }: Props) {
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ['commercial-planner', 'distributor-terms', 'by-distributor', distributorId],
     queryFn: ({ signal }) =>
       apiGet<DistributorTermRow[]>(`/api/v1/commercial-planner/distributor-terms?distributor_id=${distributorId}`, {
@@ -43,32 +33,6 @@ export function DistributorCommercialTermsPanel({ distributorId, distributorCode
 
   const term = data?.length === 1 ? data[0] : undefined;
   const [dlgOpen, setDlgOpen] = useState(false);
-  const [margin, setMargin] = useState('0.08');
-
-  useEffect(() => {
-    if (term) setMargin(String(term.distributor_margin_pct));
-    else setMargin('0.08');
-  }, [term]);
-
-  const save = useMutation({
-    mutationFn: async () => {
-      const m = Number(margin);
-      if (term) {
-        return apiPatch<DistributorTermRow>(`/api/v1/commercial-planner/distributor-terms/${term.id}`, {
-          distributor_margin_pct: m,
-        });
-      }
-      return apiPost<DistributorTermRow>('/api/v1/commercial-planner/distributor-terms', {
-        distributor_id: distributorId,
-        distributor_margin_pct: m,
-      });
-    },
-    onSuccess: async () => {
-      setDlgOpen(false);
-      await qc.invalidateQueries({ queryKey: ['commercial-planner', 'distributor-terms'] });
-      await refetch();
-    },
-  });
 
   return (
     <Paper variant="outlined" sx={{ p: 1.25, mb: 1.25 }} data-testid="distributor-commercial-terms-panel">
@@ -105,36 +69,17 @@ export function DistributorCommercialTermsPanel({ distributorId, distributorCode
         </Stack>
       )}
 
-      <Dialog open={dlgOpen} onClose={() => !save.isPending && setDlgOpen(false)} fullWidth maxWidth="xs">
-        <DialogTitle>{term ? 'Edit commercial terms' : 'Create commercial terms'}</DialogTitle>
-        <DialogContent>
-          <Stack spacing={1.5} sx={{ pt: 1 }}>
-            <Typography variant="caption" color="text.secondary">
-              Distributor: {distributorCode} (id {distributorId})
-            </Typography>
-            <TextField
-              label="Distributor margin (decimal, e.g. 0.08 for 8%)"
-              value={margin}
-              onChange={(e) => setMargin(e.target.value)}
-              size="small"
-              fullWidth
-            />
-            {save.isError ? <Alert severity="error">Save failed. Check the margin value.</Alert> : null}
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setDlgOpen(false)} disabled={save.isPending}>
-            Cancel
-          </Button>
-          <Button
-            variant="contained"
-            disabled={save.isPending || !Number.isFinite(Number(margin))}
-            onClick={() => save.mutate()}
-          >
-            {save.isPending ? 'Saving…' : 'Save'}
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {dlgOpen ? (
+        <DistributorTermsDialog
+          target={{
+            distributorId,
+            distributorName: term?.distributor_name ?? distributorName ?? distributorCode,
+            termId: term?.id ?? null,
+            margin: term?.distributor_margin_pct,
+          }}
+          onClose={() => setDlgOpen(false)}
+        />
+      ) : null}
     </Paper>
   );
 }

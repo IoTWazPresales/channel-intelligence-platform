@@ -1,31 +1,22 @@
 'use client';
 
-import {
-  Alert,
-  Box,
-  Button,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  Stack,
-  TextField,
-  Typography,
-} from '@mui/material';
+import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material';
 import type { ColDef, ICellRendererParams } from 'ag-grid-community';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import NextLink from 'next/link';
 
 import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
 import { ModuleDataSection } from '@/components/ModuleDataSection';
 import { FundingChrome } from '@/features/promotions-funding/FundingChrome';
+import { CustomerTermsDialog, type CustomerTermsTarget } from '@/features/commercial-planner/CommercialTermsDialogs';
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
+import { TermProposalsPanel } from '@/features/commercial-planner/TermProposalsPanel';
 import { FactColumnPicker, FactColumnsButton } from '@/features/workbench-ui/FactColumnPicker';
 import { factGridLayout, useFactGridChrome } from '@/features/workbench-ui/gridFind';
 import { ScopeBar } from '@/features/workbench-ui/controls';
 import { useFactColumns } from '@/features/workbench-ui/useFactColumns';
-import { apiGet, apiPatch, apiPost } from '@/lib/api';
+import { apiGet } from '@/lib/api';
 
 type CustomerTermRow = {
   id: number;
@@ -48,18 +39,14 @@ function pctLabel(v: number): string {
 }
 
 function CustomerTermsEditor() {
-  const qc = useQueryClient();
   const factColumns = useFactColumns<CustomerTermRow>('customer-terms');
   const gridChrome = useFactGridChrome('customer-terms', {
     findTestId: 'customer-terms-filter',
     label: 'Filter by code or name',
     layout: factGridLayout(factColumns),
   });
-  const [dlg, setDlg] = useState<'add' | 'edit' | null>(null);
-  const [editId, setEditId] = useState<number | null>(null);
-  const [custPick, setCustPick] = useState<CustomerPick | null>(null);
-  const [margin, setMargin] = useState('0.12');
-  const [rebate, setRebate] = useState('0.03');
+  const [target, setTarget] = useState<CustomerTermsTarget | null>(null);
+  const [pickOpen, setPickOpen] = useState(false);
 
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['commercial-planner', 'customer-terms', 'steward', gridChrome.query],
@@ -69,51 +56,16 @@ function CustomerTermsEditor() {
     },
   });
 
-  const save = useMutation({
-    mutationFn: async () => {
-      const m = Number(margin);
-      const r = Number(rebate);
-      if (dlg === 'edit' && editId != null) {
-        return apiPatch<CustomerTermRow>(`/api/v1/commercial-planner/customer-terms/${editId}`, {
-          customer_margin_pct: m,
-          customer_rebate_pct: r,
-        });
-      }
-      if (!custPick) throw new Error('Select a customer');
-      return apiPost<CustomerTermRow>('/api/v1/commercial-planner/customer-terms', {
-        customer_id: custPick.id,
-        customer_margin_pct: m,
-        customer_rebate_pct: r,
-      });
-    },
-    onSuccess: async () => {
-      setDlg(null);
-      setEditId(null);
-      setCustPick(null);
-      await qc.invalidateQueries({ queryKey: ['commercial-planner', 'customer-terms'] });
-      await refetch();
-    },
-  });
-
-  const openAdd = () => {
-    setDlg('add');
-    setEditId(null);
-    setCustPick(null);
-    setMargin('0.12');
-    setRebate('0.03');
-  };
-
-  const openEdit = (row: CustomerTermRow) => {
-    setDlg('edit');
-    setEditId(row.id);
-    setCustPick({
-      id: row.customer_id,
-      customer_code: row.customer_code,
-      customer_name: row.customer_name,
+  const openAdd = () => setPickOpen(true);
+  const openEdit = (row: CustomerTermRow) =>
+    setTarget({
+      customerId: row.customer_id,
+      customerName: row.customer_name,
+      termId: row.id,
+      margin: row.customer_margin_pct,
+      rebate: row.customer_rebate_pct,
+      coverWeeks: row.target_cover_weeks,
     });
-    setMargin(String(row.customer_margin_pct));
-    setRebate(String(row.customer_rebate_pct));
-  };
 
   const columnDefs = useMemo<ColDef<CustomerTermRow>[]>(
     () => [
@@ -130,6 +82,12 @@ function CustomerTermsEditor() {
         headerName: 'Rebate / support',
         width: 140,
         valueFormatter: (p) => (p.value == null ? '' : pctLabel(Number(p.value))),
+      },
+      {
+        field: 'target_cover_weeks',
+        headerName: 'Target cover',
+        width: 130,
+        valueFormatter: (p) => (p.value == null ? 'Not set' : `${p.value} weeks`),
       },
       ...factColumns.optionalColDefs,
       {
@@ -151,10 +109,12 @@ function CustomerTermsEditor() {
   return (
     <FundingChrome>
       <Alert severity="info" sx={{ mt: 2, mb: 2 }} data-testid="customer-terms-steward-guide">
-        Customer margin and rebate defaults plus per-SKU assumptions feed the waterfall in the planner
-        (dealer price → support per unit). Edited here, applied on the next recompute. SKU assumptions
-        live on Commercial planner — this leaf does not invent a second economics editor.
+        The planner&apos;s budget reservation uses each customer&apos;s and distributor&apos;s own terms. There is no
+        company-wide default: an item without terms is left out and named. SKU assumptions are on Commercial planner.
       </Alert>
+      <Box sx={{ mb: 3 }}>
+        <TermProposalsPanel />
+      </Box>
       <Box sx={{ mb: 1.5 }}>
       <ScopeBar
         chips={[]}
@@ -193,7 +153,7 @@ function CustomerTermsEditor() {
         isEmpty={(data ?? []).length === 0}
         empty={{
           title: 'No customer commercial terms yet',
-          description: 'Margin and rebate assumptions per customer feed planner economics. Add the first set of terms.',
+          description: 'Review a proposed customer above, or add terms by hand.',
           primary: { label: 'Add terms', onClick: openAdd },
         }}
       >
@@ -209,72 +169,36 @@ function CustomerTermsEditor() {
       </ModuleDataSection>
       <FactColumnPicker {...factColumns.pickerProps} />
 
-      <Dialog open={dlg != null} onClose={() => !save.isPending && setDlg(null)} fullWidth maxWidth="sm">
-        <DialogTitle>{dlg === 'edit' ? 'Edit commercial terms' : 'Create commercial terms'}</DialogTitle>
+      <Dialog open={pickOpen} onClose={() => setPickOpen(false)} fullWidth maxWidth="sm">
+        <DialogTitle>Add terms for a customer</DialogTitle>
         <DialogContent>
-          <Stack spacing={1.5} sx={{ pt: 1 }}>
-            {dlg === 'add' ? (
-              <EntitySearchAutocomplete<CustomerPick>
-                label="Customer"
-                value={custPick}
-                onChange={setCustPick}
-                getOptionLabel={(o) => `${o.customer_code} — ${o.customer_name}`}
-                fetchOptions={async (q, signal) => {
-                  const res = await apiGet<{
-                    items: { id: number; customer_code: string; customer_name: string }[];
-                  }>(`/api/v1/customers?page=1&page_size=25&q=${encodeURIComponent(q)}`, { signal });
-                  return (res.items ?? []).map((r) => ({
-                    id: r.id,
-                    customer_code: r.customer_code,
-                    customer_name: r.customer_name,
-                  }));
-                }}
-              />
-            ) : (
-              <Typography variant="body2" color="text.secondary">
-                Customer: {custPick?.customer_code} — {custPick?.customer_name}
-              </Typography>
-            )}
-            <TextField
-              label="Dealer margin (decimal, e.g. 0.12 = 12%)"
-              value={margin}
-              onChange={(e) => setMargin(e.target.value)}
-              size="small"
-              fullWidth
+          <Box sx={{ pt: 1 }}>
+            <EntitySearchAutocomplete<CustomerPick>
+              label="Customer"
+              value={null}
+              onChange={(pick) => {
+                if (!pick) return;
+                setPickOpen(false);
+                const saved = (data ?? []).find((row) => row.customer_id === pick.id);
+                if (saved) openEdit(saved);
+                else setTarget({ customerId: pick.id, customerName: pick.customer_name, termId: null });
+              }}
+              getOptionLabel={(o) => `${o.customer_code} — ${o.customer_name}`}
+              fetchOptions={async (q, signal) => {
+                const res = await apiGet<{ items: CustomerPick[] }>(
+                  `/api/v1/customers?page=1&page_size=25&q=${encodeURIComponent(q)}`,
+                  { signal },
+                );
+                return res.items ?? [];
+              }}
             />
-            <TextField
-              label="Rebate / support (decimal)"
-              value={rebate}
-              onChange={(e) => setRebate(e.target.value)}
-              size="small"
-              fullWidth
-            />
-            {save.isError ? (
-              <Alert severity="error">
-                {String((save.error as Error)?.message ?? 'Save failed. Check margin + rebate stay below 0.92.')}
-              </Alert>
-            ) : null}
-          </Stack>
+          </Box>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setDlg(null)} disabled={save.isPending}>
-            Cancel
-          </Button>
-          <Button
-            variant="contained"
-            disabled={
-              save.isPending ||
-              !Number.isFinite(Number(margin)) ||
-              !Number.isFinite(Number(rebate)) ||
-              (dlg === 'add' && !custPick)
-            }
-            onClick={() => save.mutate()}
-            data-testid="customer-terms-steward-save"
-          >
-            {save.isPending ? 'Saving…' : 'Save'}
-          </Button>
+          <Button onClick={() => setPickOpen(false)}>Cancel</Button>
         </DialogActions>
       </Dialog>
+      {target ? <CustomerTermsDialog key={target.customerId} target={target} onClose={() => setTarget(null)} /> : null}
     </FundingChrome>
   );
 }

@@ -20,6 +20,7 @@ const SENTENCE: Record<string, string> = {
   business_calendar_not_configured: 'Business calendar is not set.',
   business_calendar_day_not_covered: 'The business calendar does not cover the reporting day.',
   profit_reservation_margins_not_configured: 'Profit reservation margins are not set.',
+  customer_terms_not_configured: 'This customer has no saved margin and rebate, so a case line has no dealer margin.',
   channel_not_configured: 'No channel is saved for this tenant.',
   promotion_type_not_configured: 'No promotion type is saved for this tenant.',
 };
@@ -28,6 +29,13 @@ const REQUIRED: Record<string, string> = {
   channel_required: 'Choose a channel.',
   promotion_type_required: 'Choose a promotion type.',
 };
+
+/** Codes that are fixed somewhere other than Settings. */
+const FIX_AT: Record<string, { href: string; label: string }> = {
+  customer_terms_not_configured: { href: '/admin/customer-commercial-terms', label: 'Open Terms & assumptions' },
+};
+
+const SETTINGS = { href: '/settings', label: 'Open Settings' };
 
 const CODE_KEY = /^[a-z0-9_]+_not_configured$/;
 
@@ -73,12 +81,15 @@ export function userFacingError(error: unknown): string {
 
 export function TenantConfigNotice({ codes }: { codes: string[] }) {
   if (codes.length === 0) return null;
+  const fixes = [...new Set(codes.map((code) => FIX_AT[code] ?? SETTINGS))];
   return (
     <Alert severity="info" data-testid="tenant-config-notice" sx={{ mx: 2, mt: 1 }}>
       {codes.map((code) => configNoticeSentence(code)).join(' ')}{' '}
-      <Link component={NextLink} href="/settings">
-        Open Settings
-      </Link>
+      {fixes.map((fix) => (
+        <Link key={fix.href} component={NextLink} href={fix.href} sx={{ mr: 1.5 }}>
+          {fix.label}
+        </Link>
+      ))}
     </Alert>
   );
 }

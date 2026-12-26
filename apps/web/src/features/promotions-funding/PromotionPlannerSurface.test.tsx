@@ -72,6 +72,7 @@ const DOMAIN_CHROME_URL = '/api/v1/cpor/cases?page=1&page_size=1';
 let casesOverride: ((url: string) => unknown) | null = null;
 /** Per-test override of a /cpor/cases/counts response (exact counts); return undefined for the default. */
 let countsOverride: ((url: string) => unknown) | null = null;
+let budgetOverride: (() => unknown) | null = null;
 let clashOverride: (() => unknown) | null = null;
 /** Per-test override of `GET /cpor/cases/{id}/promo-load-recon`; return undefined for the default (on plan). */
 let reconOverride: ((url: string) => unknown) | null = null;
@@ -96,6 +97,11 @@ const apiGetMock = vi.fn(async (url: string) => {
     const o = countsOverride?.(url);
     if (o instanceof Error) throw o;
     return o ?? defaultCounts(url);
+  }
+  if (url.includes('/lineup/budget-position')) {
+    const o = budgetOverride?.();
+    if (o instanceof Error) throw o;
+    return o ?? { reservation_status: 'no_lineup', tracks: { money: { planned_reservation_usd: null } } };
   }
   if (url.includes('/customer-calendar/clashes/summary')) {
     const o = clashOverride?.();
@@ -162,6 +168,7 @@ describe('PromotionPlannerSurface', () => {
     casesOverride = null;
     countsOverride = null;
     clashOverride = null;
+    budgetOverride = null;
     reconOverride = null;
     search.value = '';
   });
@@ -179,12 +186,55 @@ describe('PromotionPlannerSurface', () => {
     );
   };
 
-  it('shows the planner cards; Planned reserve and Actual support are "Not available yet", never a repeated Budget ledger figure', async () => {
+  const coverage = (used: number, extra: object = {}) => ({ items_total: 177, items_used: used, units_total: 1, units_used: 1, skipped: [], ...extra });
+
+  it('shows the full reservation, and support drawn above it as the funding gap', async () => {
+    budgetOverride = () => ({
+      reservation_status: 'ok',
+      reservation_coverage: coverage(177),
+      tracks: { money: { planned_reservation_usd: 12000, drawn_cpor_usd: 15000 } },
+    });
+    renderPlanner();
+    const card = await screen.findByTestId('planner-kpi-reserve');
+    await waitFor(() => expect(card).toHaveAttribute('data-state', 'ready'));
+    expect(card).toHaveTextContent(/12/);
+    expect(card).toHaveTextContent('Covers all 177 line-up items for 2026Q4.');
+    expect(screen.getByTestId('planner-queue-card-funding-gaps')).toHaveTextContent(/3/);
+    expect(apiGetMock.mock.calls.some(([u]) => String(u).includes('budget-position?period_label=2026Q4'))).toBe(true);
+  });
+
+  it('labels a partial reservation, names the missing terms and claims no funding gap', async () => {
+    budgetOverride = () => ({
+      reservation_status: 'partial',
+      reservation_coverage: coverage(38, {
+        skipped: [{ reason: 'missing_customer_terms', items: 139, units: 5 }],
+        missing_customer_terms: [{ id: 1, name: 'Customer One', items: 139 }],
+      }),
+      tracks: { money: { planned_reservation_usd: 100, drawn_cpor_usd: 15000 } },
+    });
+    renderPlanner();
+    const card = await screen.findByTestId('planner-kpi-reserve');
+    await waitFor(() => expect(card).toHaveTextContent('covers 38 of 177 line-up items'));
+    expect(card).toHaveTextContent('No terms for Customer One.');
+    const gap = screen.getByTestId('planner-queue-card-funding-gaps');
+    expect(gap).toHaveAttribute('data-state', 'unavailable');
+    expect(gap).toHaveTextContent(/partial, so a gap would be false/);
+  });
+
+  it('shows a failed reservation read as a failure with a retry, not as missing or zero', async () => {
+    budgetOverride = () => new Error('boom');
+    renderPlanner();
+    const card = await screen.findByTestId('planner-kpi-reserve');
+    await waitFor(() => expect(card).toHaveAttribute('data-state', 'empty'));
+    expect(card).toHaveTextContent('Could not be loaded. Click to retry.');
+  });
+
+  it('shows the planner cards; a missing reserve and Actual support are "Not available yet", never a repeated Budget ledger figure', async () => {
     renderPlanner();
     await waitFor(() => expect(screen.getByTestId('planner-card-awaiting')).toHaveTextContent(/Awaiting approval1/i));
     await waitFor(() => expect(screen.getByTestId('planner-card-starting')).toHaveTextContent(/Starting in 4 weeks2/i));
     expect(screen.getByText('Drafts to finish')).toBeInTheDocument();
-    expect(screen.getByTestId('planner-kpi-reserve')).toHaveAttribute('data-state', 'unavailable');
+    await waitFor(() => expect(screen.getByTestId('planner-kpi-reserve')).toHaveAttribute('data-state', 'unavailable'));
     expect(screen.getByTestId('planner-kpi-support')).toHaveAttribute('data-state', 'unavailable');
     expect(screen.queryByText(/Settled book/i)).toBeNull();
     expect(apiGetMock.mock.calls.some(([u]) => String(u).includes('/support-bias'))).toBe(false);

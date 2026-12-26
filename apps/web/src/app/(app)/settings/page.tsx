@@ -33,6 +33,7 @@ import { ComparabilitySettingsPanel } from '@/features/settings/ComparabilitySet
 import { DiscoverySettingsPanel } from '@/features/settings/DiscoverySettingsPanel';
 import { SemanticCatalogOverlayPanel } from '@/features/settings/SemanticCatalogOverlayPanel';
 import { ShippingDigestRecipientsPanel } from '@/features/shipping-mailer';
+import { UsedPromotionTypes } from '@/features/promotions-funding/UsedPromotionTypes';
 import { useCurrentUser } from '@/features/shell/useCurrentUser';
 import { LINE_IDENTIFIER_PREFERENCES, type LineIdentifierPreference } from '@/features/tenant/lineIdentifier';
 import { apiGet, apiPost, apiPut, getApiBase, safeDisplayError } from '@/lib/api';
@@ -518,10 +519,19 @@ export default function SettingsPage() {
                 disabled={!isAdmin}
                 fullWidth
                 placeholder="Not set"
-                helperText="Profit-reservation margin as a fraction of 1. All three are required together; not set means the reservation is not configured."
+                helperText="As a fraction of 1, all three together. Used for support comparisons, and for the case-line margin of a customer with no terms. The budget reservation does not use it: it uses each customer's and distributor's own terms."
                 inputProps={{ 'data-testid': field.testId, min: 0, max: 0.99, step: 0.005 }}
               />
             ))}
+            <UsedPromotionTypes
+              refreshProfile={false}
+              onSaved={(name) =>
+                setPromotionTypesText((prev) => {
+                  const lines = prev.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+                  return lines.includes(name) ? prev : [...lines, name].join('\n');
+                })
+              }
+            />
             <TextField
               label="Promotion types"
               value={promotionTypesText}

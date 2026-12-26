@@ -16,7 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.api.deps import get_db
-from app.core.security import get_optional_current_user
+from app.core.security import get_current_user, get_optional_current_user
+from app.core.tenant_scope import tenant_id_from_user
 from app.models.commercial_lineup import (
     COMMERCIAL_LINEUP_STATUSES,
     CommercialLineupCase,
@@ -163,6 +164,7 @@ from app.services.commercial_planner.sku_economics_import import (
     build_template_csv,
     preview_sku_economics_import,
 )
+from app.services.commercial_planner.term_proposals import build_term_proposals
 from app.services.commercial_planner.suggestions import (
     SuggestionInputs,
     build_promo_mix_suggestion,
@@ -1530,6 +1532,16 @@ def _sku_assumption_json(row: CommercialSkuAssumption, sku: str, product_name: s
         "reserve_total_pct": float(row.reserve_total_pct),
         "promo_reserve_split_pct": float(row.promo_reserve_split_pct),
     }
+
+
+@router.get("/term-proposals")
+async def get_term_proposals(
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+) -> dict:
+    """Proposed margin, rebate, distributor margin and cover with their evidence. Saves nothing."""
+    tenant_id = tenant_id_from_user(user)
+    return await db.run_sync(lambda sync: build_term_proposals(sync, tenant_id=tenant_id))
 
 
 @router.get("/customer-terms")

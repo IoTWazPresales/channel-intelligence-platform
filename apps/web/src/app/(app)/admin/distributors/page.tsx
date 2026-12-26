@@ -1090,6 +1090,7 @@ function AdminDistributorsPageContent() {
               <DistributorCommercialTermsPanel
                 distributorId={drawerRow.id}
                 distributorCode={drawerRow.distributor_code}
+                distributorName={drawerRow.distributor_name}
               />
               <Paper variant="outlined" sx={{ p: 1.25 }}>
                 <Typography variant="subtitle2" sx={{ mb: 0.75 }}>
