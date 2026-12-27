@@ -1,4 +1,8 @@
-"""CPOR combines D-068 alternatives over all windows covered by one token mapping."""
+"""History shown next to CPOR suggestions that a person must confirm.
+
+Advisory text and order only. Which version of an exactly matched name a row means is decided per row
+in :mod:`app.services.cpor.historical_import.product_versions`.
+"""
 
 from __future__ import annotations
 
@@ -18,7 +22,6 @@ from app.services.imports.distributor_sales_inventory import (
     _product_eligible_for_dsi_auto,
     _product_token_key,
 )
-from app.services.imports.dsi_product_shipment_tiebreak import intersect_eligible_with_shipment_ids
 from app.services.imports.parsers.customer_sell_through_grain import period_end
 from app.services.imports.shipment_evidence_read import shipment_evidence_read_model
 from app.services.imports.tenant_mapping_scope import tenant_scope_predicate
@@ -45,7 +48,7 @@ def _support(
     for distributor, customer, start, end in scopes:
         if not start or not end or end < start:
             continue
-        shipped, sold, supported = [], [], set()
+        supported = set()
         for pid in ids:
             c = counts[pid]
             product = index.products_by_id.get(pid)
@@ -70,15 +73,6 @@ def _support(
             if any(day <= end for day in purchases):
                 c["DSI purchases"] += 1
                 supported.add(pid)
-            if any(start <= day <= end for _, day in dispatch):
-                shipped.append(pid)
-            if any(start <= day <= end for day in purchases):
-                sold.append(pid)
-        # Keep all competitors, including older stock and retired variants. Never use
-        # a current lifecycle flag to make contradictory historical evidence disappear.
-        winner = intersect_eligible_with_shipment_ids(ids, shipped)
-        if winner and sold == [winner] and supported == {winner}:
-            counts[winner]["Agreed in window"] += 1
         for pid in supported:
             counts[pid]["Supported"] += 1
             if len(supported) > 1:
@@ -89,7 +83,6 @@ def _support(
     def rank(s):
         c = counts[s["dim_id"]]
         return (
-            c["Agreed in window"],
             c["DSI purchases"],
             c["Sell-through"],
             c["Customer stock"],
@@ -116,7 +109,6 @@ def _support(
                 "Distributor stock",
                 "Customer stock",
                 "Sell-through",
-                "Agreed in window",
                 "Competing variants",
             )
             if c[key] or key == "Eligible"
@@ -131,34 +123,10 @@ def _support(
             details.append("Existing global alias (unscoped)")
         suggestion["support"] = " · ".join(details)
 
-    top = suggestions[0]
-    c = counts[top["dim_id"]]
-    if candidate["plan_class"] != "ambiguous_eligible":
-        candidate["match_reason"] = top["reason"]
-        return
-    if (
-        candidate["match_reason"]
-        not in {"exact_key_collision:trailer_stripped", "exact_key_collision:inferred_base"}
-        and c["Agreed in window"] == n
-        and c["Eligible"] == n
-    ):
-        candidate["plan_class"] = "ready_to_map"
-        candidate["match_reason"] = (
-            "Exact match confirmed by shipment, DSI and dates in every scope"
-        )
-    else:
-        candidate["match_reason"] = (
-            f"Multiple catalogue matches · {c['Supported']}/{n} scopes with history"
-        )
-        if c["Competing variants"]:
-            candidate["match_reason"] += " · competing variants"
-        elif sum(bool(counts[pid]["Supported"]) for pid in ids) > 1:
-            candidate["match_reason"] += " · different variants across windows"
-        elif c["Eligible"] and (c["DSI purchases"] or c["Sell-through"] or c["Customer stock"]):
-            candidate["confidence_band"] = "medium"
+    candidate["match_reason"] = suggestions[0]["reason"]
 
 
-def corroborate_product_twins(
+def add_history_support(
     db: Session,
     tenant_id: str,
     index: ProductResolutionIndex | None,
@@ -168,7 +136,7 @@ def corroborate_product_twins(
 ) -> None:
     """Read each source once. Positive history is advisory through each window end."""
     products = {
-        c["token"]: c for c in candidates if c["suggestions"] and c["plan_class"] != "ready_to_map"
+        c["token"]: c for c in candidates if c["suggestions"] and c["plan_class"] == "needs_review"
     }
     party_ids = {
         (c["entity"], c["token"]): [s["dim_id"] for s in c["suggestions"]] for c in parties or []

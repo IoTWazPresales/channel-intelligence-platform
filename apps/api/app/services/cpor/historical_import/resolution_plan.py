@@ -7,8 +7,9 @@ Never persisted — regenerate on demand.
 
 Locked (D-013): plan apply maps **per-token → its own top suggestion target**, never a bulk
 single target across many different tokens. Ready means the candidate's ``plan_class`` is
-``ready_to_map`` (a single high-confidence suggestion) with a resolvable dim id — no new
-threshold is invented here.
+``ready_to_map`` (a single high-confidence suggestion) with a resolvable dim id. A name that several
+products share is not mapped as a whole: its High rows are ready rows of their own, one per version
+(:mod:`app.services.cpor.historical_import.product_versions`).
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.models.ingestion import ImportJob
 from app.services.cpor.historical_import.resolve import list_unresolved_candidates
+from app.services.imports.product_version_evidence import HIGH
 
 TEMPLATE_SLUG = "cpor_historical_cases"
 
@@ -51,6 +53,34 @@ def _plan_row_from_candidate(cand: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _version_rows(cand: dict[str, Any]) -> list[dict[str, Any]]:
+    """High rows of a shared name: one ready plan row per version, next to the name's own row."""
+    return [
+        {
+            "candidate_id": g["id"],
+            "parent_candidate_id": int(cand["id"]),
+            "entity": "product",
+            "token": g["token"],
+            "row_count": g["row_count"],
+            "line_ids": g["line_ids"],
+            "plan_class": "ready_to_map",
+            "confidence": None,
+            "level": g["level"],
+            "ready": True,
+            "suggested_action": "map_product_rows",
+            "suggested_target_id": g["product_id"],
+            "suggested_target_label": g["label"],
+            "case_codes": g["case_codes"],
+            "from": g["from"],
+            "to": g["to"],
+            "reason": g["reason"],
+            "resolution_blockers": [],
+        }
+        for g in cand.get("version_groups") or []
+        if g["level"] == HIGH
+    ]
+
+
 def build_cpor_historical_resolution_plan_sync(
     db: Session,
     job_id: int,
@@ -69,18 +99,26 @@ def build_cpor_historical_resolution_plan_sync(
 
     all_c = list_unresolved_candidates(db, job_id=job_id)
     flat = [row for rows in all_c.values() for row in rows]
+    rows = [p for r in flat for p in (_plan_row_from_candidate(r), *_version_rows(r))]
     if candidate_ids is not None:
         wanted = {int(c) for c in candidate_ids}
-        flat = [r for r in flat if int(r.get("id") or 0) in wanted]
-
-    rows = [_plan_row_from_candidate(r) for r in flat]
+        rows = [r for r in rows if r["candidate_id"] in wanted]
+    # A name whose rows are all High has nothing left for a person.
+    names = [r for r in rows if "parent_candidate_id" not in r]
+    ready_lines: dict[int, int] = {}
+    for r in rows:
+        if "parent_candidate_id" in r:
+            ready_lines[r["parent_candidate_id"]] = ready_lines.get(r["parent_candidate_id"], 0) + r["row_count"]
+    not_ready = sum(
+        1 for r in names if not r["ready"] and ready_lines.get(r["candidate_id"], 0) < (r["row_count"] or 1)
+    )
     ready_n = sum(1 for r in rows if r["ready"])
     return {
         "import_job_id": job_id,
         "rows": rows,
         "summary": {
-            "total": len(rows),
+            "total": len(names),
             "ready": ready_n,
-            "not_ready": len(rows) - ready_n,
+            "not_ready": not_ready,
         },
     }

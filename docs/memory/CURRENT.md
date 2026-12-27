@@ -1,6 +1,15 @@
 # CURRENT state
 
-## 27 Dec 2026 — Planner fixes: price limit, distributor from shipments, reserve per product (newest; `eaf62394`, deployed)
+## 27 Dec 2026 — CPOR import: product version chosen per row (newest)
+
+- **What changed:** see BACKLOG-307. No migration, no writes to `cip`, job 1714 not changed.
+- **Job 1714, read only at 13:00 SAST:** 88 shared names, 2,625 open rows in 695 cases. Before: all Low. Now: High 233 rows (118 cases), Medium 2,190 (582), Low 202 (120). Cases ready: 393 now, 453 after High is applied, 705 if every Medium is confirmed too. 472 of the rows have no matched customer and 63 no matched distributor; they are at most Medium until matched.
+- **Tests on `cip_test`:** 508 passed (all CPOR files, roles and import boundary). 15 of the 17 scenario tests failed on the code before this work, including the six cases Warren listed. Web: 288 import tests pass (one sell-through test timed out under load and passes alone); `tsc` and `eslint` clean.
+- **Screens** viewed at 1280x800 and 390x844 with real answers read from `cip`; no overflow, no console errors.
+- **Not checked:** the live app in a signed-in browser.
+- **Next (Warren):** match customers and distributors first, then Products: Apply all ready, Review medium, and Map for the low rows.
+
+## 27 Dec 2026 — Planner fixes: price limit, distributor from shipments, reserve per product (`eaf62394`, deployed)
 
 - **What changed:** `docs/specs/PLANNER_INTELLIGENCE.md` section 11 has the rules, worked example A, the coverage table and the price effect. No migration, no writes to `cip`.
 - **Reservation on `cip`:** still 0 in every quarter. Every line-up item now has a distributor (before: 1 of 177 for 2026Q2). Still missing: all customer and distributor terms, and SKU assumptions for 85 of 101 products in 2026Q2.

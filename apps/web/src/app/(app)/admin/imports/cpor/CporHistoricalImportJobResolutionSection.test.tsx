@@ -10,6 +10,7 @@ import { CporCandidateStewardDrawer } from './CporCandidateStewardDrawer';
 import { CporProvisionalCustomerAction } from './CporProvisionalCustomerAction';
 import { fetchCporHistoricalCandidates, fetchCporHistoricalSummary } from './cporHistoricalImportApi';
 import { CporHistoricalImportJobResolutionSection } from './CporHistoricalImportJobResolutionSection';
+import { pollCporResolutionPlanTask } from './cporResolutionPlanTaskPoll';
 import type { CporHistoricalCandidate, CporPlanClass } from './cporHistoricalSteward.config';
 import { CPOR_HISTORICAL_ENGINE_CONFIG } from './cporHistoricalSteward.engineConfig';
 
@@ -317,18 +318,34 @@ describe('CporHistoricalImportJobResolutionSection', () => {
   it('previews every ready target across tabs and pins exactly those IDs when confirmed', async () => {
     const user = userEvent.setup();
     vi.clearAllMocks();
+    // MODEL-B is shared: its high rows are ready on their own, next to the open name.
+    vi.mocked(pollCporResolutionPlanTask).mockResolvedValueOnce({
+      import_job_id: 42, summary: { total: 3, ready: 3, not_ready: 1 },
+      rows: [
+        { candidate_id: 101, ready: true, entity: 'product', token: 'MODEL-A',
+          suggested_target_id: 11, suggested_target_label: 'Model A Pro', row_count: 4, reason: 'exact_key' },
+        { candidate_id: 102, ready: false, entity: 'product', token: 'MODEL-B', row_count: 9 },
+        { candidate_id: -10221, parent_candidate_id: 102, ready: true, entity: 'product', token: 'MODEL-B',
+          suggested_target_id: 21, suggested_target_label: 'Model B One', row_count: 6, case_codes: ['C1', 'C2'],
+          from: '2025-10-06', to: '2025-11-02', reason: '412 units sold here Oct to Nov 2025; the other version 3.' },
+        { candidate_id: 201, ready: true, entity: 'customer', token: 'Retail',
+          suggested_target_id: 54, suggested_target_label: 'Retail South', row_count: 2, reason: 'exact_key' },
+      ],
+    } as never);
     wrap(<CporHistoricalImportJobResolutionSection importJobId={42} />);
     await waitFor(() => expect(screen.getByTestId('cpor-resolution-plan-apply-all')).toBeEnabled());
     await user.click(screen.getByTestId('cpor-resolution-plan-apply-all'));
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByText('Model A Pro')).toBeInTheDocument();
     expect(dialog.getByText('Retail South')).toBeInTheDocument();
-    expect(dialog.queryByText(/MODEL-B/)).not.toBeInTheDocument();
+    expect(dialog.getByText('Model B One')).toBeInTheDocument();
+    expect(dialog.getByText(/6 rows · 2 cases · 6 Oct 2025 to 2 Nov 2025 .* 412 units sold here/)).toBeInTheDocument();
     expect(apiPost).toHaveBeenCalledTimes(1);
     await user.click(dialog.getByTestId('cpor-resolution-plan-apply-all-confirm'));
     await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
       CPOR_HISTORICAL_ENGINE_CONFIG.applyPlanAsyncPath(42),
-      { candidate_ids: [101, 201], expected_targets: { 101: 11, 201: 54 } },
+      { candidate_ids: [101, -10221, 201], expected_targets: { 101: 11, [-10221]: 21, 201: 54 },
+        expected_rows: { [-10221]: 6 } },
     ));
     expect(await screen.findByText(/#201 target changed/)).toBeInTheDocument();
     expect(apiPost).toHaveBeenCalledTimes(3);

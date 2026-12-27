@@ -14,7 +14,8 @@ from app.models.cpor_historical import ImportCporHistoricalStagingLine
 from app.models.ingestion import ImportJob
 from app.models.steward_audit import StewardAuditEvent
 from app.services.cpor.historical_import import case_rules
-from app.services.cpor.historical_import.product_evidence import corroborate_product_twins
+from app.services.cpor.historical_import.product_evidence import add_history_support
+from app.services.cpor.historical_import.product_versions import add_version_groups
 from app.services.cpor.historical_import.token_surrogate import (
     get_or_create_token_surrogate,
     load_token_surrogate_ids,
@@ -896,7 +897,8 @@ def list_unresolved_candidates(
         "customer": _pack(customers, "customer"),
         "distributor": _pack(distributors, "distributor"),
     }
-    corroborate_product_twins(
+    add_version_groups(db, job, product_index, result["product"], rows)
+    add_history_support(
         db, job.tenant_id, product_index, result["product"], rows,
         result["customer"] + result["distributor"],
     )

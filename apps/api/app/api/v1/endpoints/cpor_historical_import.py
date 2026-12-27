@@ -23,6 +23,7 @@ from app.utils.json_safe import to_jsonable
 from app.services.steward_audit import record_steward_audit_sync
 from app.services.cpor.historical_import.apply_sync import ALREADY_RUNNING_MESSAGE, run_cpor_historical_apply_sync
 from app.services.cpor.historical_import.case_state import check_cases
+from app.services.cpor.historical_import import product_versions
 from app.services.cpor.historical_import.pipeline import ensure_default_mapping_profile
 from app.services.cpor.historical_import.resolution_plan import build_cpor_historical_resolution_plan_sync
 from app.services.cpor.historical_import.resolve import (
@@ -115,7 +116,27 @@ class ProvisionalCustomersBody(BaseModel):
 
 class ResolutionPlanApplyBody(BaseModel):
     expected_targets: dict[str, int] | None = None
+    #: Rows shown per plan row, so a plan that changed meanwhile is refused, not half applied.
+    expected_rows: dict[str, int] | None = None
     candidate_ids: list[int] = Field(min_length=1)
+
+
+class VersionChoice(BaseModel):
+    """One version for exactly the rows a person saw."""
+
+    token: str = Field(min_length=1, max_length=256)
+    product_id: int = Field(gt=0)
+    line_ids: list[int] = Field(min_length=1, max_length=20000)
+
+
+class VersionChoicesBody(BaseModel):
+    choices: list[VersionChoice] = Field(min_length=1, max_length=500)
+    confirm: Literal[True]
+
+
+class UndoVersionsBody(BaseModel):
+    batch: str = Field(min_length=8, max_length=64)
+    confirm: Literal[True]
 
 
 def _get_job_sync(db: Session, job_id: int) -> ImportJob:
@@ -399,6 +420,8 @@ def historical_job_summary(
         blocked = sum(1 for c in checks.values() if c.blockers)
         ready = len(checks) - blocked
         db.commit()  # persist any newly get-or-created token surrogate ids (D-014)
+        version_levels = product_versions.level_totals(unresolved["product"])
+        medium_versions = product_versions.shorten_groups(unresolved["product"])
         hist = (job.staged_metadata or {}).get("cpor_historical") or {}
         return {
             "id": job.id,
@@ -411,6 +434,10 @@ def historical_job_summary(
             "candidate_snapshot": unresolved if sum(map(len, unresolved.values())) <= 500 else None,
             "unresolved_counts": {k: len(v) for k, v in unresolved.items()},
             "plan_class_counts": plan_class_counts(unresolved),
+            "version_levels": version_levels,
+            # Always sent: a large job has no candidate snapshot to find them in.
+            "medium_versions": medium_versions,
+            "automatic_versions": product_versions.automatic_batches(job, rows),
             "cases_ready": ready,
             "cases_blocked": blocked,
             "case_blockers": reasons,
@@ -462,6 +489,92 @@ def historical_candidates(
             "counts": counts,
             "plan_class_counts": pcc,
         }
+
+
+def _version_user(user: dict) -> dict[str, Any]:
+    return {k: user.get(k) for k in ("id", "email", "display_name")}
+
+
+def _claim_for_versions(db: Session, job_id: int, user: dict) -> ImportJob:
+    """The job, locked, when its names may be changed now."""
+    from app.core.tenant_scope import tenant_id_from_user
+
+    job = db.scalar(
+        select(ImportJob)
+        .where(
+            ImportJob.id == job_id,
+            ImportJob.template_slug == TEMPLATE_SLUG,
+            ImportJob.tenant_id == tenant_id_from_user(user),
+        )
+        .with_for_update()
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail={"error": "job_not_found"})
+    if job.stage not in ("validated", "loaded") or job.status == "running":
+        raise HTTPException(status_code=409, detail="Refresh the job and wait for validation to finish.")
+    _assert_cpor_resolution_plan_dispatch_allowed(job)
+    return job
+
+
+@router.get("/historical-import/jobs/{job_id}/product-versions")
+def historical_product_versions(
+    job_id: int,
+    token: Annotated[str, Query(min_length=1, max_length=256)],
+    _user: dict = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Every open row of one shared name, with the version suggested for it and why."""
+    with SessionLocal() as db:
+        job = _get_job_sync(db, job_id)
+        rows, decisions, _ = product_versions.decisions_for_names(db, job, [token])
+        return {
+            "token": token.strip(),
+            "rows": product_versions.describe_rows(db, rows, decisions),
+        }
+
+
+@router.post("/historical-import/jobs/{job_id}/product-versions/choose")
+def historical_choose_versions(
+    job_id: int,
+    body: VersionChoicesBody,
+    user: dict = Depends(_require_cpor_historical_writer),
+) -> dict[str, Any]:
+    """A person confirms or picks versions for the rows they saw. All of it or nothing."""
+    with SessionLocal() as db:
+        job = _claim_for_versions(db, job_id, user)
+        _, decisions, versions = product_versions.decisions_for_names(db, job, {c.token for c in body.choices})
+        batch, updated = product_versions.new_batch_id(), 0
+        try:
+            for choice in body.choices:
+                token = choice.token.strip()
+                if choice.product_id not in versions.get(token, []):
+                    raise product_versions.VersionChoiceError(
+                        "This product does not have that name. Use Map to choose any other product."
+                    )
+                updated += product_versions.write_choice(
+                    db, job, token=token, product_id=choice.product_id, line_ids=choice.line_ids,
+                    decisions=decisions, by=product_versions.BY_PERSON, batch_id=batch, user=_version_user(user),
+                )
+        except product_versions.VersionChoiceError as exc:
+            db.rollback()
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        db.commit()
+        return {"updated": updated}
+
+
+@router.post("/historical-import/jobs/{job_id}/product-versions/undo")
+def historical_undo_versions(
+    job_id: int,
+    body: UndoVersionsBody,
+    user: dict = Depends(_require_cpor_historical_writer),
+) -> dict[str, Any]:
+    """Take back one automatic batch. A person's choices and loaded cases are not touched."""
+    with SessionLocal() as db:
+        job = _claim_for_versions(db, job_id, user)
+        undone = product_versions.undo_batch(db, job, body.batch, _version_user(user))
+        if not undone:
+            raise HTTPException(status_code=409, detail="Nothing is left to undo here. Refresh the job.")
+        db.commit()
+        return {"undone": undone}
 
 
 _provisional_steward = Depends(require_roles(Role.ADMIN, Role.STEWARD))
@@ -903,14 +1016,14 @@ def historical_resolution_plan_compute_async(
 def historical_resolution_plan_apply_async(
     job_id: int,
     body: ResolutionPlanApplyBody,
-    _user: dict = Depends(_require_cpor_historical_writer),
+    user: dict = Depends(_require_cpor_historical_writer),
 ) -> dict[str, Any]:
     """Apply ready resolution-plan rows — per-token map_staging_token (D-013; never bulk single-target)."""
     with SessionLocal() as s:
         job = _get_job_sync(s, job_id)
         _assert_cpor_resolution_plan_dispatch_allowed(job)
 
-    payload = body.model_dump(exclude_none=True)
+    payload = {**body.model_dump(exclude_none=True), "user": _version_user(user)}
     from app.services.cpor.historical_import.resolution_plan_enqueue import (
         TASK_CPOR_RESOLUTION_PLAN_APPLY,
         capture_plan_scope,

@@ -301,46 +301,6 @@ def test_product_standard_combines_sales_model_and_part_matches():
     assert "Part AB123" in second["label"]
 
 
-def test_twin_decision_needs_consistent_support_across_every_window():
-    index = _empty_product_index(
-        sales_model_name_to_ids={"ab-123": (1, 2)},
-        products_by_id={i: _product_row(i, sales_model="AB-123") for i in (1, 2)},
-    )
-    day = date(2026, 1, 1)
-    next_day = date(2026, 1, 2)
-    scope = (12, 20, day, day)
-    shipments = {(12, 2): {(0, day)}, (12, 1): {(0, next_day)}}
-    sales = {(12, 2): {(20, day)}, (12, 1): {(20, next_day)}}
-    out = suggest_product_token("AB-123", product_index=index)
-    out["token"] = "AB-123"
-    _support(out, {scope}, index, shipments, sales)
-    assert out["plan_class"] == "ready_to_map"
-    assert out["suggestions"][0]["dim_id"] == 2
-
-    for additional in (
-        (12, 20, next_day, next_day),  # different product in the next window
-        (12, 20, day, next_day),  # both variants sold
-        (12, 21, day, day),  # other customer
-        (11, 20, day, day),  # other distributor
-        (12, 20, None, None),  # no dates
-    ):
-        out = suggest_product_token("AB-123", product_index=index)
-        out["token"] = "AB-123"
-        _support(out, {scope, additional}, index, shipments, sales)
-        assert out["plan_class"] == "ambiguous_eligible"
-
-    peeled = suggest_product_token("AB-123-CM", product_index=index)
-    peeled["token"] = "AB-123-CM"
-    _support(peeled, {scope}, index, shipments, sales)
-    assert peeled["plan_class"] == "ambiguous_eligible"
-
-    index.products_by_id[2] = replace(index.products_by_id[2], launch_date=next_day)
-    out = suggest_product_token("AB-123", product_index=index)
-    out["token"] = "AB-123"
-    _support(out, {scope}, index, shipments, sales)
-    assert out["plan_class"] == "ambiguous_eligible"
-
-
 def test_mapping_is_scoped_to_the_selected_trimmed_unresolved_tokens():
     # Only the columns used by this set-based writer, isolated from the configured database.
     with Session(create_engine("sqlite://")) as db:
@@ -404,7 +364,8 @@ def test_new_peeled_sku_hit_is_review_only():
     assert out["match_reason"] == "inferred_base"
 
 
-def test_historical_evidence_uses_only_the_right_parties_and_closed_periods():
+def test_history_text_uses_only_the_right_parties_and_closed_periods():
+    """Advisory only: the version of a shared name is decided per row (test_cpor_product_versions_db)."""
     index = _empty_product_index(
         sales_model_name_to_ids={"ab-123": (1, 2)},
         products_by_id={i: _product_row(i, sales_model="AB-123") for i in (1, 2)},
@@ -417,7 +378,8 @@ def test_historical_evidence_uses_only_the_right_parties_and_closed_periods():
             history["Sell-through", 20, 1] = date(2026, 1, 1)
         out = dict(suggest_product_token("AB-123", product_index=index), token="AB-123")
         _support(out, {scope}, index, {(12, 2): {(0, day)}}, {(12, 2): {(20, day)}}, history)
-        assert (out["plan_class"] == "ready_to_map") is not competing
+        assert out["plan_class"] == "ambiguous_eligible"
+        assert out["suggestions"][0]["dim_id"] == 2
         second = out["suggestions"][1]["support"]
         assert ("Sell-through" in second) is competing
         assert "Landed" not in second and "Customer stock" not in second

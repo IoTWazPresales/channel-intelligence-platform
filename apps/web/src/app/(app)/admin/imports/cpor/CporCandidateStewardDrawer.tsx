@@ -20,6 +20,7 @@ import type {
   CporCandidateSuggestion,
   CporEntityTabId,
   CporHistoricalCandidate,
+  CporVersionGroupBrief,
   PreviousProduct,
   CporPlanClass,
 } from './cporHistoricalSteward.config';
@@ -47,6 +48,7 @@ export type CporStewardRow = ImportStewardCandidateRowBase & {
   token: string;
   plan_class?: CporPlanClass | string | null;
   suggestions?: CporCandidateSuggestion[];
+  version_groups?: CporVersionGroupBrief[];
   /** Affected case codes from staging enrichment (Unit C S6 payload). */
   case_codes?: string[];
 };
@@ -58,9 +60,12 @@ export function CporCandidateStewardDrawer({
   onClose,
   onMap,
   customerAction,
+  versionChoices,
   planTarget,
 }: {
   customerAction?: ReactNode;
+  /** For a name several products share: the choice per customer and period. */
+  versionChoices?: ReactNode;
   planTarget?: string;
   candidate: CporStewardRow;
   entity: CporEntityTabId;
@@ -175,11 +180,12 @@ export function CporCandidateStewardDrawer({
             label="When I map this name, remember it for future imports from this source"
           />
         )}
+        {versionChoices}
         {entity === 'product' && suggestions.some((s) => s.support) ? (
           <Typography variant="caption" color="text.secondary">
-            Each scope combines a distributor, customer and promotion window. History includes positive
-            records through the window end. Stock may have sold since. Agreement requires a shipment
-            and a DSI purchase during the window without evidence for a competing variant.
+            {versionChoices
+              ? 'Mapping the whole name below gives every open row the same version, whatever its customer or period.'
+              : 'A scope is one distributor, customer and promotion. History runs up to the end of the promotion. Stock may have sold since.'}
           </Typography>
         ) : null}
         <StewardSuggestionCards

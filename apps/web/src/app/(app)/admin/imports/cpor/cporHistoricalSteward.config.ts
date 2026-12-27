@@ -27,7 +27,7 @@ export function formatCporEntityTabLabel(
 const listShellCopy = {
   title: 'CPOR historical unresolved tokens',
   description:
-    'Each name covers all its open rows. Similar names need confirmation. Use Review suggestions on Customers or Distributors to confirm several matches together.',
+    'Each name covers all its open rows, except a name that several products share: that is matched per customer and period. Similar names need confirmation. Use Review suggestions on Customers or Distributors to confirm several matches together.',
   emptyOpenListMessage: 'All tokens resolved for this entity.',
   emptyFilteredMessage: 'No tokens match this search. Clear the filter or pick another entity tab.',
   loadingLabel: 'Loading…',
@@ -112,7 +112,54 @@ export type PreviousProduct = {
   case_codes: string[];
 };
 
+export type CporVersionLevel = 'high' | 'medium' | 'low';
+
+/** Rows of one shared name that get the same version at the same level (BACKLOG-307). */
+export type CporVersionGroup = {
+  id: number;
+  candidate_id: number;
+  token: string;
+  /** Null for low: a person picks. */
+  product_id: number | null;
+  label: string | null;
+  level: CporVersionLevel;
+  row_count: number;
+  line_ids: number[];
+  case_codes: string[];
+  customer_count: number;
+  from: string | null;
+  to: string | null;
+  /** The reason most rows have; ``reason_count`` says how many different ones there are. */
+  reason: string;
+  reason_count: number;
+};
+
+/** What the list shows of a group. */
+export type CporVersionGroupBrief = Pick<CporVersionGroup, 'id' | 'level' | 'product_id' | 'label' | 'row_count'>;
+
+/** One customer, distributor and period of a shared name. */
+export type CporVersionRow = {
+  key: number;
+  customer: string | null;
+  customer_matched: boolean;
+  distributor: string | null;
+  distributor_matched: boolean;
+  start: string | null;
+  end: string | null;
+  level: CporVersionLevel;
+  product_id: number | null;
+  reason: string;
+  row_count: number;
+  line_ids: number[];
+  case_codes: string[];
+};
+
 export type CporHistoricalSummary = {
+  version_levels?: Record<CporVersionLevel, { rows: number; cases: number; groups: number }>;
+  /** Suggestions that wait for one bulk confirm. Sent for jobs of any size. */
+  medium_versions?: CporVersionGroup[];
+  /** Automatic choices that can still be undone, newest first. */
+  automatic_versions?: Array<{ batch: string; at: string; actor: string | null; rows: number }>;
   case_blockers?: Record<string, string[]>;
   /** Plain reasons for a held case, by case code. */
   held_notes?: Record<string, string[]>;
@@ -154,6 +201,7 @@ export type CporHistoricalCandidate = {
   plan_class?: CporPlanClass | string | null;
   match_reason?: string | null;
   suggestions?: CporCandidateSuggestion[];
+  version_groups?: CporVersionGroupBrief[];
   /** S6/S4 staging-line enrichment aggregates (Unit C Phase 2) — never null-stubbed on the client. */
   sample_raw_values?: string[];
   case_codes?: string[];

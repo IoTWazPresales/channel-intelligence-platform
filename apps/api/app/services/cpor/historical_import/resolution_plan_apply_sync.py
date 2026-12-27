@@ -5,20 +5,52 @@ different tokens (that would be the DSI/shipment "bulk map to one dim" pattern, 
 apply here since each CPOR token can suggest a *different* dim). Each ready candidate is
 mapped individually via :func:`app.services.cpor.historical_import.resolve.map_staging_token`.
 No dim auto-create; not-ready candidates are skipped, never forced.
+
+A name that several products share is mapped per row: its High rows are written per version, with the
+evidence, as one batch that can be undone (:mod:`...product_versions`).
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from sqlalchemy.orm import Session
 
 from app.db.session_sync import SessionLocal
-from app.services.cpor.historical_import.resolution_plan import build_cpor_historical_resolution_plan_sync
+from app.models.ingestion import ImportJob
+from app.services.cpor.historical_import import product_versions
+from app.services.cpor.historical_import.resolution_plan import (
+    build_cpor_historical_resolution_plan_sync,
+)
 from app.services.cpor.historical_import.resolve import map_staging_token
 
 logger = logging.getLogger(__name__)
+
+
+def _apply_version_rows(
+    session: Session, job_id: int, row: dict[str, Any], decisions: dict[int, Any], batch_id: str, user: Any
+) -> int:
+    """High rows of one version. The history is read again, and every row must still say the same."""
+    target = int(row["suggested_target_id"])
+    if any(
+        i not in decisions or decisions[i].level != product_versions.HIGH or decisions[i].product_id != target
+        for i in row["line_ids"]
+    ):
+        raise product_versions.VersionChoiceError("Some of these rows changed. Refresh the plan.")
+    with session.begin_nested():
+        return product_versions.write_choice(
+            session,
+            session.get(ImportJob, job_id),
+            token=str(row["token"]),
+            product_id=target,
+            line_ids=row["line_ids"],
+            decisions=decisions,
+            by=product_versions.BY_HISTORY,
+            batch_id=batch_id,
+            user=user,
+        )
 
 
 def _empty_combined(job_id: int) -> dict[str, Any]:
@@ -40,11 +72,17 @@ def run_cpor_historical_resolution_plan_apply_orchestrator(
 ) -> dict[str, Any]:
     candidate_ids = list(dict.fromkeys(int(x) for x in payload.get("candidate_ids") or []))
     expected = payload.get("expected_targets")
+    expected_rows = payload.get("expected_rows") or {}
     total = len(candidate_ids)
     combined = _empty_combined(job_id)
 
     plan = build_cpor_historical_resolution_plan_sync(session, job_id, candidate_ids=candidate_ids)
     rows_by_cid = {int(r["candidate_id"]): r for r in plan.get("rows") or []}
+    shared = {str(r["token"]) for r in rows_by_cid.values() if r.get("parent_candidate_id")}
+    batch_id = product_versions.new_batch_id()
+    decisions: dict[int, Any] = {}
+    if shared:
+        _, decisions, _ = product_versions.decisions_for_names(session, session.get(ImportJob, job_id), shared)
 
     for idx, cid in enumerate(candidate_ids):
         row = rows_by_cid.get(cid)
@@ -67,15 +105,26 @@ def run_cpor_historical_resolution_plan_apply_orchestrator(
             combined["results"].append(
                 {"candidate_id": cid, "status": "failed", "detail": "target_changed_refresh_plan"}
             )
+        elif str(cid) in expected_rows and expected_rows[str(cid)] != row.get("row_count"):
+            combined["failed"] += 1
+            combined["results"].append(
+                {"candidate_id": cid, "status": "failed", "detail": "rows_changed_refresh_plan"}
+            )
         else:
             try:
-                updated = map_staging_token(
-                    session,
-                    job_id=job_id,
-                    entity=str(row["entity"]),
-                    token=str(row["token"]),
-                    dim_id=int(row["suggested_target_id"]),
-                )
+                if row.get("parent_candidate_id"):
+                    updated = _apply_version_rows(
+                        session, job_id, row, decisions, batch_id, payload.get("user")
+                    )
+                    combined["batch"] = batch_id
+                else:
+                    updated = map_staging_token(
+                        session,
+                        job_id=job_id,
+                        entity=str(row["entity"]),
+                        token=str(row["token"]),
+                        dim_id=int(row["suggested_target_id"]),
+                    )
                 if updated:
                     combined["applied"] += 1
                     combined["results"].append(

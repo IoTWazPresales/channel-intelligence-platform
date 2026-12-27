@@ -13,6 +13,7 @@ from app.models.cpor_historical import (
     ImportCporHistoricalTokenSurrogate,
 )
 from app.models.ingestion import ImportJob
+from app.services.cpor.historical_import.product_versions import BY_HISTORY, CHOICE_KEY, UNDONE_KEY
 from app.services.cpor.historical_import.resolve import CARRIED_FROM_JOBS_KEY
 from app.services.cpor.historical_import.token_surrogate import surrogate_key
 from app.utils.json_safe import to_jsonable
@@ -135,6 +136,8 @@ def carry_person_choices(db: Session, job: ImportJob, rows: list[dict[str, Any]]
                 line.source_key,
                 line.import_job_id,
                 line.flags_json,
+                line.window_start,
+                line.window_end,
                 *(getattr(line, name) for _, *names in _CHOICES for name in names),
             )
             .join(ImportJob, ImportJob.id == line.import_job_id)
@@ -162,6 +165,19 @@ def carry_person_choices(db: Session, job: ImportJob, rows: list[dict[str, Any]]
             if (jid, *key) not in listed:
                 continue
             flags = old.flags_json or {}
+            if entity == "product":
+                # An automatic choice holds only for the same parties and dates; a person's always.
+                choice = flags.get(CHOICE_KEY) or {}
+                same = all(
+                    getattr(old, name) == row.get(name)
+                    for name in ("customer_token", "distributor_token", "window_start", "window_end")
+                )
+                automatic = choice.get("by") == BY_HISTORY and choice.get("product_id") == old.resolved_product_id
+                if automatic and not same:
+                    continue
+                notes = {k: flags[k] for k in (CHOICE_KEY, UNDONE_KEY) if flags.get(k)}
+                if notes:
+                    row["flags_json"] = {**(row.get("flags_json") or {}), **notes}
             if getattr(old, id_name) is not None:
                 row[id_name] = getattr(old, id_name)
                 kept[entity] += 1

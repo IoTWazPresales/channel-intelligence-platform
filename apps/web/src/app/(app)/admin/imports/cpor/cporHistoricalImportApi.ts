@@ -5,6 +5,7 @@ import type {
   CporEntityTabId,
   CporPlanClass,
   CporHistoricalSummary,
+  CporVersionRow,
 } from './cporHistoricalSteward.config';
 
 export type CporDimPick =
@@ -101,6 +102,37 @@ export async function bulkMapCporHistoricalTokens(args: {
     `/api/v1/cpor/historical-import/jobs/${args.jobId}/bulk-map-token`,
     { entity: args.entity, tokens, dim_id: args.dimId }
   );
+}
+
+/** Every open row of one shared name, with the version suggested for it and why. */
+export async function fetchCporProductVersions(
+  jobId: number,
+  token: string,
+  signal?: AbortSignal
+): Promise<{ token: string; rows: CporVersionRow[] }> {
+  return apiGet(
+    `/api/v1/cpor/historical-import/jobs/${jobId}/product-versions?token=${encodeURIComponent(token)}`,
+    { signal }
+  );
+}
+
+/** A person's versions for exactly the rows they saw. The server saves all of them or none. */
+export async function chooseCporProductVersions(args: {
+  jobId: number;
+  choices: Array<{ token: string; product_id: number; line_ids: number[] }>;
+}): Promise<{ updated: number }> {
+  return apiPost(`/api/v1/cpor/historical-import/jobs/${args.jobId}/product-versions/choose`, {
+    choices: args.choices, confirm: true,
+  });
+}
+
+export async function undoCporProductVersions(args: {
+  jobId: number;
+  batch: string;
+}): Promise<{ undone: number }> {
+  return apiPost(`/api/v1/cpor/historical-import/jobs/${args.jobId}/product-versions/undo`, {
+    batch: args.batch, confirm: true,
+  });
 }
 
 export async function validateCporHistoricalJob(

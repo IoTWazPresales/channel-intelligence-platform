@@ -68,6 +68,7 @@ import {
   describeBlockReason,
 } from './cporHistoricalSteward.config';
 import { CaseNotes } from './CaseNotes';
+import { CporVersionBar, CporVersionChoices, versionGroupDetail } from './CporProductVersions';
 import { CporProvisionalCustomerAction } from './CporProvisionalCustomerAction';
 import { useCporCandidatesPage } from './useCporCandidatesPage';
 
@@ -155,6 +156,9 @@ type MappingPreview = {
     target: string;
     targetId: number;
     reason: string;
+    /** The name this row belongs to, when only some of its rows are ready. */
+    parentId?: number;
+    detail?: string;
   }>;
 };
 
@@ -294,6 +298,7 @@ function HistoricalWorkspace({
         context: null,
         plan_class: (c.plan_class as CporPlanClass | null | undefined) ?? null,
         suggestions: c.suggestions ?? [],
+        version_groups: c.version_groups,
       })),
     [candidatesPage.candidates]
   );
@@ -313,6 +318,9 @@ function HistoricalWorkspace({
       return {
         candidate_ids: candidateIds,
         expected_targets: Object.fromEntries(preview.rows.map((row) => [row.id, row.targetId])),
+        expected_rows: Object.fromEntries(
+          preview.rows.filter((row) => row.parentId != null).map((row) => [row.id, row.rowCount])
+        ),
       };
     },
     // The hook already invalidates the job's plan, candidates and summary after apply.
@@ -499,10 +507,22 @@ function HistoricalWorkspace({
       rowCount: Number(row.row_count),
       target: String(row.suggested_target_label),
       targetId: Number(row.suggested_target_id),
-      reason: cporMatchReason(String(row.reason ?? '')),
+      ...(row.parent_candidate_id == null ? { reason: cporMatchReason(String(row.reason ?? '')) } : {
+        reason: String(row.reason ?? ''),
+        parentId: Number(row.parent_candidate_id),
+        detail: versionGroupDetail({
+          row_count: Number(row.row_count),
+          case_codes: (row.case_codes as string[] | undefined) ?? [],
+          from: (row.from as string | null) ?? null,
+          to: (row.to as string | null) ?? null,
+        }),
+      }),
     }];
   }), [plan.readyPlanCandidateIds, plan.planByCandidateId]);
-  const selectedReady = readyRows.filter((r) => selectedIdSet.has(r.id) && visibleRowIds.includes(r.id));
+  // A shared name is ready in parts: selecting the name selects its ready rows.
+  const nameOf = (r: { id: number; parentId?: number }) => r.parentId ?? r.id;
+  const readyNames = new Set(readyRows.map(nameOf));
+  const selectedReady = readyRows.filter((r) => selectedIdSet.has(nameOf(r)) && visibleRowIds.includes(nameOf(r)));
   const planBlocked = stewardOverlayBusy || plan.suggestionsQuery.isError ||
     summaryQuery.isError || candidatesPage.query.isError ||
     plan.suggestionsQuery.data !== plan.resolutionPlan;
@@ -580,6 +600,15 @@ function HistoricalWorkspace({
         key={effectiveDetailCandidate.id}
         candidate={effectiveDetailCandidate}
         planTarget={planTarget(effectiveDetailCandidate.id)}
+        versionChoices={effectiveDetailCandidate.version_groups?.length ? (
+          <CporVersionChoices
+            importJobId={importJobId}
+            token={effectiveDetailCandidate.token}
+            versions={effectiveDetailCandidate.suggestions ?? []}
+            busy={stewardOverlayBusy}
+            onDone={mappingSucceeded}
+          />
+        ) : undefined}
         customerAction={activeTab === 'customer' ? (
           <CporProvisionalCustomerAction
             importJobId={importJobId}
@@ -643,9 +672,18 @@ function HistoricalWorkspace({
       ) : null}
 
       <Typography variant="caption" color="text.secondary">
-        Confidence describes the leading suggestion. Low means limited or conflicting evidence.
-        Medium means supporting history still needs review. Only plan targets can be applied automatically.
+        High: one product clearly fits, and it is part of Apply all ready. Medium: one product leads, but a person
+        confirms it. Low: the history is thin, close or missing. A name shows the level most of its rows have.
       </Typography>
+
+      {activeTab === 'product' && summaryQuery.data ? (
+        <CporVersionBar
+          importJobId={importJobId}
+          summary={summaryQuery.data}
+          busy={stewardOverlayBusy}
+          onChanged={mappingSucceeded}
+        />
+      ) : null}
 
       {planApplySummary ? (
         <Alert severity={planApplySummary.severity} onClose={() => setPlanApplySummary(null)}>
@@ -719,7 +757,7 @@ function HistoricalWorkspace({
                 {row.token} → <strong>{row.target}</strong>
               </Typography>
               <Typography variant="caption" color="text.secondary">
-                {row.entity} · {row.rowCount} rows · Master #{row.targetId} · {row.reason}
+                {row.entity} · {row.detail ?? `${row.rowCount} rows`} · Master #{row.targetId} · {row.reason}
               </Typography>
             </Box>
           ))}
@@ -823,6 +861,18 @@ function HistoricalWorkspace({
                   cell: (r) => {
                     const top = r.suggestions?.[0];
                     const target = planTarget(r.id);
+                    if (r.version_groups?.length) {
+                      return (
+                        <Stack spacing={0.25} sx={{ minWidth: 220, overflowWrap: 'anywhere' }}>
+                          {r.version_groups.map((g) => (
+                            <Typography key={`${g.id}-${g.level}`} variant="caption" component="div">
+                              <strong>{confidenceBandLabel(g.level)} · {g.row_count}</strong>{' '}
+                              {g.label ?? 'You choose the version'}
+                            </Typography>
+                          ))}
+                        </Stack>
+                      );
+                    }
                     if (!top && !target) return '—';
                     const reason = top && !target
                       ? cporSuggestionReason(top)
@@ -971,9 +1021,9 @@ function HistoricalWorkspace({
                         size="small"
                         variant="outlined"
                         disabled={
-                          planBlocked || !filteredRows.some((c) => plan.planByCandidateId.get(c.id)?.ready === true)
+                          planBlocked || !filteredRows.some((c) => readyNames.has(c.id))
                         }
-                        onClick={() => setSelectedIds(visibleRowIds.filter((id) => plan.planByCandidateId.get(id)?.ready))}
+                        onClick={() => setSelectedIds(visibleRowIds.filter((id) => readyNames.has(id)))}
                         data-testid="cpor-plan-select-visible-ready"
                       >
                         Select visible ready
