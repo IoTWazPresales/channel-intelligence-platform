@@ -1,12 +1,13 @@
 # CURRENT state
 
-## 27 Dec 2026 — CPOR import: product version chosen per row (newest)
+## 27 Dec 2026 — CPOR import: product version chosen per row (newest; `cb50a7f2`, deployed)
 
 - **What changed:** see BACKLOG-307. No migration, no writes to `cip`, job 1714 not changed.
 - **Job 1714, read only at 13:00 SAST:** 88 shared names, 2,625 open rows in 695 cases. Before: all Low. Now: High 233 rows (118 cases), Medium 2,190 (582), Low 202 (120). Cases ready: 393 now, 453 after High is applied, 705 if every Medium is confirmed too. 472 of the rows have no matched customer and 63 no matched distributor; they are at most Medium until matched.
 - **Tests on `cip_test`:** 508 passed (all CPOR files, roles and import boundary). 15 of the 17 scenario tests failed on the code before this work, including the six cases Warren listed. Web: 288 import tests pass (one sell-through test timed out under load and passes alone); `tsc` and `eslint` clean.
 - **Screens** viewed at 1280x800 and 390x844 with real answers read from `cip`; no overflow, no console errors.
 - **Not checked:** the live app in a signed-in browser.
+- **Deployed:** web BUILD_ID `BU8bnA5OoiGjhMxFjNcZH`; API, worker and web restarted one by one through the supervisor (pid 2996, public address unchanged). No import was running. API and worker on `cip`, public login 200. `cip-deploy.ps1` was not used: it still refuses while `apps/web/tsconfig.listing-recovery-e2e.json` shows as changed.
 - **Next (Warren):** match customers and distributors first, then Products: Apply all ready, Review medium, and Map for the low rows.
 
 ## 27 Dec 2026 — Planner fixes: price limit, distributor from shipments, reserve per product (`eaf62394`, deployed)
