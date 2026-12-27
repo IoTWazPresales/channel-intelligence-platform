@@ -19,7 +19,8 @@ RUNTIME_LOCK_REL = '.eif/runtime-upgrade.lock'
 HOOK_NAMES = (
     'eif_guard.py', 'eif_guard.cmd', 'eif_guard.ps1', 'eif_guard.sh', 'eif_guard_crash.json',
     'eif_guard_failclosed.json', 'eif_integrity.py', 'eif_reason_codes.py',
-    'eif_session.py', 'eif_state.py',
+    'eif_session.py', 'eif_state.py', 'eif_cursor_peer.py',
+    'eif_shell.py', 'eif_lean.py',
 )
 HOOK_INVENTORY = tuple(sorted(['.cursor/hooks.json'] + ['.cursor/hooks/' + name for name in HOOK_NAMES]))
 
@@ -36,7 +37,8 @@ def confined_file(project, relative):
     return target
 
 
-def verify_manifest(project, manifest_relative, expected_files, *, kind, runtime_root=None, expected_product=None, control_interface=None):
+def verify_manifest(project, manifest_relative, expected_files, *, kind, runtime_root=None, expected_product=None, control_interface=None,
+                    allow_cached=False):
     """Require exact independent inventory, safe paths and valid readable hashes."""
     try:
         project = Path(project).resolve()
@@ -54,7 +56,11 @@ def verify_manifest(project, manifest_relative, expected_files, *, kind, runtime
         if not isinstance(files, dict) or set(files) != set(expected_files):
             return False, 'runtime manifest inventory differs from required shipped inventory'
         scan_root = confined_file(project, runtime_root or '.cursor/hooks')
-        cached = [path.relative_to(project).as_posix() for path in scan_root.rglob('*.pyc') if path.is_file()]
+        # allow_cached: bytecode in __pycache__ is never loaded without its source
+        # module, and the source inventory is exact. A .pyc anywhere else could be
+        # imported by itself and is always refused.
+        cached = [path.relative_to(project).as_posix() for path in scan_root.rglob('*.pyc') if path.is_file()
+                  and not (allow_cached and path.parent.name == '__pycache__')]
         if cached:
             return False, 'unverified cached runtime bytecode: ' + ', '.join(sorted(cached))
         # Unregistered host shell scripts/data do not change this launch chain.
@@ -79,8 +85,9 @@ def verify_manifest(project, manifest_relative, expected_files, *, kind, runtime
         return False, 'runtime manifest unreadable or invalid: ' + str(error)
 
 
-def verify_hook_runtime(project):
-    return verify_manifest(project, HOOK_MANIFEST_REL, HOOK_INVENTORY, kind='hook-runtime-manifest')
+def verify_hook_runtime(project, allow_cached=False):
+    return verify_manifest(project, HOOK_MANIFEST_REL, HOOK_INVENTORY, kind='hook-runtime-manifest',
+                           allow_cached=allow_cached)
 
 
 @contextmanager

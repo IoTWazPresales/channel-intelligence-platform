@@ -13,6 +13,11 @@ Security model:
 - Runtime policy is DERIVED from accepted EIF policy + manifest. The agent
   must not edit the derived policy or its source control-plane files.
 - compensating_sandbox metadata is never a grant.
+- Enforcement profile (policy `enforcement.profile`, Volume 22.10): `strict`
+  (default) is unchanged. `lean` denies only the six harms (protected database
+  writes, destructive local operations and linked trees, secrets publishing
+  and protected-branch pushes, control-plane mutation, tool writes outside
+  every root) and logs every other heuristic finding as an advisory.
 - Browser MCP: mcp.browser none|observe|interact. In-page use of a local
   app is observation, not product-source write. public_read is research
   navigate/observe, not a UI-mutate grant.
@@ -30,8 +35,8 @@ import sys
 _bootstrap_dir = __file__.replace('\\', '/').rsplit('/', 1)[0].rstrip('/').casefold()
 sys.path[:] = [entry for entry in sys.path if entry not in {'', '.'}
                and entry.replace('\\', '/').rstrip('/').casefold() != _bootstrap_dir]
-import codecs, fnmatch, hashlib, json, math, os, re, subprocess, sys, tempfile, threading, time, types
-from pathlib import Path
+import codecs, fnmatch, glob, hashlib, json, math, os, re, stat, subprocess, sys, tempfile, threading, time, types
+from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlparse
 
 CONTROL_PLANE_DEFAULTS = [
@@ -69,9 +74,20 @@ GLOBAL_OR_PUBLISH = re.compile(
 )
 SHELL_FETCH = re.compile(r'\b(?:curl|wget|invoke-webrequest)\b', re.I)
 URL_IN_TEXT = re.compile(r'https?://[^\s\'"\\]+', re.I)
-REDIRECT_TARGET = re.compile(r'(?:^|[\s;|&])(?:>>?|2>>?)\s*([^\s;|&]+)')
+# A redirect target ends where the shell word ends: `)` closes `$( ... )` and
+# `<( ... )`, a backquote closes a substitution. `x=$(cmd 2>/dev/null)` names
+# /dev/null, not `/dev/null)`.
+REDIRECT_TARGET = re.compile(r'(?:^|[\s;|&])(?:>>?|2>>?)\s*([^\s;|&)`]+)')
 QUOTED_PATH = re.compile(r'''['"]([^'"]+)['"]''')
 ABS_PATH = re.compile(r'(?:[A-Za-z]:[\\/][^\s;|&"\']+|/(?:etc|tmp|Users|home|var|private)[^\s;|&"\']*)')
+# A shell word that is a plain relative path: starts with a path character
+# and holds no expansion (`$`, `%`, `~`, `{`, `` ` ``). `/Users` inside
+# `apps/UsersWorkspace.tsx` is part of such a word, not the /Users root.
+_PLAIN_RELATIVE_WORD = re.compile(r'[A-Za-z0-9_.@+-][^\s;|&"\'$%~{}`()<>=,]*')
+_WORD_BREAK = frozenset(' \t\r\n;|&"\'()<>=,`')
+# PowerShell environment-drive paths (`$env:LOCALAPPDATA\x`, `${env:X}/y`).
+# Their target is set outside the project; they cannot be shown inside a root.
+ENV_ROOTED_PATH = re.compile(r'\$\{?env:[A-Za-z_][A-Za-z0-9_()]*\}?[\\/]', re.I)
 # UNC and extended-length paths. The boundary keeps `src//pkg/a.py` a relative
 # path; `\\server\share`, `//server/share`, `\\?\UNC\...` and `\\.\C:\...` are
 # absolute on every host.
@@ -196,6 +212,11 @@ CRASH_REASON_CODES = frozenset({
     'SESSION_GIT_FAILURE', 'IDENTITY_GIT_FAILURE', 'RUNTIME_INTEGRITY', 'RUNTIME_LOCK_FAILURE',
 })
 WATCHDOG_DEFAULT_SEC = 8.0
+# BACKLOG-236: under the Cursor launchers (eif_guard.cmd / eif_guard.sh export
+# EIF_HOOK_HOST=cursor) the hooks.json timeout is 30 s, so the watchdog may run
+# to 25 s. Any other caller (the Claude Code adapter, whose own limit is 9.5 s,
+# or a direct run) keeps the 8-second ceiling.
+CURSOR_WATCHDOG_SEC = 25.0
 _EMITTED = False
 _EMIT_RC = 1
 _EMIT_LOCK = threading.Lock()
@@ -207,12 +228,21 @@ _STARTED = time.perf_counter()
 _ACTIVE_DATA = None
 _ACTIVE_ROOT = None
 _SUPPORT_READY = False
+_NATIVE_PEER = None
 _OUTSIDE_BOUNDARY = False
 _READ_WARNING = None
 _TIMINGS = {}
 _GIT_CACHE = {}
 _RUNTIME_LOCK = None
 _DEADLINE = None
+# Lean profile: advisory findings of this invocation (logged, never denied),
+# and whether the pre-bookkeeping check of the six blocks found nothing to block.
+_ADVISORIES = []
+_LEAN_TIMEOUT_CLEAR = False
+# Harness faults that bookkeeping raises when it runs out of the invocation
+# deadline (lock waits, git under the session phase, the watchdog itself).
+BOOKKEEPING_TIMEOUT_CODES = frozenset({'HOOK_TIMEOUT', 'SESSION_STATE_FAILURE', 'SESSION_GIT_FAILURE',
+                                       'IDENTITY_GIT_FAILURE', 'BUDGET_STATE_FAILURE'})
 
 
 def remaining_timeout(limit=2.0):
@@ -233,7 +263,7 @@ class GuardFault(RuntimeError):
 
 def support(name):
     """Load only shipped helpers; production calls follow integrity verification."""
-    if name not in {'eif_reason_codes', 'eif_state', 'eif_session'}:
+    if name not in {'eif_reason_codes', 'eif_state', 'eif_session', 'eif_cursor_peer', 'eif_shell', 'eif_lean'}:
         raise ValueError('unknown guard helper')
     directory = Path(__file__).resolve().parent
     if str(directory) not in sys.path:
@@ -288,6 +318,38 @@ def host_project_root(hook_dir):
     return None
 
 
+# What this guard can do. The installer reads this block as text from the guard
+# it would install and from the guard already there, and refuses an install that
+# lacks the profile the project asks for or drops a feature the project has.
+# Add a feature with the change that adds it; remove one only with the behaviour.
+GUARD_VERSION = '2026.12.26'
+GUARD_PROFILES = ('strict', 'lean')
+GUARD_FEATURES = (
+    'advisories', 'anonymous-pool', 'closure-verifier', 'cross-host-anchors', 'cursor-native-peer',
+    'debt-acknowledge', 'debt-replay', 'enforcement-lists', 'grant-cli', 'harness-scratchpad', 'hooks-merge',
+    'lean-six-blocks', 'ps1-launcher', 'session-grants', 'session-report', 'task-ownership',
+    'unmapped-tools', 'url-redaction',
+)
+
+
+def guard_build(root):
+    """Short digest of the installed runtime manifest: which exact build this is."""
+    try:
+        return 'build ' + hashlib.sha256((root / '.cursor/eif-runtime-manifest.json').read_bytes()).hexdigest()[:12]
+    except OSError:
+        return 'source checkout'
+
+
+def _policy_says_lean(root):
+    """The profile the policy file asks for, before that file is verified. Used
+    only to pick the message for stray bytecode; load_policy still decides."""
+    try:
+        policy = json.loads(policy_path(root).read_text(encoding='utf-8'))
+        return (policy.get('enforcement') or {}).get('profile') == 'lean'
+    except Exception:
+        return False
+
+
 def verified_runtime(root):
     """Hash helper bytes before execution, then lock and verify full inventory."""
     hook_dir = Path(__file__).resolve().parent
@@ -308,6 +370,14 @@ def verified_runtime(root):
     try:
         if not reference:
             ok, message = module.verify_hook_runtime(root)
+            if not ok and message.startswith('unverified cached runtime bytecode') and _policy_says_lean(root):
+                # A test run or a compile check leaves __pycache__ behind. The guard
+                # compiles its helpers from hashed source and never loads it.
+                cached = message
+                ok, message = module.verify_hook_runtime(root, allow_cached=True)
+                if ok:
+                    _ADVISORIES.append({'reason_code': 'RUNTIME_INTEGRITY', 'enforcement': 'advisory',
+                                        'message': cached + ' (never loaded; safe to delete)'})
             if not ok:
                 raise ValueError(message)
     except Exception:
@@ -334,18 +404,25 @@ def _operator_log_path() -> Path:
     return (_ACTIVE_ROOT or _project_root()) / '.eif' / 'hook-guard.log'
 
 
+def watchdog_ceiling_sec() -> float:
+    """25 s under a Cursor launcher (EIF_HOOK_HOST=cursor), else 8 s."""
+    return CURSOR_WATCHDOG_SEC if os.environ.get('EIF_HOOK_HOST') == 'cursor' else WATCHDOG_DEFAULT_SEC
+
+
 def watchdog_sec() -> float:
-    """Seconds before the guard self-denies HOOK_TIMEOUT. Default 8.
+    """Seconds before the guard self-denies HOOK_TIMEOUT: the host ceiling
+    (25 s under the Cursor launchers, 8 s otherwise) unless lowered.
 
     Host config (no EIF release): `.eif/hook-guard.json` `watchdog_sec`.
     Session/test override: environment variable `EIF_HOOK_WATCHDOG_SEC`.
-    Invalid, nonpositive and over-budget values use the safe 8-second default.
+    Invalid, nonpositive and over-ceiling values use the ceiling.
     """
+    ceiling = watchdog_ceiling_sec()
     raw = os.environ.get('EIF_HOOK_WATCHDOG_SEC')
     if raw not in (None, ''):
         try:
             value = float(raw)
-            return value if math.isfinite(value) and 0 < value <= WATCHDOG_DEFAULT_SEC else WATCHDOG_DEFAULT_SEC
+            return value if math.isfinite(value) and 0 < value <= ceiling else ceiling
         except ValueError:
             pass
     cfg = _project_root() / '.eif' / 'hook-guard.json'
@@ -354,10 +431,64 @@ def watchdog_sec() -> float:
             data = json.loads(cfg.read_text(encoding='utf-8'))
             if isinstance(data, dict) and 'watchdog_sec' in data:
                 value = float(data['watchdog_sec'])
-                return value if math.isfinite(value) and 0 < value <= WATCHDOG_DEFAULT_SEC else WATCHDOG_DEFAULT_SEC
+                return value if math.isfinite(value) and 0 < value <= ceiling else ceiling
     except Exception:
         pass
-    return WATCHDOG_DEFAULT_SEC
+    return ceiling
+
+
+# IDENTITY_TOOL diagnostic (BACKLOG-225, approved 2026-11-14). An IDENTITY_TOOL
+# denial records the sorted NAMES of the top-level hook payload keys, never a
+# value, so the operator can see which fields a Cursor subagent/CLI payload
+# carries. It changes no decision and no identity rule. A name is logged only
+# when it looks like an identifier; anything else is counted, not shown, so a
+# value smuggled in as a key name cannot reach the logs.
+_PAYLOAD_KEY_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_.-]{0,63}')
+_PAYLOAD_KEYS_MAX = 64
+
+
+def identity_payload_key_fields(data):
+    if not isinstance(data, dict):
+        return {}
+    names = sorted(k for k in data if isinstance(k, str) and _PAYLOAD_KEY_NAME.fullmatch(k))
+    fields = {'payload_keys': names[:_PAYLOAD_KEYS_MAX]}
+    omitted = len(data) - len(fields['payload_keys'])
+    if omitted:
+        fields['payload_keys_omitted'] = omitted
+    fields.update(transcript_path_shape_fields(data))
+    return fields
+
+
+# BACKLOG-232 diagnostic. The shape of transcript_path on an IDENTITY_TOOL
+# denial, never its value: missing | empty | windows_abs | posix_abs | relative
+# | other (a non-string, a URI such as file:///..., or a NUL), its length when
+# it is a string, and its JSON type when it is not.
+_URI_SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
+
+
+def transcript_path_shape_fields(data):
+    if 'transcript_path' not in data:
+        return {'transcript_path_shape': 'missing'}
+    value = data['transcript_path']
+    if not isinstance(value, str):
+        kind = ('null' if value is None else 'bool' if isinstance(value, bool)
+                else 'number' if isinstance(value, (int, float)) else 'array' if isinstance(value, list)
+                else 'object' if isinstance(value, dict) else 'other')
+        return {'transcript_path_shape': 'other', 'transcript_path_type': kind}
+    text = value.strip()
+    if not text:
+        shape = 'empty'
+    elif '\x00' in text:
+        shape = 'other'
+    elif re.match(r'^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)', text):
+        shape = 'windows_abs'
+    elif text.startswith('/'):
+        shape = 'posix_abs'
+    elif _URI_SCHEME.match(text):
+        shape = 'other'
+    else:
+        shape = 'relative'
+    return {'transcript_path_shape': shape, 'transcript_path_length': len(value)}
 
 
 def _append_operator_log(code, message, extra=None):
@@ -366,10 +497,14 @@ def _append_operator_log(code, message, extra=None):
         p = _operator_log_path()
         p.parent.mkdir(parents=True, exist_ok=True)
         rec = {'ts': int(time.time()), 'reason_code': code, 'message': message}
+        if _SUPPORT_READY and isinstance(_ACTIVE_DATA, dict):
+            # BACKLOG-232: which records ran under a transcript_path identity.
+            rec.update(support('eif_session').identity_log_fields(_ACTIVE_DATA))
         if extra:
             for k, v in extra.items():
                 if k not in rec:
                     rec[k] = v
+        rec = redact_userinfo(rec)
         with p.open('a', encoding='utf-8') as f:
             f.write(json.dumps(rec, ensure_ascii=True, separators=(',', ':')) + '\n')
             f.flush()
@@ -420,7 +555,7 @@ def _write_stdout_bytes(data: bytes) -> bool:
 
 def _stderr_log(record):
     try:
-        sys.stderr.write(json.dumps(record, ensure_ascii=True, separators=(',', ':')) + '\n')
+        sys.stderr.write(json.dumps(redact_userinfo(record), ensure_ascii=True, separators=(',', ':')) + '\n')
         sys.stderr.flush()
     except Exception:
         pass
@@ -442,6 +577,11 @@ def out(permission='allow', message=None, extra=None):
     if message:
         obj.setdefault('user_message', message)
         obj.setdefault('agent_message', message)
+    advisories = list(_ADVISORIES)
+    if advisories:
+        obj.setdefault('advisories', [a['reason_code'] for a in advisories])
+        if permission == 'allow':
+            obj.setdefault('enforcement', 'advisory')
     obj.setdefault('reason_code', _DECISION_CODE or 'HOOK_ALLOW')
     reason = obj['reason_code']
     if reason not in CRASH_REASON_CODES and not support('eif_reason_codes').is_reason_code(reason):
@@ -477,19 +617,35 @@ def out(permission='allow', message=None, extra=None):
     try:
         if _EMITTED:
             return _EMIT_RC
-        logged = write_operator_log(reason, message or reason, extra={
+        # Lean advisories first, one line each with the code it would have had,
+        # so the decision record stays the last line of this invocation.
+        advisory_logged = True
+        slow = time.perf_counter() + 1.0
+        for count, item in enumerate(advisories):
+            if time.perf_counter() > slow:      # the decision must reach the host in time
+                _stderr_log({'reason_code': 'HOOK_LOG_SLOW', 'message': f'{len(advisories) - count} advisories were not logged'})
+                advisory_logged = False
+                break
+            advisory_logged = write_operator_log(item['reason_code'], item['message'], extra={
+                'permission': 'allow', 'decision_kind': 'policy',
+                'enforcement': item.get('enforcement', 'advisory'),
+                'final_permission': obj['permission'], 'final_reason_code': reason,
+                **({'grant': item['grant']} if item.get('grant') else {}),
+            }) and advisory_logged
+        logged = advisory_logged and write_operator_log(reason, message or reason, extra={
             'permission': permission, 'decision_kind': kind,
             'elapsed_ms': round((time.perf_counter() - _STARTED) * 1000, 3),
-            'timings_ms': _TIMINGS,
+            'timings_ms': _logged_timings(),
             **({'retry_admitted': bool(retry_admitted)} if permission == 'deny' else {}),
             **({'denial_class': denial_class} if denial_class else {}),
-            **{key: obj[key] for key in ('enforcement', 'node', 'risk_class') if key in obj},
+            **{key: obj[key] for key in ('enforcement', 'node', 'risk_class', 'advisories') if key in obj},
+            **(identity_payload_key_fields(_ACTIVE_DATA) if reason == 'IDENTITY_TOOL' else {}),
         })
         if not logged or _AUDIT_ERROR:
             # Validated presentation admission is deliberately nonblocking on
             # telemetry failure. Full-loop mutations retain their old behavior.
             unguarded = obj.get('enforcement') == 'UNGUARDED' and reason == 'PRESENTATION_UNGUARDED'
-            if permission == 'allow' and not _READ_ONLY and not unguarded:
+            if permission == 'allow' and not _READ_ONLY and not unguarded and not _LEAN_TIMEOUT_CLEAR:
                 obj['permission'] = 'deny'
             obj['decision_kind'] = 'harness_fault'
             obj['original_reason_code'] = reason
@@ -499,12 +655,14 @@ def out(permission='allow', message=None, extra=None):
             obj['agent_message'] = (
                 'UNGUARDED presentation action allowed; audit delivery failed. No gate or successful execution claimed.'
                 if unguarded else
+                'EIF harness fault: guard logging failed. No lean block matched; action allowed.'
+                if obj['permission'] == 'allow' and _LEAN_TIMEOUT_CLEAR else
                 'EIF harness fault: guard logging failed. Read policy checks completed; read allowed.'
                 if obj['permission'] == 'allow' else
                 'EIF harness fault: guard logging failed. Action remains blocked; repair the guard before retrying.'
             )
             _stderr_log(obj)
-        raw = (json.dumps(obj, ensure_ascii=True, separators=(',', ':')) + '\n').encode('ascii')
+        raw = (json.dumps(redact_userinfo(obj), ensure_ascii=True, separators=(',', ':')) + '\n').encode('ascii')
         wrote = _write_stdout_bytes(raw)
         _EMITTED = True
         _DONE.set()
@@ -517,6 +675,8 @@ def out(permission='allow', message=None, extra=None):
             _EMIT_RC = 1
             _stderr_log({'reason_code': 'HOOK_EMIT_FAILURE', 'decision_kind': 'harness_fault'})
             return 1
+        if _NATIVE_PEER is not None:
+            _NATIVE_PEER.publish(redact_userinfo(obj))
         # Cursor consumes JSON on 0; 2 is its explicit policy-block exit.
         # Handled harness faults use 0 plus structured fault JSON, never a mute
         # interpreter exit. Transport failure alone returns 1.
@@ -529,7 +689,56 @@ def out(permission='allow', message=None, extra=None):
 
 
 def deny(code, message):
+    global _LEAN_TIMEOUT_CLEAR
+    # A decided denial must never be overtaken by a lean timeout allow.
+    _LEAN_TIMEOUT_CLEAR = False
     return out('deny', f'{code}: {message}', extra={'reason_code': code})
+
+
+def _deadline_exhausted(margin=0.25):
+    return _DEADLINE is not None and time.perf_counter() >= _DEADLINE - margin
+
+
+def lean_timeout_allow(code, detail):
+    """Lean HOOK_TIMEOUT path: the six blocks were clear and bookkeeping
+    exhausted the deadline. Allow, flag HOOK_TIMEOUT_ADVISORY, no retry debt."""
+    _ADVISORIES.append({'reason_code': 'HOOK_TIMEOUT', 'enforcement': 'advisory',
+                        'message': f'{code} during session bookkeeping after a clear lean precheck: {detail}'})
+    return out('allow', 'HOOK_TIMEOUT_ADVISORY: bookkeeping exceeded the hook deadline; no lean block '
+                        'class matched, so the action is allowed and recorded',
+               extra={'reason_code': 'HOOK_TIMEOUT_ADVISORY', 'enforcement': 'advisory'})
+
+
+def _watchdog_fire():
+    """Decision when the watchdog fires; fail closed unless the lean precheck was clear."""
+    if _LEAN_TIMEOUT_CLEAR:
+        return lean_timeout_allow('HOOK_TIMEOUT', 'watchdog fired')
+    return deny('HOOK_TIMEOUT', 'guard did not finish before the hook watchdog; fail-closed')
+
+
+def _logged_timings():
+    """Phase timings; a decision taken mid-phase (HOOK_TIMEOUT) carries the
+    counters accumulated so far, so the operator can see where time went."""
+    timings = dict(_TIMINGS)
+    if _SUPPORT_READY and 'eif_state' in sys.modules and 'session_detail' not in timings:
+        try:
+            metrics = dict(sys.modules['eif_state'].METRICS)
+            if any(metrics.values()):
+                timings['partial_detail'] = metrics
+        except Exception:
+            pass
+    return timings
+
+
+def _reset_session_metrics():
+    metrics = support('eif_state').METRICS
+    for key in metrics:
+        metrics[key] = 0 if key.endswith('_count') else 0.0
+
+
+def _session_metrics():
+    """Where the session phase spent its time: git, lock waits, state writes."""
+    return dict(support('eif_state').METRICS)
 
 
 def _arm_watchdog():
@@ -541,8 +750,21 @@ def _arm_watchdog():
     def run():
         if _DONE.wait(sec):
             return
-        rc = deny('HOOK_TIMEOUT', 'guard did not finish before the hook watchdog; fail-closed')
-        os._exit(0 if rc == 0 else (rc or 1))
+        rc = _watchdog_fire()
+        code = 0 if rc == 0 else (rc or 1)
+        # The Windows launcher's bootstrap (eif_guard.cmd) validates the
+        # captured reply after the guard and returns the exit code that
+        # reports it; os._exit would skip it, so call it here. Absent when
+        # the guard runs as a script (POSIX launcher, CLI).
+        finish = globals().get('_EIF_LAUNCHER_FINISH')
+        if callable(finish):
+            try:
+                result = finish(code)
+                if type(result) is int:
+                    code = result
+            except Exception:
+                pass
+        os._exit(code)
 
     threading.Thread(target=run, daemon=True, name='eif-hook-watchdog').start()
 
@@ -553,10 +775,54 @@ def sha256(path: Path):
         for c in iter(lambda:f.read(1024*1024), b''): h.update(c)
     return h.hexdigest()
 
+# Remote URL userinfo (user, password, token) is credential material, never
+# identity. A cloud checkout's origin can be
+# https://x-access-token:<TOKEN>@github.com/org/repo; the token rotates and must
+# never be compared, logged or echoed. Identity is the scheme, host (with port)
+# and path only.
+_URL_SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*://')
+_SCP_REMOTE = re.compile(r'^(?:[^/\s]*@)?([^@/:\s]+):(?!//)(.*)$')
+# Text form: scheme://userinfo@ anywhere in a message. The userinfo part stops at
+# the first '/', whitespace or quote, and runs to the LAST '@' before that, so a
+# password containing '@' is covered too.
+_URL_USERINFO_TEXT = re.compile(r'([A-Za-z][A-Za-z0-9+.-]*://)[^/\s\'"<>]*@')
+REDACTED_USERINFO = '<redacted>@'
+
+
+def strip_url_userinfo(url):
+    """URL without its userinfo; scp-style user@host:path becomes ssh://host/path."""
+    s = (url or '').strip()
+    m = _URL_SCHEME.match(s)
+    if m:
+        rest = s[m.end():]
+        cut = min([i for i in (rest.find('/'), rest.find('?'), rest.find('#')) if i >= 0] or [len(rest)])
+        authority = rest[:cut].rpartition('@')[2]
+        return m.group(0) + authority + rest[cut:]
+    scp = _SCP_REMOTE.match(s)
+    if scp and not re.match(r'^[A-Za-z]:[\\/]', s):  # not a Windows drive path
+        return f'ssh://{scp.group(1)}/{scp.group(2)}'
+    return s
+
+
+def redact_userinfo(value):
+    """Copy of value with every scheme://userinfo@ replaced by scheme://<redacted>@.
+
+    Applied to every record the guard emits (stdout decision, stderr, operator
+    log, runtime events), so a credential embedded in a remote URL never leaves
+    the process, whichever message happens to carry the URL."""
+    if isinstance(value, str):
+        return _URL_USERINFO_TEXT.sub(lambda m: m.group(1) + REDACTED_USERINFO, value) if '@' in value else value
+    if isinstance(value, dict):
+        return {redact_userinfo(k): redact_userinfo(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_userinfo(v) for v in value]
+    return value
+
+
 def normalized_remote(s):
-    s=(s or '').strip().removesuffix('.git')
-    if s.startswith('git@') and ':' in s: s='ssh://git@'+s[4:].replace(':','/',1)
-    return s.lower().rstrip('/')
+    """Comparison form: userinfo stripped, scheme/host/path lower case, no trailing / or .git."""
+    s = strip_url_userinfo(s).removesuffix('.git')
+    return s.lower().rstrip('/').removesuffix('.git')
 
 def git(root: Path, *args):
     key = (str(root.resolve()), args)
@@ -616,6 +882,7 @@ def load_policy(root: Path):
             raise ValueError('existing environment policy is absent from source inventory')
         normalize_shell_policy(pol.get('shell') or {'mode':'deny'})
         normalize_network_policy(pol.get('network') or {})
+        normalize_enforcement_policy(pol.get('enforcement'))
     except ValueError as e:
         return 'INVALID',pol,p,str(e)
     # Derived-source integrity. Runtime policy cannot remain valid after its accepted sources drift.
@@ -634,7 +901,80 @@ def load_policy(root: Path):
             if sha256(src).lower()!=expected.lower(): return 'INVALID',pol,p,f'policy source hash mismatch: {rel}; recompile accepted policy'
         except OSError as exc:
             return 'INVALID',pol,p,f'cannot read policy source {rel}: {type(exc).__name__}'
-    return 'OK',pol,p,'ok'
+    try:
+        validate_declared_anchors(pol)
+    except ValueError as e:
+        return 'INVALID',pol,p,str(e)
+    return 'OK',apply_declared_anchor(root, pol),p,'ok'
+
+# Declared repository anchors (BACKLOG-225, Volume 22). The project manifest may
+# declare another checkout of the SAME repository at a fixed POSIX path, such as
+# a Linux cloud agent's /workspace: {path, remote, root_commit}. compile_policy
+# records the path as text; it is never resolved on the compiling machine.
+# On a POSIX host whose selected project root is exactly that path, the
+# effective identity becomes that anchor: root commit, remote set and VCS root
+# must all match, and the anchor path is the only allowed root. Windows hosts
+# never apply a declared anchor; their identity checks are unchanged.
+_HOST_IS_WINDOWS = os.name == 'nt'
+_ANCHOR_COMMIT = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
+
+def validate_declared_anchors(pol):
+    ident = pol.get('identity') or {}
+    anchors = ident.get('declared_anchors')
+    if anchors is None:
+        return
+    if not isinstance(anchors, list):
+        raise ValueError('identity.declared_anchors must be a list')
+    root = str(ident.get('root_commit') or '').lower()
+    for a in anchors:
+        if not isinstance(a, dict) or set(a) != {'path', 'remote', 'root_commit'}:
+            raise ValueError('declared anchor requires exactly path, remote and root_commit')
+        path, remote, commit = a['path'], a['remote'], a['root_commit']
+        if (not isinstance(path, str) or not path.startswith('/') or path.startswith('//') or '\\' in path
+                or ':' in path or path != str(PurePosixPath(path)) or path == '/'
+                or any(part in {'.', '..'} for part in path.split('/'))):
+            raise ValueError(f'declared anchor path must be a normalised absolute POSIX path: {path!r}')
+        if not isinstance(remote, str) or not remote or any(c.isspace() for c in remote):
+            raise ValueError(f'declared anchor {path} requires one remote URL')
+        if not isinstance(commit, str) or not _ANCHOR_COMMIT.fullmatch(commit) or commit != root:
+            raise ValueError(f'declared anchor {path} root_commit must equal identity.root_commit')
+
+def active_declared_anchor(root, pol, *, windows=None):
+    """The declared anchor whose path is this POSIX host's project root, else None."""
+    if _HOST_IS_WINDOWS if windows is None else windows:
+        return None
+    anchors = (pol.get('identity') or {}).get('declared_anchors') or []
+    if not anchors or root is None:
+        return None
+    here = PurePosixPath(Path(root).as_posix())
+    for a in anchors:
+        if PurePosixPath(a['path']) == here:
+            return a
+        try:
+            if Path(a['path']).resolve() == Path(root).resolve():
+                return a
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return None
+
+def apply_declared_anchor(root, pol, *, windows=None):
+    """Return the effective policy for this checkout. The stored file is untouched."""
+    a = active_declared_anchor(root, pol, windows=windows)
+    if a is None:
+        return pol
+    eff = dict(pol)
+    eff['identity'] = {
+        'root_commit': a['root_commit'],
+        'expected_remotes': [a['remote']],
+        'expected_vcs_root': a['path'],
+        # Other repositories' anchors name machine-local paths of the
+        # compiling host; they are not roots of this checkout.
+        'repository_anchors': [],
+        'declared_anchors': [a],
+        'active_declared_anchor': a['path'],
+    }
+    eff['allowed_roots'] = [a['path']]
+    return eff
 
 def declared_roots(data, policy, root):
     """Return only roots accepted by EIF policy.
@@ -1067,10 +1407,43 @@ def _repo_state(repo: Path):
                         break
         if not re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', sha):
             return None
-        config = (common / 'config').stat()
-        return [str(repo), sha, config.st_mtime_ns, config.st_size]
+        digest = _config_identity_digest(common / 'config')
+        if digest is None:
+            return None
+        return [str(repo), sha, digest]
     except (OSError, UnicodeError, ValueError):
         return None
+
+_CONFIG_HEADER = re.compile(r'\s*\[\s*([A-Za-z0-9][A-Za-z0-9.-]*)(?:\s+"(?:[^"\\\r\n]|\\.)*")?\s*\]')
+
+def _config_identity_digest(path: Path):
+    """sha256 of a repository's git config without its [branch ...] sections,
+    or None when this reader cannot classify every line (verify with git).
+
+    Branch tracking entries are written whenever a lane runs `git worktree
+    add -b x origin/y`, `git branch --track` or `git push -u`; they cannot
+    change the root commit, the remotes or the top level, but keying the
+    identity cache on the whole file's mtime made every such write send all
+    parallel hooks back to full git verification (BACKLOG-236). Every other
+    line, including remote, url and core settings, still keys the cache.
+    """
+    try:
+        text = path.read_bytes().decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+    kept, in_branch = [], False
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip('\r\n')
+        if body.endswith('\\'):
+            return None  # a continued value cannot be classified line by line
+        if body.lstrip().startswith('['):
+            header = _CONFIG_HEADER.match(body)
+            if not header:
+                return None
+            in_branch = header.group(1).split('.', 1)[0].lower() == 'branch'
+        if not in_branch:
+            kept.append(line)
+    return hashlib.sha256(''.join(kept).encode('utf-8')).hexdigest()
 
 def _identity_cache_key(root: Path, policy):
     """Key over everything but HEAD, plus each repository's HEAD commit id."""
@@ -1079,7 +1452,7 @@ def _identity_cache_key(root: Path, policy):
     states = [_repo_state(repo) for repo in repos]
     if any(state is None for state in states):
         return None, None, None
-    stable = [[state[0], state[2], state[3]] for state in states]
+    stable = [[state[0], state[2]] for state in states]
     key = hashlib.sha256(json.dumps([ident, stable], sort_keys=True, default=str).encode('utf-8')).hexdigest()
     return key, [state[1] for state in states], [state[0] for state in states]
 
@@ -1145,6 +1518,21 @@ def _store_identity(state, path, key, heads):
     except (OSError, ValueError):
         pass  # Reuse is an optimisation; verification already completed.
 
+def _linked_worktree(top: Path) -> bool:
+    """A linked worktree's .git is a file 'gitdir: <common>/worktrees/<name>'.
+    Read only; no git process. A submodule's .git file points at modules/."""
+    try:
+        marker = (Path(top) / '.git')
+        if not marker.is_file():
+            return False
+        line = marker.read_text(encoding='utf-8', errors='replace').splitlines()[0].strip()
+    except (OSError, IndexError):
+        return False
+    if not line.startswith('gitdir:'):
+        return False
+    parts = [p.casefold() for p in line[len('gitdir:'):].strip().replace('\\', '/').split('/') if p]
+    return len(parts) >= 2 and parts[-2] == 'worktrees'
+
 def _identity_check(root: Path, policy):
     ident=policy.get('identity') or {}
     exp_root=ident.get('root_commit') or ''
@@ -1161,6 +1549,14 @@ def _identity_check(root: Path, policy):
     if exp_vcs:
         actual=Path(git(root,'rev-parse','--show-toplevel')).resolve()
         if str(actual)!=str(Path(exp_vcs).resolve()):
+            if _linked_worktree(actual):
+                # BACKLOG-237 option (b): same denial, an instruction instead of
+                # a mismatch. The worktree's tracked policy copy made the guard
+                # stop there; identity rules are unchanged.
+                return False,(f'WORKTREE_ROOT_UNSUPPORTED: {actual} is a linked git worktree with its own copy of '
+                              f'the EIF policy, and EIF does not run agents from a worktree root. Open the agent at '
+                              f'the repository root {exp_vcs}; the worktree stays reachable from there '
+                              f'(for example git -C <worktree path> ...).')
             return False,f'IDENTITY_MISMATCH: vcs root expected {exp_vcs}, observed {actual}'
     for anchor in ident.get('repository_anchors') or []:
         ar=Path(anchor.get('allowed_root') or '').resolve()
@@ -1178,6 +1574,12 @@ def _identity_check(root: Path, policy):
 
 def control_plane(rel, policy):
     pats=list(CONTROL_PLANE_DEFAULTS)+(policy.get('control_plane_paths') or [])
+    # Lean: the generated programme view is CLI-only like the ledger it renders
+    # (staged with it under the ledger integrity check, never hand-edited).
+    # Host-aware like every other control-plane path: on Windows `.eif/program.md`
+    # names the same file as `.eif/PROGRAM.md` (Codex P2 on 0709257).
+    if rel and lean_profile(policy) and matches(_normalize_shell_rel(rel), [lean_ledger_view_rel(policy)]):
+        return True
     return matches(rel,pats)
 
 def action_allowed(policy, name): return bool((policy.get('action_classes') or {}).get(name,False))
@@ -1238,9 +1640,14 @@ def audit(root: Path, data, decision, code, rel=None, extra=None):
         if extra:
             for k,v in extra.items():
                 if k not in rec: rec[k]=v
+        if _ADVISORIES:
+            rec['advisories']=[a['reason_code'] for a in _ADVISORIES]
+        if code=='IDENTITY_TOOL':
+            rec.update(identity_payload_key_fields(data))
         # Probe markers are safe synthetic identifiers; do not log command/tool payloads.
         pid=extract_probe_id(probe_marker_blob(data), str(rel or ''))
         if pid: rec['probe_id']=pid
+        rec=redact_userinfo(rec)
         with p.open('a', encoding='utf-8') as f: f.write(json.dumps(rec,separators=(',',':'))+'\n')
     except Exception as exc:
         _AUDIT_ERROR = type(exc).__name__
@@ -1307,12 +1714,29 @@ def _persist_budget(path: Path, state):
     except Exception:
         return False,'BUDGET_STATE_FAILURE: cannot persist runtime budget state'
 
+def read_budget_extra(root: Path, data, policy):
+    """BACKLOG-236: hooks.json no longer runs preToolUse for Read, so the
+    beforeReadFile hook counts the read toward the execution burst instead.
+    As before, a budget outcome never denies a policy-checked read (reads are
+    recovery actions); it only travels as context."""
+    if not isinstance(policy, dict):
+        return None
+    ok, msg, extra = budget_ok(root, data, policy)
+    if ok:
+        return extra
+    return {'additional_context': f'{msg}; read policy checks completed; reads stay available.'}
+
+
 def budget_ok(root: Path, data, policy):
-    if data.get('hook_event_name') not in {'preToolUse', 'beforeShellExecution', 'beforeMCPExecution'}:
+    if data.get('hook_event_name') not in {'preToolUse', 'beforeShellExecution', 'beforeMCPExecution', 'beforeReadFile'}:
         return True, '', None
     try:
         # Never use the shared anonymous pool; identity fallback must match sessions.
         conv = support('eif_session').conversation(data)
+        if support('eif_session').pool_session(data):
+            # BACKLOG-232: the shared anonymous lean pool has no burst budget,
+            # so one id-less helper cannot exhaust or lock another's.
+            return True, '', None
         if conv == 'unknown':
             # Reads and the closure verifier only: closure-gate git recovery
             # (add/commit/push) is a mutation and needs a stable identity.
@@ -1758,7 +2182,8 @@ def record_executed_failure(root, data):
 
 def _budget_ok_locked(root: Path, data, policy, p):
     """Burst tool-call cap is fail-closed. Session wall-clock is wrap-up, not a permanent deny."""
-    if data.get('hook_event_name')!='preToolUse': return True,'',None
+    # beforeReadFile counts a Read: preToolUse no longer fires for Read (BACKLOG-236).
+    if data.get('hook_event_name') not in ('preToolUse', 'beforeReadFile'): return True,'',None
     b=policy.get('budgets') or {}
     max_calls=b.get('tool_calls')
     max_minutes=b.get('wall_clock_minutes')
@@ -1894,6 +2319,49 @@ def normalize_network_policy(network):
     dests=[str(x).strip() for x in (network.get('destinations') or []) if str(x).strip()]
     return {'classes':classes,'destinations':dests}
 
+ENFORCEMENT_PROFILES = ('strict', 'lean')
+_ENFORCEMENT_LIST_KEYS = ('protected_databases', 'protected_branches', 'protected_database_flags')
+
+
+def normalize_enforcement_policy(raw):
+    """`enforcement` block: profile strict (default) or lean, plus lean's lists.
+
+    Absent means strict. Anything malformed is a policy error, never a silent
+    fallback to a weaker profile.
+    """
+    if raw in (None, {}):
+        return {'profile': 'strict', **{key: [] for key in _ENFORCEMENT_LIST_KEYS}}
+    if not isinstance(raw, dict):
+        raise ValueError('enforcement must be an object')
+    unknown = set(raw) - {'profile', *_ENFORCEMENT_LIST_KEYS}
+    if unknown:
+        raise ValueError(f'unknown enforcement keys: {sorted(unknown)}')
+    profile = raw.get('profile', 'strict')
+    if profile not in ENFORCEMENT_PROFILES:
+        raise ValueError(f'unsupported enforcement.profile {profile!r}; use strict or lean')
+    out = {'profile': profile}
+    for key in _ENFORCEMENT_LIST_KEYS:
+        value = raw.get(key, [])
+        if value is None:
+            value = []
+        if not isinstance(value, list) or any(not isinstance(x, str) or not x.strip() for x in value):
+            raise ValueError(f'enforcement.{key} must be a list of nonempty strings')
+        out[key] = [x.strip() for x in value]
+    return out
+
+
+def enforcement(policy):
+    try:
+        return normalize_enforcement_policy((policy or {}).get('enforcement'))
+    except ValueError:
+        # load_policy already rejected this; never weaken on a malformed block.
+        return normalize_enforcement_policy(None)
+
+
+def lean_profile(policy):
+    return enforcement(policy)['profile'] == 'lean'
+
+
 def _shell_result(ok, code, msg, extra=None):
     return ok, code, msg, extra or {}
 
@@ -1901,9 +2369,20 @@ def network_classes(policy):
     net=policy.get('network') or {}
     return {str(c).lower() for c in (net.get('classes') or [])}
 
+def parse_url(raw):
+    """urlparse, or None for text that only looks like a URL (`https://[^ ]*` in a
+    grep pattern; BACKLOG-286). None is never a permitted destination."""
+    try:
+        parsed=urlparse(raw)
+        parsed.hostname
+        return parsed
+    except ValueError:
+        return None
+
 def url_destination_class(url, policy=None, roots=None):
     raw=str(url or '').strip()
-    parsed=urlparse(raw)
+    parsed=parse_url(raw)
+    if parsed is None: return 'malformed'
     host=(parsed.hostname or '').lower()
     scheme=(parsed.scheme or '').lower()
     if scheme in {'http','https'}:
@@ -1923,7 +2402,10 @@ def network_destination_allowed(url, policy, roots=None):
     """HTTP(S)/local-fixture destination vs destination classes. Defense-in-depth, not a parser."""
     net=policy.get('network') or {}
     dests=net.get('destinations') or []
-    host=(urlparse(url).hostname or '').lower()
+    parsed=parse_url(str(url or ''))
+    if parsed is None:
+        return False,'NETWORK_DESTINATION','the destination is not a readable URL'
+    host=(parsed.hostname or '').lower()
     for raw in dests:
         pat=str(raw or '').strip()
         if not pat: continue
@@ -1952,8 +2434,8 @@ def _policy_root_paths(policy):
 def file_url_to_path(url, windows=None):
     if windows is None:
         windows = os.name == 'nt'
-    parsed=urlparse(str(url or ''))
-    if parsed.scheme.lower()!='file': return None
+    parsed=parse_url(str(url or ''))
+    if parsed is None or parsed.scheme.lower()!='file': return None
     path=unquote(parsed.path or '')
     if windows and parsed.netloc:
         # `file://localhost/C:/repo/a.py` is a drive path. A real UNC host stays
@@ -1976,10 +2458,15 @@ def _path_candidates(cmd: str):
     for m in QUOTED_PATH.finditer(cmd):
         found.append(m.group(1))
     for m in ABS_PATH.finditer(cmd):
+        if m.group(0).startswith('/') and _inside_plain_relative_word(cmd, m.start()):
+            # The relative word itself is scanned below like any relative path.
+            continue
         found.append(m.group(0))
     for tok in re.findall(r'(?:\.\./)+[^\s;|&"\']+', cmd):
         found.append(tok)
-    for m in re.finditer(r'(?:[A-Za-z]:)?(?:\.{1,2}[\\/]|[A-Za-z0-9_.-]+[\\/])+[A-Za-z0-9_.-]+', cmd):
+    # A drive letter starts a word. In `HEAD:docs/a.md` or `main:docs/a.md`
+    # the letter before the colon ends a git revision; it is not drive D: or N:.
+    for m in re.finditer(r'(?:(?<![A-Za-z0-9_.-])[A-Za-z]:)?(?:\.{1,2}[\\/]|[A-Za-z0-9_.-]+[\\/])+[A-Za-z0-9_.-]+', cmd):
         tok = m.group(0).replace('\\', '/')
         start = m.start()
         # The token regex does not consume a leading slash, so `/workspace/x`
@@ -1999,6 +2486,20 @@ def _path_candidates(cmd: str):
     for m in _WIN_UNC.finditer(cmd):
         found.append(m.group(1))
     return found
+
+def _inside_plain_relative_word(cmd: str, index: int) -> bool:
+    """True when cmd[index] continues a shell word that is a plain relative path."""
+    if index <= 0 or cmd[index - 1] in _WORD_BREAK:
+        return False
+    start = index
+    while start > 0 and cmd[start - 1] not in _WORD_BREAK:
+        start -= 1
+    end = index
+    while end < len(cmd) and cmd[end] not in _WORD_BREAK:
+        end += 1
+    word = cmd[start:end]
+    # `rev:/abs` or `X:\\abs` carries an absolute part; only `rev:rel` stays plain.
+    return _PLAIN_RELATIVE_WORD.fullmatch(word) is not None and re.search(r':[\\/]', word) is None
 
 def _quote_segments(cmd: str):
     """[(text, quoted, start, end)] with quote characters excluded from text.
@@ -2119,6 +2620,12 @@ def programme_ledger_rels(policy):
     return {f'{sr}/program/{name}' for name in PROGRAMME_LEDGER_FILES}
 
 PROGRAMME_LEDGER_VIEW = 'PROGRAM.md'
+
+def lean_ledger_view_rel(policy):
+    """The generated programme view; rendered from the ledger, never hand-edited."""
+    state_root = str((policy or {}).get('state_root') or '.eif').replace('\\', '/').strip('/')
+    return f'{state_root}/{PROGRAMME_LEDGER_VIEW}'
+
 
 def ledger_stage_rels(policy):
     """The files an agent may commit as the programme ledger: the ledger and
@@ -2283,29 +2790,62 @@ def _git_subcommand_tokens(cmd):
     parts=re.split(r'\s+', rest)
     return parts[0].lower(), parts[1:]
 
+_COMMAND_SEPARATOR = re.compile(r'&&|\|\||[;&|\r\n]')
+
+def _command_segments(cmd):
+    """Simple commands of a compound shell text, split at unquoted ; & | && || and newlines.
+
+    Quoted text never splits. Unbalanced or backslash-escaped quoting returns
+    the whole text as one segment, which is the stricter reading for git add
+    (every later token still counts against the first `git add`).
+    """
+    segs=_quote_segments(cmd)
+    if segs is None:
+        return [cmd]
+    out=[]; cur=''
+    for text, quoted, start, end in segs:
+        if quoted:
+            cur+=cmd[start:end]
+            continue
+        pieces=_COMMAND_SEPARATOR.split(text)
+        cur+=pieces[0]
+        for piece in pieces[1:]:
+            out.append(cur); cur=piece
+    out.append(cur)
+    return [seg for seg in out if seg.strip()]
+
+def _git_add_token_lists(cmd):
+    """Arguments of every `git add` in cmd, one list per simple command."""
+    found=[]
+    for seg in _command_segments(cmd):
+        sub, tokens=_git_subcommand_tokens(seg)
+        if sub=='add':
+            found.append(tokens)
+    return found
+
 def _git_add_explicit_paths(cmd):
-    sub, tokens=_git_subcommand_tokens(cmd)
-    if sub!='add':
+    lists=_git_add_token_lists(cmd)
+    if not lists:
         return None
-    paths=[]; after_dd=False
-    for tok in tokens:
-        if tok=='--':
-            after_dd=True
-            continue
-        if not after_dd and tok.startswith('-'):
-            continue
-        paths.append(_normalize_shell_rel(tok))
+    paths=[]
+    for tokens in lists:
+        after_dd=False
+        for tok in tokens:
+            if tok=='--':
+                after_dd=True
+                continue
+            if not after_dd and tok.startswith('-'):
+                continue
+            paths.append(_normalize_shell_rel(tok))
     return paths
 
 def _git_add_is_broad(cmd):
-    sub, tokens=_git_subcommand_tokens(cmd)
-    if sub!='add':
-        return False
-    for tok in tokens:
-        if tok in GIT_ADD_BROAD_TOKENS:
-            return True
-        if tok.startswith('-') and tok in {'-p', '--patch', '-N', '--intent-to-add'}:
-            return True
+    for tokens in _git_add_token_lists(cmd):
+        for tok in tokens:
+            if tok in GIT_ADD_BROAD_TOKENS:
+                return True
+            if tok.startswith('-') and tok in {'-p', '--patch', '-N', '--intent-to-add'}:
+                return True
     return False
 
 def _git_add_programme_consequence(cmd, policy):
@@ -2414,7 +2954,11 @@ def _policy_from_load(policy):
 
 
 def shell_path_consequence(cmd, policy):
-    """Defense-in-depth only. Does not contain arbitrary child processes."""
+    """Defense-in-depth only. Does not contain arbitrary child processes.
+
+    Strict only: it judges path-like text. Lean judges what each command would
+    write (eif_lean.py).
+    """
     policy = _policy_from_load(policy)
     if not isinstance(policy, dict):
         return _shell_result(
@@ -2451,6 +2995,8 @@ def shell_path_consequence(cmd, policy):
     roots=[Path(x) for x in (policy.get('allowed_roots') or []) if x]
     protected=policy.get('protected_paths') or []
     base=roots[0] if roots else None
+    if ENV_ROOTED_PATH.search(cmd):
+        return _shell_result(False,'FOREIGN_PATH','shell text names a path under a PowerShell environment drive; it cannot be shown inside declared roots (defense-in-depth deny, not process containment)')
     scan=NETWORK_URL.sub(' ', cmd)
     # A quoted grep alternation is a pattern: blank it out of the path scan, but
     # a control-plane name inside it is still shell text naming the control plane.
@@ -2511,6 +3057,685 @@ def shell_path_consequence(cmd, policy):
         except Exception:
             continue
     return None
+
+# ---------------------------------------------------------------------------
+# Lean enforcement profile (runtime policy `enforcement.profile: lean`).
+# Volume 22.10. Six harms are blocked: protected database writes, destructive
+# git or file operations, staging secrets or dumps, pushes to protected
+# branches, changes to the guard's own files, writes outside every root. Every
+# other finding is an advisory: the action is allowed and the finding is
+# written to the operator log with the reason code strict would use. The
+# judgement itself is in eif_lean.py, on commands read by eif_shell.py; this
+# section holds the facts it needs (Git, links, databases). Strict (the
+# default) never reaches this code.
+# ---------------------------------------------------------------------------
+
+READ_TOOLS = frozenset({'Read', 'ReadLints', 'Grep', 'Glob', 'List'})
+CP_SUBSTRINGS = ('.cursor/eif-runtime-policy.json', '.cursor/hooks', '.cursor/hooks.json', '.eif/AUTONOMY_POLICY.md',
+                 '.eif/RUNTIME_CAPABILITIES.md')
+
+
+def _lean_ctx(root=None, data=None, base=None, grants=True):
+    """Per-decision context: where relative shell paths resolve, and the sink
+    for advisory findings. grants=False never consults session grants."""
+    return {'root': root, 'data': data, 'base': base, 'grants': grants, 'advisories': []}
+
+
+def _advise(ctx, code, message, enforcement='advisory', **extra):
+    if ctx is not None:
+        ctx['advisories'].append({'reason_code': code, 'message': message, 'enforcement': enforcement, **extra})
+
+
+def _basename(token):
+    return re.split(r'[\\/]', str(token))[-1]
+
+
+def _prog(words):
+    return _program_name(_basename(words[0])) if words else ''
+
+
+_GIT_GLOBAL_VALUE = frozenset({'-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--super-prefix', '--config-env', '--attr-source'})
+
+
+def _git_parts(words):
+    """([-C dirs], subcommand, args) for a git invocation, else None."""
+    if not words or _prog(words) != 'git':
+        return None
+    i, cdirs = 1, []
+    while i < len(words):
+        word = words[i]
+        if word == '-C' and i + 1 < len(words):
+            cdirs.append(words[i + 1])
+            i += 2
+            continue
+        if word in _GIT_GLOBAL_VALUE and i + 1 < len(words):
+            i += 2
+            continue
+        if word.startswith('-'):
+            i += 1
+            continue
+        break
+    if i >= len(words):
+        return None
+    return cdirs, words[i].lower(), words[i + 1:]
+
+
+_LEAN_GIT_CACHE = {}
+
+
+def _lean_git(cwd, *args):
+    """Read-only git query for a lean BLOCK matcher; failure is the caller's
+    fail-closed signal. Bounded by the invocation deadline. Cached for this
+    invocation only, so the timeout precheck and the decision share one answer."""
+    key = (str(cwd), args)
+    if key in _LEAN_GIT_CACHE:
+        return _LEAN_GIT_CACHE[key]
+    _LEAN_GIT_CACHE[key] = _lean_git_uncached(cwd, *args)
+    return _LEAN_GIT_CACHE[key]
+
+
+def _lean_git_uncached(cwd, *args):
+    started = time.perf_counter()
+    try:
+        result = subprocess.run(['git', '--no-optional-locks', '-C', str(cwd), *args],
+                                capture_output=True, timeout=remaining_timeout(12.0))
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError('git query timed out') from exc
+    finally:
+        _TIMINGS['lean_git'] = round(_TIMINGS.get('lean_git', 0) + (time.perf_counter() - started) * 1000, 3)
+    if result.returncode:
+        raise RuntimeError(f'git {args[0]} exited {result.returncode}: '
+                           + result.stderr.decode('utf-8', errors='replace').strip()[:300])
+    return result.stdout.decode('utf-8', errors='surrogateescape')
+
+
+# --- the guard's own files ---------------------------------------------------
+
+LEAN_READ_ONLY_PROGRAMS = frozenset('''
+cat type get-content gc head tail less more grep egrep fgrep rg ag ack select-string sls findstr
+ls dir get-childitem gci tree wc stat file diff cmp sha256sum sha1sum md5sum get-filehash test [
+echo printf write-output write-host jq sort uniq cut tr column nl od xxd hexdump strings realpath
+readlink basename dirname pwd true false test-path resolve-path get-item gi measure-object
+select-object where-object format-list format-table out-string convertfrom-json du
+'''.split())
+def _names_control_plane(rel, policy):
+    # Also in a nested checkout; whole names only, so `docs/.cursor/hooks-notes.md` is a document.
+    return control_plane(rel, policy) or any(f'/{s}/'.casefold() in f'/{rel}/'.replace('\\', '/').casefold() for s in CP_SUBSTRINGS)
+
+
+# --- secrets and dumps ------------------------------------------------
+
+SECRET_STAGE_SUFFIXES = ('.dump', '.pem', '.key')
+LINK_SCAN_CAP = 4000
+
+
+def secret_publish_name(rel):
+    """A file name EIF never stages or commits: env files (templates excepted),
+    database dumps, private keys and a Postgres PG_VERSION marker."""
+    name = str(rel).replace('\\', '/').rstrip('/').rsplit('/', 1)[-1]
+    low = name.lower()
+    if low in ENV_TEMPLATE_NAMES:
+        return False
+    return _env_file_name(name) or low.endswith(SECRET_STAGE_SUFFIXES) or low == 'pg_version'
+
+
+def _pg_data_ancestor(path, top, cache):
+    """True when `path` lies in a directory holding PG_VERSION (a Postgres data dir)."""
+    current = path.parent
+    seen = []
+    while True:
+        key = str(current)
+        if key in cache:
+            hit = cache[key]
+            break
+        seen.append(key)
+        try:
+            hit = (current / 'PG_VERSION').is_file()
+        except OSError:
+            hit = True
+        if hit or current == top or current.parent == current:
+            break
+        current = current.parent
+    for key in seen:
+        cache[key] = cache.get(key, False) or hit
+    return hit
+
+
+def _secret_in_tree(directory, budget):
+    """Bounded walk of an untracked/ignored directory entry; fail closed on cap."""
+    stack = [directory]
+    while stack:
+        current = stack.pop()
+        try:
+            names = os.listdir(current)
+        except OSError:
+            return str(current)
+        for name in names:
+            budget[0] -= 1
+            if budget[0] < 0:
+                return f'{directory} (scan cap)'
+            child = current / name
+            if secret_publish_name(name):
+                return str(child)
+            try:
+                if stat.S_ISDIR(os.lstat(child).st_mode):
+                    stack.append(child)
+            except OSError:
+                return str(child)
+    return None
+
+
+_ADD_VALUE = frozenset({'--chmod'})
+_COMMIT_VALUE = frozenset({'-m', '-F', '-C', '-c', '-t', '--message', '--file', '--author', '--date', '--template',
+                           '--reuse-message', '--reedit-message', '--fixup', '--squash', '--cleanup', '--trailer'})
+
+
+def _split_git_args(args, value_options, value_letters=''):
+    flags, paths, after = [], [], False
+    i = 0
+    while i < len(args):
+        word = args[i]
+        if after:
+            paths.append(word)
+        elif word == '--':
+            after = True
+        elif word.startswith('-') and word != '-':
+            flags.append(word)
+            if '=' not in word and (word in value_options or (
+                    re.fullmatch(r'-[A-Za-z]+', word) and word[-1] in value_letters)):
+                i += 1
+        else:
+            paths.append(word)
+        i += 1
+    return flags, paths
+
+
+def _status_entries(raw, tracked_only=False):
+    entries = []
+    for item in raw.split('\0'):
+        if len(item) < 4:
+            continue
+        code, path = item[:2], item[3:]
+        if tracked_only and code in {'??', '!!'}:
+            continue
+        entries.append(path)
+    return entries
+
+
+_PUSH_VALUE = frozenset({'-o', '--push-option', '--repo', '--receive-pack', '--exec'})
+
+
+def lean_protected_push(repo, args, protected):
+    """Protected branch a git push would update, or None. Unknown => a reason (fail closed)."""
+    if not protected:
+        return None
+    wanted = {p.casefold() for p in protected}
+    flags, positional = _split_git_args(args, _PUSH_VALUE)
+    if any(f in {'--all', '--mirror', '--branches'} for f in flags):
+        return 'every branch (--all/--mirror)'
+    refspecs = positional[1:]
+    if not refspecs and '--tags' in flags and '--follow-tags' not in flags:
+        return None             # only tags
+    current = None
+
+    def current_branch():
+        nonlocal current
+        if current is None:
+            try:
+                current = _lean_git(repo, 'symbolic-ref', '--short', '-q', 'HEAD').strip()
+            except RuntimeError:
+                current = ''
+        return current
+
+    targets = set()
+    if not refspecs:
+        branch = current_branch()
+        if not branch:
+            return 'the current HEAD (detached or unreadable; push target cannot be shown)'
+        targets.add(branch)
+        try:
+            upstream = _lean_git(repo, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}').strip()
+            if '/' in upstream:
+                targets.add(upstream.split('/', 1)[1])
+        except RuntimeError:
+            pass
+    for spec in refspecs:
+        spec = spec.lstrip('+')
+        if '*' in spec:
+            into = re.sub(r'^(?:refs/)?heads/', '', spec.split(':', 1)[-1] or spec.split(':', 1)[0])
+            if into.startswith('refs/') and into != 'refs/*' and not into.startswith('refs/h') or not into.startswith('refs/') and not any(
+                    fnmatch.fnmatch(name, into.casefold()) for name in wanted):
+                continue
+            return f'wildcard refspec {spec}'
+        dst = spec.split(':', 1)[1] if ':' in spec else spec
+        dst = dst or spec.split(':', 1)[0]
+        if dst in {'HEAD', '@'}:
+            dst = current_branch()
+            if not dst:
+                return 'HEAD (detached or unreadable)'
+        dst = re.sub(r'^(?:refs/)?heads/', '', dst)
+        if not dst:
+            continue
+        elif dst.startswith('refs/'):
+            continue
+        targets.add(dst)
+    hit = sorted(t for t in targets if t.casefold() in wanted)
+    return hit[0] if hit else None
+
+
+# --- linked trees and worktrees --------------------------------------
+
+_LSTAT = os.lstat
+_LISTDIR = os.listdir
+_REPARSE_POINT = 0x400
+
+
+def _is_link(st):
+    return (stat.S_ISLNK(st.st_mode) or bool(getattr(st, 'st_file_attributes', 0) & _REPARSE_POINT)
+            or bool(getattr(st, 'st_reparse_tag', 0)))
+
+
+def linked_tree_scan(target, cap=LINK_SCAN_CAP):
+    """('clear'|'linked'|'error', detail). lstat only; never follows a link.
+
+    Scans the target itself, its node_modules (and those of its children and
+    grandchildren, for monorepo packages), every node_modules child and every
+    @scope/* child. Errors and the fixed entry cap fail closed.
+    """
+    count = [0]
+
+    def lstat(path):
+        count[0] += 1
+        if count[0] > cap:
+            raise OverflowError
+        return _LSTAT(path)
+
+    def listdir(path):
+        names = _LISTDIR(path)
+        count[0] += len(names)
+        if count[0] > cap:
+            raise OverflowError
+        return names
+
+    target = Path(target)
+    try:
+        try:
+            st = lstat(target)
+        except FileNotFoundError:
+            return 'clear', ''
+        if _is_link(st):
+            return 'linked', str(target)
+        if not stat.S_ISDIR(st.st_mode):
+            return 'clear', ''
+        modules = [target] if target.name == 'node_modules' else [target / 'node_modules']
+        if target.name != 'node_modules':
+            level = [target]
+            for _depth in range(2):
+                following = []
+                for parent in level:
+                    for name in listdir(parent):
+                        if name in {'.git', 'node_modules'}:
+                            continue
+                        child = parent / name
+                        cst = lstat(child)
+                        if _is_link(cst):
+                            continue  # a link here is removed as a link; node_modules scan is the risk
+                        if stat.S_ISDIR(cst.st_mode):
+                            following.append(child)
+                            modules.append(child / 'node_modules')
+                level = following
+        for directory in modules:
+            try:
+                mst = lstat(directory)
+            except FileNotFoundError:
+                continue
+            if _is_link(mst):
+                return 'linked', str(directory)
+            if not stat.S_ISDIR(mst.st_mode):
+                continue
+            for name in listdir(directory):
+                child = directory / name
+                cst = lstat(child)
+                if _is_link(cst):
+                    return 'linked', str(child)
+                if name.startswith('@') and stat.S_ISDIR(cst.st_mode):
+                    for inner in listdir(child):
+                        if _is_link(lstat(child / inner)):
+                            return 'linked', str(child / inner)
+        return 'clear', ''
+    except OverflowError:
+        return 'error', f'scan exceeded {cap} entries under {target}'
+    except OSError as exc:
+        return 'error', f'{type(exc).__name__} while scanning {target}'
+
+
+def _is_worktrees_root(path):
+    parts = Path(os.path.normpath(str(path))).parts
+    return bool(parts) and (parts[-1] == '.worktrees' or (len(parts) >= 2 and parts[-2] == '.worktrees'))
+
+
+def _linked_tree_denial(target, status, detail):
+    if status == 'linked':
+        why = f'{target} holds a symlink/junction/reparse point at {detail}'
+    else:
+        why = f'cannot show {target} is free of links ({detail})'
+    return _shell_result(False, 'DESTRUCTIVE_LINKED_TREE', (
+        f'{why}; a recursive delete or `git worktree remove` can follow it and empty the linked tree '
+        '(a shared pnpm node_modules). No grant admits this. Safe order: remove the links/junctions first '
+        'without recursion (POSIX `rm <link>`; Windows `cmd /c rmdir <junction>` without /s), confirm none '
+        'remain, then run `git worktree remove <path>` without --force.'))
+
+
+# --- protected databases -----------------------------------------
+
+DB_CLIENTS = frozenset({'psql', 'pgcli', 'pg_restore', 'dropdb', 'createdb', 'mysql', 'sqlcmd'})
+SQL_MUTATION = re.compile(r'''\b(?:insert\s+into|update\s+[A-Za-z0-9_."]+\s+set|delete\s+from
+    |drop\s+(?:table|schema|database|index|view|type|function|sequence|extension|materialized|trigger|role|owned)
+    |alter\s+(?:table|schema|database|index|view|type|sequence|role|user|function)
+    |truncate\b|create\s+(?:table|schema|database|index|unique|view|type|function|sequence|extension
+    |materialized|or\s+replace|trigger|role|user|temp|temporary)|grant\s|revoke\s|copy\s+[A-Za-z0-9_."]+\s+from)''',
+    re.I | re.X)
+DROP_DATABASE = re.compile(r'\bdrop\s+database\b', re.I)
+DB_DSN = re.compile(r'''\b(?:postgres(?:ql)?|mysql|mariadb|mssql|sqlserver|cockroachdb|redshift)(?:\+[A-Za-z0-9_]+)?://[^\s'"`;|&()<>]+''', re.I)
+DB_ENV_NAME = re.compile(r'^(?:\w*DATABASE_URL\w*|PGDATABASE|POSTGRES_DB|DB_NAME|DATABASE_NAME)$', re.I)
+LIBPQ_DBNAME = re.compile(r'''\bdbname\s*=\s*(?P<v>"[^"]*"|'[^']*'|[^\s;&|'"]+)''', re.I)
+_FALSY = frozenset({'', '0', 'false', 'no', 'off'})
+
+
+def _unquote(value):
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in '\'"':
+        return value[1:-1]
+    return value
+
+
+def _dsn_database(dsn):
+    try:
+        path = urlparse(dsn).path
+    except ValueError:
+        return ''
+    return unquote(path.lstrip('/').split('/')[-1].split('?')[0])
+
+
+def _dsn_fragment(entry):
+    return any(c in entry for c in ':/@?')
+
+
+def lean_db_grant(ctx):
+    """A valid unexpired db_write grant for the calling session, else None."""
+    if not ctx or not ctx.get('grants') or not ctx.get('root') or not ctx.get('data'):
+        return None
+    session = support('eif_session')
+    if session.conversation(ctx['data']) == 'unknown':
+        return None
+    # BACKLOG-232: a generation_id or anonymous-pool session never holds a
+    # grant; any existing one is ignored.
+    if session.no_grant_session(ctx['data']):
+        return None
+    try:
+        path = session.state_path(ctx['root'], ctx['data'])
+        if not path.is_file():
+            return None
+        with support('eif_state').file_lock(path.with_suffix('.lock')):
+            saved = session.read_state(path)
+        return session.valid_grant(saved, 'db_write', path.stem, time.time())
+    except Exception:
+        return None
+
+
+def _session_key(ctx):
+    try:
+        return support('eif_session').state_path(ctx['root'], ctx['data']).stem
+    except Exception:
+        return '<session-key>'
+
+
+# --- Lean profile (Volume 22.10): six blocks, everything else runs -----------
+
+LEAN_EVENTS = frozenset({'preToolUse', 'beforeShellExecution', 'beforeMCPExecution', 'beforeReadFile', 'subagentStart'})
+
+
+class _ThisGuard:
+    """This module's names for eif_lean, however the guard was started (script,
+    launcher bootstrap or test import)."""
+    def __getattr__(self, name):
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+def lean_judge(root, data, policy, base=None, grants=True):
+    roots = declared_roots(data or {}, policy, root) if root else [Path(x).resolve() for x in _policy_root_paths(policy)]
+    root = root or (roots[0] if roots else Path.cwd())
+    return support('eif_lean').Judge(_ThisGuard(), support('eif_shell'), Path(root), data, policy, roots, base or root, grants)
+
+
+def grant_instructions(root, data):
+    """How the operator admits this session to a protected database (BACKLOG-290:
+    the command runs from the project itself, whatever EIF checkout exists)."""
+    session = support('eif_session')
+    tail = 'Read-only SQL is allowed, and so is a named database that is not protected (DSN, -d, --expect-db).'
+    if not data or session.conversation(data) == 'unknown' or session.no_grant_session(data):
+        return (f'{tail} This session has no conversation id, so it can never hold an operator grant; '
+                'run protected writes from a session with a conversation id.')
+    return (f'{tail} To admit this session, the operator runs in their own terminal, from {Path(root).as_posix()}: '
+            f'python -B .cursor/hooks/eif_guard.py --grant {_session_key({"root": root, "data": data})} --minutes 60 --reason "<why>"')
+
+
+def lean_shell_decision(cmd, policy, ctx, dialect=None):
+    """The six blocks; then what strict would have said, as an advisory."""
+    judge = lean_judge(ctx.get('root'), ctx.get('data'), policy, ctx.get('base'), ctx.get('grants', True))
+    hit = _lean_verdict(judge, lambda: judge.shell(cmd, dialect), cmd, policy)
+    if hit:
+        return _shell_result(False, *hit)
+    for item in judge.notes:
+        ctx['advisories'].append(item)
+    extra = {}
+    try:
+        good, code, msg, extra = strict_shell_decision(cmd, policy, paths=False)
+        if not good:
+            _advise(ctx, code, msg)
+    except Exception as exc:
+        _advise(ctx, 'HOOK_INTERNAL_ERROR', f'advisory check failed: {type(exc).__name__}')
+    return _shell_result(True, 'SHELL_WORKSPACE', _git_branch_switch_note(cmd) or 'ordinary workspace shell; not process containment', extra or {})
+
+
+def _lean_verdict(judge, decide, text, policy):
+    """decide(), or the coarse check when reading the request failed: a parser
+    fault must neither stop ordinary work nor let one of the six harms pass."""
+    try:
+        return decide()
+    except GuardFault:
+        raise
+    except Exception as exc:
+        if support('eif_lean').coarse_block(text, policy, _ThisGuard()):
+            return 'SHELL_DENY', (f'the guard could not read this request ({type(exc).__name__}) and it names an action the lean '
+                                  'profile can block; split it into simpler commands')
+        judge.note('HOOK_INTERNAL_ERROR', f'request could not be read in full ({type(exc).__name__}); no blockable action named in it')
+        return None
+
+
+def lean_base(data, inp, event, tool):
+    """The folder this call really runs in, also when that is outside the
+    project: a relative target there is not a project file."""
+    base = _TOOL_BASE
+    named = [data.get('eif_tool_cwd')]
+    if not data.get('eif_tool_cwd'):       # the Claude adapter puts the project in `cwd`
+        named.append(data.get('cwd'))
+    if tool == 'Shell':
+        named += [inp.get('cwd') or inp.get('working_directory') or inp.get('workdir')]
+    for value in named:
+        path = tool_path_identity(value, base=base) if isinstance(value, str) and value.strip() else None
+        if path is not None and path.is_dir():
+            base = path
+    return base
+
+
+def _changes_nothing(event, tool):
+    return tool in READ_TOOLS or event == 'subagentStart' or tool in {'Task', 'TaskStop', 'WebSearch', 'WebFetch', 'Fetch', 'ListMcpResources'}
+
+
+def _lean_block(judge, event, tool, inp, data, policy):
+    """(code, message) when the request is one of the six harms, else None."""
+    if _changes_nothing(event, tool):
+        return None
+    if tool == 'Shell':
+        cmd = str(inp.get('command') or '')
+        dialect = {'bash': 'bash', 'powershell': 'ps'}.get(data.get('eif_shell'))
+        return _lean_verdict(judge, lambda: judge.shell(cmd, dialect), cmd, policy)
+    if tool in {'Write', 'Delete'}:
+        path = tool_path(inp)
+        return judge.file(tool, path, tool_path_identity(path, base=judge.base) if path else None) if path else (
+            'HOOK_INPUT_INVALID', f'{tool} names no target path')
+    text = json.dumps(inp, ensure_ascii=False)
+    if tool.startswith('Unmapped:'):
+        return _lean_verdict(judge, lambda: judge.other(tool.removeprefix('Unmapped:'), inp), text, policy)
+    return _lean_verdict(judge, lambda: judge.mcp(tool, inp), text, policy)
+
+
+def _lean_tool_advisories(root, data, policy, event, tool, inp, roots, note):
+    """What strict would refuse for a file, network or MCP tool. Returns the project-relative path."""
+    rel = None
+    path = tool_path(inp)
+    if tool in READ_TOOLS | {'Write', 'Delete'} and path:
+        rr, rel = resolve_path(path, roots)
+        if not rr:
+            note('FOREIGN_READ' if event == 'beforeReadFile' else 'FOREIGN_PATH', f'{tool} target is outside the project folders')
+        elif tool in READ_TOOLS:
+            scopes = observation_scopes(policy)
+            if scopes and not matches(rel, scopes):
+                note('OUT_OF_OBSERVATION_SCOPE', f'outside the accepted observation scope: {rel}')
+            if sensitive_read(rel, policy.get('sensitive_read_paths') or []):
+                note('SENSITIVE_READ' if event == 'beforeReadFile' else 'SENSITIVE_TOOL_READ', f'sensitive path: {rel}')
+        else:
+            scopes = change_scopes(policy)
+            if matches(rel, policy.get('protected_paths') or []):
+                note('PROTECTED_PATH', f'protected path: {rel}')
+            elif scopes and not matches(rel, scopes) and not artifact_write_allowed(rel, policy):
+                note('OUT_OF_CHANGE_SCOPE', f'outside the accepted change scope: {rel}')
+            if not action_allowed(policy, tool.lower()):
+                note('ACTION_' + tool.upper(), f'{tool.lower()} action class not granted')
+    if tool == 'Write' and any(has_secret(value) for value in strings(inp)):
+        note('SECRET_PREWRITE', 'secret-like text written to a file; it cannot be staged or committed if the file holds a live secret')
+    if event == 'beforeReadFile' and has_secret(str(data.get('content') or '')):
+        note('SECRET_IN_READ', 'secret-like text in the file read')
+    if tool.startswith('Unmapped:'):
+        note('SHIM_TOOL_UNMAPPED', f'Claude Code tool {tool.removeprefix("Unmapped:")} has no guard mapping')
+    elif tool == 'TaskStop':
+        ident = support('eif_session').task_stop_target(inp)
+        if not ident or not support('eif_session').session_started(root, data, ident):
+            note('TASK_NOT_OWNED', 'TaskStop names a task this session did not record as started')
+    elif tool in {'Fetch', 'WebFetch'}:
+        good, code, why = network_destination_allowed(str(inp.get('url') or ''), policy, roots)
+        if not good:
+            note(code, why)
+    elif tool == 'WebSearch':
+        if 'public_read' not in network_classes(policy):
+            note('ACTION_NETWORK', 'WebSearch outside the public_read research class')
+    elif tool.startswith('MCP:') or event == 'beforeMCPExecution' or tool in {'ListMcpResources', 'FetchMcpResource'}:
+        request = dict(data)
+        if tool.startswith('MCP:'):
+            request['tool_name'] = tool.removeprefix('MCP:')
+        good, code, why = mcp_decision(request, policy, root, roots)
+        if not good:
+            note(code, why)
+    elif tool not in READ_TOOLS | {'Write', 'Delete', 'Shell', 'Task', ''}:
+        note('TOOL_UNSUPPORTED', f'no verified permission adapter for {tool}')
+    return rel
+
+
+def lean_call(root, data, policy, event):
+    """One request under the lean profile: judge the six blocks first, from the
+    request alone; then collect advisories, none of which can stop it."""
+    global _LEAN_TIMEOUT_CLEAR
+    tool, inp = str(data.get('tool_name') or ''), data.get('tool_input')
+    if event == 'beforeShellExecution':
+        tool, inp = 'Shell', {'command': data.get('command')}
+    elif event == 'beforeReadFile':
+        tool, inp = 'Read', {'file_path': data.get('file_path')}
+    elif event == 'beforeMCPExecution':
+        inp = mcp_tool_input_object(data)
+        inp = {'items': inp} if isinstance(inp, list) else inp
+        tool = tool if tool.startswith('MCP:') else 'MCP:' + tool
+    inp = inp if isinstance(inp, dict) else {}
+    started = time.perf_counter()
+    judge = hit = None
+    if not _changes_nothing(event, tool):       # a search or a page read needs no judge, which is slow to load
+        judge = lean_judge(root, data, policy, lean_base(data, inp, event, tool))
+        hit = _lean_block(judge, event, tool, inp, data, policy)
+    _TIMINGS['lean_blocks'] = round((time.perf_counter() - started) * 1000, 3)
+    if hit:
+        if hit[0].startswith('PROTECTED_DATABASE'):
+            try:            # an operator grant is written into this session's record
+                support('eif_session').lean_note(root, data, ran=False)
+            except Exception:
+                pass
+        audit(root, data, 'deny', hit[0])
+        return deny(*hit)
+    _LEAN_TIMEOUT_CLEAR = True
+    if judge is not None:
+        _ADVISORIES.extend(judge.notes)
+
+    def note(code, message):
+        _ADVISORIES.append({'reason_code': code, 'message': message, 'enforcement': 'advisory'})
+
+    found = {'rel': None, 'context': None}
+
+    def session():
+        ready, code, message = support('eif_session').lean_note(root, data, inspect=True)
+        if not ready:
+            note(code, message)
+
+    def identity():
+        good, message = identity_ok(root, policy)
+        if not good:
+            note('IDENTITY_TOOL', message)
+
+    def budget():
+        good, message, extra = budget_ok(root, data, policy)
+        if good:
+            found['context'] = extra
+            return
+        note(message.split(':', 1)[0], message)
+        if message.startswith(('BUDGET_EXHAUSTED', 'NO_PROGRESS')) and event != 'beforeReadFile':
+            found['context'] = {'additional_context': (
+                f'WRAP_UP (advisory, lean profile): {message}. This call is allowed. Park programme stage_note/'
+                'evidence via python .eif/runtime/programme/program.py, then continue or stop deliberately.')}
+
+    def request():
+        if tool == 'Shell':
+            good, code, message, _extra = strict_shell_decision(str(inp.get('command') or ''), policy, paths=False)
+            if not good:
+                note(code, message)
+        else:
+            found['rel'] = _lean_tool_advisories(root, data, policy, event, tool, inp, declared_roots(data, policy, root), note)
+
+    _reset_session_metrics()
+    for name, step in (('session', session), ('identity', identity), ('budget', budget), ('advisories', request)):
+        started = time.perf_counter()
+        try:
+            step()
+        except Exception as exc:
+            code = getattr(exc, 'code', 'HOOK_INTERNAL_ERROR')
+            if code in BOOKKEEPING_TIMEOUT_CODES and _deadline_exhausted():
+                return lean_timeout_allow(code, str(exc))
+            note(code, f'{name} check failed: {type(exc).__name__}: {exc}')
+        _TIMINGS[name] = round((time.perf_counter() - started) * 1000, 3)
+        if _deadline_exhausted():
+            return lean_timeout_allow('HOOK_TIMEOUT', f'after the {name} check')
+    _TIMINGS['session_detail'] = _session_metrics()
+    code = 'READ_OK' if event == 'beforeReadFile' else 'SHELL_WORKSPACE' if event == 'beforeShellExecution' else (
+        'EVENT_OBSERVED' if event == 'subagentStart' else 'TOOL_OK')
+    message = None
+    extra = {}
+    if tool == 'Shell':
+        message = _git_branch_switch_note(str(inp.get('command') or ''))
+        extra = {'programme_branch_switch': True} if message else {}
+    audit(root, data, 'allow', (found['context'] or {}).get('reason_code', code), found['rel'], extra=extra)
+    return out(message=message, extra={**(found['context'] or {}), **extra} or None)
+
+
 
 def _operator_acknowledge_command(cmd):
     return re.search(r'(?i)(?:^|\s)--acknowledge(?:\s|$)', str(cmd or '')) is not None
@@ -2742,7 +3967,7 @@ def _heredoc_bodies(cmd):
     piped to, or the -Value of, Set-Content / Add-Content / Out-File.
     """
     spans=[]
-    for line in re.finditer(r'[^\n]*\n', cmd):
+    for line in re.finditer(r'(?m)^[^\n]*\n', cmd):      # ^: a long line is read once, not from every character
         op=_HEREDOC_OP.search(line.group(0))
         if not op:
             continue
@@ -2856,7 +4081,7 @@ def _matched_note(cmd, match):
 def _heredoc_bodies_any(cmd):
     """Every heredoc body span, whatever consumes it (for messages only)."""
     spans=[]
-    for line in re.finditer(r'[^\n]*\n', cmd):
+    for line in re.finditer(r'(?m)^[^\n]*\n', cmd):      # ^: a long line is read once, not from every character
         op=_HEREDOC_OP.search(line.group(0))
         if not op:
             continue
@@ -2873,9 +4098,9 @@ def _vcs_hit(pattern, scan, cmd):
     return (match, _matched_note(cmd, match)) if match else (None, '')
 
 
-def shell_decision(cmd, sandbox, policy):
-    """sandbox is recorded by the caller; it is not an allow/deny input."""
-    del sandbox
+def strict_shell_decision(cmd, policy, paths=True):
+    """The strict profile's decision. Lean runs it only to name advisories, with
+    paths=False: eif_lean reads paths from the parsed command instead."""
     # Operator debt clearance is not a hook action. --verify-closure stays
     # allowlisted; --acknowledge is refused here even when the command does
     # not name .cursor/hooks/eif_guard.py.
@@ -2920,7 +4145,11 @@ def shell_decision(cmd, sandbox, policy):
         for url in urls:
             good,code,msg=network_destination_allowed(url, policy)
             if not good: return _shell_result(False,code,msg)
-    path_hit=shell_path_consequence(cmd, policy)
+    if paths:
+        path_hit=shell_path_consequence(cmd, policy)
+    else:
+        ledger=ledger_commit_consequence(cmd, policy)
+        path_hit=ledger[0] if ledger else _ledger_mixed_git(cmd, policy)
     if path_hit: return path_hit
     sh=policy.get('shell') or {}; mode=str(sh.get('mode') or 'deny').lower()
     if mode=='deny': return _shell_result(False,'SHELL_DENY','shell execution disabled by policy')
@@ -2930,6 +4159,19 @@ def shell_decision(cmd, sandbox, policy):
         msg=branch_note or 'ordinary workspace shell; not process containment'
         return _shell_result(True,'SHELL_WORKSPACE',msg,extra)
     return _shell_result(False,'SHELL_DENY','shell execution disabled by policy')
+
+def shell_decision(cmd, sandbox, policy, ctx=None):
+    """sandbox is recorded by the caller; it is not an allow/deny input.
+
+    Under the lean profile the decision is lean_shell_decision; advisories go
+    to ctx['advisories'] (a throwaway sink when no ctx is given).
+    """
+    del sandbox
+    if lean_profile(policy):
+        return lean_shell_decision(cmd, policy, ctx if ctx is not None else _lean_ctx())
+    return strict_shell_decision(cmd, policy)
+
+
 
 MCP_URL_KEYS = {
     'url','uri','href','start_url','target_url','navigation_url','navigate_url',
@@ -3085,7 +4327,7 @@ def browser_action_kind(name):
     return 'observe'
 
 def _browser_state_path(root: Path, data):
-    conv=re.sub(r'[^A-Za-z0-9_.-]','_',str(data.get('conversation_id') or 'unknown'))[:120]
+    conv=re.sub(r'[^A-Za-z0-9_.-]','_',support('eif_session').conversation(data))[:120]
     d=root/'.eif'/'runtime-budget'; d.mkdir(parents=True, exist_ok=True)
     return d/f'browser-{conv}.json'
 
@@ -3300,7 +4542,7 @@ def presentation_action(root, data, policy, scope):
                 or any(pattern.search(cmd) for pattern in (FORCE_VCS, REMOTE_PUSH, DESTRUCTIVE_INPUT,
                        IDENTITY_MUTATION, INFRASTRUCTURE, GIT_CLONE, GLOBAL_OR_PUBLISH))):
             return False
-        return shell_decision(cmd, False, policy)[0]
+        return shell_decision(cmd, False, policy, _lean_ctx(root, data, root, grants=False))[0]
     name = tool.removeprefix('MCP:')
     if name in CURSOR_REVIEW_TOOLS:
         if isinstance(inp, dict) and any(inp.get(key) for key in ('filename', 'file_path', 'path', 'download_path')):
@@ -3333,8 +4575,12 @@ def main():
         try:
             return _main()
         except GuardFault as exc:
+            if _LEAN_TIMEOUT_CLEAR and exc.code in BOOKKEEPING_TIMEOUT_CODES and _deadline_exhausted():
+                return lean_timeout_allow(exc.code, str(exc))
             return deny(exc.code, str(exc))
     finally:
+        if _NATIVE_PEER is not None:
+            _NATIVE_PEER.close()
         if _RUNTIME_LOCK is not None:
             _RUNTIME_LOCK.__exit__(None, None, None)
             _RUNTIME_LOCK = None
@@ -3342,6 +4588,7 @@ def main():
 
 def _main():
     global _READ_ONLY, _ACTIVE_ROOT, _ACTIVE_DATA, _SUPPORT_READY, _RUNTIME_LOCK, _READ_WARNING, _OUTSIDE_BOUNDARY, _TOOL_BASE
+    global _LEAN_TIMEOUT_CLEAR, _NATIVE_PEER
     started = time.perf_counter()
     try:
         data = parse_cursor_hook_stdin(read_cursor_hook_stdin(sys.stdin.buffer))
@@ -3374,10 +4621,14 @@ def _main():
     except Exception as exc:
         return deny('RUNTIME_INTEGRITY', f'{type(exc).__name__}: {exc}')
     _SUPPORT_READY = True
+    _NATIVE_PEER = support('eif_cursor_peer').begin(root, data)
     support('eif_state').DEADLINE = _DEADLINE
     _TIMINGS['integrity'] = round((time.perf_counter() - started) * 1000, 3)
     started = time.perf_counter()
     state,policy,pp,pmsg=load_policy(root)
+    # BACKLOG-232: the generation_id identity fallback exists only under a
+    # loaded, valid lean policy; strict and any other state keep IDENTITY_TOOL.
+    support('eif_session').LEAN_IDENTITY_FALLBACK = state == 'OK' and lean_profile(policy)
     _TIMINGS['policy'] = round((time.perf_counter() - started) * 1000, 3)
     # Retry admission only. Checked before identity/budget so a fault there
     # cannot turn a permanently foreign target into debt; untrusted policy
@@ -3396,22 +4647,33 @@ def _main():
         extra = {'enforcement': 'UNGUARDED', 'node': scope['node'],
                  'risk_class': 'presentation', 'charter': scope['charter']['statement']}
         presentation_audit(root, data, extra)
+        if event == 'sessionStart':
+            extra['additional_context'] = (f'EIF guard {GUARD_VERSION} ({guard_build(root)}), active profile: {enforcement(policy)["profile"]}. '
+                                           'Presentation charter: workflow gates are not enforced.')
         return out(message='UNGUARDED presentation charter; workflow gates not enforced', extra=extra)
 
     # sessionStart is context only on Cursor; it is never used as a blocking boundary.
     if event=='sessionStart':
         if state=='OK':
             ok,msg=identity_ok(root,policy)
+            _reset_session_metrics()
             started = time.perf_counter()
-            closed, code, closure = support('eif_session').boundary(root, data)
+            try:
+                closed, code, closure = support('eif_session').boundary(root, data)
+            except GuardFault:
+                raise
+            except Exception as exc:        # which guard runs is said even when this session's record is damaged
+                closed, code, closure = False, 'SESSION_STATE_FAILURE', f'the session record cannot be read ({type(exc).__name__})'
             _TIMINGS['session'] = round((time.perf_counter() - started) * 1000, 3)
-            text=(f'EIF runtime policy loaded for {policy.get("project_id","<unset>")}; '
+            _TIMINGS['session_detail'] = _session_metrics()
+            text=(f'EIF guard {GUARD_VERSION} ({guard_build(root)}), active profile: {enforcement(policy)["profile"]}. '
+                  f'EIF runtime policy loaded for {policy.get("project_id","<unset>")}; '
                   f'identity preflight: {msg}; {code}: {closure}. '
                   'Closure is enforced at actionable hooks; unresolved executed failures gate closure only; '
                   'lifecycle replies cannot prevent forced closure.')
             audit(root, data, 'allow', 'SESSION_READY' if ok and closed else code)
             return out(extra={'additional_context':text})
-        return out(extra={'additional_context':f'EIF runtime policy state: {state}. {pmsg}. Do not treat sessionStart as a blocking control.'})
+        return out(extra={'additional_context':f'EIF guard {GUARD_VERSION} ({guard_build(root)}), no active profile. EIF runtime policy state: {state}. {pmsg}. Do not treat sessionStart as a blocking control.'})
 
     # Observation only. Used to harvest the current page URL after click/navigation.
     # Cannot block the just-completed tool; subsequent interact uses the updated origin.
@@ -3436,17 +4698,19 @@ def _main():
         return out()
 
     if event in {'stop', 'sessionEnd'}:
+        _reset_session_metrics()
         started = time.perf_counter()
         # boundary() quarantines legacy v1 queue entries first and reports
         # SESSION_RETRY_REQUIRED while an executed failure is unresolved,
         # otherwise the commit/push/closure-proof result.
         legacy_count = support('eif_session').legacy_denials(root, data)
-        closed, code, message = support('eif_session').boundary(root, data)
+        closed, code, message = support('eif_session').boundary(root, data, quarantined=True)
         if legacy_count:
             write_operator_log('LEGACY_DENIED_QUARANTINE',
                 f'{legacy_count} current-session legacy denial(s) retired without execution/success claim')
         failed = support('eif_session').unresolved(root, data)
         _TIMINGS['session'] = round((time.perf_counter() - started) * 1000, 3)
+        _TIMINGS['session_detail'] = _session_metrics()
         audit(root, data, 'allow', code)
         extra = {'additional_context': f'{code}: {message}'}
         if failed:
@@ -3454,7 +4718,10 @@ def _main():
                 f'; {len(failed)} executed mutation failure(s) remain unresolved for this session only. '
                 'No success/closure may be inferred. '
                 'Use the explicit operator report/resolver rather than automatic retry loops.')
-        if event == 'stop' and (not closed or failed):
+        if support('eif_session').pool_session(data):
+            # BACKLOG-232: advisory for the anonymous lean pool; never a follow-up.
+            extra['additional_context'] += ' (anonymous lean pool: closure and retry debt are advisory)'
+        elif event == 'stop' and (not closed or failed):
             # Commit/push/closure-proof requirements need a follow-up even
             # when nothing failed; an executed failure takes precedence.
             # sessionEnd has no agent turn left to prompt. A follow-up is sent
@@ -3469,6 +4736,10 @@ def _main():
                                                 'report it and stop rather than retrying.')
         return out(extra=extra)
 
+    lean = state == 'OK' and lean_profile(policy)
+    if lean and event in LEAN_EVENTS:
+        return lean_call(root, data, policy, event)
+
     # Unconditional control-plane file denials precede workflow obligations.
     # This can only reject; no session name, probe flag, or permission bypass is
     # introduced. It keeps a protected-Write health proof meaningful even while
@@ -3481,12 +4752,14 @@ def _main():
             return deny('CONTROL_PLANE_PROTECTED', f'agent may not directly modify generated/accepted control-plane path {rel}')
 
     if event in {'preToolUse', 'beforeShellExecution', 'beforeMCPExecution', 'beforeReadFile', 'subagentStart'}:
+        _reset_session_metrics()
         started = time.perf_counter()
         try:
             ready, code, message = support('eif_session').pre_check(root, data)
         except Exception as exc:
             ready, code, message = False, 'SESSION_STATE_FAILURE', f'{type(exc).__name__}: {exc}'
         _TIMINGS['session'] = round((time.perf_counter() - started) * 1000, 3)
+        _TIMINGS['session_detail'] = _session_metrics()
         if not ready:
             if code == 'SESSION_STATE_FAILURE' and _READ_ONLY:
                 _READ_WARNING = {'reason_code': code, 'additional_context': message + '; session bookkeeping needs repair. Read permission checks still apply.'}
@@ -3525,7 +4798,8 @@ def _main():
         # High-confidence content scan before it enters model context.
         if has_secret(str(data.get('content') or '')):
             audit(root,data,'deny','SECRET_IN_READ',rel); return deny('SECRET_IN_READ',f'high-confidence secret-like content detected in {rel}; use a scoped secure mechanism')
-        audit(root,data,'allow','READ_OK',rel); return out()
+        rextra=read_budget_extra(root,data,policy)
+        audit(root,data,'allow','READ_OK',rel); return out(extra=rextra)
 
     if event=='afterFileEdit':
         # Detection/audit only. It occurs after the edit; do not present it as the primary pre-write boundary.
@@ -3547,7 +4821,7 @@ def _main():
             audit(root,data,'deny','SHELL_POLICY_REQUIRED'); return deny('SHELL_POLICY_REQUIRED','accepted runtime policy/identity required before shell execution')
         ok,msg=identity_ok(root,policy)
         if not ok: audit(root,data,'deny','IDENTITY_SHELL'); return deny('IDENTITY_SHELL',msg)
-        good,code,msg,extra=shell_decision(str(data.get('command') or ''),bool(data.get('sandbox')),policy)
+        good,code,msg,extra=strict_shell_decision(str(data.get('command') or ''),policy)
         audit(root,data,'allow' if good else 'deny',code, extra=extra)
         if good:
             note=msg if msg and msg!='ordinary workspace shell; not process containment' else None
@@ -3566,7 +4840,13 @@ def _main():
         supported = {'Read', 'ReadLints', 'Grep', 'Glob', 'List', 'Write', 'Delete', 'Shell',
                      'Fetch', 'WebFetch', 'WebSearch', 'ListMcpResources', 'FetchMcpResource',
                      'Task', 'TaskStop'}
-        if tool not in supported and not tool.startswith('MCP:'):
+        if tool.startswith('Unmapped:'):
+            # A Claude Code tool the adapter has no mapping for. Lean judges its
+            # commands and paths (lean_call); strict refuses it.
+            audit(root, data, 'deny', 'SHIM_TOOL_UNMAPPED')
+            return deny('SHIM_TOOL_UNMAPPED', f'no verified guard adapter mapping for Claude Code tool {tool.removeprefix("Unmapped:")!r}; '
+                        'opaque side effects cannot be authorised')
+        elif tool not in supported and not tool.startswith('MCP:'):
             audit(root, data, 'deny', 'TOOL_UNSUPPORTED')
             return deny('TOOL_UNSUPPORTED', f'No verified permission adapter for {tool}; opaque side effects cannot be authorised.')
         # Task spawns a subagent whose own tool calls re-enter this hook.
@@ -3652,7 +4932,7 @@ def _main():
                     if has_secret(st):
                         audit(root,data,'deny','SECRET_PREWRITE',rel); return deny('SECRET_PREWRITE','high-confidence secret-like literal blocked before file write')
 
-        if tool in {'Read','ReadLints','Grep','Glob','List'} and path and not scratch:
+        if tool in {'Read','ReadLints','Grep','Glob','List'} and path and rr:
             scopes=observation_scopes(policy)
             if scopes and not matches(rel,scopes):
                 audit(root,data,'deny','OUT_OF_OBSERVATION_SCOPE',rel); return deny('OUT_OF_OBSERVATION_SCOPE',f'read/search outside accepted observation scope: {rel}')
@@ -3663,7 +4943,7 @@ def _main():
         if tool=='Shell':
             cmd=str(inp.get('command','')) if isinstance(inp,dict) else ''
             # preToolUse is a backup to beforeShellExecution. Sandbox is telemetry, not a deny input.
-            good,code,why,extra=shell_decision(cmd, bool(inp.get('sandbox')) if isinstance(inp,dict) else False, policy)
+            good,code,why,extra=strict_shell_decision(cmd, policy)
             if not good:
                 audit(root,data,'deny',code, extra=extra); return deny(code,why)
         if tool.startswith('MCP:'):
@@ -3729,6 +5009,48 @@ def acknowledge_cli(arguments):
     return 0 if ok else 1
 
 
+def grant_cli(verb, arguments):
+    """Operator-only: admit one session to protected-database writes for a limited
+    time (BACKLOG-290: works in the project itself, from any checkout).
+
+    The agent shell is denied before this can start. It also asks for a typed
+    confirmation on a real terminal, which a hook or an agent process lacks.
+    """
+    def fail(message):
+        print(json.dumps({'ok': False, 'message': message}))
+        return 2
+    if os.environ.get('EIF_HOOK_CHILD') == '1' or os.environ.get('CLAUDECODE') or os.environ.get('CURSOR_AGENT'):
+        return fail('grants are operator-only; run this in your own terminal, not in an agent session')
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        return fail('grants need a person at a terminal to confirm')
+    options = dict(zip(arguments[1::2], arguments[2::2])) if len(arguments) % 2 else {}
+    if not arguments or set(options) - {'--minutes', '--reason'} or not options.get('--reason', '').strip():
+        return fail(f'usage: eif_guard.py {verb} <session-key> [--minutes 60] --reason "<why>"')
+    key, reason = arguments[0], options['--reason'].strip()
+    root = _project_root()
+    print(f'Project: {root}\nSession: {key}\nReason: {reason}')
+    if input('Type YES to confirm: ').strip() != 'YES':
+        return fail('not confirmed; nothing changed')
+    try:
+        lock = verified_runtime(root)
+        try:
+            state, policy, _path, message = load_policy(root)
+            good, why = identity_ok(root, policy) if state == 'OK' else (False, message)
+            if not good:
+                return fail(f'project policy or identity is not verified: {why}')
+            if verb == '--grant':
+                result = support('eif_session').issue_grant(root, key, 'db_write', int(options.get('--minutes', '60')), reason)
+            else:
+                result = support('eif_session').revoke_grants(root, key, reason)
+        finally:
+            lock.__exit__(None, None, None)
+    except Exception as exc:
+        return fail(f'{type(exc).__name__}: {exc}')
+    write_operator_log('SESSION_REVIEW', f'{verb} {reason}', extra={'review_kind': 'GRANT', 'session_key': key})
+    print(json.dumps(dict(result, ok=True), indent=2))
+    return 0
+
+
 def operator_equivalent_cli(arguments):
     """External operator-only non-identical success resolver, no shell execution."""
     root = Path(__file__).resolve().parents[2]
@@ -3771,6 +5093,9 @@ def verify_closure_cli(arguments):
         if state != 'OK':
             result = False, 'POLICY_INTEGRITY', 'An accepted, valid project policy is required.'
         else:
+            # BACKLOG-232: as in hook mode, only a valid lean policy has the
+            # anonymous pool, whose retry debt the verifier reports, not refuses.
+            support('eif_session').LEAN_IDENTITY_FALLBACK = lean_profile(policy)
             ok, message = identity_ok(root, policy)
             result = (support('eif_session').verify_request(root, *arguments) if ok else
                       (False, 'IDENTITY_MISMATCH', message))
@@ -3792,7 +5117,7 @@ def verify_closure_cli(arguments):
         payload['log_delivery'] = 'unconfirmed'
         _stderr_log({'reason_code': 'HOOK_LOG_FAILURE', 'decision_kind': 'harness_fault',
                      'message': 'Closure verifier log delivery unconfirmed; inspect its receipt and JSON result.'})
-    wrote = _write_stdout_bytes((json.dumps(payload, ensure_ascii=True) + '\n').encode('ascii'))
+    wrote = _write_stdout_bytes((json.dumps(redact_userinfo(payload), ensure_ascii=True) + '\n').encode('ascii'))
     return 0 if ok and wrote else 1
 
 
@@ -3803,6 +5128,11 @@ if __name__=='__main__' and len(sys.argv) > 1:
         raise SystemExit(0)
     if sys.argv[1] == '--acknowledge':
         raise SystemExit(acknowledge_cli(sys.argv[2:]))
+    if sys.argv[1] in {'--grant', '--revoke-grant'}:
+        raise SystemExit(grant_cli(sys.argv[1], sys.argv[2:]))
+    if sys.argv[1] == '--version':
+        print(json.dumps({'version': GUARD_VERSION, 'profiles': GUARD_PROFILES, 'features': GUARD_FEATURES}))
+        raise SystemExit(0)
     if sys.argv[1] == '--resolve-equivalent':
         raise SystemExit(operator_equivalent_cli(sys.argv[2:]))
     if sys.argv[1] != '--verify-closure':

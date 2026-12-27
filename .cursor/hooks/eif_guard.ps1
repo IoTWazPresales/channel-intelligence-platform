@@ -17,6 +17,18 @@ function Join-ProcessArgs {
 }
 
 function Resolve-GuardPython {
+    # Get-Command does the same search in about 180 ms, on every tool call; it is
+    # kept below for anything this plain walk over PATH does not find.
+    foreach ($folder in ([string]$env:PATH).Split(';')) {
+        $folder = $folder.Trim().Trim('"')
+        try {
+            if (-not $folder -or -not [IO.Path]::IsPathRooted($folder)) { continue }
+            foreach ($ext in @('.com', '.exe', '.bat', '.cmd')) {
+                $file = [IO.Path]::Combine($folder, 'python' + $ext)
+                if ([IO.File]::Exists($file)) { return @{ Exe = $file; Prefix = @() } }
+            }
+        } catch { }
+    }
     foreach ($name in @('python', 'py', 'python3')) {
         $cmd = Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($cmd -and $cmd.Source) {
@@ -48,22 +60,27 @@ function Start-GuardProcess {
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true
-    if ($psi.EnvironmentVariables['EIF_HOOK_CHILD'] -ne $null -or $true) {
-        $psi.EnvironmentVariables['EIF_HOOK_CHILD'] = '1'
-    }
+    $psi.EnvironmentVariables['EIF_HOOK_CHILD'] = '1'
+    # Cursor allows this hook 30 s; the guard then answers for itself within 25 s.
+    $psi.EnvironmentVariables['EIF_HOOK_HOST'] = 'cursor'
+    # No child runs a git.exe or python.exe placed in the project root.
+    $psi.EnvironmentVariables['NoDefaultCurrentDirectoryInExePath'] = '1'
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
     [void]$proc.Start()
     try {
         $utf8 = New-Object System.Text.UTF8Encoding $false
         $bytes = $utf8.GetBytes([string]$StdinText)
-        if ($bytes.Length -gt 0) {
-            $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-        }
-        $proc.StandardInput.Close()
+        # One limit for the whole exchange: a child that never reads its input must not hold it.
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit(25000)) {
+        $sent = $true
+        if ($bytes.Length -gt 0) {
+            $sent = $proc.StandardInput.BaseStream.WriteAsync($bytes, 0, $bytes.Length).Wait(27000)
+        }
+        if ($sent) { $proc.StandardInput.Close() }
+        if (-not $sent -or -not $proc.WaitForExit([int][Math]::Max(100, 27500 - $clock.ElapsedMilliseconds))) {
             try { $proc.Kill() } catch { }
             return @{ ExitCode = 1; Stdout = ''; Stderr = 'timeout' }
         }
@@ -72,6 +89,25 @@ function Start-GuardProcess {
     } finally {
         $proc.Dispose()
     }
+}
+
+# One JSON object with the decision fields, matching the exit code. Checked here
+# rather than in a second Python process, which cost as much as the guard's start.
+# ConvertFrom-Json accepts more than JSON (NaN, bare words), so the text left
+# after removing strings must also be plain JSON punctuation, numbers and literals.
+function Test-GuardReply {
+    param([string]$Text, [int]$Code)
+    $body = $Text.Trim()
+    if (-not $body.StartsWith('{') -or -not $body.EndsWith('}')) { return $false }
+    $rest = [regex]::Replace($body, '"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"', '0')
+    if ($rest -cnotmatch '^(?:[\[\]{}:,\s]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)+$') { return $false }
+    try { $reply = ConvertFrom-Json -InputObject $body -ErrorAction Stop } catch { return $false }
+    if ($null -eq $reply -or $reply -is [array]) { return $false }
+    if (@('allow', 'deny') -cnotcontains $reply.permission) { return $false }
+    if (@('policy', 'harness_fault') -cnotcontains $reply.decision_kind) { return $false }
+    if ($reply.reason_code -isnot [string] -or -not $reply.reason_code) { return $false }
+    $blocked = ($reply.permission -ceq 'deny' -and $reply.decision_kind -ceq 'policy')
+    return (($Code -eq 2) -eq $blocked)
 }
 
 function Write-LauncherDeny {
@@ -107,8 +143,7 @@ if ($chunks.Count -gt 0) {
 }
 
 if ($env:CURSOR_PROJECT_DIR) { $eifRoot = $env:CURSOR_PROJECT_DIR } else { $eifRoot = (Get-Location).Path }
-$scriptPath = Join-Path $PSScriptRoot 'eif_guard.py'
-$captureDir = $null
+$scriptPath = [IO.Path]::Combine($PSScriptRoot, 'eif_guard.py')
 $exitCode = 0
 $emitting = $false
 
@@ -117,60 +152,25 @@ try {
     if ($null -eq $python) {
         Write-LauncherDeny -Code 'HOOK_LAUNCHER_ERROR' -Root $eifRoot
     } else {
-        $captureDir = Join-Path (Join-Path (Join-Path $eifRoot '.eif') 'runtime\hook-launcher') ([guid]::NewGuid().ToString('n'))
-        New-Item -ItemType Directory -Path $captureDir -Force | Out-Null
-        $capture = Join-Path $captureDir 'response.json'
         $guardArgs = @()
         $guardArgs += $python.Prefix
         $guardArgs += @('-u', '-X', 'utf8', $scriptPath)
         $ran = Start-GuardProcess -Exe $python.Exe -ArgumentList $guardArgs -StdinText $payload -WorkingDirectory $eifRoot
         $rc = [int]$ran.ExitCode
-        $utf8 = New-Object System.Text.UTF8Encoding $false
-        [System.IO.File]::WriteAllText($capture, [string]$ran.Stdout, $utf8)
         if ($rc -ne 0 -and $rc -ne 2) {
             if ($ran.Stderr) {
                 Add-Content -LiteralPath (Join-Path $eifRoot '.eif\hook-guard.log') -Value ([string]$ran.Stderr) -Encoding utf8 -ErrorAction SilentlyContinue
             }
             Write-LauncherDeny -Code 'HOOK_INTERNAL_ERROR' -Root $eifRoot
+        } elseif (-not (Test-GuardReply -Text ([string]$ran.Stdout) -Code $rc)) {
+            Write-LauncherDeny -Code 'HOOK_INTERNAL_ERROR' -Root $eifRoot
         } else {
-            $validator = Join-Path $captureDir 'validate.py'
-            Set-Content -LiteralPath $validator -Encoding ascii -Value @'
-import json, sys
-path, rc = sys.argv[1], int(sys.argv[2])
-d = json.load(open(path, encoding="utf-8"))
-valid = (
-    isinstance(d, dict)
-    and d.get("permission") in ("allow", "deny")
-    and d.get("decision_kind") in ("policy", "harness_fault")
-    and isinstance(d.get("reason_code"), str)
-    and bool(d["reason_code"])
-    and ((rc == 2) == (d["permission"] == "deny" and d["decision_kind"] == "policy"))
-)
-json.dumps(d, allow_nan=False)
-sys.stdout.write("EIF_VALID\n" if valid else "INVALID\n")
-'@
-            $valid = $false
-            for ($attempt = 1; $attempt -le 8; $attempt++) {
-                if ($attempt -gt 1) { Start-Sleep -Milliseconds 50 }
-                $checkArgs = @()
-                $checkArgs += $python.Prefix
-                $checkArgs += @('-u', '-X', 'utf8', '-I', '-B', $validator, $capture, "$rc")
-                $checked = Start-GuardProcess -Exe $python.Exe -ArgumentList $checkArgs -StdinText '' -WorkingDirectory $eifRoot
-                if ($checked.ExitCode -eq 0 -and ([string]$checked.Stdout).Trim() -eq 'EIF_VALID') {
-                    $valid = $true
-                    break
-                }
-            }
-            if (-not $valid) {
-                Write-LauncherDeny -Code 'HOOK_INTERNAL_ERROR' -Root $eifRoot
-            } else {
-                $emitting = $true
-                $bytes = [System.IO.File]::ReadAllBytes($capture)
-                $stdout = [Console]::OpenStandardOutput()
-                $stdout.Write($bytes, 0, $bytes.Length)
-                $stdout.Flush()
-                $exitCode = $rc
-            }
+            $emitting = $true
+            $bytes = (New-Object System.Text.UTF8Encoding $false).GetBytes([string]$ran.Stdout)
+            $stdout = [Console]::OpenStandardOutput()
+            $stdout.Write($bytes, 0, $bytes.Length)
+            $stdout.Flush()
+            $exitCode = $rc
         }
     }
 } catch {
@@ -180,10 +180,6 @@ sys.stdout.write("EIF_VALID\n" if valid else "INVALID\n")
     } else {
         Write-LauncherDeny -Code 'HOOK_LAUNCHER_ERROR' -Root $eifRoot
         $exitCode = 0
-    }
-} finally {
-    if ($captureDir -and (Test-Path -LiteralPath $captureDir)) {
-        Remove-Item -LiteralPath $captureDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 exit $exitCode

@@ -19,6 +19,7 @@
 .cursor/hooks/*.py text eol=lf
 .cursor/hooks/*.json text eol=lf
 .cursor/hooks/*.sh text eol=lf
+.cursor/hooks/*.ps1 text eol=lf
 .cursor/hooks/*.cmd text eol=crlf
 .eif/runtime/programme/** text eol=lf
 # <<< EIF hashed runtime files <<<

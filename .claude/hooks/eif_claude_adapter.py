@@ -9,9 +9,9 @@ imported, never edited), and translates its allow/deny decision back into
 Claude Code's PreToolUse hookSpecificOutput schema.
 
 FAIL-CLOSED CONTRACT (see BACKLOG-204):
-  - Any tool_name this module has not explicitly reviewed and mapped is
-    denied by the shim itself (SHIM_TOOL_UNMAPPED) without ever reaching
-    the guard subprocess.
+  - Any tool_name this module has not explicitly reviewed and mapped goes to
+    the guard as `Unmapped:<name>`: strict denies it (SHIM_TOOL_UNMAPPED),
+    lean judges its commands and write targets and logs it.
   - Any hook_event_name this module has not explicitly mapped is denied
     (SHIM_EVENT_UNMAPPED).
   - Any failure to parse input, locate the guard, spawn python, or obtain
@@ -30,12 +30,14 @@ for the recommended settings.json timeout value.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 MAX_HOOK_INPUT_BYTES = 10 * 1024 * 1024
@@ -46,7 +48,7 @@ MAX_HOOK_INPUT_BYTES = 10 * 1024 * 1024
 # interpreter hangs before the guard's watchdog thread even starts.
 SHIM_TIMEOUT_SEC = 9.5
 
-ADAPTER_VERSION = 'eif-claude-adapter/5'
+ADAPTER_VERSION = 'eif-claude-adapter/6'
 
 
 def shim_timeout_sec() -> float:
@@ -104,15 +106,16 @@ NOTEBOOK_PATH_KEYS = ('notebook_path',)
 # header documents for every other entry.
 NO_SIDE_EFFECT_TOOLS = frozenset({'Task', 'Agent', 'ToolSearch', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'})
 
-# Reviewed tools that this adapter still does not map to a guard tool class,
-# but whose input carries no file path and no command: SendMessage delivers
-# text to another agent session; TaskOutput / BashOutput read the output of a
-# background task this session started. They reach the guard as
-# `Unmapped:<name>` so the PROJECT's verified policy decides: the strict
-# profile denies them (SHIM_TOOL_UNMAPPED, as before), the lean profile allows
-# and flags them. Every other unmapped tool is still denied here, before the
-# guard, whatever the profile. Tools that stop or kill processes are not here.
-REVIEWED_UNMAPPED_TOOLS = frozenset({'SendMessage', 'TaskOutput', 'BashOutput'})
+# Every other tool reaches the guard as `Unmapped:<name>` so the PROJECT's
+# verified policy decides: the strict profile denies it (SHIM_TOOL_UNMAPPED, as
+# before); the lean profile judges any command or write target in its input
+# against the six blocks, then allows and logs it. Claude Code adds tools often
+# (Monitor, ScheduleWakeup, SubagentHandback); refusing each new one stopped
+# ordinary work.
+
+# Which shell a command is written for. Bash and PowerShell quote differently,
+# so the lean profile reads the text in the right language.
+SHELL_DIALECT = {'Bash': 'bash', 'PowerShell': 'powershell'}
 
 EVENT_MAP = {
     'PreToolUse': 'preToolUse',
@@ -341,11 +344,15 @@ def translate_pretooluse(payload: dict) -> dict:
         return {'bypass': True}
 
     if tool_name in DIRECT_TOOL_MAP:
-        return {'tool_name': DIRECT_TOOL_MAP[tool_name], 'tool_input': dict(tool_input)}
+        result = {'tool_name': DIRECT_TOOL_MAP[tool_name], 'tool_input': dict(tool_input)}
+        if tool_name in SHELL_DIALECT:
+            result['eif_shell'] = SHELL_DIALECT[tool_name]
+        return result
 
-    if tool_name in REVIEWED_UNMAPPED_TOOLS:
-        return {'tool_name': f'Unmapped:{tool_name}', 'tool_input': dict(tool_input)}
-
+    # TaskStop can kill a process. It is not a no-side-effect bypass: the guard
+    # allows it only when this session recorded the target id.
+    if tool_name == 'TaskStop':
+        return {'tool_name': 'TaskStop', 'tool_input': dict(tool_input)}
     if tool_name == 'NotebookEdit':
         translated_input = dict(tool_input)
         if 'file_path' not in translated_input:
@@ -361,12 +368,7 @@ def translate_pretooluse(payload: dict) -> dict:
                   'command': f'mcp__{server}'}
         return extra
 
-    raise ShimDenial(
-        'SHIM_TOOL_UNMAPPED',
-        f'no verified guard adapter mapping for Claude Code tool {tool_name!r}; '
-        'opaque side effects cannot be authorised (see eif_claude_adapter.py NO_SIDE_EFFECT_TOOLS '
-        'and DIRECT_TOOL_MAP to extend this deliberately)',
-    )
+    return {'tool_name': f'Unmapped:{tool_name}', 'tool_input': dict(tool_input)}
 
 
 def translate_request(payload: dict) -> dict:
@@ -405,10 +407,21 @@ def translate_request(payload: dict) -> dict:
             result = {'tool_name': tool_name if isinstance(tool_name, str) else '',
                       'tool_input': tool_input if isinstance(tool_input, dict) else {}}
         base.update(result)
+        if event == 'PostToolUse' and base.get('tool_name') in {'Task', 'TaskStop'}:
+            response = payload.get('tool_response')
+            if isinstance(response, dict):
+                base['tool_output'] = response
         if event == 'PostToolUse' and base['tool_name'] == 'Shell':
             output = shell_success_output(payload)
             if output is not None:
                 base['tool_output'] = output
+        if event == 'PostToolUse' and base['tool_name'] in {'Shell', 'Task', 'Agent'}:
+            # What was started in the background, so stopping it later is known to be this session's own.
+            response = payload.get('tool_response')
+            started = (response.get('backgroundTaskId') or response.get('agentId') or response.get('agent_id')) if isinstance(response, dict) else None
+            if isinstance(started, str) and started:
+                base['tool_name'] = 'Shell' if base['tool_name'] == 'Shell' else 'Task'
+                base['tool_output'] = {'task_id': started}
         if event == 'PostToolUseFailure':
             # failure_type is an audit label only; it is never 'permission_denied'.
             base['failure_type'] = failure_summary(payload)
@@ -422,6 +435,30 @@ def translate_request(payload: dict) -> dict:
 
     base['cc_event'] = event
     return base
+
+
+def native_decision(root, guard_path, payload):
+    """Optional reuse. Bootstrap-check the helper before executing its code.
+
+    It authenticates a live native guard and its calling worker through OS
+    process/pipe APIs. Any problem leaves the ordinary guard path in charge.
+    """
+    try:
+        path = guard_path.with_name('eif_cursor_peer.py')
+        raw = path.read_bytes()
+        manifest = json.loads((root / '.cursor/eif-runtime-manifest.json').read_text(encoding='utf-8'))
+        if hashlib.sha256(raw).hexdigest() != manifest['files'].get('.cursor/hooks/eif_cursor_peer.py'):
+            return None
+        module = types.ModuleType('eif_cursor_peer')
+        module.__file__ = str(path)
+        exec(compile(raw, str(path), 'exec'), module.__dict__)
+        result = module.receive(root, payload)
+        if not isinstance(result, dict):
+            return None
+        rc = 2 if result.get('permission') == 'deny' and result.get('decision_kind') == 'policy' else 0
+        return validate_guard_response(json.dumps(result).encode('utf-8'), rc)
+    except Exception:
+        return None
 
 
 def discover_guard(root: Path):
@@ -515,6 +552,11 @@ def to_claude_output(decision: dict, cc_event: str):
     # surface the reason for visibility and always exit 0.
     if permission == 'deny':
         return {'systemMessage': f'EIF {_prefixed_reason(reason, message)}'}, 0
+    context = decision.get('additional_context')
+    if cc_event == 'SessionStart' and isinstance(context, str) and context:
+        # The person sees which guard and profile is active; the agent gets all of it.
+        return {'systemMessage': context.split('. ')[0] + '.',
+                'hookSpecificOutput': {'hookEventName': cc_event, 'additionalContext': context}}, 0
     return {}, 0
 
 
@@ -523,20 +565,22 @@ def main() -> int:
         raw = read_stdin_bytes(sys.stdin.buffer)
         if not raw.strip():
             raise ValueError('empty stdin')
-        payload = json.loads(raw.decode('utf-8'))
+        encoding = 'utf-16' if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-8-sig'
+        payload = json.loads(raw.decode(encoding).lstrip('\ufeff'))
         if not isinstance(payload, dict):
             raise ValueError('hook input must be a JSON object')
     except Exception as exc:
         return fail_closed('SHIM_INPUT_INVALID', f'cannot parse Claude Code hook input: {type(exc).__name__}: {exc}')
 
+    native = payload.get('hook_event_name') in EVENT_MAP.values()
     try:
-        translated = translate_request(payload)
+        translated = dict(payload) if native else translate_request(payload)
     except ShimDenial as exc:
         return fail_closed(exc.code, exc.message)
 
     cc_event = translated.get('cc_event', payload.get('hook_event_name'))
 
-    if translated.get('bypass'):
+    if not native and translated.get('bypass'):
         emit({'hookSpecificOutput': {'hookEventName': cc_event, 'permissionDecision': 'allow',
                                       'permissionDecisionReason': 'EIF_CLAUDE_ADAPTER: no-side-effect tool, guard not invoked'}})
         return 0
@@ -546,6 +590,12 @@ def main() -> int:
         return fail_closed('SHIM_GUARD_NOT_INSTALLED',
                            f'no .cursor/hooks/eif_guard.py in CLAUDE_PROJECT_DIR or the payload cwd or its parents '
                            f'(searched: {", ".join(searched) or "nothing: no CLAUDE_PROJECT_DIR and no payload cwd"})')
+
+    if native:
+        decision = native_decision(root, guard_path, payload)
+        if decision is not None:
+            emit(decision)
+            return 2 if decision['permission'] == 'deny' else 0
 
     try:
         completed = invoke_guard(root, guard_path, translated)
@@ -560,6 +610,10 @@ def main() -> int:
     decision = validate_guard_response(completed.stdout, completed.returncode)
     if decision is None:
         return fail_closed('SHIM_GUARD_INVALID_OUTPUT', 'guard subprocess produced no valid decision JSON')
+
+    if native:
+        emit(decision)
+        return 2 if decision['permission'] == 'deny' else 0
 
     obj, exit_code = to_claude_output(decision, cc_event)
     emit(obj)
