@@ -63,7 +63,21 @@ describe('CPOR product versions', () => {
       choices: [{ token: 'MODEL-A', product_id: 11, line_ids: [1, 2] }], confirm: true,
     }));
     expect(await screen.findByText('2 rows matched.')).toBeInTheDocument();
-    expect(onChanged).toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalledWith([expect.objectContaining({ id: -1, row_count: 2 })]);
+  });
+
+  it('sends the list it was shown in, and says so and refreshes when that list is old', async () => {
+    const user = userEvent.setup();
+    vi.mocked(apiPost).mockRejectedValue(new Error('The list changed since it was shown.'));
+    const onChanged = vi.fn();
+    wrap(<CporVersionBar importJobId={42} summary={summary({ revision: 'r1' })} busy={false} onChanged={onChanged} />);
+    await user.click(screen.getByTestId('cpor-version-review-medium'));
+    await user.click(screen.getByText('Confirm 5 rows'));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
+      `${JOB}/choose`, expect.objectContaining({ revision: 'r1' })
+    ));
+    expect(await screen.findByText('The list changed since it was shown.')).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledWith();
   });
 
   it('undoes one automatic batch', async () => {
@@ -91,8 +105,8 @@ describe('CPOR product versions', () => {
         customer_matched: false, reason: 'The customer is not matched yet.' }),
     ] });
     vi.mocked(apiPost).mockResolvedValue({ updated: 2 });
-    const onDone = vi.fn();
-    wrap(<CporVersionChoices importJobId={42} token="MODEL A/1" busy={false} onDone={onDone} versions={[
+    const onSave = vi.fn((_whole: boolean, save: () => Promise<unknown>) => { void save(); });
+    wrap(<CporVersionChoices importJobId={42} token="MODEL A/1" busy={false} onSave={onSave} versions={[
       { dim_id: 11, label: 'Version one', score: 1, reason: '' }, { dim_id: 22, label: 'Version two', score: 1, reason: '' },
     ]} />);
     const reasons = await screen.findAllByText(/reason|not matched yet/);
@@ -106,6 +120,6 @@ describe('CPOR product versions', () => {
     await waitFor(() => expect(apiPost).toHaveBeenCalledWith(`${JOB}/choose`, {
       choices: [{ token: 'MODEL A/1', product_id: 22, line_ids: [5, 6] }], confirm: true,
     }));
-    expect(onDone).toHaveBeenCalled();
+    expect(onSave.mock.calls[0]![0]).toBe(false); // the medium row stays open
   });
 });

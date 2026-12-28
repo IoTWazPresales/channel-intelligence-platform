@@ -27,7 +27,7 @@ export function useCporCandidatesPage(
   importJobId: number,
   entity: CporEntityTabId,
   planClass: CporPlanClass | null,
-  options?: { enabled?: boolean; summary?: CporHistoricalSummary; waiting?: boolean }
+  options?: { enabled?: boolean; summary?: CporHistoricalSummary; summaryReadAt?: number; waiting?: boolean }
 ) {
   const queryEnabled = options?.enabled !== false && importJobId > 0;
   const [page, setPage] = useState(0);
@@ -40,8 +40,8 @@ export function useCporCandidatesPage(
 
   const queryKey = useMemo(
     () =>
-      CPOR_HISTORICAL_STEWARD_CONFIG.candidatesPageQueryKey(importJobId, entity, skip, pageSize, planClass),
-    [importJobId, entity, skip, pageSize, planClass]
+      CPOR_HISTORICAL_STEWARD_CONFIG.candidatesPageQueryKey(importJobId, entity, skip, pageSize, planClass, options?.summaryReadAt),
+    [importJobId, entity, skip, pageSize, planClass, options?.summaryReadAt]
   );
 
   // Only use complete, job-scoped data. Never filter a partial server page locally.
@@ -58,13 +58,15 @@ export function useCporCandidatesPage(
     placeholderData: (previousData, previousQuery) => {
       if (!previousData || !previousQuery) return undefined;
       const prevKey = previousQuery.queryKey as unknown as readonly unknown[];
-      // Query key shape: [..., 'page', entity, skip, limit, planClass]. Keep placeholder only
+      // Query key shape: [..., 'page', entity, skip, limit, planClass, listReadAt]. Keep placeholder only
       // when entity/planClass are unchanged — avoids a cross-tab / cross-queue data flash.
       if (prevKey[3] !== importJobId || prevKey[5] !== entity || prevKey[8] !== (planClass ?? 'all')) return undefined;
       return previousData;
     },
     queryFn: ({ signal }) =>
-      fetchCporHistoricalCandidates(importJobId, entity, { skip, limit: pageSize, planClass }, signal),
+      fetchCporHistoricalCandidates(importJobId, entity, {
+        skip, limit: pageSize, planClass, revision: options?.summary?.revision,
+      }, signal),
   });
 
   const total = local?.length ?? query.data?.total ?? 0;
@@ -85,6 +87,8 @@ export function useCporCandidatesPage(
 
   return {
     query: snapshot ? { ...query, isError: false, isLoading: false, isFetching: false } : query,
+    /** The page is still the one of the list before. */
+    isEarlierList: !snapshot && query.isPlaceholderData,
     candidates: pageItems ?? query.data?.items ?? [],
     total,
     page,

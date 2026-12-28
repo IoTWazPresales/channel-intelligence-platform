@@ -22,13 +22,18 @@ from app.models.ingestion import ImportJob
 from app.utils.json_safe import to_jsonable
 from app.services.steward_audit import record_steward_audit_sync
 from app.services.cpor.historical_import.apply_sync import ALREADY_RUNNING_MESSAGE, run_cpor_historical_apply_sync
-from app.services.cpor.historical_import.case_state import check_cases
 from app.services.cpor.historical_import import product_versions
+from app.services.cpor.historical_import.history_store import shared_history
+from app.services.cpor.historical_import.job_view import (
+    LIST_CHANGED,
+    current_revision,
+    load_job_view,
+    shown_view,
+)
 from app.services.cpor.historical_import.pipeline import ensure_default_mapping_profile
 from app.services.cpor.historical_import.resolution_plan import build_cpor_historical_resolution_plan_sync
 from app.services.cpor.historical_import.resolve import (
     previous_product_reviews,
-    list_unresolved_candidates,
     map_staging_token,
     map_staging_tokens,
     plan_class_counts,
@@ -103,6 +108,8 @@ class ReviewedPartyBatch(BaseModel):
 
 class ApplyBody(BaseModel):
     confirm: bool = False
+    #: ``revision`` of the summary the person saw. Without it the list may be old, so it is refused.
+    revision: str | None = Field(default=None, max_length=64)
 
 
 class ResolutionPlanGenerateBody(BaseModel):
@@ -119,6 +126,8 @@ class ResolutionPlanApplyBody(BaseModel):
     #: Rows shown per plan row, so a plan that changed meanwhile is refused, not half applied.
     expected_rows: dict[str, int] | None = None
     candidate_ids: list[int] = Field(min_length=1)
+    #: As in :class:`ApplyBody`. Checked again by the worker just before it writes.
+    revision: str | None = Field(default=None, max_length=64)
 
 
 class VersionChoice(BaseModel):
@@ -132,6 +141,8 @@ class VersionChoice(BaseModel):
 class VersionChoicesBody(BaseModel):
     choices: list[VersionChoice] = Field(min_length=1, max_length=500)
     confirm: Literal[True]
+    #: Sent when the choices come from the list of suggestions, which must still be current.
+    revision: str | None = Field(default=None, max_length=64)
 
 
 class UndoVersionsBody(BaseModel):
@@ -160,19 +171,42 @@ def _actor(user: dict) -> str:
     return ident
 
 
+SLOT_CPOR_META_KEY = "cpor_resolution_plan_task"
+
+
 def _cpor_resolution_plan_task_id(job: ImportJob) -> str | None:
     meta = job.staged_metadata if isinstance(job.staged_metadata, dict) else {}
-    slot = meta.get("cpor_resolution_plan_task")
+    slot = meta.get(SLOT_CPOR_META_KEY)
     if not isinstance(slot, dict):
         return None
     tid = slot.get("task_id")
     return tid.strip() if isinstance(tid, str) and tid.strip() else None
 
 
-def _assert_cpor_resolution_plan_dispatch_allowed(job: ImportJob) -> None:
+PLAN_COMPUTE_LABEL = "Computing CPOR resolution plan…"
+PLAN_APPLY_LABEL = "Applying CPOR resolution plan…"
+
+
+def _refuse_old_list(db: Session, job_id: int, revision: str | None) -> None:
+    """409 unless the staged rows are still the ones the person saw."""
+    if not revision:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "list_revision_required",
+                "message": "This page is from before an update. Reload it, check the list, then try again.",
+            },
+        )
+    if current_revision(db, job_id) != revision:
+        raise HTTPException(status_code=409, detail={"error": "list_changed", "message": LIST_CHANGED})
+
+
+def _assert_cpor_resolution_plan_dispatch_allowed(job: ImportJob, *, saving: bool = False) -> None:
     """409 guard (Unit C, D-013 dispatch-claim) — block a new plan compute/apply while case
     validate/apply (SLOT_MAIN) or another resolution-plan task (SLOT_CPOR_RESOLUTION_PLAN) is
     already in flight for this job. Concurrent writers to the same staging rows would race.
+
+    ``saving``: one person's save. A plan being worked out only reads, so it does not stand in the way.
     """
     if (job.status or "").strip().lower() == "running":
         state = read_main_celery_state(job)
@@ -186,6 +220,8 @@ def _assert_cpor_resolution_plan_dispatch_allowed(job: ImportJob) -> None:
             )
 
     tid = _cpor_resolution_plan_task_id(job)
+    if tid and saving and (job.staged_metadata or {})[SLOT_CPOR_META_KEY].get("label") == PLAN_COMPUTE_LABEL:
+        return
     if tid:
         from app.services.imports.background_tasks import read_celery_with_timeout
 
@@ -401,25 +437,16 @@ def historical_job_summary(
 ) -> dict[str, Any]:
     with SessionLocal() as db:
         job = _get_job_sync(db, job_id)
-        staged = list(
-            db.scalars(
-                select(ImportCporHistoricalStagingLine).where(
-                    ImportCporHistoricalStagingLine.import_job_id == job_id
-                )
-            ).all()
-        )
-        rows = [r for r in staged if not r.skip_apply]
-        unresolved = list_unresolved_candidates(db, job_id=job_id, rows=rows)
-        reviews = previous_product_reviews(db, job, rows)
-        # The same checks as apply, so the numbers here are what apply will do.
-        checks = check_cases(db, job, staged, reviews)
+        view = load_job_view(db, job)
+        # Copies: the shortened groups below must not reach the kept result.
+        unresolved = {k: [dict(c) for c in found] for k, found in view.candidates.items()}
+        checks = view.checks
         reasons: dict[str, list[str]] = {}
         for code, check in checks.items():
             for reason in check.blockers:
                 reasons.setdefault(reason, []).append(code)
         blocked = sum(1 for c in checks.values() if c.blockers)
         ready = len(checks) - blocked
-        db.commit()  # persist any newly get-or-created token surrogate ids (D-014)
         version_levels = product_versions.level_totals(unresolved["product"])
         medium_versions = product_versions.shorten_groups(unresolved["product"])
         hist = (job.staged_metadata or {}).get("cpor_historical") or {}
@@ -428,7 +455,11 @@ def historical_job_summary(
             "stage": job.stage,
             "status": job.status,
             "file_name": job.file_name,
-            "staging_count": len(staged),
+            "staging_count": len(view.staged),
+            # The plan is made from the same candidates, so suggestions and totals always agree.
+            "plan": view.plan,
+            # Sent back when applying: a list that is no longer current is refused.
+            "revision": view.revision,
             # Reuse the complete result already computed here for small worklists.
             # Larger jobs retain server-side pagination and classification filters.
             "candidate_snapshot": unresolved if sum(map(len, unresolved.values())) <= 500 else None,
@@ -437,13 +468,13 @@ def historical_job_summary(
             "version_levels": version_levels,
             # Always sent: a large job has no candidate snapshot to find them in.
             "medium_versions": medium_versions,
-            "automatic_versions": product_versions.automatic_batches(job, rows),
+            "automatic_versions": product_versions.automatic_batches(job, view.rows),
             "cases_ready": ready,
             "cases_blocked": blocked,
             "case_blockers": reasons,
             "held_notes": {code: c.notes for code, c in checks.items() if c.blockers and c.notes},
             "review_notes": {code: c.review for code, c in checks.items() if not c.blockers and c.review},
-            "previous_products": list(reviews.values()),
+            "previous_products": list(view.reviews.values()),
             "cpor_historical": hist,
         }
 
@@ -457,6 +488,7 @@ def historical_candidates(
     ] = None,
     skip: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int | None, Query(ge=1, le=5000)] = None,
+    revision: Annotated[str | None, Query(max_length=64)] = None,
     _user: dict = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Steward candidates for one entity tab (Unit C S12 server pagination, S9 plan_class filter).
@@ -466,11 +498,14 @@ def historical_candidates(
     the *full* unfiltered/unpaginated set so queue chips stay correct regardless of the current
     page. When ``limit`` is omitted, all matching rows are returned (byte-compatible with the
     pre-Unit-C response) — pass ``skip``/``limit`` to opt into pagination.
+
+    ``revision`` (from the summary) reads the pages of the result that summary came from, instead
+    of working the candidates out again for each page.
     """
     with SessionLocal() as db:
-        _get_job_sync(db, job_id)
-        all_c = list_unresolved_candidates(db, job_id=job_id)
-        db.commit()  # persist any newly get-or-created token surrogate ids (D-014)
+        job = _get_job_sync(db, job_id)
+        view = shown_view(job_id, revision) or load_job_view(db, job)
+        all_c = view.candidates
         counts = {k: len(v) for k, v in all_c.items()}
         pcc = plan_class_counts(all_c)
         rows = all_c.get(entity) or []
@@ -512,7 +547,7 @@ def _claim_for_versions(db: Session, job_id: int, user: dict) -> ImportJob:
         raise HTTPException(status_code=404, detail={"error": "job_not_found"})
     if job.stage not in ("validated", "loaded") or job.status == "running":
         raise HTTPException(status_code=409, detail="Refresh the job and wait for validation to finish.")
-    _assert_cpor_resolution_plan_dispatch_allowed(job)
+    _assert_cpor_resolution_plan_dispatch_allowed(job, saving=True)
     return job
 
 
@@ -525,7 +560,9 @@ def historical_product_versions(
     """Every open row of one shared name, with the version suggested for it and why."""
     with SessionLocal() as db:
         job = _get_job_sync(db, job_id)
-        rows, decisions, _ = product_versions.decisions_for_names(db, job, [token])
+        rows, decisions, _ = product_versions.decisions_for_names(
+            db, job, [token], shared_history(db, job.tenant_id)
+        )
         return {
             "token": token.strip(),
             "rows": product_versions.describe_rows(db, rows, decisions),
@@ -539,9 +576,19 @@ def historical_choose_versions(
     user: dict = Depends(_require_cpor_historical_writer),
 ) -> dict[str, Any]:
     """A person confirms or picks versions for the rows they saw. All of it or nothing."""
+    names = {c.token for c in body.choices}
     with SessionLocal() as db:
+        # Read the history before taking the job: it takes seconds, and other saves need the job too.
+        job = _get_job_sync(db, job_id)
+        read_at = current_revision(db, job_id)
+        if body.revision:
+            _refuse_old_list(db, job_id, body.revision)
+        _, decisions, versions = product_versions.decisions_for_names(db, job, names)
         job = _claim_for_versions(db, job_id, user)
-        _, decisions, versions = product_versions.decisions_for_names(db, job, {c.token for c in body.choices})
+        if body.revision:
+            _refuse_old_list(db, job_id, body.revision)
+        elif current_revision(db, job_id) != read_at:
+            _, decisions, versions = product_versions.decisions_for_names(db, job, names)
         batch, updated = product_versions.new_batch_id(), 0
         try:
             for choice in body.choices:
@@ -604,7 +651,7 @@ def historical_create_provisional_customers(
         )
         if job is None:
             raise HTTPException(status_code=404, detail="Historical import job not found.")
-        _assert_cpor_resolution_plan_dispatch_allowed(job)
+        _assert_cpor_resolution_plan_dispatch_allowed(job, saving=True)
         try:
             return create_for_tokens(db, job, body.tokens, user)
         except StewardOpError as exc:
@@ -617,6 +664,9 @@ def _check_manual_target(
     from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
 
     job = _get_job_sync(db, job_id)
+    # Shared with other saves, not with apply: apply waits for this save and then sees its rows, and a
+    # save that waited for apply to be claimed sees here that the job is running.
+    db.refresh(job, with_for_update={"read": True})
     if job.stage not in ("validated", "loaded") or job.status == "running":
         raise HTTPException(
             status_code=409, detail="Refresh the job and wait for validation to finish."
@@ -843,6 +893,7 @@ def historical_apply(
                     "message": f"Job stage must be validated before apply (got {job.stage})",
                 },
             )
+        _refuse_old_list(db, job_id, body.revision)
         job.import_mode = "apply"
         meta = dict(job.staged_metadata or {})
         hist = dict(meta.get("cpor_historical") or {})
@@ -1007,7 +1058,7 @@ def historical_resolution_plan_compute_async(
         dev_prefix="cpor-plan-compute",
     )
     _write_cpor_resolution_plan_slot(
-        job_id, task_id, async_poll=async_poll, label="Computing CPOR resolution plan…"
+        job_id, task_id, async_poll=async_poll, label=PLAN_COMPUTE_LABEL
     )
     return {"import_job_id": job_id, "task_id": task_id, "async_poll": async_poll, "async": True}
 
@@ -1022,6 +1073,7 @@ def historical_resolution_plan_apply_async(
     with SessionLocal() as s:
         job = _get_job_sync(s, job_id)
         _assert_cpor_resolution_plan_dispatch_allowed(job)
+        _refuse_old_list(s, job_id, body.revision)
 
     payload = {**body.model_dump(exclude_none=True), "user": _version_user(user)}
     from app.services.cpor.historical_import.resolution_plan_enqueue import (
@@ -1040,7 +1092,7 @@ def historical_resolution_plan_apply_async(
         dev_prefix="cpor-plan-apply",
     )
     _write_cpor_resolution_plan_slot(
-        job_id, task_id, async_poll=async_poll, label="Applying CPOR resolution plan…"
+        job_id, task_id, async_poll=async_poll, label=PLAN_APPLY_LABEL
     )
     return {"import_job_id": job_id, "task_id": task_id, "async_poll": async_poll, "async": True}
 

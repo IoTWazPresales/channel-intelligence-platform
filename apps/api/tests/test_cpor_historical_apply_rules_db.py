@@ -20,6 +20,7 @@ from app.models.cpor_historical import ImportCporHistoricalStagingLine as Staged
 from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
 from app.models.ingestion import ImportJob, ImportTemplate, SourceDefinition
 from app.services.cpor.historical_import import apply_sync, pipeline
+from app.services.cpor.historical_import.job_view import current_revision
 from app.services.cpor.historical_import.token_surrogate import get_or_create_token_surrogate
 from app.services.cpor.historical_import.validate import validate_parsed_rows
 from fastapi import HTTPException
@@ -540,6 +541,7 @@ def test_two_apply_requests_at_once_start_one_apply(monkeypatch):
     with SessionLocal() as db:
         job_id = _new_job(db, _source(db)).id
         db.commit()
+        body = api.ApplyBody(confirm=True, revision=current_revision(db, job_id))
     started = []
     monkeypatch.setattr(api, "_dispatch_cpor_historical_apply", lambda j: (started.append(j) or True, None))
     gate = threading.Barrier(2)
@@ -548,7 +550,7 @@ def test_two_apply_requests_at_once_start_one_apply(monkeypatch):
     def click():
         gate.wait()
         try:
-            api.historical_apply(job_id, api.ApplyBody(confirm=True), {"id": 1, "email": "t@example.invalid"})
+            api.historical_apply(job_id, body, {"id": 1, "email": "t@example.invalid"})
             answers.append("started")
         except HTTPException as exc:
             answers.append(exc)

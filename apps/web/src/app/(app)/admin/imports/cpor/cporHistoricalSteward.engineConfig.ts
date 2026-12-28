@@ -63,12 +63,7 @@ export const CPOR_HISTORICAL_ENGINE_CONFIG: StewardPlanEngineConfig = {
   notifyAsyncPipelineStarted: cporNotifyAsyncPipelineStarted,
 
   invalidateStewardQueries: (qc, importJobId) => invalidateCporHistoricalStewardQueries(qc, importJobId),
-  invalidateTabCounts: (qc, importJobId) => {
-    void qc.invalidateQueries({ queryKey: CPOR_HISTORICAL_STEWARD_CONFIG.summaryQueryKey(importJobId) });
-    void qc.invalidateQueries({
-      queryKey: CPOR_HISTORICAL_STEWARD_CONFIG.candidatesRootQueryKey(importJobId),
-    });
-  },
+  invalidateTabCounts: (qc, importJobId) => invalidateCporHistoricalStewardQueries(qc, importJobId),
   removeCandidatesFromCache: cporNoopCache,
   evictCandidatesFromPlanCache: cporNoopCache,
 

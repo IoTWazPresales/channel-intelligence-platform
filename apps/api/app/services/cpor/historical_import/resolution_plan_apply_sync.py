@@ -16,11 +16,14 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.session_sync import SessionLocal
 from app.models.ingestion import ImportJob
 from app.services.cpor.historical_import import product_versions
+from app.services.cpor.historical_import.history_store import HistoryStore
+from app.services.cpor.historical_import.job_view import current_revision
 from app.services.cpor.historical_import.resolution_plan import (
     build_cpor_historical_resolution_plan_sync,
 )
@@ -75,14 +78,29 @@ def run_cpor_historical_resolution_plan_apply_orchestrator(
     expected_rows = payload.get("expected_rows") or {}
     total = len(candidate_ids)
     combined = _empty_combined(job_id)
+    revision = payload.get("revision")
+    if revision and current_revision(session, job_id) != revision:
+        return {**combined, "list_changed": True}
 
-    plan = build_cpor_historical_resolution_plan_sync(session, job_id, candidate_ids=candidate_ids)
+    # Made for this apply, so sales, stock and shipments are read now and only once.
+    history = HistoryStore()
+    plan = build_cpor_historical_resolution_plan_sync(
+        session, job_id, candidate_ids=candidate_ids, history=history
+    )
     rows_by_cid = {int(r["candidate_id"]): r for r in plan.get("rows") or []}
     shared = {str(r["token"]) for r in rows_by_cid.values() if r.get("parent_candidate_id")}
     batch_id = product_versions.new_batch_id()
     decisions: dict[int, Any] = {}
     if shared:
-        _, decisions, _ = product_versions.decisions_for_names(session, session.get(ImportJob, job_id), shared)
+        _, decisions, _ = product_versions.decisions_for_names(
+            session, session.get(ImportJob, job_id), shared, history
+        )
+    if revision:
+        # Reading took a while. Hold the job so that no save comes between this check and the writes.
+        session.execute(select(ImportJob.id).where(ImportJob.id == job_id).with_for_update())
+        if current_revision(session, job_id) != revision:
+            session.rollback()
+            return {**combined, "list_changed": True}
 
     for idx, cid in enumerate(candidate_ids):
         row = rows_by_cid.get(cid)

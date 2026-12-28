@@ -1,7 +1,7 @@
 'use client';
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { QueryKey } from '@tanstack/react-query';
+import type { QueryKey, UseQueryResult } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { apiPost, safeDisplayError } from '@/lib/api';
@@ -35,6 +35,8 @@ export function useStewardResolutionPlan({
   buildApplyBody,
   readyRowFilter = defaultReadyRow,
   formatPlanApplySummary,
+  formatPlanApplyError,
+  planQuery,
 }: {
   importJobId: number;
   candidates: StewardEngineCandidateRow[];
@@ -55,6 +57,9 @@ export function useStewardResolutionPlan({
   /** Domain ready gate. Default: ready === true. DSI composes duplicate_review on top. */
   readyRowFilter?: (row: Record<string, unknown>) => boolean;
   formatPlanApplySummary?: (data: Record<string, unknown>) => StewardPlanApplyFeedback;
+  formatPlanApplyError?: (err: unknown) => StewardPlanApplyFeedback;
+  /** For a screen that gets its plan together with its list: no plan is computed on its own. */
+  planQuery?: UseQueryResult<Record<string, unknown>>;
 }) {
   const qc = useQueryClient();
 
@@ -92,9 +97,9 @@ export function useStewardResolutionPlan({
     [suggestionsQueryKey, config, importJobId, candidateIdsKey]
   );
 
-  const suggestionsQuery = useQuery({
+  const computedPlanQuery = useQuery<Record<string, unknown>>({
     queryKey: resolvedSuggestionsKey,
-    enabled: importJobId > 0 && (jobScoped || planScopeCandidateIds.length > 0),
+    enabled: !planQuery && importJobId > 0 && (jobScoped || planScopeCandidateIds.length > 0),
     refetchOnWindowFocus: false,
     refetchOnMount: jobScoped ? 'always' : false,
     staleTime: 10 * 60 * 1000,
@@ -127,6 +132,8 @@ export function useStewardResolutionPlan({
       }
     },
   });
+
+  const suggestionsQuery = planQuery ?? computedPlanQuery;
 
   const refreshSuggestions = useCallback(() => suggestionsQuery.refetch(), [suggestionsQuery]);
 
@@ -254,12 +261,13 @@ export function useStewardResolutionPlan({
       onInvalidate();
     },
     onError: (err) => {
-      setPlanApplySummary({
+      setPlanApplySummary(formatPlanApplyError ? formatPlanApplyError(err) : {
         severity: 'warning',
         message: `${safeDisplayError(err)} The worker may still be running — check the activity bell. When it finishes, refresh suggestions or reload the page to update counts.`,
       });
       config.invalidateTabCounts(qc, importJobId);
-      void qc.invalidateQueries({ queryKey: config.candidatesQueryKey(importJobId) });
+      // With ``planQuery`` the counts, the list and the plan are one read, already started above.
+      if (!planQuery) void qc.invalidateQueries({ queryKey: config.candidatesQueryKey(importJobId) });
       void qc.invalidateQueries({ queryKey: ['background-tasks-active'] });
     },
   });

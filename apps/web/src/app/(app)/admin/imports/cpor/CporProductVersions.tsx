@@ -15,7 +15,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 
 import { confidenceBandColor, confidenceBandLabel } from '@/features/import-steward/confidenceBand';
@@ -64,7 +64,8 @@ export function CporVersionBar({
   importJobId: number;
   summary: CporHistoricalSummary;
   busy: boolean;
-  onChanged: () => void;
+  /** Called with the groups that were matched, or none after an undo or a refused confirm. */
+  onChanged: (matched?: CporVersionGroup[]) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [undoing, setUndoing] = useState<string | null>(null);
@@ -148,12 +149,14 @@ export function CporVersionBar({
         <MediumDialog
           importJobId={importJobId}
           groups={medium}
+          revision={summary.revision}
           busy={busy}
+          onRefused={() => onChanged()}
           onClose={() => setOpen(false)}
-          onDone={(updated) => {
+          onDone={(updated, matched) => {
             setOpen(false);
             setMessage({ severity: 'success', text: `${count(updated, 'row')} matched.` });
-            onChanged();
+            onChanged(matched);
           }}
         />
       ) : null}
@@ -164,15 +167,19 @@ export function CporVersionBar({
 function MediumDialog({
   importJobId,
   groups,
+  revision,
   busy,
   onClose,
+  onRefused,
   onDone,
 }: {
   importJobId: number;
   groups: CporVersionGroup[];
+  revision?: string;
   busy: boolean;
   onClose: () => void;
-  onDone: (updated: number) => void;
+  onRefused: () => void;
+  onDone: (updated: number, matched: CporVersionGroup[]) => void;
 }) {
   const [unticked, setUnticked] = useState<Set<number>>(() => new Set());
   const [pending, setPending] = useState(false);
@@ -187,10 +194,12 @@ function MediumDialog({
       const { updated } = await chooseCporProductVersions({
         jobId: importJobId,
         choices: ticked.map((g) => ({ token: g.token, product_id: g.product_id!, line_ids: g.line_ids })),
+        revision,
       });
-      onDone(updated);
+      onDone(updated, ticked);
     } catch (e) {
       setError(safeDisplayError(e));
+      onRefused();
     } finally {
       setPending(false);
     }
@@ -264,22 +273,25 @@ export function CporVersionChoices({
   importJobId,
   token,
   versions,
+  listReadAt = 0,
   busy,
-  onDone,
+  onSave,
 }: {
   importJobId: number;
   token: string;
   versions: CporCandidateSuggestion[];
+  /** When the list was read: a new list can mean new versions here. */
+  listReadAt?: number;
   busy: boolean;
-  onDone: () => void;
+  /** Runs the save. ``whole``: no row of the name stays open. */
+  onSave: (whole: boolean, save: () => Promise<unknown>) => void;
 }) {
   const [picked, setPicked] = useState<Record<number, number>>({});
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const query = useQuery({
-    queryKey: [...CPOR_HISTORICAL_STEWARD_CONFIG.candidatesRootQueryKey(importJobId), 'versions', token],
+    queryKey: [...CPOR_HISTORICAL_STEWARD_CONFIG.candidatesRootQueryKey(importJobId), 'versions', token, listReadAt],
     queryFn: ({ signal }) => fetchCporProductVersions(importJobId, token, signal),
     refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
   });
   const entries = useMemo(
     () => [...(query.data?.rows ?? [])].sort((a, b) => LEVELS.indexOf(b.level) - LEVELS.indexOf(a.level)),
@@ -288,24 +300,17 @@ export function CporVersionChoices({
   const chosen = entries.filter((e) => picked[e.key]);
   const rows = chosen.reduce((n, e) => n + e.row_count, 0);
 
-  const save = async () => {
-    setPending(true);
-    setError(null);
-    try {
-      const byVersion = new Map<number, number[]>();
-      for (const e of chosen) {
-        byVersion.set(picked[e.key]!, [...(byVersion.get(picked[e.key]!) ?? []), ...e.line_ids]);
-      }
-      await chooseCporProductVersions({
+  const save = () => {
+    const byVersion = new Map<number, number[]>();
+    for (const e of chosen) {
+      byVersion.set(picked[e.key]!, [...(byVersion.get(picked[e.key]!) ?? []), ...e.line_ids]);
+    }
+    onSave(chosen.length === entries.length, () =>
+      chooseCporProductVersions({
         jobId: importJobId,
         choices: [...byVersion].map(([product_id, line_ids]) => ({ token, product_id, line_ids })),
-      });
-      onDone();
-    } catch (e) {
-      setError(safeDisplayError(e));
-    } finally {
-      setPending(false);
-    }
+      })
+    );
   };
 
   return (
@@ -334,7 +339,7 @@ export function CporVersionChoices({
                 fullWidth
                 label="Version"
                 value={picked[e.key] ?? ''}
-                disabled={busy || pending}
+                disabled={busy}
                 onChange={(ev) => setPicked((p) => ({ ...p, [e.key]: Number(ev.target.value) }))}
                 SelectProps={{ SelectDisplayProps: { 'data-testid': `cpor-version-pick-${e.key}` } as object }}
               >
@@ -348,11 +353,10 @@ export function CporVersionChoices({
           ))}
         </Box>
       ) : null}
-      {error ? <Alert severity="error">{error}</Alert> : null}
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
         <Button
           size="small"
-          disabled={busy || pending || !entries.some((e) => e.product_id && e.level !== 'low')}
+          disabled={busy || !entries.some((e) => e.product_id && e.level !== 'low')}
           onClick={() => setPicked((p) => ({
             ...Object.fromEntries(entries.filter((e) => e.product_id && e.level !== 'low').map((e) => [e.key, e.product_id!])),
             ...p,
@@ -360,17 +364,15 @@ export function CporVersionChoices({
         >
           Fill in suggestions
         </Button>
-        <StewardPendingButton
+        <Button
           size="small"
           variant="contained"
-          pending={pending}
-          pendingLabel="Saving…"
           disabled={busy || !chosen.length}
-          onClick={() => void save()}
+          onClick={save}
           data-testid="cpor-version-save"
         >
           Save {count(rows, 'row')}
-        </StewardPendingButton>
+        </Button>
       </Stack>
     </Stack>
   );

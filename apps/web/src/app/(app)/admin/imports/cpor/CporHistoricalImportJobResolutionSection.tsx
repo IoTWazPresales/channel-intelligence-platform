@@ -6,6 +6,7 @@ import {
   Button,
   Chip,
   Checkbox,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
@@ -16,7 +17,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useStewardWriteAccess } from '@/features/shell/stewardAccess';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { BulkTableSelectionMode } from '@/components/bulkTable/BulkSelectionToolbar';
@@ -65,12 +66,14 @@ import {
   invalidateCporHistoricalStewardQueries,
   type CporEntityTabId,
   type CporPlanClass,
+  type CporVersionGroup,
   describeBlockReason,
 } from './cporHistoricalSteward.config';
 import { CaseNotes } from './CaseNotes';
 import { CporVersionBar, CporVersionChoices, versionGroupDetail } from './CporProductVersions';
 import { CporProvisionalCustomerAction } from './CporProvisionalCustomerAction';
 import { useCporCandidatesPage } from './useCporCandidatesPage';
+import { cporRowKey, useCporSaves } from './useCporSaves';
 
 type CporEntityTabCounts = StewardEntityTabCounts<CporEntityTabId>;
 
@@ -128,7 +131,11 @@ function filterCporStewardRows(
   );
 }
 
+const LIST_CHANGED =
+  'The list changed since it was shown, so nothing was applied. It is being refreshed. Check it, then try again.';
+
 function formatCporPlanApplySummary(data: Record<string, unknown>): StewardPlanApplyFeedback {
+  if (data.list_changed) return { severity: 'warning', message: LIST_CHANGED };
   const applied = Number(data.applied ?? 0);
   const failed = Number(data.failed ?? 0);
   const skipped = Number(data.skipped_not_ready ?? 0);
@@ -143,7 +150,14 @@ function formatCporPlanApplySummary(data: Record<string, unknown>): StewardPlanA
   };
 }
 
+const formatCporPlanApplyError = (err: unknown): StewardPlanApplyFeedback => ({
+  severity: 'warning',
+  message: safeDisplayError(err),
+});
+
 type MappingPreview = {
+  /** Of the list these rows were shown in. */
+  revision?: string;
   mode: 'all' | 'selected' | 'bulk' | 'review';
   jobId?: number;
   checked?: number[];
@@ -162,6 +176,9 @@ type MappingPreview = {
   }>;
 };
 
+/** The rows of one earlier product choice. The name itself can also be open, with a lock of its own. */
+const previousKey = (p: { token: string; product_id: number }) => `previous:${p.product_id}:${p.token.trim()}`;
+
 function cporPlanSummaryChips(summary: Record<string, unknown>) {
   return (
     <>
@@ -179,6 +196,22 @@ function cporPlanSummaryChips(summary: Record<string, unknown>) {
         label={`Needs work ${String(summary.not_ready ?? '—')}`}
       />
     </>
+  );
+}
+
+/** Always takes its place, so the list does not move when a refresh starts or ends. */
+function UpdatingNote({ updating }: { updating: boolean }) {
+  return (
+    <Stack direction="row" spacing={0.75} alignItems="center" role="status" sx={{ minHeight: 24, minWidth: 96 }}>
+      {updating ? (
+        <>
+          <CircularProgress size={14} aria-hidden />
+          <Typography variant="caption" color="text.secondary" data-testid="cpor-resolution-plan-refreshing">
+            Updating…
+          </Typography>
+        </>
+      ) : null}
+    </Stack>
   );
 }
 
@@ -244,10 +277,6 @@ function HistoricalWorkspace({
   const [bulkTarget, setBulkTarget] = useState<CporDimPick | null>(null);
   const [detailCandidate, setDetailCandidate] = useState<CporStewardRow | null>(null);
   const [planApplySummary, setPlanApplySummary] = useState<StewardPlanApplyFeedback | null>(null);
-  const [actionFeedback, setActionFeedback] = useState<{
-    message: string;
-    severity: 'error' | 'warning';
-  } | null>(null);
   const workspaceToolbarRef = useRef<HTMLDivElement | null>(null);
 
   const tabbedMode = importJobId != null;
@@ -274,8 +303,13 @@ function HistoricalWorkspace({
     importJobId ?? 0,
     activeTab,
     planClassFilter,
-    { enabled: tabbedMode, summary: summaryQuery.data, waiting: summaryQuery.isLoading }
+    {
+      enabled: tabbedMode, summary: summaryQuery.data, summaryReadAt: summaryQuery.dataUpdatedAt,
+      waiting: !summaryQuery.data && !summaryQuery.isError,
+    }
   );
+  // Until the page of a new list is there, the rows shown are still the ones of the list before.
+  const saves = useCporSaves(importJobId, candidatesPage.isEarlierList ? 0 : summaryQuery.dataUpdatedAt);
 
   const stewardRows: CporStewardRow[] = useMemo(
     () =>
@@ -303,15 +337,18 @@ function HistoricalWorkspace({
     [candidatesPage.candidates]
   );
 
-  const filteredRows = useMemo(
-    () => filterCporStewardRows(stewardRows, activeFilters, debouncedSearch),
-    [stewardRows, activeFilters, debouncedSearch]
-  );
+  const openRows = stewardRows.filter((r) => !saves.isHidden(cporRowKey(activeTab, r.token)));
+  const filteredRows = filterCporStewardRows(openRows, activeFilters, debouncedSearch);
+  const openTotal = Math.max(0, candidatesPage.total - (stewardRows.length - openRows.length));
+
+  const planData = summaryQuery.data?.plan;
+  const planQuery = { ...summaryQuery, data: planData } as UseQueryResult<Record<string, unknown>>;
 
   const plan = useStewardResolutionPlan({
     importJobId: importJobId ?? 0,
     candidates: stewardRows,
     jobScoped: true,
+    planQuery,
     buildApplyBody: ({ candidateIds }) => {
       // Pin the targets that were actually displayed, even if the plan changes during apply.
       if (!preview || preview.mode === 'bulk') throw new Error('Preview the plan first.');
@@ -321,15 +358,17 @@ function HistoricalWorkspace({
         expected_rows: Object.fromEntries(
           preview.rows.filter((row) => row.parentId != null).map((row) => [row.id, row.rowCount])
         ),
+        revision: preview.revision,
       };
     },
-    // The hook already invalidates the job's plan, candidates and summary after apply.
+    // The hook already reads the list again after apply.
     onInvalidate: () => onInvalidateProp?.(),
     onAsyncPipelineStarted,
     setSelectedIds,
     setPlanApplySummary,
     config: CPOR_HISTORICAL_ENGINE_CONFIG,
     formatPlanApplySummary: formatCporPlanApplySummary,
+    formatPlanApplyError: formatCporPlanApplyError,
   });
 
   const counts: CporEntityTabCounts = useMemo(() => {
@@ -378,35 +417,29 @@ function HistoricalWorkspace({
   }, [candidatesPage.page, candidatesPage.pageSize, planClassFilter, debouncedSearch]);
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
-  const visibleRowIds = useMemo(() => filteredRows.map((r) => r.id), [filteredRows]);
-  const selectionHeader = useMemo(
-    () => computeImportStewardSelectionHeaderState(visibleRowIds, selectedIdSet),
-    [visibleRowIds, selectedIdSet]
-  );
+  const visibleRowIds = filteredRows.map((r) => r.id);
+  const selectionHeader = computeImportStewardSelectionHeaderState(visibleRowIds, selectedIdSet);
 
-  const workspaceSelection = useMemo(
-    () => ({
-      selectedIds: selectedIdSet,
-      visibleRowIds,
-      headerState: selectionHeader,
-      onToggle: (rowId: number) => {
-        setSelectedIds((prev) =>
-          prev.includes(rowId) ? prev.filter((x) => x !== rowId) : [...prev, rowId]
-        );
-      },
-      onToggleAllVisible: () => {
-        const allSelected = visibleRowIds.every((id) => selectedIdSet.has(id));
-        setSelectedIds(
-          allSelected
-            ? selectedIds.filter((id) => !visibleRowIds.includes(id))
-            : [...new Set([...selectedIds, ...visibleRowIds])]
-        );
-      },
-    }),
-    [selectedIdSet, visibleRowIds, selectionHeader, selectedIds]
-  );
+  const workspaceSelection = {
+    selectedIds: selectedIdSet,
+    visibleRowIds,
+    headerState: selectionHeader,
+    onToggle: (rowId: number) => {
+      setSelectedIds((prev) =>
+        prev.includes(rowId) ? prev.filter((x) => x !== rowId) : [...prev, rowId]
+      );
+    },
+    onToggleAllVisible: () => {
+      const allSelected = visibleRowIds.every((id) => selectedIdSet.has(id));
+      setSelectedIds(
+        allSelected
+          ? selectedIds.filter((id) => !visibleRowIds.includes(id))
+          : [...new Set([...selectedIds, ...visibleRowIds])]
+      );
+    },
+  };
 
-  const effectiveDetailCandidate = useMemo(() => {
+  const effectiveDetailCandidate = (() => {
     if (detailCandidate == null) return null;
     if (detailCandidate.previous) {
       return activeTab === 'product' && summaryQuery.data?.id === importJobId &&
@@ -415,87 +448,81 @@ function HistoricalWorkspace({
         ? detailCandidate : null;
     }
     return filteredRows.find((c) => c.id === detailCandidate.id) ?? null;
-  }, [detailCandidate, filteredRows, activeTab, summaryQuery.data, importJobId]);
+  })();
 
-  const mappingSucceeded = () => {
+  const lockOf = (row: { token: string }) => saves.lockLabel(cporRowKey(activeTab, row.token));
+
+  /** Close what was open for these names and save. The rest of the list stays usable meanwhile. */
+  const saveNames = (tokens: string[], send: () => Promise<unknown>, partial = false) => {
+    const names = new Set(tokens);
+    const ids = new Set(stewardRows.filter((r) => names.has(r.token)).map((r) => r.id));
     setDetailCandidate(null);
-    setActionFeedback(null);
-    setSelectedIds([]);
-    setBulkMode('normal');
-    setBulkTarget(null);
-    onInvalidate();
+    setSelectedIds((prev) => prev.filter((id) => !ids.has(id)));
+    void saves
+      .save(tokens.map((token) => ({ key: cporRowKey(activeTab, token), label: token, partial })), send)
+      .then((saved) => { if (saved) onInvalidateProp?.(); });
   };
 
-  const mapMutation = useMutation({
-    mutationFn: async (args: { tokens: string[]; dimId: number; rememberCustomer?: boolean; previous?: CporStewardRow['previous'] }) => {
-      if (importJobId == null) throw new Error('No import job');
-      if (args.tokens.length === 1) {
-        return mapCporHistoricalToken({
-          jobId: importJobId,
-          entity: activeTab,
-          token: args.tokens[0]!,
-          ...(args.previous ? { previousProduct: {
-            product_id: args.previous.product_id, row_count: args.previous.row_count,
-          } } : {}),
-          ...(args.rememberCustomer ? { rememberCustomer: true } : {}),
-          dimId: args.dimId,
-        });
-      }
-      return bulkMapCporHistoricalTokens({
-        jobId: importJobId,
-        entity: activeTab,
-        tokens: args.tokens,
-        dimId: args.dimId,
-      });
-    },
-    onSuccess: mappingSucceeded,
-    onError: (e) => {
-      setActionFeedback({ message: safeDisplayError(e), severity: 'error' });
-    },
-  });
+  const mapNames = (args: {
+    tokens: string[]; dimId: number; rememberCustomer?: boolean; previous?: CporStewardRow['previous'];
+  }) => {
+    if (importJobId == null) return;
+    const entity = activeTab;
+    const { tokens, dimId, previous } = args;
+    if (previous) {
+      setDetailCandidate(null);
+      void saves.save([{ key: previousKey(previous), label: tokens[0]! }], () => mapCporHistoricalToken({
+        jobId: importJobId, entity, token: tokens[0]!, dimId,
+        previousProduct: { product_id: previous.product_id, row_count: previous.row_count },
+      }));
+      return;
+    }
+    saveNames(tokens, () => tokens.length === 1
+      ? mapCporHistoricalToken({
+        jobId: importJobId, entity, token: tokens[0]!, dimId,
+        ...(args.rememberCustomer ? { rememberCustomer: true } : {}),
+      })
+      : bulkMapCporHistoricalTokens({ jobId: importJobId, entity, tokens, dimId }));
+  };
 
-  const reviewMutation = useMutation({
-    mutationFn: (rows: MappingPreview['rows']) => {
-      if (!importJobId || activeTab === 'product' || preview?.jobId !== importJobId ||
-          rows.some((r) => r.entity !== activeTab)) throw new Error('Reopen this review on its original job.');
-      return bulkMapCporHistoricalTokens({
-        jobId: importJobId, entity: activeTab, rememberCustomer: preview.rememberCustomer,
-        reviewed: rows.map((r) => ({ token: r.token, dim_id: r.targetId, row_count: r.rowCount })),
-      });
-    },
-    onSuccess: mappingSucceeded,
-    onError: (e) => setActionFeedback({ message: safeDisplayError(e), severity: 'error' }),
-  });
+  /** Medium groups a person confirmed: a name leaves the list when none of its rows stay open. */
+  const versionsChanged = (matched: CporVersionGroup[] = []) => {
+    const done = new Map<string, number>();
+    for (const g of matched) done.set(g.token, (done.get(g.token) ?? 0) + g.row_count);
+    const known = summaryQuery.data?.candidate_snapshot?.product ?? candidatesPage.candidates;
+    const total = new Map(known.map((c) => [c.token, c.row_count]));
+    void saves.save([...done].map(([token, rows]) => ({
+      key: cporRowKey('product', token), label: token, partial: total.get(token) !== rows,
+    })), async () => undefined);
+  };
 
-  const stewardOverlayBusy =
-    reviewMutation.isPending ||
-    mapMutation.isPending ||
-    pipelineRunning ||
-    plan.applyResolutionPlan.isPending ||
-    plan.suggestionsQuery.isFetching ||
-    candidatesPage.query.isFetching ||
-    summaryQuery.isFetching;
+  /** Only an apply or a pipeline run holds the whole list: it writes many rows of it. */
+  const jobBusy = pipelineRunning || plan.applyResolutionPlan.isPending;
+  const updating = saves.refreshDue || summaryQuery.isFetching || candidatesPage.query.isFetching;
+  /** Actions on the whole list wait for a current one. */
+  const listNotCurrent = jobBusy || updating || saves.saving;
 
   const candidatesLoading =
     candidatesPage.query.isLoading ||
-    ((summaryQuery.isLoading || candidatesPage.query.isFetching) && stewardRows.length === 0);
+    ((!summaryQuery.data && !summaryQuery.isError) ||
+      (candidatesPage.query.isFetching && stewardRows.length === 0));
 
   const fetchBulkOptions = useCallback(
     (q: string, signal: AbortSignal) => fetchCporDimOptions(activeTab, q, signal),
     [activeTab]
   );
 
-  const selectedTokens = useMemo(() => {
-    const byId = new Map(filteredRows.map((r) => [r.id, r.token]));
-    return selectedIds.map((id) => byId.get(id)).filter((t): t is string => Boolean(t));
-  }, [selectedIds, filteredRows]);
+  // A name being saved can stay selected, but no second action takes it.
+  const freeRows = filteredRows.filter((r) => lockOf(r) == null);
+  const selectedFree = freeRows.filter((r) => selectedIdSet.has(r.id));
+  const selectedTokens = selectedFree.map((r) => r.token);
 
-  const openBulkMap = useCallback(() => {
+  const openBulkMap = () => {
     setBulkMode('selecting');
     if (selectedIds.length === 0 && filteredRows.length > 0) {
       setSelectedIds(filteredRows.map((r) => r.id));
     }
-  }, [filteredRows, selectedIds.length]);
+  };
 
   const readyRows = useMemo(() => plan.readyPlanCandidateIds.flatMap((id) => {
     const row = plan.planByCandidateId.get(id);
@@ -523,17 +550,16 @@ function HistoricalWorkspace({
   const nameOf = (r: { id: number; parentId?: number }) => r.parentId ?? r.id;
   const readyNames = new Set(readyRows.map(nameOf));
   const selectedReady = readyRows.filter((r) => selectedIdSet.has(nameOf(r)) && visibleRowIds.includes(nameOf(r)));
-  const planBlocked = stewardOverlayBusy || plan.suggestionsQuery.isError ||
-    summaryQuery.isError || candidatesPage.query.isError ||
-    plan.suggestionsQuery.data !== plan.resolutionPlan;
+  const planBlocked = listNotCurrent || summaryQuery.isError || candidatesPage.query.isError ||
+    planData !== plan.resolutionPlan;
   const planTarget = (id: number) => {
     const target = plan.planByCandidateId.get(id);
-    return !planBlocked && target?.ready && typeof target.suggested_target_label === 'string'
+    return target?.ready && typeof target.suggested_target_label === 'string'
       ? target.suggested_target_label
       : undefined;
   };
 
-  const reviewRows = filteredRows.flatMap((row) => {
+  const reviewRows = freeRows.flatMap((row) => {
     const top = row.suggestions?.[0];
     if (!top || !row.token.trim() || row.token.length > 256 || row.plan_class !== 'needs_review' || activeTab === 'product' ||
         (selectedIds.length && !selectedIdSet.has(row.id))) return [];
@@ -548,7 +574,7 @@ function HistoricalWorkspace({
     if (!bulkTarget || !selectedTokens.length) return;
     setPreview({
       mode: 'bulk',
-      rows: filteredRows.filter((r) => selectedIdSet.has(r.id)).map((row) => ({
+      rows: selectedFree.map((row) => ({
         id: row.id,
         entity: activeTab,
         token: row.token,
@@ -561,23 +587,31 @@ function HistoricalWorkspace({
   };
 
   const confirmPreview = async () => {
-    if (!preview || !preview.rows.length) return;
-    try {
-      if (preview.mode === 'review') {
-        if (!checkedRows.length || checkedRows.length > 100) return;
-        await reviewMutation.mutateAsync(checkedRows);
-      } else if (preview.mode === 'bulk') {
-        await mapMutation.mutateAsync({
-          tokens: preview.rows.map((r) => r.token),
-          dimId: preview.rows[0]!.targetId,
-        });
-      } else {
-        await plan.applyResolutionPlan.mutateAsync(preview.rows.map((r) => r.id));
-      }
-    } catch {
-      // Each mutation renders its error in the workspace.
-    } finally {
+    if (!preview || !preview.rows.length || importJobId == null) return;
+    if (preview.mode === 'review') {
+      const entity = activeTab;
+      const jobId = importJobId;
+      if (!checkedRows.length || checkedRows.length > 100 || entity === 'product' ||
+          preview.jobId !== jobId || checkedRows.some((r) => r.entity !== entity)) return;
+      const { rememberCustomer } = preview;
+      saveNames(checkedRows.map((r) => r.token), () => bulkMapCporHistoricalTokens({
+        jobId, entity, rememberCustomer,
+        reviewed: checkedRows.map((r) => ({ token: r.token, dim_id: r.targetId, row_count: r.rowCount })),
+      }));
       setPreview(null);
+    } else if (preview.mode === 'bulk') {
+      mapNames({ tokens: preview.rows.map((r) => r.token), dimId: preview.rows[0]!.targetId });
+      setBulkMode('normal');
+      setBulkTarget(null);
+      setPreview(null);
+    } else {
+      try {
+        await plan.applyResolutionPlan.mutateAsync(preview.rows.map((r) => r.id));
+      } catch {
+        // The plan message above the list says why.
+      } finally {
+        setPreview(null);
+      }
     }
   };
 
@@ -594,6 +628,13 @@ function HistoricalWorkspace({
     );
   }
 
+  const drawerBusy = jobBusy || (effectiveDetailCandidate != null &&
+    (effectiveDetailCandidate.previous
+      ? saves.lockLabel(previousKey(effectiveDetailCandidate.previous))
+      : lockOf(effectiveDetailCandidate)) != null);
+  const previousProducts = (summaryQuery.data?.previous_products ?? []).filter(
+    (p) => !saves.isHidden(previousKey(p))
+  );
   const drawer =
     effectiveDetailCandidate != null ? (
       <CporCandidateStewardDrawer
@@ -605,24 +646,24 @@ function HistoricalWorkspace({
             importJobId={importJobId}
             token={effectiveDetailCandidate.token}
             versions={effectiveDetailCandidate.suggestions ?? []}
-            busy={stewardOverlayBusy}
-            onDone={mappingSucceeded}
+            listReadAt={summaryQuery.dataUpdatedAt}
+            busy={drawerBusy}
+            onSave={(whole, send) => saveNames([effectiveDetailCandidate.token], send, !whole)}
           />
         ) : undefined}
         customerAction={activeTab === 'customer' ? (
           <CporProvisionalCustomerAction
             importJobId={importJobId}
             tokens={[effectiveDetailCandidate.token]}
-            disabled={stewardOverlayBusy}
-            onSuccess={mappingSucceeded}
+            disabled={drawerBusy}
+            onSave={saveNames}
           />
         ) : null}
         entity={activeTab}
-        busy={stewardOverlayBusy}
+        busy={drawerBusy}
         onClose={() => setDetailCandidate(null)}
         onMap={async ({ token, dimId, rememberCustomer }) => {
-          await mapMutation.mutateAsync({ tokens: [token], dimId, rememberCustomer,
-            previous: effectiveDetailCandidate.previous });
+          mapNames({ tokens: [token], dimId, rememberCustomer, previous: effectiveDetailCandidate.previous });
         }}
       />
     ) : null;
@@ -649,13 +690,13 @@ function HistoricalWorkspace({
         </Alert>
       ) : null}
 
-      {activeTab === 'product' && summaryQuery.data?.previous_products?.length ? (
+      {activeTab === 'product' && previousProducts.length ? (
         <Alert severity="warning">
           Earlier product choices lack an exact identifier or a recorded confirmation.
           Confirm the current product or choose a replacement before applying these cases.
           <Stack direction="row" flexWrap="wrap">
-            {summaryQuery.data.previous_products.map((p) => (
-              <Button key={`${p.id}-${p.product_id}`} disabled={stewardOverlayBusy || summaryQuery.isError}
+            {previousProducts.map((p) => (
+              <Button key={`${p.id}-${p.product_id}`} disabled={jobBusy || summaryQuery.isError || saves.lockLabel(previousKey(p)) != null}
                 onClick={() => setDetailCandidate({
                   id: p.id, token: p.token, entity_type: 'product', normalized_key: p.token,
                   row_count: p.row_count, status: 'unresolved', plan_class: 'needs_review',
@@ -664,7 +705,7 @@ function HistoricalWorkspace({
                   total_units: null, total_reported_value: null, sample_raw_values: [],
                   suggestions: [{ dim_id: p.product_id, label: p.label, reason: 'Previous choice', score: 0 }],
                 })}>
-                Review {p.token} ({p.row_count} rows)
+                {saves.lockLabel(previousKey(p)) ?? 'Review'} {p.token} ({p.row_count} rows)
               </Button>
             ))}
           </Stack>
@@ -680,8 +721,8 @@ function HistoricalWorkspace({
         <CporVersionBar
           importJobId={importJobId}
           summary={summaryQuery.data}
-          busy={stewardOverlayBusy}
-          onChanged={mappingSucceeded}
+          busy={listNotCurrent || summaryQuery.isError}
+          onChanged={versionsChanged}
         />
       ) : null}
 
@@ -700,24 +741,28 @@ function HistoricalWorkspace({
         plan={{
           candidatesCount: Number(planSummary?.total ?? 0),
           readyCount: readyRows.length,
-          suggestionsQuery: plan.suggestionsQuery,
+          // The note next to the counts says when it updates. A message here would move the list.
+          suggestionsQuery: { ...plan.suggestionsQuery, isFetching: false, isError: false } as typeof plan.suggestionsQuery,
         }}
         testIds={CPOR_HISTORICAL_ENGINE_CONFIG.planToolbarTestIds}
         copy={CPOR_HISTORICAL_ENGINE_CONFIG.planToolbarCopy}
-        showProgress
-        refreshDisabled={stewardOverlayBusy}
-        onRefreshed={() => CPOR_HISTORICAL_ENGINE_CONFIG.invalidateTabCounts(qc, importJobId)}
-        onApplyAllReady={() => setPreview({ mode: 'all', rows: readyRows })}
+        refreshDisabled={listNotCurrent}
+        onApplyAllReady={() => setPreview({ mode: 'all', rows: readyRows, revision: summaryQuery.data?.revision })}
         applyAllPending={plan.applyResolutionPlan.isPending}
         applyAllDisabled={!readyRows.length || planBlocked}
         applyAllLabel={`Apply all ready across job (${readyRows.length})`}
         applyAllTestId="cpor-resolution-plan-apply-all"
-        summaryChipsSlot={planSummary ? cporPlanSummaryChips(planSummary) : undefined}
+        summaryChipsSlot={
+          <>
+            {planSummary ? cporPlanSummaryChips(planSummary) : null}
+            <UpdatingNote updating={updating} />
+          </>
+        }
       />
 
       <Dialog
         open={preview != null}
-        onClose={() => !stewardOverlayBusy && setPreview(null)}
+        onClose={() => !plan.applyResolutionPlan.isPending && setPreview(null)}
         maxWidth="md"
         fullWidth
         data-testid="cpor-resolution-plan-apply-all-dialog"
@@ -735,7 +780,7 @@ function HistoricalWorkspace({
           </Typography>
           {preview?.mode === 'review' && activeTab === 'customer' && access.known && access.allowed && (
             <FormControlLabel
-              control={<Checkbox checked={preview.rememberCustomer ?? false} disabled={stewardOverlayBusy}
+              control={<Checkbox checked={preview.rememberCustomer ?? false} disabled={jobBusy}
                 onChange={(_, rememberCustomer) => setPreview({ ...preview, rememberCustomer })} />}
               label="Remember confirmed customers for future imports from this source"
             />
@@ -746,7 +791,7 @@ function HistoricalWorkspace({
                 {preview.mode === 'review' && (
                   <Checkbox
                     checked={preview.checked?.includes(row.id) ?? false}
-                    disabled={stewardOverlayBusy || (checkedRows.length >= 100 && !preview.checked?.includes(row.id))}
+                    disabled={jobBusy || (checkedRows.length >= 100 && !preview.checked?.includes(row.id))}
                     inputProps={{ 'aria-label': `Confirm ${row.token} to ${row.target}` }}
                     onChange={(_, checked) => setPreview((prev) => prev && ({
                       ...prev, checked: checked ? [...(prev.checked ?? []), row.id] :
@@ -763,15 +808,15 @@ function HistoricalWorkspace({
           ))}
         </DialogContent>
         <DialogActions>
-          <Button disabled={reviewMutation.isPending || mapMutation.isPending || plan.applyResolutionPlan.isPending}
+          <Button disabled={plan.applyResolutionPlan.isPending}
             onClick={() => setPreview(null)}>Cancel</Button>
           <StewardPendingButton
             variant="contained"
-            pending={reviewMutation.isPending || mapMutation.isPending || plan.applyResolutionPlan.isPending}
+            pending={plan.applyResolutionPlan.isPending}
             pendingLabel="Applying…"
-            disabled={preview?.mode === 'review' ? stewardOverlayBusy || !checkedRows.length ||
+            disabled={preview?.mode === 'review' ? jobBusy || !checkedRows.length ||
               preview.jobId !== importJobId || summaryQuery.isError || candidatesPage.query.isError :
-              preview?.mode === 'bulk' ? stewardOverlayBusy : planBlocked}
+              preview?.mode === 'bulk' ? jobBusy : planBlocked}
             onClick={() => void confirmPreview()}
             data-testid="cpor-resolution-plan-apply-all-confirm"
           >
@@ -796,25 +841,16 @@ function HistoricalWorkspace({
                 ...CPOR_HISTORICAL_STEWARD_CONFIG.listShellCopy,
                 emptyOpenListMessage: 'No names match this queue. Clear filters to see all open names.',
               } : CPOR_HISTORICAL_STEWARD_CONFIG.listShellCopy}
-              openRows={stewardRows}
+              openRows={openRows}
               filteredRows={filteredRows}
               isLoading={candidatesLoading}
-              busy={stewardOverlayBusy}
+              busy={jobBusy}
               busyOverlay={{
-                message: mapMutation.isPending
-                  ? 'Mapping tokens…'
-                  : plan.applyResolutionPlan.isPending
-                    ? 'Applying resolution plan…'
-                    : plan.suggestionsQuery.isFetching
-                      ? 'Computing resolution plan…'
-                      : pipelineRunning ? 'Pipeline running…' : 'Refreshing candidates…',
+                message: plan.applyResolutionPlan.isPending ? 'Applying resolution plan…' : 'Pipeline running…',
               }}
               actionFeedback={
-                actionFeedback
-                  ? {
-                      ...actionFeedback,
-                      onDismiss: () => setActionFeedback(null),
-                    }
+                saves.failures.length
+                  ? { message: saves.failures.join(' '), severity: 'error', onDismiss: saves.clearFailures }
                   : null
               }
               columns={[
@@ -906,14 +942,14 @@ function HistoricalWorkspace({
                     <Button
                       size="small"
                       variant="text"
-                      disabled={stewardOverlayBusy}
+                      disabled={jobBusy || lockOf(r) != null}
                       onClick={(e) => {
                         e.stopPropagation();
                         setDetailCandidate(r);
                       }}
                       data-testid={`cpor-historical-row-map-${r.id}`}
                     >
-                      Map…
+                      {lockOf(r) ?? 'Map…'}
                     </Button>
                   ),
                 },
@@ -921,6 +957,7 @@ function HistoricalWorkspace({
               selection={workspaceSelection}
               onRowClick={(row) => setDetailCandidate(row)}
               getRowSx={(row) => {
+                if (lockOf(row) != null) return { opacity: 0.5 };
                 const selected = selectedIdSet.has(row.id);
                 const drawerOpen = effectiveDetailCandidate?.id === row.id;
                 if (selected || drawerOpen) {
@@ -934,7 +971,7 @@ function HistoricalWorkspace({
                   activeTab={activeTab}
                   onChange={setActiveTab}
                   counts={counts}
-                  busy={stewardOverlayBusy}
+                  busy={jobBusy}
                   testIdPrefix="cpor-historical"
                   ariaLabel="CPOR historical entity resolution"
                   formatTabAriaLabel={formatCporEntityTabLabel}
@@ -946,7 +983,7 @@ function HistoricalWorkspace({
                     filters={activeFilters}
                     onChange={setActiveFilters}
                     visibleCount={filteredRows.length}
-                    totalCount={candidatesPage.total}
+                    totalCount={openTotal}
                     hideEntityFilter
                     hidePartyFilter
                     hideProvisionalQueue
@@ -966,7 +1003,7 @@ function HistoricalWorkspace({
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
                     placeholder="Refine by token, status, or row count"
-                    disabled={stewardOverlayBusy}
+                    disabled={jobBusy}
                     data-testid="cpor-historical-steward-search"
                   />
                 </Stack>
@@ -994,9 +1031,9 @@ function HistoricalWorkspace({
                       }}
                       onSelectAllVisible={() => setSelectedIds(filteredRows.map((r) => r.id))}
                       onDeselectAll={() => setSelectedIds([])}
-                      busy={stewardOverlayBusy}
+                      busy={jobBusy}
                       previewDangerLabel="Preview mapping"
-                      previewDangerDisabled={!selectedTokens.length || !bulkTarget || stewardOverlayBusy}
+                      previewDangerDisabled={!selectedTokens.length || !bulkTarget || jobBusy}
                       onPreviewDangerAction={previewBulk}
                     />
                   ) : (
@@ -1004,7 +1041,7 @@ function HistoricalWorkspace({
                       <Button
                         size="small"
                         variant="outlined"
-                        disabled={stewardOverlayBusy || filteredRows.length === 0}
+                        disabled={jobBusy || filteredRows.length === 0}
                         onClick={openBulkMap}
                         data-testid="cpor-historical-bulk-map-open"
                       >
@@ -1012,7 +1049,7 @@ function HistoricalWorkspace({
                       </Button>
                       {activeTab !== 'product' && (
                         <Button size="small" variant="outlined"
-                          disabled={stewardOverlayBusy || !reviewRows.length || summaryQuery.isError || candidatesPage.query.isError}
+                          disabled={jobBusy || !reviewRows.length || summaryQuery.isError || candidatesPage.query.isError}
                           onClick={() => setPreview({ mode: 'review', jobId: importJobId, rows: reviewRows, checked: [] })}>
                           Review suggestions ({reviewRows.length})
                         </Button>
@@ -1032,7 +1069,9 @@ function HistoricalWorkspace({
                         size="small"
                         variant="outlined"
                         disabled={!selectedReady.length || planBlocked}
-                        onClick={() => setPreview({ mode: 'selected', rows: selectedReady })}
+                        onClick={() => setPreview({
+                          mode: 'selected', rows: selectedReady, revision: summaryQuery.data?.revision,
+                        })}
                         data-testid="cpor-resolution-plan-apply-selected"
                       >
                         Apply selected ready ({selectedReady.length})
@@ -1041,8 +1080,8 @@ function HistoricalWorkspace({
                         <CporProvisionalCustomerAction
                           importJobId={importJobId}
                           tokens={selectedTokens}
-                          disabled={stewardOverlayBusy}
-                          onSuccess={mappingSucceeded}
+                          disabled={jobBusy}
+                          onSave={saveNames}
                         />
                       ) : null}
                       <Typography variant="caption" color="text.secondary">
@@ -1055,10 +1094,10 @@ function HistoricalWorkspace({
                     page={candidatesPage.page}
                     pageCount={candidatesPage.pageCount}
                     pageSize={candidatesPage.pageSize}
-                    total={candidatesPage.total}
+                    total={openTotal}
                     skip={candidatesPage.skip}
                     pageItemCount={filteredRows.length}
-                    busy={stewardOverlayBusy}
+                    busy={jobBusy}
                     onPageChange={candidatesPage.setPage}
                     onPageSizeChange={candidatesPage.setPageSize}
                   />
@@ -1073,7 +1112,7 @@ function HistoricalWorkspace({
                       onChange={setBulkTarget}
                       fetchOptions={fetchBulkOptions}
                       getOptionLabel={cporDimLabel}
-                      disabled={stewardOverlayBusy}
+                      disabled={jobBusy}
                       helperText={
                         selectedTokens.length
                           ? `${selectedTokens.length} token(s) will receive this mapping`

@@ -14,13 +14,16 @@ products share is not mapped as a whole: its High rows are ready rows of their o
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.orm import Session
 
 from app.models.ingestion import ImportJob
 from app.services.cpor.historical_import.resolve import list_unresolved_candidates
 from app.services.imports.product_version_evidence import HIGH
+
+if TYPE_CHECKING:
+    from app.services.cpor.historical_import.history_store import HistoryStore
 
 TEMPLATE_SLUG = "cpor_historical_cases"
 
@@ -86,6 +89,7 @@ def build_cpor_historical_resolution_plan_sync(
     job_id: int,
     *,
     candidate_ids: list[int] | None = None,
+    history: HistoryStore | None = None,
 ) -> dict[str, Any]:
     """Build the resolution plan for unresolved CPOR historical steward candidates.
 
@@ -97,7 +101,19 @@ def build_cpor_historical_resolution_plan_sync(
     if job is None or (job.template_slug or "") != TEMPLATE_SLUG:
         raise ValueError("Import job not found")
 
-    all_c = list_unresolved_candidates(db, job_id=job_id)
+    shared = {"history": history} if history is not None else {}
+    return plan_from_candidates(
+        job_id, list_unresolved_candidates(db, job_id=job_id, **shared), candidate_ids=candidate_ids
+    )
+
+
+def plan_from_candidates(
+    job_id: int,
+    all_c: dict[str, list[dict[str, Any]]],
+    *,
+    candidate_ids: list[int] | None = None,
+) -> dict[str, Any]:
+    """The plan for candidates already worked out, so the list, totals and plan are one result."""
     flat = [row for rows in all_c.values() for row in rows]
     rows = [p for r in flat for p in (_plan_row_from_candidate(r), *_version_rows(r))]
     if candidate_ids is not None:

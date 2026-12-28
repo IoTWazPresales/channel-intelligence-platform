@@ -21,7 +21,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -44,6 +44,9 @@ from app.services.imports.product_version_evidence import (
     load_version_evidence,
 )
 from app.services.steward_audit import record_steward_audit_sync
+
+if TYPE_CHECKING:
+    from app.services.cpor.historical_import.history_store import HistoryStore
 
 CHOICE_KEY = "product_choice"
 UNDONE_KEY = "product_choice_undone"
@@ -132,10 +135,12 @@ def decide_rows(
     index: ProductResolutionIndex,
     versions: dict[str, tuple[list[int], bool]],
     rows: Iterable[ImportCporHistoricalStagingLine],
+    history: HistoryStore | None = None,
 ) -> dict[int, VersionDecision]:
     """The decision for every open row, by staging line id.
 
     ``versions``: name -> (the products that match it, whether the name matches as written).
+    ``history`` reuses what it already read, and what was decided from it, while neither changed.
     """
     open_rows = [r for r in rows if r.resolved_product_id is None and not r.skip_apply and _token(r) in versions]
     if not open_rows:
@@ -143,25 +148,32 @@ def decide_rows(
     product_ids = {p for ids, _ in versions.values() for p in ids}
     ends = [r.window_end for r in open_rows if r.window_end]
     # Everyone's records, so the reason can say whether another version is known at all.
-    evidence = load_version_evidence(
-        db,
-        tenant_id=job.tenant_id,
-        product_ids=product_ids,
-        names_product=exact_namer(index),
-        until=max(ends) if ends else None,
-    )
-    on_record = first_on_record(evidence)
+    until = max(ends) if ends else None
+    decided: dict[tuple[tuple[int, ...], Scope], VersionDecision]
+    if history is not None:
+        evidence, on_record, decided = history.version_evidence(
+            db, tenant_id=job.tenant_id, product_ids=product_ids, index=index, until=until
+        )
+    else:
+        evidence = load_version_evidence(
+            db,
+            tenant_id=job.tenant_id,
+            product_ids=product_ids,
+            names_product=exact_namer(index),
+            until=until,
+        )
+        on_record, decided = first_on_record(evidence), {}
     chosen = _earlier_choices(db, job, set(versions))
     loaded = _loaded_versions(db, {(r.case_code or "").strip() for r in open_rows}, product_ids)
 
-    decided: dict[tuple[str, Scope], VersionDecision] = {}
     out: dict[int, VersionDecision] = {}
     for row in open_rows:
         token, scope = _token(row), _scope(row)
         ids, exact = versions[token]
-        base = decided.get((token, scope))
+        key = (tuple(ids), scope)
+        base = decided.get(key)
         if base is None:
-            base = decided[token, scope] = decide_version(ids, scope, evidence, on_record=on_record)
+            base = decided[key] = decide_version(ids, scope, evidence, on_record=on_record)
         decision = base
         if not exact and decision.level == HIGH:
             decision = replace(
@@ -203,12 +215,13 @@ def add_version_groups(
     index: ProductResolutionIndex | None,
     candidates: list[dict[str, Any]],
     rows: list[ImportCporHistoricalStagingLine],
+    history: HistoryStore | None = None,
 ) -> dict[int, VersionDecision]:
     """Put each shared name's rows on its candidate, grouped by version and level."""
     versions = {c["token"]: v for c in candidates if (v := _versions_of(c))}
     if index is None or not versions:
         return {}
-    decisions = decide_rows(db, job, index, versions, rows)
+    decisions = decide_rows(db, job, index, versions, rows, history)
     by_token: dict[str, dict[tuple[str, int | None], list[Any]]] = defaultdict(lambda: defaultdict(list))
     for row in rows:
         decision = decisions.get(int(row.id))
@@ -476,7 +489,7 @@ def undo_batch(db: Session, job: ImportJob, batch_id: str, user: dict[str, Any] 
 
 
 def decisions_for_names(
-    db: Session, job: ImportJob, tokens: Iterable[str]
+    db: Session, job: ImportJob, tokens: Iterable[str], history: HistoryStore | None = None
 ) -> tuple[list[ImportCporHistoricalStagingLine], dict[int, VersionDecision], dict[str, list[int]]]:
     """Open rows, decisions and matching products for some names, worked out now."""
     from app.services.cpor.historical_import.resolve import _product_exact_ids
@@ -499,4 +512,4 @@ def decisions_for_names(
         ids, tier = _product_exact_ids(index, token)
         if len(ids) > 1:
             versions[token] = (ids, tier not in _NOT_EXACT)
-    return rows, decide_rows(db, job, index, versions, rows), {t: ids for t, (ids, _) in versions.items()}
+    return rows, decide_rows(db, job, index, versions, rows, history), {t: ids for t, (ids, _) in versions.items()}

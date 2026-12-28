@@ -7,8 +7,10 @@ in :mod:`app.services.cpor.historical_import.product_versions`.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import date
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, inspect, select
 from sqlalchemy.orm import Session
@@ -25,6 +27,9 @@ from app.services.imports.distributor_sales_inventory import (
 from app.services.imports.parsers.customer_sell_through_grain import period_end
 from app.services.imports.shipment_evidence_read import shipment_evidence_read_model
 from app.services.imports.tenant_mapping_scope import tenant_scope_predicate
+
+if TYPE_CHECKING:
+    from app.services.cpor.historical_import.history_store import HistoryStore
 
 Scope = tuple[int | None, int | None, date | None, date | None]
 Evidence = dict[tuple[int, int], set[tuple[int, date]]]
@@ -126,6 +131,121 @@ def _support(
     candidate["match_reason"] = suggestions[0]["reason"]
 
 
+@dataclass(frozen=True)
+class SupportHistory:
+    """Earliest positive day of each kind of history, for every owner of the products read."""
+
+    shipments: Evidence
+    sellout: Evidence
+    #: (label, owner, product) -> first day
+    first: dict[tuple[str, int, int], date]
+
+
+_NO_HISTORY = SupportHistory({}, {}, {})
+
+
+def load_support_history(
+    db: Session, tenant_id: str, *, product_ids: Iterable[int], sellout_ids: Iterable[int], until: date
+) -> SupportHistory:
+    """Read each source once. Only the earliest day matters: every question is "by this date?"."""
+    products, sold_products = sorted(set(product_ids)), sorted(set(product_ids) | set(sellout_ids))
+    shipments: Evidence = defaultdict(set)
+    sellout: Evidence = defaultdict(set)
+    history: dict[tuple[str, int, int], date] = {}
+    schema = inspect(db.connection())
+    shipment = shipment_evidence_read_model()
+    if products and schema.has_table(shipment.__tablename__):
+        landed_after_shipping = shipment.pod_date >= shipment.ship_confirm_date
+        stmt = (
+            select(
+                shipment.distributor_id,
+                shipment.product_id,
+                func.min(shipment.ship_confirm_date),
+                func.min(shipment.pod_date).filter(landed_after_shipping),
+            )
+            .join(ImportJob, ImportJob.id == shipment.import_job_id)
+            .where(
+                tenant_scope_predicate(ImportJob, tenant_id),
+                shipment.distributor_id.is_not(None),
+                shipment.product_id.in_(products),
+                shipment.ship_confirm_date <= until,
+                shipment.line_state == "shipped",
+                shipment.quantity > 0,
+                shipment.product_resolution_status.in_(("resolved", "resolved_unique")),
+            )
+            .group_by(shipment.distributor_id, shipment.product_id)
+        )
+        for dist, pid, day, landed in db.execute(stmt):
+            shipments[dist, pid].add((0, day))
+            if landed:
+                history["Landed", dist, pid] = landed
+
+    sale = FactSalesSellout
+    if sold_products and schema.has_table(sale.__tablename__):
+        stmt = (
+            select(sale.distributor_id, sale.product_id, sale.customer_id, func.min(sale.transaction_date))
+            .where(
+                tenant_scope_predicate(sale, tenant_id),
+                sale.distributor_id.is_not(None),
+                sale.customer_id.is_not(None),
+                sale.product_id.in_(sold_products),
+                sale.transaction_date <= until,
+                sale.units > 0,
+                sale.staging_line_id.is_not(None),
+            )
+            .group_by(sale.distributor_id, sale.product_id, sale.customer_id)
+        )
+        for dist, pid, customer, day in db.execute(stmt):
+            sellout[dist, pid].add((customer, day))
+
+    # Earliest positive snapshot tells us whether there was stock by a date,
+    # never how much was still available at that date.
+    for model, owner, label in (
+        (FactInventoryDistributor, FactInventoryDistributor.distributor_id, "Distributor stock"),
+        (FactInventoryCustomer, FactInventoryCustomer.customer_id, "Customer stock"),
+    ):
+        if products and schema.has_table(model.__tablename__):
+            stmt = (
+                select(owner, model.product_id, func.min(model.as_of_date))
+                .where(
+                    tenant_scope_predicate(model, tenant_id),
+                    model.product_id.in_(products),
+                    model.as_of_date <= until,
+                    model.on_hand_units > 0,
+                )
+                .group_by(owner, model.product_id)
+            )
+            for party, pid, day in db.execute(stmt):
+                history[label, party, pid] = day
+
+    st = FactCustomerSellthrough
+    if products and schema.has_table(st.__tablename__):
+        stmt = (
+            select(
+                st.customer_id,
+                st.product_id,
+                st.period_type,
+                func.min(st.period_start_date).filter(
+                    st.units_sold > 0, st.is_mtd_estimate.is_(False)
+                ),
+                func.min(st.period_start_date).filter(st.reported_soh > 0),
+            )
+            .where(
+                tenant_scope_predicate(st, tenant_id),
+                st.product_id.in_(products),
+                st.period_start_date <= until,
+            )
+            .group_by(st.customer_id, st.product_id, st.period_type)
+        )
+        for cid, pid, grain, sold, stock in db.execute(stmt):
+            for label, first in (("Sell-through", sold), ("Customer stock", stock)):
+                if first:
+                    key = (label, cid, pid)
+                    day = period_end(first, grain)
+                    history[key] = min(day, history.get(key, day))
+    return SupportHistory(shipments, sellout, history)
+
+
 def add_history_support(
     db: Session,
     tenant_id: str,
@@ -133,8 +253,9 @@ def add_history_support(
     candidates: list[dict[str, Any]],
     rows: list[ImportCporHistoricalStagingLine],
     parties: list[dict[str, Any]] | None = None,
+    store: HistoryStore | None = None,
 ) -> None:
-    """Read each source once. Positive history is advisory through each window end."""
+    """Positive history is advisory through each window end. ``store`` reuses what it already read."""
     products = {
         c["token"]: c for c in candidates if c["suggestions"] and c["plan_class"] == "needs_review"
     }
@@ -143,7 +264,7 @@ def add_history_support(
     }
     scopes = defaultdict(set)
     party_scopes = defaultdict(set)
-    distributors, customers, product_ids, ends = set(), set(), set(), set()
+    product_ids, ends = set(), set()
     for row in rows:
         d, c, p = row.resolved_distributor_id, row.resolved_customer_id, row.resolved_product_id
         start, end = row.window_start, row.window_end
@@ -152,134 +273,34 @@ def add_history_support(
             scopes[token].add((d, c, start, end))
             if start and end and start <= end:
                 ends.add(end)
-                if d:
-                    distributors.add(d)
-                if c:
-                    customers.add(c)
         if not p or not start or not end or start > end:
             continue
-        for entity, raw, missing, other, owners, others in (
-            ("customer", row.customer_token, c, d, customers, distributors),
-            ("distributor", row.distributor_token, d, c, distributors, customers),
+        for entity, raw, missing, other in (
+            ("customer", row.customer_token, c, d),
+            ("distributor", row.distributor_token, d, c),
         ):
             key = (entity, (raw or "").strip())
             if not missing and other and party_ids.get(key):
                 party_scopes[key].add((other, p, end))
-                owners.update(party_ids[key])
-                others.add(other)
                 product_ids.add(p)
                 ends.add(end)
 
-    shipments: Evidence = defaultdict(set)
-    sellout: Evidence = defaultdict(set)
-    history: dict[tuple[str, int, int], date] = {}
+    read = _NO_HISTORY
     if ends:
-        end = max(ends)
-        product_ids.update(s["dim_id"] for item in products.values() for s in item["suggestions"])
-        schema = inspect(db.connection())
-        shipment = shipment_evidence_read_model()
-        if distributors and products and schema.has_table(shipment.__tablename__):
-            stmt = (
-                select(
-                    shipment.distributor_id,
-                    shipment.product_id,
-                    shipment.ship_confirm_date,
-                    shipment.pod_date,
-                )
-                .join(ImportJob, ImportJob.id == shipment.import_job_id)
-                .where(
-                    tenant_scope_predicate(ImportJob, tenant_id),
-                    shipment.distributor_id.in_(distributors),
-                    shipment.product_id.in_(product_ids),
-                    shipment.ship_confirm_date <= end,
-                    shipment.line_state == "shipped",
-                    shipment.quantity > 0,
-                    shipment.product_resolution_status.in_(("resolved", "resolved_unique")),
-                )
-                .distinct()
-            )
-            for dist, pid, day, landed in db.execute(stmt):
-                shipments[dist, pid].add((0, day))
-                if landed and landed >= day:
-                    key = ("Landed", dist, pid)
-                    history[key] = min(landed, history.get(key, landed))
-
-        sale = FactSalesSellout
-        if customers and distributors and schema.has_table(sale.__tablename__):
-            stmt = (
-                select(
-                    sale.distributor_id, sale.product_id, sale.customer_id, sale.transaction_date
-                )
-                .where(
-                    tenant_scope_predicate(sale, tenant_id),
-                    sale.distributor_id.in_(distributors),
-                    sale.product_id.in_(product_ids),
-                    sale.customer_id.in_(customers),
-                    sale.transaction_date <= end,
-                    sale.units > 0,
-                    sale.staging_line_id.is_not(None),
-                )
-                .distinct()
-            )
-            for dist, pid, customer, day in db.execute(stmt):
-                sellout[dist, pid].add((customer, day))
-
-        # Earliest positive snapshot tells us whether there was stock by a date,
-        # never how much was still available at that date.
-        for model, owner, owners, label in (
-            (
-                FactInventoryDistributor,
-                FactInventoryDistributor.distributor_id,
-                distributors,
-                "Distributor stock",
-            ),
-            (FactInventoryCustomer, FactInventoryCustomer.customer_id, customers, "Customer stock"),
-        ):
-            if products and owners and schema.has_table(model.__tablename__):
-                stmt = (
-                    select(owner, model.product_id, func.min(model.as_of_date))
-                    .where(
-                        tenant_scope_predicate(model, tenant_id),
-                        owner.in_(owners),
-                        model.product_id.in_(product_ids),
-                        model.as_of_date <= end,
-                        model.on_hand_units > 0,
-                    )
-                    .group_by(owner, model.product_id)
-                )
-                for party, pid, day in db.execute(stmt):
-                    history[label, party, pid] = day
-
-        st = FactCustomerSellthrough
-        if products and customers and schema.has_table(st.__tablename__):
-            stmt = (
-                select(
-                    st.customer_id,
-                    st.product_id,
-                    st.period_type,
-                    func.min(st.period_start_date).filter(
-                        st.units_sold > 0, st.is_mtd_estimate.is_(False)
-                    ),
-                    func.min(st.period_start_date).filter(st.reported_soh > 0),
-                )
-                .where(
-                    tenant_scope_predicate(st, tenant_id),
-                    st.customer_id.in_(customers),
-                    st.product_id.in_(product_ids),
-                    st.period_start_date <= end,
-                )
-                .group_by(st.customer_id, st.product_id, st.period_type)
-            )
-            for cid, pid, grain, sold, stock in db.execute(stmt):
-                for label, first in (("Sell-through", sold), ("Customer stock", stock)):
-                    if first:
-                        key = (label, cid, pid)
-                        day = period_end(first, grain)
-                        history[key] = min(day, history.get(key, day))
+        wanted = {
+            "product_ids": {s["dim_id"] for item in products.values() for s in item["suggestions"]},
+            "sellout_ids": product_ids,
+            "until": max(ends),
+        }
+        read = (
+            store.support_history(db, tenant_id=tenant_id, **wanted)
+            if store is not None
+            else load_support_history(db, tenant_id, **wanted)
+        )
 
     if index is not None:
         for token, candidate in products.items():
-            _support(candidate, scopes[token], index, shipments, sellout, history)
+            _support(candidate, scopes[token], index, read.shipments, read.sellout, read.first)
 
     for item in parties or []:
         group = party_scopes[item["entity"], item["token"]]
@@ -289,7 +310,7 @@ def add_history_support(
             for other, product, cutoff in group:
                 d, c = (other, pid) if item["entity"] == "customer" else (pid, other)
                 matches += any(
-                    cid == c and day <= cutoff for cid, day in sellout.get((d, product), ())
+                    cid == c and day <= cutoff for cid, day in read.sellout.get((d, product), ())
                 )
             if group:
                 suggestion["support"] = (

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
@@ -51,6 +51,9 @@ from app.services.imports.product_resolution_standard import (
 )
 from app.services.imports.provisional_entity_identity import customer_source_token_alias_key
 from app.services.imports.tenant_mapping_scope import tenant_scope_predicate
+
+if TYPE_CHECKING:
+    from app.services.cpor.historical_import.history_store import HistoryStore
 
 PlanClass = Literal["ready_to_map", "ambiguous_eligible", "no_match", "needs_review"]
 
@@ -809,7 +812,11 @@ def _accumulate_token(
 
 
 def list_unresolved_candidates(
-    db: Session, *, job_id: int, rows: list[ImportCporHistoricalStagingLine] | None = None
+    db: Session,
+    *,
+    job_id: int,
+    rows: list[ImportCporHistoricalStagingLine] | None = None,
+    history: HistoryStore | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Group unresolved tokens for steward workspace tabs — with ranked suggestions.
 
@@ -818,6 +825,8 @@ def list_unresolved_candidates(
     (Unit C, D-014). Callers own the transaction; commit to persist newly created surrogate
     rows (they are flushed via a SAVEPOINT so a race is harmless, but remain uncommitted
     until the caller commits).
+
+    ``history`` reuses sales, stock and shipments it already read, while they are unchanged.
     """
     if rows is None:
         rows = list(db.scalars(select(ImportCporHistoricalStagingLine).where(
@@ -842,12 +851,20 @@ def list_unresolved_candidates(
     if job is None:
         raise ValueError("Import job not found")
     product_index = get_product_resolution_index(db, tenant_id=job.tenant_id) if products else None
+    if history is not None and product_index is not None:
+        product_index = history.catalogue(product_index)
     customer_index, customer_labels, distributor_index, distributor_labels, aliases = party_indexes(
         db, job, set(customers), set(distributors)
     )
 
     # Built once for every token (not per candidate); one query for the job's surrogate ids.
-    product_tables = product_suggestion_tables(product_index) if product_index is not None else None
+    product_tables = None
+    if product_index is not None:
+        product_tables = (
+            history.name_tables(product_index, product_suggestion_tables)
+            if history is not None
+            else product_suggestion_tables(product_index)
+        )
     customer_fuzzy = _fuzzy_table(customer_index) if customers else None
     distributor_fuzzy = _fuzzy_table(distributor_index) if distributors else None
     surrogate_ids = load_token_surrogate_ids(db, job_id=job_id)
@@ -897,10 +914,11 @@ def list_unresolved_candidates(
         "customer": _pack(customers, "customer"),
         "distributor": _pack(distributors, "distributor"),
     }
-    add_version_groups(db, job, product_index, result["product"], rows)
+    add_version_groups(db, job, product_index, result["product"], rows, history)
     add_history_support(
         db, job.tenant_id, product_index, result["product"], rows,
         result["customer"] + result["distributor"],
+        store=history,
     )
     for group in result.values():
         for item in group:

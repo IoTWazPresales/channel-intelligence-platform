@@ -6,7 +6,7 @@ A person's decision is read from ``cpor_case_event``, never from a list of case 
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable
 
 from sqlalchemy import select
@@ -133,13 +133,32 @@ def review_notes(rows: list[Any], all_rows: list[Any], history: CaseHistory) -> 
     return out
 
 
+def _products(rows: list[Any]) -> set[tuple[str, int | None]]:
+    return {((r.sales_model_token or "").strip(), r.resolved_product_id) for r in rows}
+
+
+def _history_key(history: CaseHistory) -> tuple[Any, ...]:
+    """Everything of the history that a check reads. Events are never changed after they are written."""
+    case, status, edit = history.case, history.person_status, history.person_edit
+    return (
+        case and (case.id, case.origin, case.status, case.fx_booked_source, case.roe_snapshot),
+        status and status.id,
+        edit and edit.id,
+    )
+
+
 def check_cases(
     db: Session,
     job: ImportJob,
     staged: list[ImportCporHistoricalStagingLine],
     product_reviews: Iterable[tuple[str, int]] | None = None,
+    known: dict[str, tuple[tuple[Any, ...], CaseCheck]] | None = None,
 ) -> dict[str, CaseCheck]:
-    """Every case of the job that has a row to load. Summary and apply both use this."""
+    """Every case of the job that has a row to load. Summary and apply both use this.
+
+    ``known``: earlier checks to reuse and add to. A case is checked again when one of its rows was
+    read again (a row object stands for one version of the row), or what CIP has for it changed.
+    """
     meta = (job.staged_metadata or {}).get("cpor_historical") or {}
     ordered = rules.in_workbook_order(staged, meta.get("sheet_order"))
     by_case: dict[str, list[Any]] = defaultdict(list)
@@ -157,6 +176,11 @@ def check_cases(
         all_rows = by_case[code]
         rows = [r for r in all_rows if not r.skip_apply]
         history = histories.get(code) or CaseHistory()
+        seen = (tuple(all_rows), _history_key(history), frozenset(recheck & _products(rows)) if recheck else None)
+        earlier = known.get(code) if known is not None else None
+        if earlier is not None and earlier[0] == seen:
+            out[code] = replace(earlier[1], history=history)
+            continue
         blockers = set(historical_case_blockers(rows, recheck))
         notes = []
         if "duplicate_line_grain" in blockers:
@@ -176,4 +200,6 @@ def check_cases(
         out[code] = CaseCheck(
             code, rows, all_rows, history, sorted(blockers), notes, review_notes(rows, all_rows, history)
         )
+        if known is not None:
+            known[code] = (seen, replace(out[code], history=CaseHistory()))
     return out

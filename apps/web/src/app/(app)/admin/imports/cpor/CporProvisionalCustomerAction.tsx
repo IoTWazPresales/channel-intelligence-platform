@@ -2,46 +2,39 @@
 
 import { useState } from 'react';
 import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, Typography } from '@mui/material';
-import { useMutation } from '@tanstack/react-query';
 
-import { StewardPendingButton } from '@/features/import-steward/StewardPendingButton';
 import { useStewardWriteAccess } from '@/features/shell/stewardAccess';
-import { apiPost, safeDisplayError } from '@/lib/api';
+import { apiPost } from '@/lib/api';
 
 type Props = {
   importJobId: number;
   tokens: string[];
   disabled: boolean;
-  onSuccess: () => void;
+  /** Runs the save. The dialog closes at once; the list shows the names as being saved. */
+  onSave: (names: string[], save: () => Promise<unknown>) => void;
 };
 
-export function CporProvisionalCustomerAction({ importJobId, tokens, disabled, onSuccess }: Props) {
+export function CporProvisionalCustomerAction({ importJobId, tokens, disabled, onSave }: Props) {
   const access = useStewardWriteAccess();
   const [preview, setPreview] = useState<{ job: number; names: string[] } | null>(null);
-  const create = useMutation({
-    mutationFn: ({ job, names }: NonNullable<typeof preview>) =>
-      apiPost(`/api/v1/cpor/historical-import/jobs/${job}/provisional-customers`, {
-        tokens: names,
-        confirm: true,
-      }),
-    onSuccess: () => {
-      setPreview(null);
-      onSuccess();
-    },
-  });
   if (!access.known || !access.allowed) return null;
   const names = [...new Set(tokens)];
-  const close = () => {
-    if (create.isPending) return;
-    create.reset();
+  const close = () => setPreview(null);
+  const create = ({ job, names: confirmed }: NonNullable<typeof preview>) => {
     setPreview(null);
+    onSave(confirmed, () =>
+      apiPost(`/api/v1/cpor/historical-import/jobs/${job}/provisional-customers`, {
+        tokens: confirmed,
+        confirm: true,
+      })
+    );
   };
   const changed = preview?.job !== importJobId || JSON.stringify(preview.names) !== JSON.stringify(names);
   return (
     <>
       <Button
         size="small"
-        disabled={disabled || !names.length || names.length > 100 || create.isPending}
+        disabled={disabled || !names.length || names.length > 100}
         onClick={() => setPreview({ job: importJobId, names })}
       >
         {names.length > 100 ? 'Select up to 100 customers' :
@@ -56,19 +49,16 @@ export function CporProvisionalCustomerAction({ importJobId, tokens, disabled, o
           </Typography>
           <ul>{preview?.names.map((name) => <li key={name}>{name}</li>)}</ul>
           {preview && changed && <Alert severity="warning">Selection changed. Close and review again.</Alert>}
-          {create.isError && <Alert severity="error">{safeDisplayError(create.error)}</Alert>}
         </DialogContent>
         <DialogActions>
-          <Button disabled={create.isPending} onClick={close}>Cancel</Button>
-          <StewardPendingButton
+          <Button onClick={close}>Cancel</Button>
+          <Button
             variant="contained"
-            pending={create.isPending}
-            pendingLabel="Creating…"
             disabled={disabled || changed}
-            onClick={() => preview && create.mutate(preview)}
+            onClick={() => preview && create(preview)}
           >
             Create and map
-          </StewardPendingButton>
+          </Button>
         </DialogActions>
       </Dialog>
     </>

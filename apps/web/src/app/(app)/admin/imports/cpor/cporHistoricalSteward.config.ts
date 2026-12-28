@@ -46,7 +46,9 @@ export const CPOR_HISTORICAL_STEWARD_CONFIG = {
     entity: CporEntityTabId,
     skip: number,
     limit: number,
-    planClass?: CporPlanClass | null
+    planClass?: CporPlanClass | null,
+    /** When the summary these pages belong to was read. */
+    listReadAt?: number
   ) =>
     [
       'cpor',
@@ -58,6 +60,7 @@ export const CPOR_HISTORICAL_STEWARD_CONFIG = {
       skip,
       limit,
       planClass ?? 'all',
+      listReadAt ?? 0,
     ] as const,
   resolutionSuggestionsQueryKeyPrefix: (importJobId: number) =>
     ['cpor', 'historical', 'resolution-suggestions', importJobId] as const,
@@ -155,6 +158,10 @@ export type CporVersionRow = {
 };
 
 export type CporHistoricalSummary = {
+  /** The plan, from the same candidates as the totals. */
+  plan?: Record<string, unknown>;
+  /** The staged rows this was made from. Sent back when applying, so an old list is refused. */
+  revision?: string;
   version_levels?: Record<CporVersionLevel, { rows: number; cases: number; groups: number }>;
   /** Suggestions that wait for one bulk confirm. Sent for jobs of any size. */
   medium_versions?: CporVersionGroup[];
@@ -220,12 +227,7 @@ export type CporCandidatesPageResponse = {
   plan_class_counts?: CporHistoricalSummary['plan_class_counts'];
 };
 
+/** The summary holds the plan, and the pages of a long list follow it: one read refreshes all. */
 export function invalidateCporHistoricalStewardQueries(qc: QueryClient, importJobId: number) {
   void qc.invalidateQueries({ queryKey: CPOR_HISTORICAL_STEWARD_CONFIG.summaryQueryKey(importJobId) });
-  void qc.invalidateQueries({
-    queryKey: CPOR_HISTORICAL_STEWARD_CONFIG.candidatesRootQueryKey(importJobId),
-  });
-  void qc.invalidateQueries({
-    queryKey: CPOR_HISTORICAL_STEWARD_CONFIG.resolutionSuggestionsQueryKeyPrefix(importJobId),
-  });
 }

@@ -402,7 +402,7 @@ def test_apply_orchestrator_applies_ready_and_skips_not_ready(monkeypatch):
     monkeypatch.setattr(
         resolution_plan_apply_sync,
         "build_cpor_historical_resolution_plan_sync",
-        lambda session, job_id, candidate_ids=None: plan,
+        lambda session, job_id, candidate_ids=None, history=None: plan,
     )
     calls: list[tuple] = []
 
@@ -438,7 +438,7 @@ def test_apply_orchestrator_two_ready_candidates_map_to_different_targets(monkey
     monkeypatch.setattr(
         resolution_plan_apply_sync,
         "build_cpor_historical_resolution_plan_sync",
-        lambda session, job_id, candidate_ids=None: plan,
+        lambda session, job_id, candidate_ids=None, history=None: plan,
     )
     calls: list[tuple] = []
     monkeypatch.setattr(
@@ -458,7 +458,7 @@ def test_apply_orchestrator_candidate_not_found_in_plan(monkeypatch):
     monkeypatch.setattr(
         resolution_plan_apply_sync,
         "build_cpor_historical_resolution_plan_sync",
-        lambda session, job_id, candidate_ids=None: {"rows": [], "summary": {"total": 0, "ready": 0, "not_ready": 0}},
+        lambda session, job_id, candidate_ids=None, history=None: {"rows": [], "summary": {"total": 0, "ready": 0, "not_ready": 0}},
     )
     out = resolution_plan_apply_sync.run_cpor_historical_resolution_plan_apply_orchestrator(
         _FakeSession(), 1, {"candidate_ids": [99]}
@@ -475,7 +475,7 @@ def test_apply_orchestrator_map_failure_is_isolated_per_candidate(monkeypatch):
     monkeypatch.setattr(
         resolution_plan_apply_sync,
         "build_cpor_historical_resolution_plan_sync",
-        lambda session, job_id, candidate_ids=None: plan,
+        lambda session, job_id, candidate_ids=None, history=None: plan,
     )
 
     def _boom(session, *, job_id, entity, token, dim_id):

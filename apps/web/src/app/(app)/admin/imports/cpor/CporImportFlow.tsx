@@ -286,6 +286,7 @@ export function CporImportFlow({
     return (mapping?.required_fields ?? []).filter((f) => !mapped.has(f));
   }, [mapDraft, mapping?.required_fields]);
 
+  // Changed by matching on the same screen: the number of ready cases is current once this is read again.
   const historicalSummary = useQuery({
     queryKey: CPOR_HISTORICAL_STEWARD_CONFIG.summaryQueryKey(jobId ?? 0),
     enabled: historical && jobId != null && jobValidated,
@@ -345,8 +346,12 @@ export function CporImportFlow({
   const apply = useMutation({
     mutationFn: async () => {
       if (jobId == null) throw new Error('No import job');
-      if (historical) return { historical: await applyCporHistoricalJob(jobId) };
+      if (historical) return { historical: await applyCporHistoricalJob(jobId, historicalSummary.data?.revision) };
       return { payment: await applyCporPaymentJob(jobId) };
+    },
+    onError: () => {
+      // Refused because the list is old, or already running: show the numbers as they are now.
+      if (historical && jobId != null) invalidateCporHistoricalStewardQueries(qc, jobId);
     },
     onMutate: () => ({ baseline: job }),
     onSuccess: (res, _vars, ctx) => {
@@ -660,7 +665,7 @@ export function CporImportFlow({
                 jobRunning ||
                 apply.isPending ||
                 !jobValidated ||
-                (historical && (historicalSummary.data?.cases_ready ?? 0) < 1)
+                (historical && (historicalSummary.isFetching || (historicalSummary.data?.cases_ready ?? 0) < 1))
               }
               onClick={() => setApplyConfirmOpen(true)}
               data-testid="cpor-import-apply"

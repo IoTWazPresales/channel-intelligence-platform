@@ -34,24 +34,26 @@ export function buildCporHistoricalCandidatesUrl(
   entity: CporEntityTabId,
   skip: number,
   limit: number,
-  planClass?: CporPlanClass | null
+  planClass?: CporPlanClass | null,
+  revision?: string
 ): string {
   const q = new URLSearchParams();
   q.set('entity', entity);
   q.set('skip', String(skip));
   q.set('limit', String(limit));
   if (planClass) q.set('plan_class', planClass);
+  if (revision) q.set('revision', revision);
   return `/api/v1/cpor/historical-import/jobs/${jobId}/candidates?${q.toString()}`;
 }
 
 export async function fetchCporHistoricalCandidates(
   jobId: number,
   entity: CporEntityTabId,
-  opts: { skip: number; limit: number; planClass?: CporPlanClass | null },
+  opts: { skip: number; limit: number; planClass?: CporPlanClass | null; revision?: string },
   signal?: AbortSignal
 ): Promise<CporCandidatesPageResponse> {
   return apiGet<CporCandidatesPageResponse>(
-    buildCporHistoricalCandidatesUrl(jobId, entity, opts.skip, opts.limit, opts.planClass),
+    buildCporHistoricalCandidatesUrl(jobId, entity, opts.skip, opts.limit, opts.planClass, opts.revision),
     { signal }
   );
 }
@@ -120,9 +122,11 @@ export async function fetchCporProductVersions(
 export async function chooseCporProductVersions(args: {
   jobId: number;
   choices: Array<{ token: string; product_id: number; line_ids: number[] }>;
+  /** Of the list the choices were shown in. The server refuses them when it is no longer current. */
+  revision?: string;
 }): Promise<{ updated: number }> {
   return apiPost(`/api/v1/cpor/historical-import/jobs/${args.jobId}/product-versions/choose`, {
-    choices: args.choices, confirm: true,
+    choices: args.choices, confirm: true, ...(args.revision ? { revision: args.revision } : {}),
   });
 }
 
@@ -165,11 +169,12 @@ export async function validateCporHistoricalJob(
 }
 
 export async function applyCporHistoricalJob(
-  jobId: number
+  jobId: number,
+  revision: string | undefined
 ): Promise<{ async: boolean; task_id: string | null }> {
   return apiPost<{ async: boolean; task_id: string | null }>(
     `/api/v1/cpor/historical-import/jobs/${jobId}/apply`,
-    { confirm: true }
+    { confirm: true, revision }
   );
 }
 
