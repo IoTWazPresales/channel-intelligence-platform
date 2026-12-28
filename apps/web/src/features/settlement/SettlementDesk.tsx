@@ -181,10 +181,12 @@ export function SettlementDesk({
     };
   }
 
+  const shared = new Set(view.lines.map((l) => l.customer)).size > 1;
   const columnDefs = useMemo<ColDef<SettlementDeskLine>[]>(
     () => [
       ...lineId.columns<SettlementDeskLine>({ sku: 'sku', salesModel: 'salesModel' }, { width: 140, pinned: 'left' }),
       { field: 'product', headerName: 'Product', minWidth: 200, flex: 1.4 },
+      ...(shared ? [{ field: 'customer' as const, headerName: 'Customer', minWidth: 130, flex: 0.8 }] : []),
       { field: 'distributor', headerName: 'Distributor', minWidth: 160, flex: 1 },
       {
         field: 'estimateQty',
@@ -236,9 +238,8 @@ export function SettlementDesk({
         valueFormatter: (p) => (p.value ? 'Yes' : 'No'),
       },
     ],
-    [lineId],
+    [lineId, shared],
   );
-
 
   return (
     <Stack spacing={2} sx={{ mt: embedded ? 0 : 2 }} data-testid={testId}>
@@ -729,6 +730,7 @@ export function SettlementDesk({
             items={[
               { k: 'SKU', v: selected.sku },
               { k: 'Sales model', v: selected.salesModel ?? '—' },
+              { k: 'Customer', v: selected.customer ?? view.customerName },
               { k: 'Distributor', v: selected.distributor },
               { k: 'Corroboration', v: CORROBORATION_CHIP[selected.corroboration] },
               { k: 'Reason', v: selected.corroborationReason },

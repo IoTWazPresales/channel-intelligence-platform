@@ -109,7 +109,9 @@ def main() -> int:
         lines = rows("select * from cpor_case_line where case_id = any(:i) order by id", i=case_ids)
         events = rows("select * from cpor_case_event where case_id = any(:i) order by id", i=case_ids)
         need = {
-            "dim_customer": {r["resolved_customer_id"] for r in staged} | {c["customer_id"] for c in cases},
+            "dim_customer": {r["resolved_customer_id"] for r in staged}
+            | {c["customer_id"] for c in cases}
+            | {x.get("customer_id") for x in lines},
             "dim_distributor": {r["resolved_distributor_id"] for r in staged} | {x["distributor_id"] for x in lines},
             "dim_product": {r["resolved_product_id"] for r in staged} | {x["product_id"] for x in lines},
         }
@@ -301,7 +303,35 @@ def main() -> int:
         test_held = {c: r for c, r in held.items()}
         differ = sorted(c for c in set(live_held) | set(test_held) if live_held.get(c) != test_held.get(c))
         print(f"held on live by the same checks: {len(live_held)}; held here but not there, or for another reason: {len(differ)} {differ[:10]}")
+        # --- the cases the last live apply held ---
+        was_held = set(((job_meta.get("cpor_historical") or {}).get("apply") or {}).get("blocked_detail") or {})
+        now = {c for c in applied if c in was_held}
+        ids_now = {after[c]["id"]: c for c in now}
+        by_case = Counter(ids_now[x["case_id"]] for x in after_lines.values() if x["case_id"] in ids_now)
+        customers = {i: {x["customer_id"] for x in after_lines.values() if x["case_id"] == i} for i in ids_now}
+        held_before = {
+            "were_held": len(was_held),
+            "load_now": len(now),
+            "still_held": {c: held[c] for c in sorted(was_held) if c in held},
+            "lines": sum(by_case.values()),
+            "separate_lines": sum(1 for x in after_lines.values() if x["case_id"] in ids_now and x["split_no"]),
+            "cases_with_several_customers": sum(len(v) > 1 for v in customers.values()),
+            "cases_by_status": dict(Counter(after[c]["status"] for c in now)),
+            "totals": {
+                f: {
+                    "file": float(sum((r[f] or Decimal(0) for r in staged if r["case_code"].strip() in now and not r["skip_apply"]), Decimal(0))),
+                    "loaded": float(sum((x[f] or Decimal(0) for x in after_lines.values() if x["case_id"] in ids_now), Decimal(0))),
+                }
+                for f in TOTALS
+            },
+        }
+        print("cases held by the last live apply:", json.dumps(held_before, indent=1))
+        old_lines = {i: x for i, x in before_lines.items() if x["case_id"] not in ids_now}
+        moved = [live_line[i] for i, x in old_lines.items() if any(plain(x[k]) != plain(after_lines[i][k]) for k in x if k != "updated_at")]
+        print("lines of the cases loaded before that this apply changes (live ids):", moved)
         report.update(
+            held_before=held_before,
+            loaded_lines_changed=moved,
             rows=live_count, runs=runs, second_run_identical=same, totals=totals, unrestorable=bad,
             changes=changes, live_held=live_held, held_difference=differ,
         )

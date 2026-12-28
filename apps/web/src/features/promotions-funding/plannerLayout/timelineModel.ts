@@ -5,10 +5,17 @@ export type TimelineCase = {
   case_code: string;
   case_name?: string | null;
   customer_name?: string | null;
+  customers?: Array<{ customer_name: string | null }>;
   status: string;
   window_start?: string | null;
   window_end?: string | null;
 };
+
+/** Each customer of the case once; one empty name when it has none. */
+export function customerNames(row: TimelineCase): string[] {
+  const names = (row.customers ?? []).map((c) => (c.customer_name ?? '').trim()).filter(Boolean);
+  return names.length ? Array.from(new Set(names)) : [(row.customer_name ?? '').trim()];
+}
 
 export type TimelineBar<T extends TimelineCase = TimelineCase> = {
   id: number;
@@ -278,20 +285,21 @@ export function statusLane(status: string): StatusLane {
 /**
  * Bars grouped by customer name (case-insensitive, earliest start first inside a group), with the first row
  * of each customer marked so the label is drawn once. A case with no customer name is its own group, last.
+ * A case of several customers comes once under each of them.
  */
 export function orderByCustomer<T extends TimelineCase>(
   bars: readonly TimelineBar<T>[],
-): { bar: TimelineBar<T>; firstOfCustomer: boolean }[] {
-  const name = (b: TimelineBar<T>) => (b.row.customer_name ?? '').trim().toLowerCase();
-  const sorted = [...bars].sort((a, b) => {
-    const an = name(a);
-    const bn = name(b);
-    if (an !== bn) return an === '' ? 1 : bn === '' ? -1 : an < bn ? -1 : 1;
-    if (a.start !== b.start) return a.start < b.start ? -1 : 1;
-    return a.id - b.id;
-  });
-  return sorted.map((bar, i) => ({
+): { bar: TimelineBar<T>; customer: string; firstOfCustomer: boolean }[] {
+  const sorted = bars
+    .flatMap((bar) => customerNames(bar.row).map((customer) => ({ bar, customer, key: customer.toLowerCase() })))
+    .sort((a, b) => {
+      if (a.key !== b.key) return a.key === '' ? 1 : b.key === '' ? -1 : a.key < b.key ? -1 : 1;
+      if (a.bar.start !== b.bar.start) return a.bar.start < b.bar.start ? -1 : 1;
+      return a.bar.id - b.bar.id;
+    });
+  return sorted.map(({ bar, customer, key }, i) => ({
     bar,
-    firstOfCustomer: i === 0 || name(bar) === '' || name(sorted[i - 1]) !== name(bar),
+    customer,
+    firstOfCustomer: i === 0 || key === '' || sorted[i - 1].key !== key,
   }));
 }

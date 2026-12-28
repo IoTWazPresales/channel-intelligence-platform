@@ -5,6 +5,7 @@ A person's decision is read from ``cpor_case_event``, never from a list of case 
 
 from __future__ import annotations
 
+import hashlib
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
@@ -67,7 +68,7 @@ def read_history(events: list[CporCaseEvent]) -> CaseHistory:
         elif kind.startswith("transition_"):
             automatic = payload.get("trigger") == CLOSE_FOR_REVIEW_TRIGGER
             out.person_status = None if automatic else e
-        elif kind in _FIGURE_EDITS or (kind == "case_patched" and _HEADER_FIELDS & set(payload)):
+        elif (kind in _FIGURE_EDITS and not payload.get("figures_kept")) or (kind == "case_patched" and _HEADER_FIELDS & set(payload)):
             out.person_edit = out.person_edit or e
     return out
 
@@ -126,40 +127,59 @@ def ignored_note(ignored: list[Any]) -> str | None:
 def review_notes(
     rows: list[Any], all_rows: list[Any], history: CaseHistory, ignored: list[Any] | None = None
 ) -> list[str]:
-    out = []
+    out: list[str] = []
+
+    def add(reason: str, text: str) -> None:
+        out.append(rules.Note(reason, text))
+
     if note := ignored_note(ignored or []):
-        out.append(note)
+        add("rows_ignored", note)
     status = rules.decide_status(all_rows)
     case = history.case
     if status.differs:
-        out.append(
-            f"The rows give different statuses ({status.describe()}). The least finished is {status.status}."
+        add(
+            "statuses_differ",
+            f"The rows give different statuses ({status.describe()}). The least finished is {status.status}.",
         )
     if history.person_status is not None and case is not None and case.status != status.status:
-        out.append(
+        add(
+            "status_kept",
             f"The file says {status.status}, but {_person(history.person_status)} set the case to "
-            f"{case.status}. That status is kept."
+            f"{case.status}. That status is kept.",
         )
     rates = rules.file_rates(rows)
     booked = case is not None and case.fx_booked_source is not None
     stored = rules.number(case.roe_snapshot, rules.RATE) if case is not None else None
     if len(rates) > 1:
         kept = f"The case keeps {rules.plain(stored)}" if stored is not None else "The case has no rate"
-        out.append(
+        add(
+            "rates_differ" if stored is not None else "rates_differ_no_rate",
             f"The rows give different exchange rates ({', '.join(map(rules.plain, rates))}). "
-            f"{kept}; each line keeps its own."
+            f"{kept}; each line keeps its own.",
         )
     elif rates and booked and rates[0] != stored:
-        out.append(f"The file gives rate {rules.plain(rates[0])}. The booked rate {rules.plain(stored)} is kept.")
+        add("booked_rate_kept", f"The file gives rate {rules.plain(rates[0])}. The booked rate {rules.plain(stored)} is kept.")
     skipped = len(all_rows) - len(rows)
     if skipped:
-        out.append(f"{skipped} row(s) are not loaded (under discussion, no status, or set aside).")
-    for group in rules.group_rows(rows).values():
+        add("rows_not_loaded", f"{skipped} row(s) are not loaded (under discussion, no status, or set aside).")
+    for _n, group in rules.line_groups(rows):
         if len(group) > 1 and rules.LinePlan(values={}, rows=group).exact_copies:
-            out.append(
-                f"{', '.join(rules.row_label(r) for r in group)} include exact copies. Their quantities are added."
+            add(
+                "exact_copies",
+                f"{', '.join(rules.row_label(r) for r in group)} include exact copies. Their quantities are added.",
             )
-    return out
+    if note := rules.customers_note(rows):
+        out.append(note)
+    return out + rules.split_notes(rows)
+
+
+def fingerprint(check: CaseCheck) -> str:
+    """The rows a case loads and what they are matched to."""
+    rows = sorted(
+        (str(r.source_key), r.resolved_product_id, r.resolved_customer_id, r.resolved_distributor_id)
+        for r in check.rows
+    )
+    return hashlib.sha256(repr(rows).encode()).hexdigest()[:16]
 
 
 def _products(rows: list[Any]) -> set[tuple[str, int | None]]:
@@ -215,10 +235,6 @@ def check_cases(
             continue
         blockers = set(historical_case_blockers(rows, recheck))
         notes = []
-        if "duplicate_line_grain" in blockers:
-            notes += rules.describe_line_conflicts(rows)
-        if "multiple_customers" in blockers:
-            notes.append(rules.describe_multiple_customers(rows))
         if history.case is not None and (history.case.origin or "native") != "historical_import":
             blockers.add("native_collision")
         elif history.person_edit is not None:
@@ -255,10 +271,13 @@ def ignored_cases(staged: Iterable[Any]) -> tuple[list[str], dict[str, int]]:
 ROW_GROUPS = ("load", "held", "ignored", "file_leaves_out", "no_case_id")
 
 
-def account_for_file(staged: Iterable[Any], loads: set[str]) -> dict[str, dict[str, float]]:
+def account_for_file(
+    staged: Iterable[Any], loads: set[str], loaded: set[str] | None = None
+) -> dict[str, dict[str, float]]:
     """Rows, cases and totals per group, and of the whole file. ``loads``: codes of the cases that
-    load, or did load."""
-    sums = {g: [Decimal(0)] * len(rules.SUM_FIELDS) for g in (*ROW_GROUPS, "file")}
+    load, or did load. With ``loaded``, those already in CIP are a group of their own."""
+    groups = ROW_GROUPS if loaded is None else ("loaded", *ROW_GROUPS)
+    sums = {g: [Decimal(0)] * len(rules.SUM_FIELDS) for g in (*groups, "file")}
     count = dict.fromkeys(sums, 0)
     codes: dict[str, set[str]] = {g: set() for g in sums}
     for row in staged:
@@ -268,7 +287,7 @@ def account_for_file(staged: Iterable[Any], loads: set[str]) -> dict[str, dict[s
         elif not code:
             group = "no_case_id"
         else:
-            group = "load" if code in loads else "held"
+            group = "loaded" if code in (loaded or ()) else "load" if code in loads else "held"
         values = [getattr(row, f) for f in rules.SUM_FIELDS]
         for g in (group, "file"):
             count[g] += 1

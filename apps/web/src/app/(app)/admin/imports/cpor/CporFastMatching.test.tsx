@@ -150,7 +150,7 @@ describe('CPOR matching without waiting', () => {
     expect(server.reads).toBe(2);
     // Suggestions and totals came together: the plan has its ready name, the counts the new cases.
     expect(screen.getByTestId('cpor-resolution-plan-apply-all')).toHaveTextContent('(1)');
-    expect(screen.getByTestId('cpor-historical-steward-case-counts')).toHaveTextContent('8 case(s) ready');
+    expect(screen.getByTestId('cpor-cases-ready')).toHaveTextContent('8');
     expect(screen.queryByTestId('cpor-resolution-plan-refreshing')).not.toBeInTheDocument();
   }, 60000);
 

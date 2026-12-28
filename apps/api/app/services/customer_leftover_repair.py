@@ -120,7 +120,14 @@ def winner_snapshot(db: Session, customer_id: int) -> dict[str, int]:
     return {
         "customer_id": cid,
         "cpor_case": int(
-            db.execute(text("SELECT count(*) FROM cpor_case WHERE customer_id = :c"), {"c": cid}).scalar() or 0
+            db.execute(
+                text(
+                    "SELECT count(*) FROM cpor_case c WHERE c.customer_id = :c OR EXISTS "
+                    "(SELECT 1 FROM cpor_case_line l WHERE l.case_id = c.id AND l.customer_id = :c)"
+                ),
+                {"c": cid},
+            ).scalar()
+            or 0
         ),
         "commercial_lineup_line": int(
             db.execute(

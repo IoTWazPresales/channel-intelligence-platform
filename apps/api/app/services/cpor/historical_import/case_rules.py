@@ -21,7 +21,8 @@ STATUS_ORDER = ("draft", "proposed", "approved", "active", "ended", "settled")
 _MONEY = Decimal("0.0001")
 RATE = Decimal("0.000001")
 
-# Rows become one line only when every one of these is the same (with the line key).
+# Rows are added together only when every one of these is the same (with the line key and customer).
+# Rows that differ in one of them are each their own line, numbered by ``split_no``.
 COMPARE_FIELDS: tuple[tuple[str, str], ...] = (
     ("window_end", "end date"),
     ("srp", "SRP"),
@@ -64,6 +65,18 @@ _ROW_FIELDS = (
     *SUM_FIELDS,
     "remark",
 )
+
+
+class Note(str):
+    """A plain sentence about a case, with the reason it belongs to (``case_reasons.REASONS``)."""
+
+    reason: str
+
+    def __new__(cls, reason: str, text: str) -> Note:
+        note = super().__new__(cls, text)
+        note.reason = reason
+        return note
+
 
 NOT_IN_FILE_KEY = "not_in_file"
 SOURCE_ROWS_KEY = "source_rows"
@@ -197,8 +210,27 @@ def _compare_value(row: Any, name: str) -> Any:
     return raw if name in ("window_end", "channel") else number(raw)
 
 
+def _cancelled(row: Any) -> bool:
+    return get(row, "lifecycle_status") == CANCELLED
+
+
+def line_signature(row: Any) -> tuple[Any, ...]:
+    """Rows with one line key and one signature are one line. A cancelled quantity is never added to
+    a live one, and one customer's never to another's."""
+    customer = get(row, "resolved_customer_id") or (text_or_none(get(row, "customer_token")) or "").upper()
+    return (customer, _cancelled(row), *(_compare_value(row, name) for name, _label in COMPARE_FIELDS))
+
+
+def line_groups(rows: Iterable[Any]) -> list[tuple[int, list[Any]]]:
+    """``(number within its line key, rows)`` per line, in workbook order."""
+    out = []
+    for same_key in group_rows(rows).values():
+        out += list(enumerate(group_rows(same_key, line_signature).values()))
+    return out
+
+
 def line_differences(rows: list[Any]) -> list[str]:
-    """Why rows with one line key cannot be one line. Empty: they can be added together."""
+    """What differs between rows with one line key. Empty: they are one line."""
     if len(rows) < 2:
         return []
     out = []
@@ -206,32 +238,64 @@ def line_differences(rows: list[Any]) -> list[str]:
         values = list(dict.fromkeys(_compare_value(r, name) for r in rows))
         if len(values) > 1:
             out.append(f"{label} {' / '.join(plain(v) for v in values)}")
-    # A cancelled quantity is never added to a live one.
-    if len({get(r, "lifecycle_status") == CANCELLED for r in rows}) > 1:
+    if len({_cancelled(r) for r in rows}) > 1:
         out.append("status cancelled / not cancelled")
     return out
 
 
-def describe_line_conflicts(rows: Iterable[Any]) -> list[str]:
+def split_notes(rows: list[Any]) -> list[Note]:
+    """What a person should know when rows of one line key became several lines."""
     out = []
+    told, beside = [], []
     for group in group_rows(rows).values():
         differences = line_differences(group)
         if differences:
             labels = ", ".join(row_label(r) for r in group)
             model = text_or_none(get(group[0], "sales_model_token")) or "no product"
-            out.append(
-                f"{model}: {labels} have the same product, distributor, POD quarter and start date, "
-                f"but not the same {'; '.join(differences)}."
+            told.append(f"{model}: {labels} differ in {'; '.join(differences)}.")
+            if len({_cancelled(r) for r in group}) > 1:
+                beside += [r for r in group if _cancelled(r)]
+    if told:
+        more = f" And {len(told) - 3} more." if len(told) > 3 else ""
+        out.append(
+            Note(
+                "separate_lines",
+                "Rows with the same product, distributor, POD quarter and start date but different figures "
+                f"are each their own line. {' '.join(told[:3])}{more}",
             )
+        )
+    if beside:
+        planned = plain(total(beside, "estimate_qty") or Decimal(0))
+        out.append(
+            Note(
+                "cancelled_beside_live",
+                f"{', '.join(row_label(r) for r in beside)} are cancelled in the file, next to a row that is "
+                f"not. They are their own line and count as the file has them ({planned} planned units).",
+            )
+        )
     return out
 
 
-def describe_multiple_customers(rows: Iterable[Any]) -> str:
+def customers_note(rows: Iterable[Any]) -> Note | None:
     names = list(dict.fromkeys(text_or_none(get(r, "customer_token")) or "no name" for r in rows))
-    return (
-        f"The case covers more than one customer ({', '.join(names)}). A case holds one customer, "
-        "so it stays held. It is not split."
+    if len({get(r, "resolved_customer_id") for r in rows}) < 2:
+        return None
+    return Note(
+        "several_customers",
+        f"The case covers more than one customer ({', '.join(names)}). It stays one case. "
+        "Each line keeps its own customer.",
     )
+
+
+def first_customer(rows: list[Any], current: int | None) -> int:
+    """The customer on the case itself: the one it has, else the one with the most rows, then support."""
+    by_customer = group_rows(rows, lambda r: (get(r, "resolved_customer_id"),))
+    ids = [int(k[0]) for k in by_customer if k[0] is not None]
+    if len(ids) != len(by_customer) or not ids:
+        raise ValueError("A historical case requires a resolved customer on every row")
+    if current in ids:
+        return int(current)  # type: ignore[arg-type]
+    return min(ids, key=lambda c: (-len(by_customer[(c,)]), -(total(by_customer[(c,)], "ttl_support") or 0), c))
 
 
 def total(rows: list[Any], name: str) -> Decimal | None:
@@ -280,12 +344,9 @@ class LinePlan:
 
 
 def build_line_plans(rows: list[Any], *, tenant_vat_rate: float | None) -> list[LinePlan]:
-    """One plan per line key. Raises when rows of one key differ or totals do not add up."""
+    """One plan per line. Raises when the totals do not add up to the file's."""
     plans = []
-    for group in group_rows(rows).values():
-        differences = line_differences(group)
-        if differences:
-            raise ValueError("duplicate_line_grain")
+    for split_no, group in line_groups(rows):
         head = group[0]
         vat = get(head, "vat_rate") if get(head, "vat_rate") is not None else tenant_vat_rate
         if vat is None:
@@ -298,7 +359,7 @@ def build_line_plans(rows: list[Any], *, tenant_vat_rate: float | None) -> list[
         remarks = list(dict.fromkeys(x for x in (text_or_none(get(r, "remark")) for r in group) if x))
         snapshot = {
             **(get(head, "source_snapshot_json") or {}),
-            # The stored duplicate flag is from validate; these rows passed the check above.
+            # An older validate put this on rows it would have held.
             "flags": sorted(flags - {"duplicate_line_grain"}),
             "staging_source_key": get(head, "source_key"),
             SOURCE_ROWS_KEY: [source_row(r) for r in group],
@@ -310,6 +371,8 @@ def build_line_plans(rows: list[Any], *, tenant_vat_rate: float | None) -> list[
             LinePlan(
                 rows=group,
                 values={
+                    "customer_id": int(get(head, "resolved_customer_id")),
+                    "split_no": split_no,
                     "product_id": int(get(head, "resolved_product_id")),
                     "distributor_id": get(head, "resolved_distributor_id"),
                     "pod_quarter": text_or_none(get(head, "pod_quarter")),
@@ -342,13 +405,50 @@ def build_line_plans(rows: list[Any], *, tenant_vat_rate: float | None) -> list[
 
 # --- matching planned lines to stored lines ----------------------------------
 
+_KEY = ("product_id", "distributor_id", "pod_quarter", "window_start")
+_NAMES = ("sales_model_token", "distributor_token", "customer_token")
+_PRICES = ("window_end", "srp", "dealer_margin_pct", "cost_basis", "support_unit", "dealer_price", "vat_rate")
+_FIGURES = (*_PRICES, *SUM_FIELDS)
 
-def _stored_keys(line: Any) -> set[str]:
+
+def _stored_rows(line: Any) -> list[dict[str, Any]]:
     snap = line.source_snapshot_json if isinstance(line.source_snapshot_json, dict) else {}
-    keys = {str(r.get("source_key")) for r in snap.get(SOURCE_ROWS_KEY) or [] if isinstance(r, dict)}
-    if snap.get("staging_source_key"):
-        keys.add(str(snap["staging_source_key"]))
-    return keys
+    rows = [r for r in snap.get(SOURCE_ROWS_KEY) or [] if isinstance(r, dict)]
+    # Lines loaded before the whole rows were kept have only the key of the first one.
+    return rows or ([{"source_key": snap["staging_source_key"]}] if snap.get("staging_source_key") else [])
+
+
+def _row_marks(row: Any) -> tuple[str, tuple[Any, ...] | None]:
+    known = isinstance(row, dict) and not any(n in row for n in _NAMES)
+    names = None if known else tuple((text_or_none(get(row, n)) or "").upper() for n in _NAMES)
+    return str(get(row, "source_key")), names
+
+
+def same_file_row(plan: LinePlan, line: Any) -> bool:
+    """The line came from one of these rows. The key is a place in the sheet, so when rows moved
+    another row can have it: then the names on it are different too."""
+    stored = dict(_row_marks(r) for r in _stored_rows(line))
+    for key, names in map(_row_marks, plan.rows):
+        if key in stored and (stored[key] is None or stored[key] == names):
+            return True
+    return False
+
+
+def _equal(plan: LinePlan, line: Any, name: str) -> bool:
+    old, new = getattr(line, name), plan.values[name]
+    return old == new if name == "window_end" else number(old) == number(new)
+
+
+def _likeness(plan: LinePlan, line: Any) -> tuple[bool, int, bool]:
+    """How much a stored line is this row: same prices, then the most equal figures, then its place."""
+    stored = _stored_rows(line)
+    status = stored[0].get("lifecycle_status") if stored else None
+    alike = status is None or (status == CANCELLED) == _cancelled(plan.rows[0])
+    return (
+        alike and all(_equal(plan, line, n) for n in _PRICES),
+        sum(_equal(plan, line, n) for n in _FIGURES),
+        same_file_row(plan, line),
+    )
 
 
 def match_stored_lines(
@@ -356,9 +456,11 @@ def match_stored_lines(
 ) -> tuple[dict[int, Any], list[Any]]:
     """``({plan index: stored line}, stored lines the file does not account for)``.
 
-    The unique key treats an empty distributor or POD quarter as different every time, so lines
-    are matched here instead. A line that still has the old case-wide dates is found by its
-    source row and moves to that row's dates. Surplus copies stay unmatched and are never deleted.
+    The unique key treats an empty distributor or POD quarter as different every time, and several
+    lines may share it, so lines are matched here instead. Where a customer has several rows with one
+    start date, the most alike pairs go first: a row that only moved in the sheet finds its own line.
+    A line that still has the old case-wide dates is found by its source row and moves to that row's
+    dates. Surplus copies stay unmatched and are never deleted.
     """
     matched: dict[int, Any] = {}
     groups: dict[tuple[Any, ...], list[Any]] = {}
@@ -367,47 +469,119 @@ def match_stored_lines(
         groups.setdefault(key, []).append(line)
 
     def case_wide(line: Any) -> bool:
-        return case_window is not None and (line.window_start, line.window_end) == case_window
+        """Loaded before lines had their own dates. A line that keeps its file rows has them."""
+        return (
+            case_window is not None
+            and (line.window_start, line.window_end) == case_window
+            and not any("window_start" in r for r in _stored_rows(line))
+        )
+
+    def same_customer(plan: LinePlan, line: Any) -> bool:
+        return line.customer_id == plan.values["customer_id"]
 
     def same_start(plan: LinePlan, line: Any) -> bool:
-        return line.window_start == plan.values["window_start"]
+        return line.window_start == plan.values["window_start"] and same_customer(plan, line)
 
-    rules: tuple[Callable[[LinePlan, Any], bool], ...] = (
-        lambda plan, line: same_start(plan, line) and not case_wide(line),
-        lambda plan, line: bool(plan.source_keys & _stored_keys(line)),
-        same_start,
-        lambda plan, line: case_wide(line),
-    )
-    for rule in rules:
+    def take(i: int, line: Any, left: list[Any]) -> None:
+        matched[i] = line
+        left.remove(line)
+
+    def by_likeness(rule: Callable[[LinePlan, Any], bool]) -> None:
+        buckets: dict[tuple[Any, ...], list[int]] = {}
         for i, plan in enumerate(plans):
-            if i in matched:
-                continue
+            if i not in matched and groups.get(plan.group):
+                buckets.setdefault((plan.group, plan.values["window_start"], plan.values["customer_id"]), []).append(i)
+        for (group, _start, _customer), wanted in buckets.items():
+            left = groups[group]
+            fits = [(i, line) for i in wanted for line in left if rule(plans[i], line)]
+            if len(fits) > 1:
+                rank = {(i, int(line.id)): _likeness(plans[i], line) for i, line in fits}
+                fits.sort(key=lambda f: rank[f[0], int(f[1].id)], reverse=True)  # stable: then file order
+            for i, line in fits:
+                if i not in matched and any(line is x for x in left):
+                    take(i, line, left)
+
+    def by_rule(rule: Callable[[LinePlan, Any], bool]) -> None:
+        for i, plan in enumerate(plans):
             left = groups.get(plan.group) or []
-            hit = next((line for line in left if rule(plan, line)), None)
+            hit = next((line for line in left if rule(plan, line)), None) if i not in matched else None
             if hit is not None:
-                matched[i] = hit
-                left.remove(hit)
-    # A line found by its source row must not move onto the date of a line still left over (the
-    # unique key). The line that already holds that date takes the row instead.
+                take(i, hit, left)
+
+    by_likeness(lambda plan, line: same_start(plan, line) and not case_wide(line))
+    by_rule(same_file_row)
+    by_likeness(same_start)
+    by_rule(lambda plan, line: case_wide(line) and same_customer(plan, line))
+    # The row moved in the sheet and its dates were corrected as well: every other figure still says so.
+    dates_only = [n for n in _FIGURES if n != "window_end"]
     for i, plan in enumerate(plans):
-        if i not in matched or same_start(plan, matched[i]):
+        if i in matched:
+            continue
+        left = groups.get(plan.group) or []
+        hits = [x for x in left if same_customer(plan, x) and all(_equal(plan, x, n) for n in dates_only)]
+        if len(hits) == 1:
+            take(i, hits[0], left)
+    # A line found by its source row must not move onto the date of a line still left over. The line
+    # that already holds that date takes the row instead.
+    for i, plan in enumerate(plans):
+        if i not in matched or matched[i].window_start == plan.values["window_start"]:
             continue
         left = groups[plan.group]
         holder = next((line for line in left if same_start(plan, line)), None)
         if holder is not None:
-            left.remove(holder)
             left.append(matched[i])
-            matched[i] = holder
+            take(i, holder, left)
     # The same file row, now matched to another product or distributor: its line moves with it. A new
     # line beside the old one would count the row twice.
     for i, plan in enumerate(plans):
         if i in matched:
             continue
         for left in groups.values():
-            hit = next((line for line in left if plan.source_keys & _stored_keys(line)), None)
+            hit = next((line for line in left if same_file_row(plan, line)), None)
             if hit is not None:
-                matched[i] = hit
-                left.remove(hit)
+                take(i, hit, left)
                 break
     unmatched = sorted((line for left in groups.values() for line in left), key=lambda x: int(x.id))
     return matched, unmatched
+
+
+def match_voided_lines(plans: dict[int, LinePlan], voided: list[Any]) -> dict[int, Any]:
+    """Rows whose line a person voided: ``{plan index: voided line}``. They are not loaded again.
+
+    Only the same row counts, or the same prices on the same date. Another row is a new line.
+    """
+    out: dict[int, Any] = {}
+    left = sorted(voided, key=lambda x: int(x.id))
+    for i, plan in plans.items():
+        for line in left:
+            same = all(getattr(line, k) == plan.values[k] for k in (*_KEY, "customer_id"))
+            if same_file_row(plan, line) or (same and _likeness(plan, line)[0]):
+                out[i] = line
+                left.remove(line)
+                break
+    return out
+
+
+def number_lines(plans: list[LinePlan], matched: dict[int, Any], others: list[Any]) -> None:
+    """Set ``split_no`` so no two live lines share the unique key. A line keeps the number it has."""
+
+    def key(value: Callable[[str], Any]) -> tuple[Any, ...]:
+        return tuple(value(k) for k in _KEY)
+
+    used: dict[tuple[Any, ...], set[int]] = {}
+    for line in others:
+        k = key(lambda f: getattr(line, f))
+        if None not in k:  # with an empty distributor or quarter the database lets both stand
+            used.setdefault(k, set()).add(int(line.split_no))
+    waiting = []
+    for i, plan in enumerate(plans):
+        line, k = matched.get(i), key(plan.values.__getitem__)
+        taken = used.setdefault(k, set())
+        if line is not None and key(lambda f: getattr(line, f)) == k and int(line.split_no) not in taken:
+            plan.values["split_no"] = int(line.split_no)
+            taken.add(int(line.split_no))
+        else:
+            waiting.append((plan, taken))
+    for plan, taken in waiting:
+        plan.values["split_no"] = next(n for n in range(len(taken) + 1) if n not in taken)
+        taken.add(plan.values["split_no"])

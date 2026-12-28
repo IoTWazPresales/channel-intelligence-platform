@@ -194,17 +194,25 @@ describe('CporHistoricalImportJobResolutionSection', () => {
     vi.clearAllMocks();
     vi.mocked(fetchCporHistoricalSummary).mockResolvedValueOnce({
       id: 42, stage: 'validated', status: 'completed', file_name: 'test.xlsx',
-      staging_count: 12, cases_ready: 0, cases_blocked: 1, unresolved_counts: {},
-      case_blockers: { previous_product_mapping: ['CASE1'], duplicate_line_grain: ['CASE2'] },
-      held_notes: { CASE2: ['M1: rows 3 and 4 differ in cost.'] },
-      review_notes: { CASE3: ['The rows give different exchange rates.'] },
+      staging_count: 12, cases_loaded: 1045, cases_ready: 0, cases_blocked: 1, unresolved_counts: {},
+      case_blockers: { previous_product_mapping: ['CASE1'], edited_in_cip: ['CASE2'] },
+      held_notes: { CASE2: ['A person changed this case.'] },
+      loaded_checks: [
+        { reason: 'statuses_differ', title: 'Different statuses', decide: 'Is it right?', case_count: 1,
+          cases: [{ case_code: 'CASE3', case_id: 9, notes: ['ended 1, settled 2.'] }] },
+        { reason: 'rates_differ', title: 'Different rates', decide: null, case_count: 1,
+          cases: [{ case_code: 'CASE4', case_id: 10, notes: ['17 and 18.'] }] },
+      ],
       previous_products: [{ id: 801, product_id: 34, token: 'MA', label: 'Old choice',
         case_codes: ['CASE1'], row_count: 3 }],
     });
     wrap(<CporHistoricalImportJobResolutionSection importJobId={42} />);
-    expect(await screen.findByText('CASE2: M1: rows 3 and 4 differ in cost.')).toBeInTheDocument();
-    expect(screen.getByText('rows for the same line have different figures (1)')).toBeInTheDocument();
-    expect(screen.getByText('CASE3: The rows give different exchange rates.')).toBeInTheDocument();
+    expect(await screen.findByText('CASE2: A person changed this case.')).toBeInTheDocument();
+    expect(screen.getByTestId('cpor-cases-loaded')).toHaveTextContent('1,045');
+    expect(screen.getByTestId('cpor-cases-ready')).toHaveTextContent('0');
+    expect(screen.getByTestId('cpor-check-statuses_differ')).toHaveTextContent('Needs a decision');
+    expect(screen.getByTestId('cpor-check-rates_differ')).toHaveTextContent('Information only');
+    expect(screen.getByRole('link', { name: 'CASE3', hidden: true })).toHaveAttribute('href', '/commercial-planner/cpor-cases/9');
     await user.click(await screen.findByText('Review MA (3 rows)'));
     expect(await screen.findByText('Old choice')).toBeInTheDocument();
     await user.click(screen.getByTestId('cpor-historical-suggestion-map-34'));

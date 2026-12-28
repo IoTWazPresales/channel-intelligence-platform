@@ -302,7 +302,7 @@ def _active_promos(
         select(CporCase, CporCaseLine)
         .join(CporCaseLine, CporCaseLine.case_id == CporCase.id)
         .where(
-            CporCase.customer_id.in_(customer_ids),
+            CporCaseLine.customer_id.in_(customer_ids),
             CporCaseLine.product_id.in_(product_ids),
             CporCase.window_start <= as_of,
             CporCase.window_end >= as_of,
@@ -316,7 +316,7 @@ def _active_promos(
             continue
         if _band_kind(case.promotion_type) != "promo":
             continue
-        key = (int(case.customer_id), int(line.product_id))
+        key = (int(line.customer_id), int(line.product_id))
         if key not in pairs:
             continue
         prev = out.get(key)

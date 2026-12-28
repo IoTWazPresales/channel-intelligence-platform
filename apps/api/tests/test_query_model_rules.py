@@ -12,7 +12,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import Boolean, Integer, Numeric, Text, column, select, text, values
+from sqlalchemy import Boolean, DateTime, Integer, Numeric, Text, column, select, text, values
 
 from app.db.session import AsyncSessionLocal
 from app.query.model.rules import (
@@ -50,8 +50,9 @@ async def test_cpor_line_rules_match_the_portfolio_python():
             column("estimate_qty", Numeric),
             column("ttl_support_usd", Numeric),
             column("support_usd", Numeric),
+            column("voided_at", DateTime(timezone=True)),
             name="l",
-        ).data([(i, *row) for i, row in enumerate(LINES)])
+        ).data([(i, *row, None) for i, row in enumerate(LINES)])
         aliases = {"__base__": v}
         stmt = select(
             v.c.i,

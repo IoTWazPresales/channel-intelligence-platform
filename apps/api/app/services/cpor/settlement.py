@@ -13,6 +13,12 @@ from sqlalchemy.orm import Session
 from app.models.cpor import CporCase, CporCaseLine, CporClaimEvidenceLine
 from app.models.dimensions import DimDistributor, DimProduct
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough
+from app.services.cpor.case_customers import (
+    case_customer_ids,
+    cases_with_hidden_lines,
+    line_customer_id,
+    load_case_customers,
+)
 from app.services.cpor.line_window import (
     FLAG_WINDOW_WEEK_STRADDLE,
     effective_line_window,
@@ -90,6 +96,12 @@ def rollup_result_qty_from_claims(
         if line.product_id is not None:
             windows_by_pid[int(line.product_id)].add(effective_line_window(line, case))
 
+    # Lines that differ only in customer or in a figure of the file share one claim figure: a claim
+    # names a product and a date, not which of them it is for. It is reported, never counted twice.
+    shared: dict[tuple[Any, ...], int] = defaultdict(int)
+    for line in lines:
+        shared[_claim_grain(line, case)] += 1
+
     unresolved_units = Decimal("0")
     products_with_claims: set[int] = set()
     for c in claims:
@@ -104,6 +116,7 @@ def rollup_result_qty_from_claims(
     updated = 0
     unplaced_override_units = Decimal("0")
     unplaced_seen: set[int] = set()
+    shared_line_ids: list[int] = []
     window_flags: list[dict[str, Any]] = []
     for line in lines:
         pid = int(line.product_id) if line.product_id is not None else None
@@ -121,6 +134,9 @@ def rollup_result_qty_from_claims(
                 }
             )
         if not claims:
+            continue
+        if shared[_claim_grain(line, case)] > 1:
+            shared_line_ids.append(int(line.id))
             continue
         single_window = len(windows_by_pid.get(pid, set())) <= 1
         qty = Decimal("0")
@@ -150,16 +166,37 @@ def rollup_result_qty_from_claims(
         "window_week_straddle_lines": len(window_flags),
         "window_flags": window_flags,
         "override_claim_units_unplaced": float(unplaced_override_units),
+        # These lines keep the result they have: the claim does not say which one it is for.
+        "shared_claim_line_ids": shared_line_ids,
     }
 
 
-def _cst_and_claim_units(session: Session, case: CporCase) -> dict[str, Any]:
-    """Product-grain CST vs in-window claims. CST is not allocated across duplicate case lines."""
+def _claim_grain(line: Any, case: Any) -> tuple[Any, ...]:
+    return (
+        line.product_id,
+        getattr(line, "distributor_id", None),
+        getattr(line, "pod_quarter", None),
+        *effective_line_window(line, case),
+    )
+
+
+def _cst_and_claim_units(
+    session: Session, case: CporCase, lines: list[CporCaseLine] | None = None
+) -> dict[str, Any]:
+    """Product-grain CST vs in-window claims. CST is not allocated across duplicate case lines.
+
+    ``cst_by_pid`` is every customer of the case together, beside the claims, which name no customer.
+    ``cst_by_customer`` is one customer and product.
+    """
     claims = list(
         session.scalars(
             select(CporClaimEvidenceLine).where(CporClaimEvidenceLine.case_id == case.id)
         ).all()
     )
+    if claims and cases_with_hidden_lines(session, [case.id]):
+        # A claim names no customer: this person sees those for products on their own lines.
+        own = set(session.scalars(select(CporCaseLine.product_id).where(CporCaseLine.case_id == case.id)))
+        claims = [c for c in claims if c.product_id in own]
     claim_by_pid: dict[int, float] = defaultdict(float)
     for c in claims:
         raw = c.raw_source_row if isinstance(c.raw_source_row, dict) else {}
@@ -175,29 +212,37 @@ def _cst_and_claim_units(session: Session, case: CporCase) -> dict[str, Any]:
             "reason": "missing_customer_or_window",
             "claim_by_pid": claim_by_pid,
             "cst_by_pid": {},
+            "cst_by_customer": {},
             "claims": claims,
         }
 
     period_floor = case.window_start - timedelta(days=31)
+    if lines is None:
+        lines = list(session.scalars(select(CporCaseLine).where(CporCaseLine.case_id == case.id)))
     cst_rows = session.execute(
         select(
+            FactCustomerSellthrough.customer_id,
             FactCustomerSellthrough.product_id,
             func.coalesce(func.sum(FactCustomerSellthrough.units_sold), 0),
         )
         .where(
-            FactCustomerSellthrough.customer_id == int(case.customer_id),
+            FactCustomerSellthrough.customer_id.in_(case_customer_ids(case, lines)),
             FactCustomerSellthrough.period_start_date <= case.window_end,
             FactCustomerSellthrough.period_start_date >= period_floor,
         )
-        .group_by(FactCustomerSellthrough.product_id)
+        .group_by(FactCustomerSellthrough.customer_id, FactCustomerSellthrough.product_id)
     ).all()
-    cst_by_pid = {int(r[0]): float(r[1] or 0) for r in cst_rows if r[0] is not None}
+    cst_by_customer = {(int(r[0]), int(r[1])): float(r[2] or 0) for r in cst_rows if r[1] is not None}
+    cst_by_pid: dict[int, float] = {}
+    for (_customer, pid), units in cst_by_customer.items():
+        cst_by_pid[pid] = cst_by_pid.get(pid, 0.0) + units
     if not cst_by_pid and not claim_by_pid:
         return {
             "available": False,
             "reason": "no_cst_or_claim_rows",
             "claim_by_pid": claim_by_pid,
             "cst_by_pid": cst_by_pid,
+            "cst_by_customer": cst_by_customer,
             "claims": claims,
         }
     return {
@@ -205,6 +250,7 @@ def _cst_and_claim_units(session: Session, case: CporCase) -> dict[str, Any]:
         "reason": None,
         "claim_by_pid": claim_by_pid,
         "cst_by_pid": cst_by_pid,
+        "cst_by_customer": cst_by_customer,
         "claims": claims,
     }
 
@@ -222,7 +268,9 @@ def build_settlement_consolidation(session: Session, case_id: int) -> dict[str, 
     lines = list(
         session.scalars(select(CporCaseLine).where(CporCaseLine.case_id == case_id)).all()
     )
-    units = _cst_and_claim_units(session, case)
+    units = _cst_and_claim_units(session, case, lines)
+    customers = load_case_customers(session, [case], lines=lines)[int(case.id)]
+    customer_names = {c["customer_id"]: c["customer_name"] for c in customers}
     claims = list(units["claims"])
     cst_flags = compute_cst_divergence_flags(session, case, units=units)
 
@@ -238,22 +286,28 @@ def build_settlement_consolidation(session: Session, case_id: int) -> dict[str, 
             unresolved_tokens[tok] += float(c.units or 0)
 
     product_ids = [int(line.product_id) for line in lines if line.product_id is not None]
-    products: dict[int, DimProduct] = {}
-    if product_ids:
+    products: dict[int, Any] = {}
+    if product_ids:  # the names only: a product record has many columns
         products = {
             int(p.id): p
-            for p in session.scalars(select(DimProduct).where(DimProduct.id.in_(product_ids))).all()
+            for p in session.execute(
+                select(DimProduct.id, DimProduct.sku, DimProduct.name, DimProduct.sales_model_name).where(
+                    DimProduct.id.in_(product_ids)
+                )
+            ).all()
         }
     dist_ids = [int(line.distributor_id) for line in lines if line.distributor_id is not None]
-    distributors: dict[int, DimDistributor] = {}
+    distributors: dict[int, Any] = {}
     if dist_ids:
         distributors = {
             int(d.id): d
-            for d in session.scalars(select(DimDistributor).where(DimDistributor.id.in_(dist_ids))).all()
+            for d in session.execute(
+                select(DimDistributor.id, DimDistributor.name).where(DimDistributor.id.in_(dist_ids))
+            ).all()
         }
 
     has_customer_report = len(claims) > 0
-    cst_by_pid: dict[int, float] = units["cst_by_pid"]
+    cst_by_customer: dict[tuple[int, int], float] = units["cst_by_customer"]
 
     items: list[dict[str, Any]] = []
     for line in lines:
@@ -278,7 +332,8 @@ def build_settlement_consolidation(session: Session, case_id: int) -> dict[str, 
         product = products.get(pid) if pid is not None else None
         dist_id = int(line.distributor_id) if line.distributor_id is not None else None
         distributor = distributors.get(dist_id) if dist_id is not None else None
-        cip_qty = cst_by_pid.get(pid) if pid is not None and pid in cst_by_pid else None
+        customer_id = line_customer_id(line, case)
+        cip_qty = cst_by_customer.get((customer_id, pid)) if customer_id is not None and pid is not None else None
         customer_qty = result if has_customer_report else None
         corr = classify_corroboration(
             cip_qty=cip_qty,
@@ -289,6 +344,8 @@ def build_settlement_consolidation(session: Session, case_id: int) -> dict[str, 
         items.append(
             {
                 "line_id": line.id,
+                "customer_id": customer_id,
+                "customer_name": customer_names.get(customer_id),
                 "product_id": pid,
                 "product_sku": product.sku if product is not None else None,
                 "product_name": product.name if product is not None else None,
@@ -349,6 +406,7 @@ def build_settlement_consolidation(session: Session, case_id: int) -> dict[str, 
 
     return {
         "case_id": case_id,
+        "customers": customers,
         "status": case.status,
         "window_start": case.window_start.isoformat() if case.window_start else None,
         "window_end": case.window_end.isoformat() if case.window_end else None,

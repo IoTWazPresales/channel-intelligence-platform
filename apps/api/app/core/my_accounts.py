@@ -11,8 +11,8 @@ either way. Import steward and import apply do not call this.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar, Token
 from typing import Any
 
@@ -23,6 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # None: filter off (no predicate). A non-empty set: filter on, those customers only.
 request_my_account_ids: ContextVar[frozenset[int] | None] = ContextVar(
     "cip_my_account_ids", default=None
+)
+
+# The same set while a request that writes is running. The work reads the whole case (a budget commit
+# or a recompute on part of the lines would be wrong); ``account_view`` turns the filter on for what
+# is sent back.
+request_account_view_ids: ContextVar[frozenset[int] | None] = ContextVar(
+    "cip_account_view_ids", default=None
 )
 
 ACCOUNT_PREDICATE_BIND = "my_account_customer_ids"
@@ -169,6 +176,20 @@ async def bind_my_accounts(db: AsyncSession, user: dict | None, headers: Any) ->
         if not filter_default_on(policy=policy, job=job, assigned_count=len(ids)):
             return request_my_account_ids.set(None)
     return request_my_account_ids.set(frozenset(ids))
+
+
+@contextmanager
+def account_view() -> Iterator[None]:
+    """Read as the person sees it, inside a request that writes. No effect when the filter is off."""
+    ids = request_account_view_ids.get()
+    if not ids:
+        yield
+        return
+    token = request_my_account_ids.set(ids)
+    try:
+        yield
+    finally:
+        request_my_account_ids.reset(token)
 
 
 def reset_my_accounts(token: Token) -> None:

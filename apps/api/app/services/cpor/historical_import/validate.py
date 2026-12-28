@@ -10,7 +10,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase
-from app.services.cpor.historical_import import case_rules
 from app.services.cpor.waterfall import (
     compute_line_waterfall,
     compute_support_unit,
@@ -123,19 +122,6 @@ def validate_parsed_rows(
 
         r["flags_json"] = {"flags": sorted(set(flags))}
         annotated.append(r)
-
-    # Same product, distributor, POD quarter and start date, but other figures. Rows that only split
-    # one quantity are added together at apply, and rows that are not loaded cannot clash.
-    loadable: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for r in annotated:
-        if not r.get("skip_apply"):
-            loadable[str(r.get("case_code") or "").strip()].append(r)
-    for case_code, case_rows in loadable.items():
-        for group in case_rules.group_rows(case_rows).values():
-            if case_rules.line_differences(group):
-                case_blockers[case_code].append("duplicate_line_grain")
-                for r in group:
-                    r["flags_json"] = {"flags": sorted({*r["flags_json"]["flags"], "duplicate_line_grain"})}
 
     for case_code, roes in case_roe.items():
         if len(roes) > 1:

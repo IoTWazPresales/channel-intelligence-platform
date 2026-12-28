@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer, DimProduct
 from app.services.commercial_tenant_profile import tenant_currency_code
+from app.services.cpor.case_customers import case_customer_ids, case_of_customer, line_customer_id
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
 from app.services.cpor.evidence_basis import (
     CLAIM_EVIDENCED,
@@ -55,19 +56,15 @@ def build_portfolio_intelligence(
     if tenant_id is not None:
         stmt = stmt.where(CporCase.tenant_id == tenant_id)
     if customer_id is not None:
-        stmt = stmt.where(CporCase.customer_id == customer_id)
-    from app.core.my_accounts import account_predicate
-
-    account_on = account_predicate(CporCase.customer_id)
-    if account_on is not None:
-        stmt = stmt.where(account_on)
+        stmt = stmt.where(case_of_customer(customer_id))
+    # My accounts limits the cases and their lines for every read (``db/case_line_scope.py``).
     cases = list(
         session.scalars(stmt).unique().all()
     )
     if not cases:
         return _empty_payload(cases_in_scope=0, lines_included=0, tenant_id=tenant_id)
 
-    customer_ids = {int(c.customer_id) for c in cases if c.customer_id is not None}
+    customer_ids = {c for case in cases for c in case_customer_ids(case, case.lines or [])}
     cust_rows = (
         session.execute(
             select(DimCustomer.id, DimCustomer.code, DimCustomer.name).where(
@@ -98,7 +95,8 @@ def build_portfolio_intelligence(
     lines_by_case = {
         int(case.id): [
             line for line in case.lines or []
-            if bu is None or bu_by_product.get(line.product_id, "(unassigned)").casefold() == bu.strip().casefold()
+            if (customer_id is None or line_customer_id(line, case) == customer_id)
+            and (bu is None or bu_by_product.get(line.product_id, "(unassigned)").casefold() == bu.strip().casefold())
         ]
         for case in cases
     }
@@ -149,7 +147,6 @@ def build_portfolio_intelligence(
 
     for case in cases:
         promo = (case.promotion_type or "").strip() or "(unknown)"
-        cid = int(case.customer_id)
         is_claim = basis_by.get(int(case.id)) == CLAIM_EVIDENCED
         for line in lines_by_case[int(case.id)]:
             if is_voided_line(line):
@@ -183,7 +180,7 @@ def build_portfolio_intelligence(
 
             line_bu = bu_by_product.get(int(line.product_id), "(unassigned)") if line.product_id else "(unassigned)"
 
-            for bucket in (by_customer[cid], by_bu[line_bu], by_promo[promo]):
+            for bucket in (by_customer[line_customer_id(line, case) or 0], by_bu[line_bu], by_promo[promo]):
                 bucket["support_usd"] += usd_v
                 bucket["support_zar"] += zar_v
                 bucket["estimate_qty"] += est

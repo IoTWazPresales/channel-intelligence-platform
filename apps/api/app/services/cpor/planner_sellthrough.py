@@ -384,7 +384,7 @@ def promotion_weeks(
         .join(CporCase, CporCase.id == CporCaseLine.case_id)
         .where(
             CporCase.tenant_id == tenant_id,
-            CporCase.customer_id == int(customer_id),
+            CporCaseLine.customer_id == int(customer_id),
             CporCase.intelligence_exclude.is_(False),
             CporCase.superseded_by_case_id.is_(None),
             CporCase.status.in_(("approved", "active", "ended", "settled")),

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends
 
 from app.core.feature_flags import commercial_planner_enabled
 from app.core.security import Role, get_current_user, normalize_role
+from app.api.case_accounts import case_accounts
 from app.api.deps import get_db
 from app.core.product_line_scope import (
     apply_product_line_guc,
@@ -200,13 +201,13 @@ if commercial_planner_enabled():
     api_router.include_router(commercial_planner.router, prefix="/commercial-planner", tags=["commercial-planner"])
     api_router.include_router(po_management.router, prefix="/po-management", tags=["po-management"])
     api_router.include_router(plan_vs_executed.router, prefix="/plan-vs-executed", tags=["plan-vs-executed"])
-    api_router.include_router(cpor_cases.router, prefix="/cpor", tags=["cpor"])
-    api_router.include_router(case_approval.router, prefix="/cpor", tags=["cpor"])
-    api_router.include_router(cpor_fx.router, prefix="/cpor", tags=["cpor"])
-    api_router.include_router(cpor_exports.router, prefix="/cpor", tags=["cpor"])
+    api_router.include_router(cpor_cases.router, prefix="/cpor", tags=["cpor"], dependencies=[Depends(case_accounts)])
+    api_router.include_router(case_approval.router, prefix="/cpor", tags=["cpor"], dependencies=[Depends(case_accounts)])
+    api_router.include_router(cpor_fx.router, prefix="/cpor", tags=["cpor"], dependencies=[Depends(case_accounts)])
+    api_router.include_router(cpor_exports.router, prefix="/cpor", tags=["cpor"], dependencies=[Depends(case_accounts)])
     api_router.include_router(cpor_historical_import.router, prefix="/cpor", tags=["cpor"])
     api_router.include_router(cpor_payment_evidence.router, prefix="/cpor", tags=["cpor"])
-    api_router.include_router(cpor_customer_calendar.router, prefix="/customer-calendar", tags=["cpor"])
+    api_router.include_router(cpor_customer_calendar.router, prefix="/customer-calendar", tags=["cpor"], dependencies=[Depends(case_accounts)])
     api_router.include_router(cst_steward.router, prefix="/cst-steward", tags=["cst-steward"])
 api_router.include_router(pricing.router, prefix="/pricing", tags=["pricing"])
 api_router.include_router(promotions.router, prefix="/promotions", tags=["promotions"])

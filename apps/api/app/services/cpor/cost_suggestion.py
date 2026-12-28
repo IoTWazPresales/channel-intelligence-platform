@@ -58,7 +58,7 @@ def _lookback_start(
         select(CporCase.window_end)
         .join(CporCaseLine, CporCaseLine.case_id == CporCase.id)
         .where(
-            CporCase.customer_id == customer_id,
+            CporCaseLine.customer_id == customer_id,
             CporCaseLine.product_id == product_id,
             CporCase.window_end.is_not(None),
             CporCase.window_end < as_of,

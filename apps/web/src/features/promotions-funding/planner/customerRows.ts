@@ -1,4 +1,4 @@
-import type { TimelineBar, TimelineCase } from '@/features/promotions-funding/plannerLayout/timelineModel';
+import { customerNames, type TimelineBar, type TimelineCase } from '@/features/promotions-funding/plannerLayout/timelineModel';
 
 export type CustomerRowBar<T extends TimelineCase = TimelineCase> = TimelineBar<T> & {
   /** 0-based sub-lane inside the customer's row; only above 0 when two promotions overlap in time. */
@@ -18,6 +18,7 @@ export const UNASSIGNED_KEY = 'unassigned';
 
 /**
  * One row per customer (case-insensitive name), customers in name order and the nameless group last.
+ * A case of several customers is in the row of each of them.
  * Inside a row each promotion is a bar; bars that overlap in time go to extra sub-lanes so none is hidden.
  * The window end day is inclusive, so a bar may reuse a lane only when it starts after the last bar there ended.
  */
@@ -25,11 +26,12 @@ export function customerRows<T extends TimelineCase>(bars: readonly TimelineBar<
   const groups = new Map<string, { customer: string; bars: TimelineBar<T>[] }>();
   const ordered = [...bars].sort((a, b) => (a.start === b.start ? a.id - b.id : a.start < b.start ? -1 : 1));
   for (const bar of ordered) {
-    const name = (bar.row.customer_name ?? '').trim();
-    const key = name === '' ? UNASSIGNED_KEY : name.toLowerCase();
-    const group = groups.get(key);
-    if (group) group.bars.push(bar);
-    else groups.set(key, { customer: name, bars: [bar] });
+    for (const name of customerNames(bar.row)) {
+      const key = name === '' ? UNASSIGNED_KEY : name.toLowerCase();
+      const group = groups.get(key);
+      if (group) group.bars.push(bar);
+      else groups.set(key, { customer: name, bars: [bar] });
+    }
   }
   const rows: CustomerRow<T>[] = [];
   for (const [key, group] of groups) {

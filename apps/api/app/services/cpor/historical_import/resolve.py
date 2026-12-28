@@ -13,7 +13,6 @@ from sqlalchemy.orm import Session
 from app.models.cpor_historical import ImportCporHistoricalStagingLine
 from app.models.ingestion import ImportJob
 from app.models.steward_audit import StewardAuditEvent
-from app.services.cpor.historical_import import case_rules
 from app.services.cpor.historical_import.ignored_names import NAME_FIELDS, ignored_entities
 from app.services.cpor.historical_import.product_evidence import add_history_support
 from app.services.cpor.historical_import.product_versions import add_version_groups, undone_target
@@ -990,14 +989,11 @@ def case_apply_blockers(row: ImportCporHistoricalStagingLine) -> list[str]:
 def historical_case_blockers(
     rows: list[ImportCporHistoricalStagingLine], recheck: set[tuple[str, int]]
 ) -> list[str]:
-    """One case has one customer. Summary and apply must use the same decision."""
+    """Why a case cannot load. Summary and apply use the same decision.
+
+    Several customers and rows with different figures do not hold a case: each line has its own.
+    """
     blocked = {reason for row in rows for reason in case_apply_blockers(row)}
-    if len({row.resolved_customer_id for row in rows if row.resolved_customer_id}) > 1:
-        blocked.add("multiple_customers")
-    # Checked on the matched products, not read from the flag that validate stored: rows that only
-    # split one quantity are added together, so they are not duplicates.
-    if case_rules.describe_line_conflicts(rows):
-        blocked.add("duplicate_line_grain")
     if any(((row.sales_model_token or "").strip(), row.resolved_product_id) in recheck for row in rows):
         blocked.add("previous_product_mapping")
     return sorted(blocked)

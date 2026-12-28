@@ -18,6 +18,9 @@ from app.services.cpor.settle_readiness import case_missing_roe
 
 
 def is_voided_line(line: CporCaseLine) -> bool:
+    """``voided_at``, or the remark markers of lines voided before that column existed."""
+    if getattr(line, "voided_at", None) is not None:
+        return True
     remark = line.remark or ""
     if "[voided]" in remark or "[split into layers]" in remark:
         return True

@@ -6,7 +6,7 @@ import hashlib
 from datetime import date
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from openpyxl import load_workbook
 
@@ -133,6 +133,7 @@ def test_builder_renders_stored_workbook_numbers():
         side_effect=[
             MagicMock(all=MagicMock(return_value=[line, voided])),  # lines
             MagicMock(all=MagicMock(return_value=[prod])),  # products
+            [cust],  # customers of the case
         ]
     )
 

@@ -16,10 +16,11 @@ from datetime import date
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload, load_only
+from sqlalchemy.orm import Session, joinedload
 
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer, DimProduct
+from app.services.cpor.case_customers import case_customer_ids, line_customer_id
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
 from app.services.commercial_tenant_profile import (
     SUPPORT_NORMS_TRAILING_QUARTERS as TENANT_NORMS_DEFAULT,
@@ -120,9 +121,11 @@ def _load_cases(session: Session) -> list[CporCase]:
                 joinedload(CporCase.lines).load_only(
                     CporCaseLine.id,
                     CporCaseLine.case_id,
+                    CporCaseLine.customer_id,
                     CporCaseLine.product_id,
                     CporCaseLine.estimate_qty,
                     CporCaseLine.remark,
+                    CporCaseLine.voided_at,
                     CporCaseLine.pod_quarter,
                     CporCaseLine.result_qty,
                     CporCaseLine.srp,
@@ -178,10 +181,10 @@ def build_support_norms(
     all_quarters: set[str] = set()
 
     for case in cases:
-        cid = int(case.customer_id)
         for line in case.lines or []:
             if is_voided_line(line):
                 continue
+            cid = line_customer_id(line, case)
             try:
                 est = float(line.estimate_qty or 0)
             except (TypeError, ValueError):
@@ -351,6 +354,8 @@ def build_comparable_cases(
                 product_ids.add(int(line.product_id))
     bu_by_product = _product_bu_map(session, product_ids)
 
+    customer_ids = {int(case.id): case_customer_ids(case, case.lines or []) for case in [*cases, seed]}
+
     def case_features(case: CporCase) -> dict[str, Any]:
         bus: set[str] = set()
         est = 0.0
@@ -377,7 +382,7 @@ def build_comparable_cases(
         elif case.window_start:
             q_seed = normalize_quarter_label(None, fallback=case.window_start)
         return {
-            "customer_id": int(case.customer_id) if case.customer_id else None,
+            "customer_ids": set(customer_ids[int(case.id)]),
             "promotion_type": (case.promotion_type or "").strip(),
             "bus": bus,
             "estimate_qty": est,
@@ -386,16 +391,20 @@ def build_comparable_cases(
         }
 
     seed_f = case_features(seed)
-    cust_ids = {int(c.customer_id) for c in cases if c.customer_id is not None}
-    cust_ids.add(int(seed.customer_id))
     cust_meta: dict[int, tuple[str | None, str | None]] = {}
+
+    def names_of(case: CporCase) -> tuple[str | None, str | None]:
+        found = [cust_meta.get(c, (None, None)) for c in customer_ids[int(case.id)]]
+        return (", ".join(c for c, _ in found if c) or None, ", ".join(n for _, n in found if n) or None)
+
+    cust_ids = {c for ids in customer_ids.values() for c in ids}
     if cust_ids:
         rows = session.execute(
             select(DimCustomer.id, DimCustomer.code, DimCustomer.name).where(
                 DimCustomer.id.in_(cust_ids)
             )
         ).all()
-        cust_meta = {int(r[0]): (r[1], r[2]) for r in rows}
+        cust_meta.update({int(r[0]): (r[1], r[2]) for r in rows})
 
     ranked: list[dict[str, Any]] = []
     for case in cases:
@@ -403,7 +412,7 @@ def build_comparable_cases(
             continue
         f = case_features(case)
         # Scores — higher is better; axes ordered per semantics
-        same_customer = 1 if f["customer_id"] == seed_f["customer_id"] else 0
+        same_customer = 1 if f["customer_ids"] & seed_f["customer_ids"] else 0
         bu_overlap = len(f["bus"] & seed_f["bus"])
         bu_union = len(f["bus"] | seed_f["bus"]) or 1
         bu_score = bu_overlap / bu_union
@@ -429,7 +438,7 @@ def build_comparable_cases(
             + q_prox * 1_000
             + vol * 100
         )
-        code, name = cust_meta.get(int(case.customer_id), (None, None)) if case.customer_id else (None, None)
+        code, name = names_of(case)
         ranked.append(
             {
                 "case_id": int(case.id),
@@ -459,16 +468,15 @@ def build_comparable_cases(
 
     ranked.sort(key=lambda r: (-r["score"], r["case_code"] or ""))
     lim = max(1, min(int(limit), 200))
-    seed_code, seed_name = cust_meta.get(int(seed.customer_id), (None, None))
-    seed_code_s = (seed_code or "").strip()
-    seed_name_s = (seed_name or "").strip()
+    seed_code, seed_name = names_of(seed)
+    seed_tokens = {(t or "").strip() for c in seed_f["customer_ids"] for t in cust_meta.get(c, (None, None))}
     seed_promo = (seed.promotion_type or "").strip()
     file_ranked: list[dict[str, Any]] = []
     for row in unmatched_file_evidence_rows(session, limit=80):
         if row.get("evidence_basis") != SOURCE_ATTESTED:
             continue
         token = (row.get("customer_token") or "").strip()
-        same_customer = 1 if token and (token == seed_code_s or token == seed_name_s) else 0
+        same_customer = 1 if token and token in seed_tokens else 0
         promo_raw = (row.get("promotion_type_raw") or "").strip()
         same_promo = 1 if promo_raw and promo_raw == seed_promo else 0
         composite = same_customer * 1_000 + same_promo * 100 - 1_000_000_000

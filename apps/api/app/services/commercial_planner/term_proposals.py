@@ -184,7 +184,7 @@ def _read_evidence(session: Session, tenant_id: str) -> dict[str, dict[int, list
         select(
             CporCase.id,
             CporCase.case_code,
-            CporCase.customer_id,
+            CporCaseLine.customer_id,
             CporCase.promotion_type,
             CporCase.window_start,
             CporCaseLine.distributor_id,

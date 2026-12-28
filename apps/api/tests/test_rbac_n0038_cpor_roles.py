@@ -40,6 +40,7 @@ _CPOR_WRITE_MATRIX: dict[tuple[str, str], frozenset[Role]] = {
     ("POST", f"{_P}/cases/{{case_id}}/lines"): _PLANNER,
     ("PATCH", f"{_P}/cases/{{case_id}}/lines/{{line_id}}"): _PLANNER,
     ("POST", f"{_P}/cases/{{case_id}}/lines/{{line_id}}/void"): _PLANNER,
+    ("POST", f"{_P}/cases/{{case_id}}/lines/{{line_id}}/restore"): _PLANNER,
     ("POST", f"{_P}/cases/{{case_id}}/lines/{{line_id}}/split-layers"): _PLANNER,
     ("POST", f"{_P}/cases/{{case_id}}/recompute"): _PLANNER,
     ("POST", f"{_P}/cases/{{case_id}}/cip-quantities"): _PLANNER,

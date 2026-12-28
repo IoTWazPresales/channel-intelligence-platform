@@ -7,15 +7,16 @@ Settlement claim-vs-CST stays separate (``settlement.compute_cst_divergence_flag
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.cpor import CporCase, CporCaseLine
-from app.models.dimensions import DimProduct
+from app.models.dimensions import DimCustomer, DimProduct
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough, sold_unit_price
+from app.services.cpor.case_customers import case_customer_ids, line_customer_id
 from app.services.cpor.line_file_values import line_srp
 from app.services.cpor.pivot import is_voided_line
 
@@ -80,13 +81,14 @@ def build_promo_load_recon(
         raise ValueError(f"cpor_case id={case_id} not found")
 
     cid = int(case.customer_id)
+    customer_ids = case_customer_ids(case, case.lines or [])
     ws, we = case.window_start, case.window_end
 
     # Any CST for this customer at all?
     any_cst = session.scalar(
         select(func.count())
         .select_from(FactCustomerSellthrough)
-        .where(FactCustomerSellthrough.customer_id == cid)
+        .where(FactCustomerSellthrough.customer_id.in_(customer_ids))
     )
     if not any_cst:
         return {
@@ -169,13 +171,14 @@ def build_promo_load_recon(
 
     cst_rows = session.execute(
         select(
+            FactCustomerSellthrough.customer_id,
             FactCustomerSellthrough.product_id,
             FactCustomerSellthrough.period_start_date,
             FactCustomerSellthrough.units_sold,
             # The price sold at in the window: realised (revenue / units) when given.
             sold_unit_price(),
         ).where(
-            FactCustomerSellthrough.customer_id == cid,
+            FactCustomerSellthrough.customer_id.in_(customer_ids),
             FactCustomerSellthrough.product_id.in_(product_ids),
             FactCustomerSellthrough.period_start_date >= near_start,
             FactCustomerSellthrough.period_start_date <= near_end,
@@ -184,18 +187,19 @@ def build_promo_load_recon(
 
     max_period = session.scalar(
         select(func.max(FactCustomerSellthrough.period_start_date)).where(
-            FactCustomerSellthrough.customer_id == cid
+            FactCustomerSellthrough.customer_id.in_(customer_ids)
         )
     )
 
-    # Aggregate per product
-    in_win_units: dict[int, float] = defaultdict(float)
-    in_win_price_num: dict[int, float] = defaultdict(float)
-    in_win_price_den: dict[int, float] = defaultdict(float)
-    near_units: dict[int, float] = defaultdict(float)
+    # Aggregate per customer and product
+    Key = tuple[int, int]
+    in_win_units: dict[Key, float] = defaultdict(float)
+    in_win_price_num: dict[Key, float] = defaultdict(float)
+    in_win_price_den: dict[Key, float] = defaultdict(float)
+    near_units: dict[Key, float] = defaultdict(float)
 
-    for pid, pstart, units, price in cst_rows:
-        pid_i = int(pid)
+    for customer, pid, pstart, units, price in cst_rows:
+        pid_i = (int(customer), int(pid))
         u = float(units or 0)
         if u == 0:
             continue
@@ -220,14 +224,14 @@ def build_promo_load_recon(
         ).all()
     }
 
-    # One recon row per product (rollup multi-distributor case lines)
-    by_product_lines: dict[int, list[CporCaseLine]] = defaultdict(list)
+    # One recon row per customer and product (rollup multi-distributor case lines)
+    by_product_lines: dict[Key, list[CporCaseLine]] = defaultdict(list)
     for ln in case.lines or []:
         if is_voided_line(ln):
             continue
         if (_f(ln.estimate_qty) or 0) <= 0:
             continue
-        by_product_lines[int(ln.product_id)].append(ln)
+        by_product_lines[(line_customer_id(ln, case) or cid, int(ln.product_id))].append(ln)
 
     summary = {
         "ok": 0,
@@ -239,7 +243,14 @@ def build_promo_load_recon(
     }
     out_lines: list[dict[str, Any]] = []
 
-    for pid, lines in sorted(by_product_lines.items()):
+    names = {
+        int(i): name
+        for i, name in session.execute(
+            select(DimCustomer.id, DimCustomer.name).where(DimCustomer.id.in_(customer_ids))
+        )
+    }
+    for key, lines in sorted(by_product_lines.items()):
+        customer, pid = key
         est = sum(_f(ln.estimate_qty) or 0.0 for ln in lines)
         res = sum(_f(ln.result_qty) or 0.0 for ln in lines if ln.result_qty is not None)
         # Prefer first line with dealer_price / srp
@@ -254,13 +265,13 @@ def build_promo_load_recon(
                 break
 
         wtd = None
-        if in_win_price_den.get(pid, 0) > 0:
-            wtd = in_win_price_num[pid] / in_win_price_den[pid]
+        if in_win_price_den.get(key, 0) > 0:
+            wtd = in_win_price_num[key] / in_win_price_den[key]
 
         bucket = _classify_line(
-            cst_in_window_units=in_win_units.get(pid, 0.0),
+            cst_in_window_units=in_win_units.get(key, 0.0),
             cst_in_window_price_wtd=wtd,
-            cst_near_miss_units=near_units.get(pid, 0.0),
+            cst_near_miss_units=near_units.get(key, 0.0),
             expected_price=expected,
             price_tol=float(price_tol),
         )
@@ -268,6 +279,8 @@ def build_promo_load_recon(
         sku, name, sales_model = prod_meta.get(pid, (None, None, None))
         out_lines.append(
             {
+                "customer_id": customer,
+                "customer_name": names.get(customer),
                 "product_id": pid,
                 "product_sku": sku,
                 "product_sales_model_name": sales_model,
@@ -277,8 +290,8 @@ def build_promo_load_recon(
                 "srp": srp,
                 "support_unit": support_unit,
                 "expected_shelf_price": expected,
-                "cst_units": in_win_units.get(pid, 0.0),
-                "cst_near_miss_units": near_units.get(pid, 0.0),
+                "cst_units": in_win_units.get(key, 0.0),
+                "cst_near_miss_units": near_units.get(key, 0.0),
                 "cst_unit_sell_price_wtd": wtd,
                 "bucket": bucket,
                 "flags": [bucket] if bucket != "ok" else [],

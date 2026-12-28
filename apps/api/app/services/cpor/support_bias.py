@@ -13,7 +13,7 @@ from datetime import date
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload, load_only
+from sqlalchemy.orm import Session, joinedload
 
 from app.models.commercial_planner import (
     CommercialCustomerTerm,
@@ -28,6 +28,7 @@ from app.services.commercial_planner.calculator import (
     compute_line_economics,
 )
 from app.services.commercial_tenant_profile import configured_vat_rate_pct, profit_reservation_margins
+from app.services.cpor.case_customers import case_customer_ids, case_of_customer, line_customer_id
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
 from app.services.cpor.pivot import _line_ttl_support_usd, is_voided_line
 
@@ -166,10 +167,12 @@ def build_support_bias(
             joinedload(CporCase.lines).load_only(
                 CporCaseLine.id,
                 CporCaseLine.case_id,
+                CporCaseLine.customer_id,
                 CporCaseLine.product_id,
                 CporCaseLine.distributor_id,
                 CporCaseLine.estimate_qty,
                 CporCaseLine.remark,
+                CporCaseLine.voided_at,
                 CporCaseLine.ttl_support_usd,
                 CporCaseLine.support_usd,
                 CporCaseLine.srp,
@@ -184,7 +187,7 @@ def build_support_bias(
     else:
         q = q.where(where_commercial_intelligence())
     if customer_id is not None:
-        q = q.where(CporCase.customer_id == int(customer_id))
+        q = q.where(case_of_customer(customer_id))
     cases = list(session.scalars(q).unique().all())
     cases = [c for c in cases if _case_in_period(c, period_start, period_end)]
     cases = cases[: max(1, min(int(limit_cases), 500))]
@@ -211,7 +214,7 @@ def build_support_bias(
     customer_ids: set[int] = set()
     distributor_ids: set[int] = set()
     for case in cases:
-        customer_ids.add(int(case.customer_id))
+        customer_ids.update(case_customer_ids(case, case.lines or []))
         for line in case.lines or []:
             product_ids.add(int(line.product_id))
             if line.distributor_id is not None:
@@ -276,6 +279,8 @@ def build_support_bias(
         for line in case.lines or []:
             if is_voided_line(line):
                 continue
+            if customer_id is not None and line_customer_id(line, case) != int(customer_id):
+                continue  # another customer's line of the same case
             est = _f(line.estimate_qty, 0.0) or 0.0
             if est <= 0:
                 continue
@@ -285,7 +290,7 @@ def build_support_bias(
             plan = _planned_campaign_reserve_for_line(
                 line,
                 sku=sku,
-                cust_term=cust_terms.get(int(case.customer_id)),
+                cust_term=cust_terms.get(line_customer_id(line, case) or 0),
                 dist_term=dist_terms.get(int(line.distributor_id))
                 if line.distributor_id is not None
                 else None,
@@ -336,7 +341,13 @@ def build_support_bias(
             case_flags.add("missing_sku_assumption")
 
         tot_actual += actual
-        code, name = cust_meta.get(int(case.customer_id), (None, None))
+        on_case = [
+            cust_meta.get(c, (None, None))
+            for c in case_customer_ids(case, case.lines or [])
+            if customer_id is None or c == int(customer_id)
+        ]
+        code = ", ".join(c for c, _ in on_case if c) or None
+        name = ", ".join(n for _, n in on_case if n) or None
         case_rows.append(
             {
                 "case_id": int(case.id),

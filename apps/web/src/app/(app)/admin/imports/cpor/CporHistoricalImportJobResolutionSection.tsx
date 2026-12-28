@@ -61,9 +61,8 @@ import {
   invalidateCporHistoricalStewardQueries,
   type CporEntityTabId,
   type CporPlanClass,
-  describeBlockReason,
 } from './cporHistoricalSteward.config';
-import { CaseNotes } from './CaseNotes';
+import { CporCaseChecks, CporCaseGroups, CporHeldReasons } from './CporCaseGroups';
 import {
   CPOR_CREATE_ACTION,
   CPOR_MAP_ACTION,
@@ -764,21 +763,10 @@ function HistoricalWorkspace({
     <Stack spacing={2} data-testid="cpor-historical-import-job-resolution-section">
       {summaryQuery.data ? (
         <Alert severity="info" data-testid="cpor-historical-steward-case-counts">
-          Job {summaryQuery.data.id} · {summaryQuery.data.cases_ready} case(s) ready ·{' '}
-          {summaryQuery.data.cases_blocked} blocked · {summaryQuery.data.staging_count} staging rows
-          {summaryQuery.data.case_blockers && summaryQuery.data.cases_blocked > 0 ? (
-            <details>
-              <summary>Case reasons (a case can have several)</summary>
-              {Object.entries(summaryQuery.data.case_blockers).map(([reason, codes]) => (
-                <details key={reason}>
-                  <summary>{describeBlockReason(reason)} ({codes.length})</summary>
-                  {codes.join(', ')}
-                </details>
-              ))}
-              <CaseNotes title="Held cases: what differs" notes={summaryQuery.data.held_notes} />
-            </details>
-          ) : null}
-          <CaseNotes title="Cases that load, but need a check" notes={summaryQuery.data.review_notes} />
+          <CporCaseGroups summary={summaryQuery.data} />
+          <CporHeldReasons summary={summaryQuery.data} />
+          <CporCaseChecks title="Loaded cases that need a check" groups={summaryQuery.data.loaded_checks} />
+          <CporCaseChecks title="Ready cases: what to know before you apply" groups={summaryQuery.data.ready_checks} />
           <CporIgnoredCasesNote ignored={summaryQuery.data.ignored} />
           <CporFileAccount account={summaryQuery.data.file_account} />
         </Alert>

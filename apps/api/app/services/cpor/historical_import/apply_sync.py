@@ -17,6 +17,7 @@ from typing import Any, Callable
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, undefer
 
+from app.db.case_line_scope import INCLUDE_VOIDED
 from app.db.session_sync import SessionLocal
 from app.models.cpor import CporCase, CporCaseEvent, CporCaseLine
 from app.models.cpor_historical import ImportCporHistoricalStagingLine
@@ -26,11 +27,13 @@ from app.services.commercial_tenant_profile import (
     require_tenant_currency_code,
 )
 from app.services.cpor.historical_import import case_rules as rules
+from app.services.cpor.historical_import.case_rules import Note
 from app.services.cpor.historical_import.case_state import (
     IMPORT_EVENT,
     CaseCheck,
     account_for_file,
     check_cases,
+    fingerprint,
     ignored_cases,
 )
 from app.services.cpor.lifecycle import workflow_status_for
@@ -65,6 +68,8 @@ _CASE_FIELDS = (
     "notes",
 )
 _LINE_FIELDS = (
+    "customer_id",
+    "split_no",
     "product_id",
     "distributor_id",
     "pod_quarter",
@@ -128,6 +133,7 @@ def run_cpor_historical_apply_sync(
         file_totals = {name: Decimal(0) for name in rules.SUM_FIELDS}
         line_ids: list[int] = []
         lines_not_in_file: dict[str, list[int]] = {}
+        voided_in_file: dict[str, list[int]] = {}
         hist_meta = (job.staged_metadata or {}).get("cpor_historical") or {}
         if actor is None:
             actor = hist_meta.get("apply_actor")
@@ -151,10 +157,12 @@ def run_cpor_historical_apply_sync(
                     line_ids += done["line_ids"]
                     if done["lines_not_in_file"]:
                         lines_not_in_file[code] = done["lines_not_in_file"]
+                    if done["voided_lines"]:
+                        voided_in_file[code] = done["voided_lines"]
                     if done["review"]:
                         review[code] = done["review"]
                     for name in rules.SUM_FIELDS:
-                        file_totals[name] += rules.total(check.rows, name) or Decimal(0)
+                        file_totals[name] += rules.total(done["rows"], name) or Decimal(0)
             _emit("applying_cases", "Applying historical CPOR cases", idx + 1, total)
 
         applied, blocked = sum(outcomes.values()), len(held)
@@ -168,8 +176,11 @@ def run_cpor_historical_apply_sync(
             "held_notes": held_notes,
             "review": review,
             "lines_not_in_file": lines_not_in_file,
+            "voided_lines_in_file": voided_in_file,
             # Names a person ignored: cases left out whole, and rows missing from cases that load.
             "ignored": {"cases_left_out": cases_left_out, "cases_partly": cases_partly},
+            # What each loaded case was made from: a later change of its rows makes it "ready" again.
+            "loaded_cases": {code: fingerprint(checks[code]) for code in checks if code not in held},
             # Every row of the file, by where it went.
             "file_account": account_for_file(staged, set(checks) - set(held)),
             "totals": {
@@ -237,9 +248,7 @@ def _apply_one_case(
     db: Session, check: CaseCheck, *, job_id: int, file_hash: str | None, actor: str | None
 ) -> dict[str, Any]:
     head, existing, history = check.rows[0], check.history.case, check.history
-    customer_ids = {r.resolved_customer_id for r in check.rows}
-    if len(customer_ids) != 1 or None in customer_ids:
-        raise ValueError("A historical case requires one resolved customer")
+    customer_id = rules.first_customer(check.rows, existing.customer_id if existing is not None else None)
     if existing is not None and (existing.origin or "native") != "historical_import":
         raise RuntimeError("native_collision")
 
@@ -262,7 +271,7 @@ def _apply_one_case(
     promotion = (head.promotion_type or head.promotion_type_raw or "").strip() or "historical"
     values = {
         "case_name": head.case_name,
-        "customer_id": next(iter(customer_ids)),
+        "customer_id": customer_id,
         "promotion_type": promotion[:128],
         "window_start": min(r.window_start for r in check.rows),
         "window_end": max(r.window_end for r in check.rows),
@@ -297,11 +306,25 @@ def _apply_one_case(
                 .where(CporCaseLine.case_id == case.id)
                 .options(undefer(CporCaseLine.source_snapshot_json))
                 .order_by(CporCaseLine.id)
+                .execution_options(**INCLUDE_VOIDED)
             )
         )
         case_changes = _write(case, values)
 
-    matched, unmatched = rules.match_stored_lines(plans, stored, case_window=old_window)
+    live = [line for line in stored if line.voided_at is None]
+    matched, unmatched = rules.match_stored_lines(plans, live, case_window=old_window)
+    # A row whose line a person voided stays out. The voided line keeps the figures it had.
+    kept_out = rules.match_voided_lines(
+        {i: p for i, p in enumerate(plans) if i not in matched},
+        [line for line in stored if line.voided_at is not None],
+    )
+    if kept_out:
+        renumber = [i for i in range(len(plans)) if i not in kept_out]
+        plans, matched = (
+            [plans[i] for i in renumber],
+            {n: matched[i] for n, i in enumerate(renumber) if i in matched},
+        )
+    rules.number_lines(plans, matched, unmatched)
     before_lines, line_changes = _update_lines(db, plans, matched)
     new_lines = [CporCaseLine(case_id=case.id, **p.values) for i, p in enumerate(plans) if i not in matched]
     db.add_all(new_lines)
@@ -311,8 +334,20 @@ def _apply_one_case(
     review = list(check.review)
     if surplus:
         review.append(
-            f"{len(surplus)} stored line(s) are not in this file and still count in the case "
-            f"(line id {', '.join(map(str, surplus))}). They are not deleted."
+            Note(
+                "lines_not_in_file",
+                f"{len(surplus)} stored line(s) are not in this file and still count in the case "
+                f"(line id {', '.join(map(str, surplus))}). They are not deleted.",
+            )
+        )
+    if kept_out:
+        ids = sorted(int(line.id) for line in kept_out.values())
+        review.append(
+            Note(
+                "voided_line_in_file",
+                f"{len(ids)} line(s) of this file were voided in CIP and stay out "
+                f"(line id {', '.join(map(str, ids))}). Restore them on the case to count them.",
+            )
         )
 
     figures = bool(case_changes or new_lines) or any(set(c) - {_SOURCE_RECORD} for c in line_changes.values())
@@ -369,7 +404,9 @@ def _apply_one_case(
         "outcome": outcome,
         "line_ids": [int(line.id) for line in (*matched.values(), *new_lines)],
         "lines_not_in_file": surplus,
+        "voided_lines": sorted(int(line.id) for line in kept_out.values()),
         "review": review,
+        "rows": [r for p in plans for r in p.rows],
     }
 
 
@@ -380,7 +417,7 @@ def _update_lines(
     before = {i: {"id": int(line.id), **_values(line, _LINE_FIELDS)} for i, line in matched.items()}
     # Two lines may swap start dates or products. Park every line that moves first, so the unique key
     # is never broken on the way. Only matched lines are parked, and each gets its own date just below.
-    key = ("product_id", "distributor_id", "pod_quarter", "window_start")
+    key = ("product_id", "distributor_id", "pod_quarter", "window_start", "split_no")
     moving = [line for i, line in matched.items() if any(getattr(line, k) != plans[i].values[k] for k in key)]
     if len(moving) > 1:
         for n, line in enumerate(moving):

@@ -7,7 +7,7 @@ CPOR (``services/cpor/portfolio_intelligence.py`` and ``services/cpor/pivot.py``
 
 - cases: ``superseded_by_case_id IS NULL`` and ``where_commercial_intelligence()``
   (``intelligence_exclude IS false``), the portfolio service's own case filter, reused as is;
-- lines: ``is_voided_line`` leaves out a line whose remark carries ``[voided]`` or
+- lines: ``is_voided_line`` leaves out a line with ``voided_at``, and one whose remark carries ``[voided]`` or
   ``[split into layers]`` (its second clause is implied by the first and by the next rule), and
   the portfolio service leaves out a line whose ``float(estimate_qty or 0) <= 0``;
 - support USD per line: ``_line_ttl_support_usd`` = stored ``ttl_support_usd``, else
@@ -41,7 +41,7 @@ def cpor_case_is_portfolio(case_t: Any) -> ColumnElement[bool]:
 def cpor_line_not_voided(line_t: Any) -> ColumnElement[bool]:
     remark = func.coalesce(line_t.c.remark, literal_column("''"))
     conds = [func.strpos(remark, literal_column(f"'{m}'")) == 0 for m in VOIDED_REMARK_MARKERS]
-    return and_(*conds)
+    return and_(line_t.c.voided_at.is_(None), *conds)
 
 
 def cpor_line_positive_estimate(line_t: Any) -> ColumnElement[bool]:

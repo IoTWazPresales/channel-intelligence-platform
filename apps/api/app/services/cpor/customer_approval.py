@@ -21,6 +21,7 @@ from app.core.password import hash_session_token, new_session_token
 from app.models.cpor import CporCase, CporCaseEvent
 from app.models.cpor_approval import CporCaseApprovalLink
 from app.models.dimensions import DimCustomer
+from app.services.cpor.case_customers import require_single_customer
 from app.services.cpor.settlement import build_settlement_consolidation
 from app.services.shipping_digest.smtp_send import send_digest_email
 
@@ -197,12 +198,21 @@ def load_case_customer(
     return case, name
 
 
+def _refuse_shared(session: Session, case: CporCase) -> None:
+    """A link made before the case had a second customer opens nothing."""
+    try:
+        require_single_customer(session, case, "A sign-off link")
+    except ValueError:
+        raise PermissionError(PUBLIC_MISS) from None
+
+
 def read_public(session: Session, raw_token: str, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(timezone.utc)
     link = _link_by_token(session, raw_token)
     if link is None:
         raise PermissionError(PUBLIC_MISS)
     case, customer_name = load_case_customer(session, link.case_id)
+    _refuse_shared(session, case)
     if link_block(link, now=now, current_version=int(case.export_version)) is not None:
         raise PermissionError(PUBLIC_MISS)
     summary = public_summary(
@@ -238,6 +248,7 @@ def decide_public(
     case = session.get(CporCase, link.case_id)
     if case is None or link_block(link, now=now, current_version=int(case.export_version)) is not None:
         raise PermissionError(PUBLIC_MISS)
+    _refuse_shared(session, case)
     event = signoff_event(
         decision=decision,
         signer_name=signer_name,
@@ -274,6 +285,7 @@ def issue_link(
     now = now or datetime.now(timezone.utc)
     email = recipient_email.strip().lower()
     case, _customer = load_case_customer(session, case_id, tenant_id)
+    require_single_customer(session, case, "A sign-off link")
     origin = get_settings().cip_public_web_origin.strip()
     if not origin:
         raise RuntimeError("public_origin")

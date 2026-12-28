@@ -8,6 +8,7 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Stack,
   TextField,
   Typography,
 } from '@mui/material';
@@ -20,6 +21,7 @@ import {
   invalidateClashSummary,
 } from '@/features/promotions-funding/calendarClashKeys';
 import { SettlementConfirmDialog } from '@/features/settlement/SettlementConfirmDialog';
+import { CaseCustomersPanel, VoidedLinesPanel } from '@/features/promotions-funding/CaseLineExtras';
 import { apiGet, apiPost, apiPostFormData } from '@/lib/api';
 
 import { ModuleDataSection } from '@/components/ModuleDataSection';
@@ -228,7 +230,14 @@ export function SettlementDeskLive({ caseId, embedded = false }: Props) {
           {importClaims.data.import.out_of_window_rows}.
         </Alert>
       ) : null}
-      <CustomerApprovalLinkPanel caseId={caseId} />
+      {(detailQ.data.customers?.length ?? 0) > 1 ? (
+        <Alert severity="info" sx={{ mb: 2 }} data-testid="settlement-shared-case">
+          This case has several customers, so a customer sign-off link cannot be sent: it would show one customer the
+          lines of another.
+        </Alert>
+      ) : (
+        <CustomerApprovalLinkPanel caseId={caseId} />
+      )}
       <SettlementDesk
         view={view}
         embedded={embedded}
@@ -252,6 +261,16 @@ export function SettlementDeskLive({ caseId, embedded = false }: Props) {
         onIntelligenceExcludeChange={(exclude) => intelligenceExclude.mutate(exclude)}
         excludingIntelligence={intelligenceExclude.isPending}
       />
+      <Stack spacing={2} sx={{ mt: 2 }}>
+        <CaseCustomersPanel customers={detailQ.data.customers} currency={view.currency || null} />
+        <VoidedLinesPanel
+          caseId={caseId}
+          lines={detailQ.data.voided_lines}
+          currency={view.currency || null}
+          canRestore={Boolean(detailQ.data.can_void_lines)}
+          showCustomer={(detailQ.data.customers?.length ?? 0) > 1}
+        />
+      </Stack>
       {/* Stage 2.7 (N-0032, N-0044): the case-detail tabs that only the retired CporCaseWorkspace had. */}
       <Box sx={{ mt: 2 }}>
         <SettlementCaseTabs caseId={caseId} roeSnapshot={view.roeSnapshot} />

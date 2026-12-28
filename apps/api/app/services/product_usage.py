@@ -62,7 +62,8 @@ _SPECS: list[tuple[str, object]] = [
     ("Inbound shipments", FactInboundShipment.product_id),
     ("Pricing", FactPricing.product_id),
     ("Support / MDF", FactSupport.product_id),
-    ("CPOR case lines", CporCaseLine.product_id),
+    # The table, so voided lines count too: they still point at the product.
+    ("CPOR case lines", CporCaseLine.__table__.c.product_id),
     ("Forecasts (legacy)", FactForecast.product_id),
     ("Demand forecasts", FactDemandForecast.product_id),
     ("Buy plans", FactBuyPlan.product_id),

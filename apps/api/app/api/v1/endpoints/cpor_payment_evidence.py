@@ -9,11 +9,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.case_accounts import case_accounts
 from app.api.v1.endpoints.cpor_cases import _actor
 from app.core.security import Role, get_current_user, require_roles
 from app.db.session_sync import SessionLocal
 from app.models.cpor_payment import CporPaymentEvidence, CporPaymentMappingProfile
 from app.models.ingestion import ImportJob
+from app.services.cpor.case_customers import case_visible, cases_with_hidden_lines, line_visible
 from app.services.cpor.payment_evidence.overlay_read import (
     build_payment_evidence_overlay,
     cn_closed_date_from_raw,
@@ -333,7 +335,7 @@ def apply_job(
     return out
 
 
-@router.get("/cases/{case_id}/payment-evidence")
+@router.get("/cases/{case_id}/payment-evidence", dependencies=[Depends(case_accounts)])
 def list_case_payment_evidence(
     case_id: int,
     _user: Annotated[dict, Depends(get_current_user)] = None,
@@ -363,6 +365,11 @@ def list_case_payment_evidence(
         for e in extras:
             if e.id not in seen:
                 rows.append(e)
+
+    if case is not None and not case_visible(db, case):
+        raise HTTPException(status_code=404, detail="CPOR case not found")
+    if cases_with_hidden_lines(db, [case_id]):
+        rows = [r for r in rows if line_visible(r)]
 
     def _row(r: CporPaymentEvidence) -> dict[str, Any]:
         return {

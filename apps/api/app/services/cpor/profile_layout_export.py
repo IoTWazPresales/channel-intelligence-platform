@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.cpor_historical import CporHistoricalMappingProfile
 from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
+from app.services.cpor.case_customers import case_customer_ids, line_customer_id
 from app.services.cpor.line_file_values import line_margin, line_rate, line_srp
 from app.services.cpor.pivot import is_voided_line
 from app.services.export_literal_guard import force_text_cells
@@ -224,7 +225,6 @@ def canonical_rows_for_case(session: Session, case_id: int) -> list[dict[str, An
     case = session.get(CporCase, int(case_id))
     if case is None:
         raise ValueError("case_not_found")
-    customer = session.get(DimCustomer, case.customer_id)
     lines = list(
         session.scalars(
             select(CporCaseLine).where(CporCaseLine.case_id == case.id).order_by(CporCaseLine.id.asc())
@@ -248,11 +248,12 @@ def canonical_rows_for_case(session: Session, case_id: int) -> list[dict[str, An
         if dist_ids
         else {}
     )
-    customer_token = _label(
-        getattr(customer, "name", None),
-        getattr(customer, "code", None),
-        str(case.customer_id),
-    )
+    customer_tokens = {
+        int(row.id): _label(row.name, row.code, str(row.id))
+        for row in session.scalars(
+            select(DimCustomer).where(DimCustomer.id.in_(case_customer_ids(case, exportable)))
+        ).all()
+    }
     rows: list[dict[str, Any]] = []
     for line in exportable:
         product = products.get(int(line.product_id))
@@ -269,7 +270,8 @@ def canonical_rows_for_case(session: Session, case_id: int) -> list[dict[str, An
             {
                 "case_code": case.case_code,
                 "case_name": case.case_name,
-                "customer_token": customer_token,
+                "customer_token": customer_tokens.get(line_customer_id(line, case) or 0)
+                or str(line_customer_id(line, case)),
                 "promotion_type": case.promotion_type,
                 "window_start": case.window_start.isoformat() if case.window_start else None,
                 "window_end": case.window_end.isoformat() if case.window_end else None,

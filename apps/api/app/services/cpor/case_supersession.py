@@ -56,6 +56,13 @@ def _case_summary(session: Session, case: CporCase) -> dict[str, Any]:
     }
 
 
+def _customer_ids(session: Session, case: CporCase) -> set[int]:
+    lines = session.scalars(
+        select(CporCaseLine.customer_id).where(CporCaseLine.case_id == case.id).distinct()
+    ).all()
+    return {int(c) for c in lines} or {int(case.customer_id)}
+
+
 def preview_case_supersession(
     session: Session,
     *,
@@ -104,8 +111,16 @@ def preview_case_supersession(
             }
         )
 
-    if int(loser.customer_id) != int(winner.customer_id):
+    missing = _customer_ids(session, loser) - _customer_ids(session, winner)
+    if missing == _customer_ids(session, loser):
         warnings.append({"code": "customer_mismatch", "message": "Replacement case is for a different customer."})
+    elif missing:
+        warnings.append(
+            {
+                "code": "customer_mismatch",
+                "message": f"Replacement case does not cover {len(missing)} of the customers of this case.",
+            }
+        )
     if str(loser.promotion_type or "") != str(winner.promotion_type or ""):
         warnings.append(
             {"code": "promotion_type_mismatch", "message": "Replacement case has a different promotion type."}

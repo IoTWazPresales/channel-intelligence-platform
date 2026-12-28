@@ -27,6 +27,7 @@ from app.models.commercial_planner import (
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimProduct
 from app.services.commercial_planner.lineup_pricing import LineupPricingInputs, compute_lineup_pricing
+from app.services.cpor.case_customers import case_customer_ids, line_customer_id
 from app.services.cpor.line_file_values import line_margin, line_rate, line_srp, not_in_file_flags
 from app.services.cpor.pivot import is_voided_line
 from app.services.profit_definition import FIGURE_LABELS, HEADLINE_COST_BASIS, compute_profit, profit_payload
@@ -135,10 +136,14 @@ def build_case_margin(session: Session, case: CporCase) -> dict[str, Any]:
             select(CommercialDistributorTerm).where(CommercialDistributorTerm.distributor_id.in_(dist_ids))
         )
     } if dist_ids else {}
-    cust_term = session.scalar(
-        select(CommercialCustomerTerm).where(CommercialCustomerTerm.customer_id == case.customer_id)
-    )
-    rebate = _f(cust_term.customer_rebate_pct) if cust_term is not None else None
+    rebates = {
+        int(t.customer_id): _f(t.customer_rebate_pct)
+        for t in session.scalars(
+            select(CommercialCustomerTerm).where(
+                CommercialCustomerTerm.customer_id.in_(case_customer_ids(case, lines))
+            )
+        )
+    }
     roe = _f(case.roe_snapshot)
 
     out_lines: list[dict[str, Any]] = []
@@ -151,10 +156,11 @@ def build_case_margin(session: Session, case: CporCase) -> dict[str, Any]:
             # A case whose rows gave different rates has none; each line then uses its own.
             roe=_f(line_rate(ln, case.roe_snapshot)),
             sku=skus.get(int(ln.product_id)),
-            rebate_pct=rebate,
+            rebate_pct=rebates.get(line_customer_id(ln, case) or 0),
             distributor_margin_pct=_f(dt.distributor_margin_pct) if dt is not None else None,
         )
         prod = products.get(int(ln.product_id))
+        row["customer_id"] = line_customer_id(ln, case)
         row["product_sku"] = prod.sku if prod else None
         row["product_name"] = prod.name if prod else None
         if row["margin_total"] is not None:

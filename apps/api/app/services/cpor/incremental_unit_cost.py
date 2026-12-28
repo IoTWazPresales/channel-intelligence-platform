@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough
 from app.services.commercial_tenant_profile import incremental_baseline_config
+from app.services.cpor.case_customers import line_customer_id
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
 
 
@@ -167,7 +168,7 @@ def evaluate_case_incremental_cost(
             continue
         bl = _baseline_units_for_line(
             session,
-            customer_id=int(case.customer_id),
+            customer_id=line_customer_id(ln, case) or int(case.customer_id),
             product_id=int(ln.product_id),
             case=case,
             lookback_days=lookback,

@@ -61,7 +61,7 @@ def _origin(notes: str | None) -> str | None:
 
 async def _evidence_by_customer(db: AsyncSession, ids: list[int]) -> dict[int, dict[str, Any]]:
     """Rows, sell-through, cases and aliases now held by each record."""
-    from app.models.cpor import CporCase
+    from app.models.cpor import CporCaseLine
     from app.models.fact_customer_sellthrough import FactCustomerSellthrough
 
     out: dict[int, dict[str, Any]] = {
@@ -88,7 +88,9 @@ async def _evidence_by_customer(db: AsyncSession, ids: list[int]) -> dict[int, d
         out[int(cid)]["sellthrough_rows"] = int(n)
         out[int(cid)]["sellthrough_units"] = float(units or 0)
     cases = await db.execute(
-        select(CporCase.customer_id, func.count()).where(CporCase.customer_id.in_(ids)).group_by(CporCase.customer_id)
+        select(CporCaseLine.customer_id, func.count(func.distinct(CporCaseLine.case_id)))
+        .where(CporCaseLine.customer_id.in_(ids))
+        .group_by(CporCaseLine.customer_id)
     )
     for cid, n in cases.all():
         out[int(cid)]["cases"] = int(n)

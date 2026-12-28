@@ -69,7 +69,7 @@ def load_outlook(
     hi = as_of + timedelta(weeks=OUTLOOK_WEEKS)
     case_rows = session.execute(
         select(
-            CporCase.customer_id,
+            CporCaseLine.customer_id,
             CporCaseLine.product_id,
             CporCase.case_code,
             CporCase.promotion_type,
@@ -84,7 +84,7 @@ def load_outlook(
         .join(CporCaseLine, CporCaseLine.case_id == CporCase.id)
         .where(
             CporCase.tenant_id == tenant_id,
-            CporCase.customer_id.in_(customers),
+            CporCaseLine.customer_id.in_(customers),
             CporCaseLine.product_id.in_(products),
             CporCase.status.not_in(_CLOSED_CASE_STATUSES),
             CporCase.superseded_by_case_id.is_(None),

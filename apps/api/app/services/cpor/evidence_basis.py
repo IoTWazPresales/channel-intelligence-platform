@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporClaimEvidenceLine
@@ -44,12 +44,19 @@ def load_claim_case_ids(session: Session, case_ids: list[int] | None = None) -> 
     return {int(cid) for cid in session.scalars(stmt).all() if cid is not None}
 
 
-def load_source_attested_case_codes(session: Session) -> set[str]:
-    codes = session.scalars(
+_FEW_CASES = 200  # above this, reading every code is as fast as asking for these
+
+
+def load_source_attested_case_codes(session: Session, among: set[str] | None = None) -> set[str]:
+    """``among``: only these codes matter to the caller."""
+    stmt = (
         select(CporPaymentEvidence.external_case_code)
         .where(CporPaymentEvidence.payment_status.in_(tuple(SOURCE_ATTESTED_PAYMENT_STATUSES)))
         .distinct()
-    ).all()
+    )
+    if among is not None:
+        stmt = stmt.where(func.btrim(CporPaymentEvidence.external_case_code, " \t\r\n").in_(among))
+    codes = session.scalars(stmt).all()
     return {str(c).strip() for c in codes if c and str(c).strip()}
 
 
@@ -63,7 +70,10 @@ def load_evidence_basis_by_case(
     case_list = list(cases)
     ids = [int(c.id) for c in case_list]
     claims = claim_ids if claim_ids is not None else load_claim_case_ids(session, ids)
-    attested = attested_codes if attested_codes is not None else load_source_attested_case_codes(session)
+    if attested_codes is None:
+        codes = {(c.case_code or "").strip() for c in case_list}
+        attested_codes = load_source_attested_case_codes(session, codes if len(codes) <= _FEW_CASES else None)
+    attested = attested_codes
     out: dict[int, str] = {}
     for case in case_list:
         code = (case.case_code or "").strip()

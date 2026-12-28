@@ -16,9 +16,11 @@ from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import Session
 
+from app.core.my_accounts import apply_account_predicate
 from app.models.budget_ledger import ENTRY_TYPES, BudgetLedgerEntry
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer, DimProduct
+from app.services.cpor.case_customers import line_customer_id
 from app.services.cpor.lifecycle import assert_support_step_allowed
 
 # Row kinds that ``balances_from_amounts`` turns into draw (open commitment + consumed).
@@ -463,11 +465,11 @@ def proposed_pending_by_customer(session: Session) -> list[tuple[int | None, str
     """Proposed-case support by customer and landed quarter. Draft and cancelled are excluded."""
     quarter_expr = func.coalesce(CporCaseLine.pod_quarter, "")
     stmt = (
-        select(CporCase.customer_id, quarter_expr, func.coalesce(func.sum(CporCaseLine.ttl_support_usd), 0))
+        select(CporCaseLine.customer_id, quarter_expr, func.coalesce(func.sum(CporCaseLine.ttl_support_usd), 0))
         .select_from(CporCaseLine)
         .join(CporCase, CporCase.id == CporCaseLine.case_id)
         .where(CporCase.status == "proposed", CporCaseLine.ttl_support_usd.is_not(None))
-        .group_by(CporCase.customer_id, quarter_expr)
+        .group_by(CporCaseLine.customer_id, quarter_expr)
     )
     return [
         (None if customer_id is None else int(customer_id), str(quarter or ""), float(amount or 0))
@@ -658,7 +660,7 @@ def apply_case_transition(session: Session, case: CporCase, action: str, *, acto
         common = {
             "tenant_id": getattr(case, "tenant_id", None) or "default",
             "product_line": product_line,
-            "customer_id": case.customer_id,
+            "customer_id": line_customer_id(line, case),
             "product_id": line.product_id,
             "landed_quarter": line.pod_quarter or "",
             "case_id": case.id,
@@ -718,6 +720,59 @@ def apply_case_transition(session: Session, case: CporCase, action: str, *, acto
     return written
 
 
+def reverse_line_amounts(session: Session, line: CporCaseLine, *, actor: str | None, restore: bool = False) -> int:
+    """A voided line leaves the draw; a restored line comes back. The ledger only gains rows.
+
+    Void writes the opposite of what the line still has per row kind. Restore undoes what void wrote.
+    """
+    event_id = f"void:{line.id}"
+    stmt = select(
+        BudgetLedgerEntry.entry_type,
+        BudgetLedgerEntry.source_tag,
+        BudgetLedgerEntry.product_line,
+        BudgetLedgerEntry.landed_quarter,
+        BudgetLedgerEntry.customer_id,
+        BudgetLedgerEntry.tenant_id,
+        func.sum(BudgetLedgerEntry.amount_usd),
+        func.max(BudgetLedgerEntry.id),
+    ).where(
+        BudgetLedgerEntry.case_line_id == int(line.id), BudgetLedgerEntry.entry_type.in_(sorted(DRAW_ENTRY_TYPES))
+    )
+    if restore:
+        stmt = stmt.where(BudgetLedgerEntry.source_event_id == event_id)
+    written = 0
+    for kind, tag, product_line, quarter, customer_id, tenant_id, amount, last_id in session.execute(
+        stmt.group_by(
+            BudgetLedgerEntry.entry_type,
+            BudgetLedgerEntry.source_tag,
+            BudgetLedgerEntry.product_line,
+            BudgetLedgerEntry.landed_quarter,
+            BudgetLedgerEntry.customer_id,
+            BudgetLedgerEntry.tenant_id,
+        )
+    ).all():
+        if not amount:
+            continue
+        add_entry(
+            session,
+            entry_type=kind,
+            source_tag=tag,
+            tenant_id=tenant_id,
+            product_line=product_line,
+            landed_quarter=quarter,
+            customer_id=customer_id,
+            product_id=line.product_id,
+            amount_usd=-float(amount),
+            case_id=line.case_id,
+            case_line_id=line.id,
+            actor=actor,
+            source_event_id=event_id,
+            reverses_entry_id=last_id,
+        )
+        written += 1
+    return written
+
+
 def load_historical_settled(session: Session, *, actor: str = "historical_import") -> dict[str, int]:
     """Consume rows for settled cases. Skips a line that already has one."""
     existing = set(
@@ -749,7 +804,7 @@ def load_historical_settled(session: Session, *, actor: str = "historical_import
             entry_type="consume",
             tenant_id=getattr(case, "tenant_id", None) or "default",
             product_line=_product_line(session, line.product_id),
-            customer_id=case.customer_id,
+            customer_id=line_customer_id(line, case),
             product_id=line.product_id,
             landed_quarter=line.pod_quarter or "",
             amount_usd=float(line.ttl_result_usd),
@@ -932,8 +987,11 @@ def case_ledger_from_rows(rows: list[tuple[str, float | None]]) -> dict[str, flo
 
 def case_ledger_amounts(session: Session, case_id: int) -> dict[str, float | int] | None:
     """Ledger commit, consume, and paid for one case. None if the table is missing. Does not write."""
-    stmt = select(BudgetLedgerEntry.entry_type, BudgetLedgerEntry.amount_usd).where(
-        BudgetLedgerEntry.case_id == int(case_id)
+    stmt = apply_account_predicate(
+        select(BudgetLedgerEntry.entry_type, BudgetLedgerEntry.amount_usd).where(
+            BudgetLedgerEntry.case_id == int(case_id)
+        ),
+        BudgetLedgerEntry.customer_id,
     )
     nested = session.begin_nested()
     try:

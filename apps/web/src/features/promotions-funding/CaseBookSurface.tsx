@@ -30,6 +30,7 @@ import { ModuleDataSection } from '@/components/ModuleDataSection';
 import { DualMoney } from '@/features/cpor/DualMoney';
 import { formatDualMoneyLine } from '@/features/cpor/fxDisplay';
 import { invalidateClashSummary } from '@/features/promotions-funding/calendarClashKeys';
+import { CaseCustomerCell } from '@/features/promotions-funding/CaseLineExtras';
 import { fmtCompact, fmtInt } from '@/features/promotions-funding/format';
 import { PaymentEvidenceOverlayPanel } from '@/features/promotions-funding/PaymentEvidenceOverlay';
 import { PortfolioReadPanel } from '@/features/promotions-funding/PortfolioReadPanel';
@@ -326,7 +327,13 @@ export function CaseBookSurface() {
   const columnDefs = useMemo<ColDef<CporCaseListRow>[]>(
     () => [
       { field: 'case_code', headerName: 'Case', width: 130, pinned: 'left' },
-      { field: 'customer_name', headerName: 'Customer', minWidth: 160, flex: 1 },
+      {
+        field: 'customer_name',
+        headerName: 'Customer',
+        minWidth: 160,
+        flex: 1,
+        cellRenderer: (p: { data?: CporCaseListRow }) => <CaseCustomerCell row={p.data} />,
+      },
       { field: 'promotion_type', headerName: 'Type', minWidth: 150, flex: 1 },
       {
         field: 'estimate_qty_sum',

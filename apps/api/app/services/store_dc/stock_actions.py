@@ -402,7 +402,7 @@ def _open_case_id(
         .join(CporCaseLine, CporCaseLine.case_id == CporCase.id)
         .where(
             CporCase.tenant_id == tenant_id,
-            CporCase.customer_id == int(customer_id),
+            CporCaseLine.customer_id == int(customer_id),
             CporCaseLine.product_id == int(product_id),
             CporCase.status.in_(OPEN_CASE_STATUSES),
             *_retired_stock_action_clauses(),

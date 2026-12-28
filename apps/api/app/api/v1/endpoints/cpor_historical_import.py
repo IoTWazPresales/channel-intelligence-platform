@@ -29,6 +29,7 @@ from app.services.cpor.historical_import.bulk_steward import (
     apply_bulk,
     preview_bulk,
 )
+from app.services.cpor.historical_import.case_reasons import group_by_reason, sort_cases
 from app.services.cpor.historical_import.case_state import account_for_file, ignored_cases
 from app.services.cpor.historical_import.ignored_names import ignored_names, left_out_by_person
 from app.services.cpor.historical_import.history_store import shared_history
@@ -82,6 +83,8 @@ from app.services.task_run_ledger import (
 from app.worker.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
+NOTHING_TO_LOAD = "Every case of this file that can load is loaded. Nothing was started."
+
 router = APIRouter()
 
 # N-0038 kept these writes ADMIN-only. Warren 11 Dec 2026: CPOR historical cases are an Import Centre
@@ -459,11 +462,11 @@ def historical_job_summary(
         for code, check in checks.items():
             for reason in check.blockers:
                 reasons.setdefault(reason, []).append(code)
-        blocked = sum(1 for c in checks.values() if c.blockers)
-        ready = len(checks) - blocked
         version_levels = product_versions.level_totals(unresolved["product"])
         medium_versions, remaining_versions = product_versions.shorten_groups(unresolved["product"])
         hist = (job.staged_metadata or {}).get("cpor_historical") or {}
+        applied = hist.get("apply") or {}
+        stand = sort_cases(applied, checks)
         cases_left_out, cases_partly = ignored_cases(view.staged)
         ignored = ignored_names(
             view.staged,
@@ -490,17 +493,19 @@ def historical_job_summary(
             # Rows of shared names without a suggestion, one line per name.
             "remaining_versions": remaining_versions,
             "automatic_versions": product_versions.automatic_batches(job, view.rows),
-            "cases_ready": ready,
-            "cases_blocked": blocked,
+            # Three groups, every case in one: in CIP already, would load now, cannot load.
+            "cases_loaded": len(stand["loaded"]),
+            "cases_ready": len(stand["ready"]),
+            "cases_blocked": len(stand["held"]),
             "case_blockers": reasons,
             "held_notes": {code: c.notes for code, c in checks.items() if c.blockers and c.notes},
-            "review_notes": {code: c.review for code, c in checks.items() if not c.blockers and c.review},
+            # Notes by reason, so nobody reads the cases one by one.
+            "loaded_checks": group_by_reason(db, applied, checks, stand["loaded"]),
+            "ready_checks": group_by_reason(db, applied, checks, stand["ready"]),
             # Names a person left out, to bring back, and what that does to the cases.
             "ignored": {"names": ignored, "cases_left_out": cases_left_out, "cases_partly": cases_partly},
             # Every row of the file, by what happens to it when the ready cases are applied.
-            "file_account": account_for_file(
-                view.staged, {code for code, check in checks.items() if not check.blockers}
-            ),
+            "file_account": account_for_file(view.staged, set(stand["ready"]), set(stand["loaded"])),
             "previous_products": list(view.reviews.values()),
             "cpor_historical": hist,
         }
@@ -987,6 +992,14 @@ def historical_apply(
                 },
             )
         _refuse_old_list(db, job_id, body.revision)
+        if job.stage == "loaded":
+            applied = ((job.staged_metadata or {}).get("cpor_historical") or {}).get("apply") or {}
+            if not sort_cases(applied, load_job_view(db, job).checks)["ready"]:
+                db.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail={"error": "nothing_to_load", "message": NOTHING_TO_LOAD},
+                )
         job.import_mode = "apply"
         meta = dict(job.staged_metadata or {})
         hist = dict(meta.get("cpor_historical") or {})

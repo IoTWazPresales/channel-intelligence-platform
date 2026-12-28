@@ -56,7 +56,7 @@ Window = tuple[date, date]
 
 @dataclass
 class PastCase:
-    """One case and product, every line together."""
+    """One case, customer and product, every line together."""
 
     case_id: int
     case_code: str
@@ -160,19 +160,20 @@ def measure(
 
 
 def past_cases(session: Session, *, tenant_id: str, before: date) -> list[PastCase]:
-    """Ended and settled cases that ended before the date. One entry per case and product."""
+    """Ended and settled cases that ended before the date. One entry per case, customer and product."""
     rows = session.execute(
         select(CporCase, CporCaseLine)
         .join(CporCaseLine, CporCaseLine.case_id == CporCase.id)
         .options(
             load_only(
                 CporCase.case_code,
-                CporCase.customer_id,
                 CporCase.promotion_type,
                 CporCase.window_start,
                 CporCase.window_end,
             ),
-            load_only(CporCaseLine.product_id, CporCaseLine.srp, CporCaseLine.not_in_file),
+            load_only(
+                CporCaseLine.customer_id, CporCaseLine.product_id, CporCaseLine.srp, CporCaseLine.not_in_file
+            ),
         )
         .where(
             CporCase.tenant_id == tenant_id,
@@ -183,14 +184,14 @@ def past_cases(session: Session, *, tenant_id: str, before: date) -> list[PastCa
         )
         .order_by(CporCase.window_end, CporCase.id, CporCaseLine.id)
     ).all()
-    found: dict[Pair, PastCase] = {}
+    found: dict[tuple[int, int, int], PastCase] = {}
     for case, line in rows:
         entry = found.setdefault(
-            (int(case.id), int(line.product_id)),
+            (int(case.id), int(line.customer_id), int(line.product_id)),
             PastCase(
                 case_id=int(case.id),
                 case_code=case.case_code,
-                customer_id=int(case.customer_id),
+                customer_id=int(line.customer_id),
                 product_id=int(line.product_id),
                 promotion_type=case.promotion_type,
                 start=case.window_start,

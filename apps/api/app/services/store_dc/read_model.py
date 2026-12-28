@@ -213,7 +213,7 @@ def _open_stock_actions(
         .join(CporCase, CporCase.id == CporCaseLine.case_id)
         .where(
             CporCase.tenant_id == tenant_id,
-            CporCase.customer_id == int(customer_id),
+            CporCaseLine.customer_id == int(customer_id),
             CporCase.status.in_(("draft", "proposed", "approved", "active")),
             *_retired_stock_action_clauses(),
         )

@@ -140,20 +140,20 @@ export function PlannerTimeline<T extends TimelineCase>({
                 </Box>
               </Stack>
               <Box sx={{ position: 'relative' }}>
-                {rowsByCustomer.map(({ bar: b, firstOfCustomer }) => {
+                {rowsByCustomer.map(({ bar: b, customer, firstOfCustomer }) => {
                   const lane = statusLane(b.row.status);
                   const color = laneColor(lane.key);
                   const selected = selectedId === b.id;
                   const stage = STAGE_LABEL[b.row.status as PlanStage] ?? b.row.status;
                   return (
-                    <Stack key={b.id} direction="row" alignItems="center" sx={{ height: ROW_H }}>
+                    <Stack key={`${b.id}-${customer}`} direction="row" alignItems="center" sx={{ height: ROW_H }}>
                       <Typography
                         variant="caption"
                         noWrap
                         sx={{ width: LABEL_W, flexShrink: 0, pr: 1, ...(firstOfCustomer ? {} : { color: 'text.secondary', pl: 1 }) }}
                         title={b.row.customer_name ?? ''}
                       >
-                        {firstOfCustomer ? b.row.customer_name || b.row.case_code : b.row.case_code}
+                        {firstOfCustomer ? customer || b.row.case_code : b.row.case_code}
                       </Typography>
                       <Box sx={{ position: 'relative', flex: 1, height: '100%' }}>
                         {ticks.map((t) => (

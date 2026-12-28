@@ -7,7 +7,7 @@ Column mapping (locked for this unit)
 - Period ← observation date within the **line** window (staging Start From / End on
   for historical import; case window for native cases).
 - Identity ← ``customer_listing.customer_id`` + ``customer_listing.product_id``
-  must match ``cpor_case.customer_id`` + product.
+  must match ``cpor_case_line.customer_id`` + product.
 
 Rule (Warren 2026-08-10): listing higher than the applicable SRP → ``not_activated``.
 No covering bar → ``no_case_detected``. Not gated on multi-week history.
@@ -87,7 +87,7 @@ def evaluate_cpor_activation(
             select(CporCase, CporCaseLine)
             .join(CporCaseLine, CporCaseLine.case_id == CporCase.id)
             .where(
-                CporCase.customer_id == int(listing.customer_id),
+                CporCaseLine.customer_id == int(listing.customer_id),
                 CporCaseLine.product_id == int(listing.product_id),
                 CporCase.window_start <= as_of,
                 CporCase.window_end >= as_of,
@@ -98,7 +98,9 @@ def evaluate_cpor_activation(
     )
     cases = [(c, ln) for c, ln in rows if (c.status or "").strip().lower() not in _EXCLUDED_CASE_STATUSES]
 
-    bars = _resolve_covering_bars(session, cases, product_id=int(listing.product_id), as_of=as_of)
+    bars = _resolve_covering_bars(
+        session, cases, product_id=int(listing.product_id), as_of=as_of, customer_id=int(listing.customer_id)
+    )
     promo_bars = [b for b in bars if b["kind"] == _KIND_PROMO]
     sell_out_bars = [b for b in bars if b["kind"] == _KIND_SELL_OUT]
     chosen = promo_bars or sell_out_bars
@@ -166,6 +168,7 @@ def _resolve_covering_bars(
     *,
     product_id: int,
     as_of: date,
+    customer_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """One bar per covering SRP. Historical dated bands come from staging, not collapsed apply."""
     if not cases:
@@ -180,7 +183,7 @@ def _resolve_covering_bars(
     staging_present: set[str] = set()
     if hist_codes:
         staging_cover, staging_present = _staging_lines_by_case(
-            session, case_codes=hist_codes, product_id=product_id, as_of=as_of
+            session, case_codes=hist_codes, product_id=product_id, as_of=as_of, customer_id=customer_id
         )
 
     bars: list[dict[str, Any]] = []
@@ -239,6 +242,7 @@ def _staging_lines_by_case(
     case_codes: set[str],
     product_id: int,
     as_of: date,
+    customer_id: int | None = None,
 ) -> tuple[dict[str, list[Any]], set[str]]:
     """Latest-job staging per case_code. Covering windows vs any-rows-present."""
     from app.models.cpor_historical import ImportCporHistoricalStagingLine
@@ -248,6 +252,12 @@ def _staging_lines_by_case(
             select(ImportCporHistoricalStagingLine).where(
                 ImportCporHistoricalStagingLine.case_code.in_(sorted(case_codes)),
                 ImportCporHistoricalStagingLine.resolved_product_id == product_id,
+                # A case may cover several customers: only this listing's rows set its price.
+                *(
+                    [ImportCporHistoricalStagingLine.resolved_customer_id == customer_id]
+                    if customer_id is not None
+                    else []
+                ),
                 ImportCporHistoricalStagingLine.srp.is_not(None),
             )
         ).all()

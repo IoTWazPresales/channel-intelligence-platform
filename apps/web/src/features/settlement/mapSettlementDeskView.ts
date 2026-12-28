@@ -1,5 +1,7 @@
 import { formatLocalMoney, type SettleReadiness } from '@/features/cpor/fxDisplay';
 
+import type { CporCaseDetail } from '@/features/promotions-funding/types';
+
 import { customerTitleBits } from './settlementDeskModel';
 import {
   CORROBORATION_REASON,
@@ -10,7 +12,7 @@ import {
   type SettlementDeskView,
 } from './settlementDeskModel';
 
-export type SettlementDeskCase = {
+export type SettlementDeskCase = Pick<CporCaseDetail, 'customers' | 'voided_lines' | 'can_void_lines'> & {
   id: number;
   case_code: string;
   customer_code: string | null;
@@ -45,6 +47,7 @@ export type SettlementDeskApiLine = {
   product_name?: string | null;
   distributor_id?: number | null;
   distributor_name?: string | null;
+  customer_name?: string | null;
   estimate_qty: number;
   result_qty: number | null;
   cip_qty?: number | null;
@@ -102,6 +105,7 @@ export function mapSettlementDeskView(
       salesModel: row.product_sales_model_name?.trim() || null,
       product: row.product_name?.trim() || '—',
       distributor: row.distributor_name?.trim() || '—',
+      customer: row.customer_name?.trim() || customer.name,
       estimateQty: row.estimate_qty ?? 0,
       cipQty: row.cip_qty ?? null,
       customerQty: row.customer_qty ?? null,

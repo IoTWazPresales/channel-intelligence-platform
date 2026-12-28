@@ -35,7 +35,7 @@ import { invalidateAfterCaseWrite } from '@/features/promotions-funding/calendar
 import { apiGet, apiPost, apiPostFormData, safeDisplayError } from '@/lib/api';
 
 import { ImportFileUploadZone } from '../ImportFileUploadZone';
-import { CaseNotes } from './CaseNotes';
+import { CporCaseChecks, CporCaseGroups, CporHeldReasons } from './CporCaseGroups';
 import { CporFileAccount, CporIgnoredCasesNote } from './CporFileAccount';
 import { CporHistoricalImportJobResolutionSection } from './CporHistoricalImportJobResolutionSection';
 import { CporPaymentImportJobResolutionSection } from './CporPaymentImportJobResolutionSection';
@@ -49,7 +49,6 @@ import {
   invalidateCporHistoricalStewardQueries,
   type CporFileAccountData,
   type CporIgnoredCases,
-  describeBlockReason,
 } from './cporHistoricalSteward.config';
 import { fetchCporMappingState, saveCporFieldMapping, type CporImportSlug } from './cporImportMappingApi';
 import { applyCporPaymentJob, cporPaymentQueryKeys, fetchCporPaymentSummary } from './cporPaymentImportApi';
@@ -388,10 +387,7 @@ export function CporImportFlow({
     | {
         applied_cases?: number;
         blocked_cases?: number;
-        blocked_detail?: Record<string, string[]>;
         outcomes?: { created: number; updated: number; source_record_only: number; unchanged: number };
-        held_notes?: Record<string, string[]>;
-        review?: Record<string, string[]>;
         ignored?: CporIgnoredCases;
         file_account?: CporFileAccountData;
       }
@@ -601,11 +597,28 @@ export function CporImportFlow({
         <Stack spacing={2} data-testid="cpor-import-apply-step">
           {historical && historicalSummary.data ? (
             <Alert severity="info" data-testid="cpor-import-apply-summary">
-              {historicalSummary.data.cases_ready} case(s) ready to apply · {historicalSummary.data.cases_blocked}{' '}
-              blocked · See case reasons in Resolve · {historicalSummary.data.staging_count} staged rows.
+              <CporCaseGroups summary={historicalSummary.data} />
+              {historicalSummary.data.cases_ready < 1 ? (
+                <Typography variant="body2" data-testid="cpor-nothing-to-load">
+                  Nothing is left to load{historicalSummary.data.cases_blocked ? '. Resolve the held cases to load them.' : '.'}
+                </Typography>
+              ) : null}
+              <CporHeldReasons summary={historicalSummary.data} />
+              <CporCaseChecks title="Loaded cases that need a check" groups={historicalSummary.data.loaded_checks} />
+              <CporCaseChecks
+                title="Ready cases: what to know before you apply"
+                groups={historicalSummary.data.ready_checks}
+              />
               <CporIgnoredCasesNote ignored={historicalSummary.data.ignored} />
               <CporFileAccount account={historicalSummary.data.file_account} />
             </Alert>
+          ) : null}
+          {historical && !historicalSummary.data ? (
+            historicalSummary.isError ? (
+              <Alert severity="error">{safeDisplayError(historicalSummary.error)}</Alert>
+            ) : (
+              <Typography variant="body2" role="status">Counting the cases in this file…</Typography>
+            )
           ) : null}
           {!historical && paymentSummary.data ? (
             <Alert severity="info" data-testid="cpor-import-apply-summary">
@@ -635,7 +648,7 @@ export function CporImportFlow({
               severity={(histApply.blocked_cases ?? 0) > 0 ? 'warning' : 'success'}
               data-testid="cpor-import-apply-result"
             >
-              Applied {histApply.applied_cases ?? 0} case(s); {histApply.blocked_cases ?? 0} blocked.
+              Last apply: {histApply.applied_cases ?? 0} case(s) loaded, {histApply.blocked_cases ?? 0} held.
               {histApply.outcomes ? (
                 <Typography variant="body2" data-testid="cpor-import-apply-outcomes">
                   {histApply.outcomes.created} created · {histApply.outcomes.updated} updated ·{' '}
@@ -643,21 +656,8 @@ export function CporImportFlow({
                   {histApply.outcomes.unchanged} unchanged
                 </Typography>
               ) : null}
-              <CaseNotes title="Held cases: what differs" notes={histApply.held_notes} />
-              <CaseNotes title="Loaded cases that need a check" notes={histApply.review} />
               <CporIgnoredCasesNote ignored={histApply.ignored} />
               <CporFileAccount account={histApply.file_account} applied />
-              {Object.keys(histApply.blocked_detail ?? {}).length > 0 ? (
-                <Stack component="ul" sx={{ pl: 2, m: 0, mt: 0.5 }} data-testid="cpor-import-blocked-cases">
-                  {Object.entries(histApply.blocked_detail ?? {})
-                    .slice(0, 50)
-                    .map(([code, reasons]) => (
-                      <Typography component="li" variant="body2" key={code}>
-                        {code}: {reasons.map(describeBlockReason).join('; ')}
-                      </Typography>
-                    ))}
-                </Stack>
-              ) : null}
             </Alert>
           ) : null}
           {!historical && paymentApplied && !jobRunning ? (
@@ -685,7 +685,11 @@ export function CporImportFlow({
               data-testid="cpor-import-apply"
             >
               {historical
-                ? `Apply ${historicalSummary.data?.cases_ready ?? 0} ready case(s)`
+                ? !historicalSummary.data
+                  ? 'Apply'
+                  : historicalSummary.data.cases_ready < 1
+                    ? 'Nothing to apply'
+                    : `Apply ${historicalSummary.data.cases_ready} ready case(s)`
                 : 'Apply payment evidence'}
             </Button>
           </Stack>
@@ -695,7 +699,7 @@ export function CporImportFlow({
             <DialogContent>
               <Typography variant="body2">
                 {historical
-                  ? `${historicalSummary.data?.cases_ready ?? 0} ready case(s) are written as historical cases. Blocked cases stay staged. A case created in CIP is never overwritten.${ignoredText}`
+                  ? `${historicalSummary.data?.cases_ready ?? 0} ready case(s) are written as historical cases. Held cases stay held. A case created in CIP is never overwritten.${ignoredText}`
                   : `${paymentSummary.data?.summary.row_count ?? 0} row(s) are written as payment evidence. Case status in the file is kept as evidence only.`}
               </Typography>
             </DialogContent>

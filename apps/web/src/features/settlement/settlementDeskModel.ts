@@ -58,6 +58,8 @@ export type SettlementDeskLine = {
   salesModel: string | null;
   product: string;
   distributor: string;
+  /** The line's own customer. Lines of one case can have different ones. */
+  customer?: string;
   estimateQty: number;
   cipQty: number | null;
   customerQty: number | null;

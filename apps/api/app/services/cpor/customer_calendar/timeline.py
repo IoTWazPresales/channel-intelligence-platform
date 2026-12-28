@@ -15,9 +15,11 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, load_only
 
+from app.db.case_line_scope import INCLUDE_VOIDED
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.customer_calendar import CustomerCalendarEvent
 from app.models.dimensions import DimCustomer
+from app.services.cpor.case_customers import case_of_customer
 from app.services.cpor.customer_calendar.clashes import compute_clashes
 from app.services.cpor.customer_calendar.scope import bind_calendar_tenant
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
@@ -41,8 +43,13 @@ def _voided_case_ids(db: Session, case_ids: list[int]) -> set[int]:
         return set()
     lines = db.scalars(
         select(CporCaseLine)
-        .options(load_only(CporCaseLine.case_id, CporCaseLine.remark, CporCaseLine.estimate_qty))
+        .options(
+            load_only(
+                CporCaseLine.case_id, CporCaseLine.remark, CporCaseLine.estimate_qty, CporCaseLine.voided_at
+            )
+        )
         .where(CporCaseLine.case_id.in_(case_ids))
+        .execution_options(**INCLUDE_VOIDED)
     ).all()
     total: dict[int, int] = defaultdict(int)
     voided: dict[int, int] = defaultdict(int)
@@ -62,7 +69,10 @@ def open_case_windows(
     date_from: date | None = None,
     date_to: date | None = None,
 ) -> list[dict[str, Any]]:
-    """Open case windows; ``customer_id`` None reads every customer of the tenant."""
+    """Open case windows; ``customer_id`` None reads every customer of the tenant.
+
+    One entry per customer of the case: each has the case on its own calendar.
+    """
     stmt = select(CporCase).where(
         CporCase.tenant_id == tenant_id,
         CporCase.superseded_by_case_id.is_(None),
@@ -70,13 +80,21 @@ def open_case_windows(
         where_commercial_intelligence(),
     )
     if customer_id is not None:
-        stmt = stmt.where(CporCase.customer_id == int(customer_id))
+        stmt = stmt.where(case_of_customer(customer_id))
     if date_from is not None:
         stmt = stmt.where(CporCase.window_end >= date_from)
     if date_to is not None:
         stmt = stmt.where(CporCase.window_start <= date_to)
     cases = list(db.scalars(stmt.order_by(CporCase.window_start, CporCase.id)).all())
     voided = _voided_case_ids(db, [int(c.id) for c in cases])
+    on_case: dict[int, list[int]] = {}
+    for case_id, cid in db.execute(
+        select(CporCaseLine.case_id, CporCaseLine.customer_id)
+        .where(CporCaseLine.case_id.in_([int(c.id) for c in cases]))
+        .distinct()
+        .order_by(CporCaseLine.case_id, CporCaseLine.customer_id)
+    ):
+        on_case.setdefault(int(case_id), []).append(int(cid))
     return [
         {
             "case_id": int(c.id),
@@ -84,12 +102,14 @@ def open_case_windows(
             "case_name": c.case_name,
             "promotion_type": c.promotion_type,
             "status": c.status,
-            "customer_id": int(c.customer_id),
+            "customer_id": cid,
             "window_start": c.window_start,
             "window_end": c.window_end,
         }
         for c in cases
         if int(c.id) not in voided
+        for cid in on_case.get(int(c.id), [int(c.customer_id)])
+        if customer_id is None or cid == int(customer_id)
     ]
 
 

@@ -12,6 +12,7 @@ from sqlalchemy import select
 from app.core.security import Role, require_roles
 from app.db.session_sync import SessionLocal
 from app.models.cpor import CporCase, CporCaseEvent
+from app.services.cpor.case_customers import case_visible, cases_with_hidden_lines
 from app.services.cpor.export_xlsx import RESELLER_HEADERS, build_cpor_case_workbook_bytes
 from app.services.cpor.profile_layout_export import build_case_profile_workbook
 from app.storage.local import LocalStorageBackend
@@ -46,6 +47,14 @@ def _load_case(session, case_id: int) -> CporCase:
     case = session.get(CporCase, case_id)
     if not case:
         raise HTTPException(status_code=404, detail="CPOR case not found")
+    if not case_visible(session, case):
+        raise HTTPException(status_code=404, detail="CPOR case not found")
+    if cases_with_hidden_lines(session, [case_id]):
+        raise HTTPException(
+            status_code=403,
+            detail="This case also has lines of a customer outside your accounts, and an export holds every "
+            "line. Clear the My accounts filter to export it.",
+        )
     return case
 
 

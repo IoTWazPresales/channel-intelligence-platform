@@ -82,8 +82,6 @@ const BLOCK_REASONS: Record<string, string> = {
   unresolved_product: 'product not resolved',
   unresolved_customer: 'customer not resolved',
   unresolved_distributor: 'distributor not resolved',
-  duplicate_line_grain: 'rows for the same line have different figures',
-  multiple_customers: 'the case covers more than one customer',
   edited_in_cip: 'a person changed this case in CIP after the last import',
   previous_product_mapping: 'an earlier product choice needs confirmation',
   status_unknown: 'no row gives a status that can be used',
@@ -230,10 +228,19 @@ export type CporIgnoredName = {
 /** Cases that ignored names leave out whole, and the rows missing from cases that load. */
 export type CporIgnoredCases = { cases_left_out: string[]; cases_partly: Record<string, number> };
 
-export type CporFileGroup = 'load' | 'held' | 'ignored' | 'file_leaves_out' | 'no_case_id' | 'file';
-export type CporFileAccountData = Record<CporFileGroup, { rows: number; cases: number } & Partial<Record<
+/** Cases with one reason to look at them. ``decide``: what a person has to decide, or null. */
+export type CporCaseCheckGroup = {
+  reason: string;
+  title: string;
+  decide: string | null;
+  case_count: number;
+  cases: Array<{ case_code: string; case_id: number | null; notes: string[] }>;
+};
+
+export type CporFileGroup = 'loaded' | 'load' | 'held' | 'ignored' | 'file_leaves_out' | 'no_case_id' | 'file';
+export type CporFileAccountData = Partial<Record<CporFileGroup, { rows: number; cases: number } & Partial<Record<
   'estimate_qty' | 'result_qty' | 'ttl_support' | 'ttl_support_usd' | 'ttl_result' | 'ttl_result_usd', number
->>>;
+>>>>;
 
 export type CporHistoricalSummary = {
   ignored?: CporIgnoredCases & { names: CporIgnoredName[] };
@@ -253,8 +260,9 @@ export type CporHistoricalSummary = {
   case_blockers?: Record<string, string[]>;
   /** Plain reasons for a held case, by case code. */
   held_notes?: Record<string, string[]>;
-  /** Cases that load, but that a person should check. */
-  review_notes?: Record<string, string[]>;
+  /** What a person should look at, by reason: in cases that are loaded, and in cases that would load. */
+  loaded_checks?: CporCaseCheckGroup[];
+  ready_checks?: CporCaseCheckGroup[];
   previous_products?: PreviousProduct[];
   id: number;
   stage: string;
@@ -266,6 +274,8 @@ export type CporHistoricalSummary = {
   plan_class_counts?: Partial<
     Record<CporEntityTabId, Partial<Record<CporPlanClass, number>>>
   >;
+  /** Every case is in one of three: in CIP already, would load now, cannot load. */
+  cases_loaded?: number;
   cases_ready: number;
   cases_blocked: number;
   cpor_historical?: Record<string, unknown>;

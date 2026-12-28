@@ -204,7 +204,8 @@ models:
     joins:
       product: {fk: product_id}
       distributor: {fk: distributor_id}
-      customer: {fk: customer_id, via: case, role: cpor_account}
+      # The line's own customer: a case may cover several.
+      customer: {fk: customer_id, role: cpor_account}
     local:
       case: {column: id, via: case, name_column: case_name, label: Case, group: Promotion}
       promo_type: {column: promotion_type, via: case, label: Promotion type, group: Promotion}

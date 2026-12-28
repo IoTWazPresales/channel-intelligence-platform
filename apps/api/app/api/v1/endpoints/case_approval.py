@@ -14,6 +14,8 @@ from app.core.case_approval_throttle import (
 from app.core.security import Role, require_roles
 from app.core.tenant_scope import tenant_id_from_user
 from app.db.session_sync import SessionLocal
+from app.models.cpor import CporCase
+from app.services.cpor.case_customers import case_visible
 from app.services.cpor.customer_approval import (
     PUBLIC_MISS,
     decide_public,
@@ -70,6 +72,12 @@ def _limit_public(request: Request, token: str) -> None:
     )
 
 
+def _require_case(session: Session, case_id: int) -> None:
+    case = session.get(CporCase, case_id)
+    if case is not None and not case_visible(session, case):
+        raise HTTPException(status_code=404, detail="Case not found")
+
+
 def _actor(user: dict) -> str:
     email = user.get("email")
     if isinstance(email, str) and email.strip():
@@ -80,6 +88,7 @@ def _actor(user: dict) -> str:
 @router.get("/cases/{case_id}/approval-link")
 def get_approval_link(case_id: int, user: dict = Depends(_require_planner)):
     with SessionLocal() as session:
+        _require_case(session, case_id)
         try:
             return status_for_planner(session, case_id, tenant_id_from_user(user))
         except LookupError:
@@ -89,6 +98,7 @@ def get_approval_link(case_id: int, user: dict = Depends(_require_planner)):
 @router.post("/cases/{case_id}/approval-link")
 def post_approval_link(case_id: int, body: SendLinkBody, user: dict = Depends(_require_planner)):
     with SessionLocal() as session:
+        _require_case(session, case_id)
         try:
             view = issue_link(
                 session,
@@ -99,6 +109,8 @@ def post_approval_link(case_id: int, body: SendLinkBody, user: dict = Depends(_r
             )
         except LookupError:
             raise HTTPException(status_code=404, detail="Case not found") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
         except RuntimeError as exc:
             session.commit()
             if str(exc) == "public_origin":
@@ -111,6 +123,7 @@ def post_approval_link(case_id: int, body: SendLinkBody, user: dict = Depends(_r
 @router.post("/cases/{case_id}/approval-link/revoke")
 def post_revoke_approval_link(case_id: int, user: dict = Depends(_require_planner)):
     with SessionLocal() as session:
+        _require_case(session, case_id)
         try:
             view = revoke_open(
                 session, case_id=case_id, actor=_actor(user), tenant_id=tenant_id_from_user(user)

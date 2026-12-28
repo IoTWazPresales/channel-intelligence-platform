@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
+from app.services.cpor.case_customers import case_customer_ids, line_customer_id
 from app.services.cpor.line_file_values import line_margin, line_rate, line_srp, not_in_file_flags
 from app.services.cpor.pivot import build_case_pivot, is_voided_line
 
@@ -85,7 +86,6 @@ def build_cpor_case_workbook_bytes(session: Session, case_id: int) -> tuple[byte
     case = session.get(CporCase, case_id)
     if case is None:
         raise ValueError("case_not_found")
-    cust = session.get(DimCustomer, case.customer_id)
     lines = list(session.scalars(select(CporCaseLine).where(CporCaseLine.case_id == case.id)).all())
     exportable = [l for l in lines if not is_voided_line(l) and float(l.estimate_qty or 0) != 0.0]
     if not exportable:
@@ -114,8 +114,14 @@ def build_cpor_case_workbook_bytes(session: Session, case_id: int) -> tuple[byte
     if case.roe_snapshot is None:
         all_flags.append("missing_roe")
 
-    customer_label = f"{cust.code} — {cust.name}" if cust else str(case.customer_id)
+    customer_labels = {
+        int(c.id): f"{c.code} — {c.name}"
+        for c in session.scalars(
+            select(DimCustomer).where(DimCustomer.id.in_(case_customer_ids(case, exportable)))
+        )
+    }
     for line in exportable:
+        customer_id = line_customer_id(line, case)
         prod = products.get(int(line.product_id))
         dist = dists.get(int(line.distributor_id)) if line.distributor_id else None
         flags = _line_flags(line)
@@ -129,7 +135,7 @@ def build_cpor_case_workbook_bytes(session: Session, case_id: int) -> tuple[byte
             [
                 case.case_code,
                 case.case_name,
-                customer_label,
+                customer_labels.get(customer_id or 0) or str(customer_id),
                 case.promotion_type,
                 case.window_start.isoformat() if case.window_start else None,
                 case.window_end.isoformat() if case.window_end else None,

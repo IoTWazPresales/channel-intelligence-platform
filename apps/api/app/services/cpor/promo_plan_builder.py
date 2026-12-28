@@ -34,6 +34,7 @@ from app.services.commercial_planner.lineup_period_canonical import (
     quarter_bounds_from_period_start,
 )
 from app.services.cpor import planner_sellthrough
+from app.services.cpor.case_customers import case_customer_ids, line_customer_id
 from app.services.cpor.intake_weighted_mac import suggest_sellthrough_mac
 from app.services.cpor.line_file_values import line_srp
 from app.services.cpor.planner_signals.compose import (
@@ -109,6 +110,7 @@ def window_from_period_label(period_label: str | None) -> tuple[date, date]:
 _CASE_LINE_PROPOSE_READ = (
     CporCaseLine.id,
     CporCaseLine.case_id,
+    CporCaseLine.customer_id,
     CporCaseLine.product_id,
     CporCaseLine.distributor_id,
     CporCaseLine.pod_quarter,
@@ -116,6 +118,21 @@ _CASE_LINE_PROPOSE_READ = (
     CporCaseLine.not_in_file,
     CporCaseLine.estimate_qty,
 )
+
+
+def _seed_lines(
+    session: Session, case_id: int, *, customer_id: int | None, product_id: int | None = None
+) -> list[CporCaseLine]:
+    """The seed case's lines for the customer being planned.
+
+    A customer that is not on the case (a case copied to someone else) takes every line.
+    """
+    stmt = select(CporCaseLine).options(load_only(*_CASE_LINE_PROPOSE_READ)).where(CporCaseLine.case_id == case_id)
+    if product_id is not None:
+        stmt = stmt.where(CporCaseLine.product_id == int(product_id))
+    lines = list(session.scalars(stmt.order_by(CporCaseLine.id.asc())).all())
+    own = [line for line in lines if customer_id is not None and getattr(line, "customer_id", None) == int(customer_id)]
+    return own or lines
 
 
 def _specs_from_sellthrough(
@@ -290,15 +307,12 @@ def _collect_line_specs(
     specs: list[dict[str, Any]] = []
     source: str | None = None
     if seed is not None:
-        stmt = (
-            select(CporCaseLine)
-            .options(load_only(*_CASE_LINE_PROPOSE_READ))
-            .where(CporCaseLine.case_id == seed.id)
-        )
-        if product_id is not None:
-            stmt = stmt.where(CporCaseLine.product_id == int(product_id))
-        stmt = stmt.order_by(CporCaseLine.id.asc())
-        for line in session.scalars(stmt).all():
+        for line in _seed_lines(
+            session,
+            int(seed.id),
+            customer_id=customer_id if customer_id is not None else seed.customer_id,
+            product_id=product_id,
+        ):
             specs.append(_spec_from_seed_line(line))
         if specs:
             source = PRODUCT_SET_SEED
@@ -1030,12 +1044,7 @@ def build_promo_plan_draft(
 
     seed_lines: list[dict[str, Any]] = []
     if seed is not None:
-        for line in session.scalars(
-            select(CporCaseLine)
-            .options(load_only(*_CASE_LINE_PROPOSE_READ))
-            .where(CporCaseLine.case_id == seed.id)
-            .order_by(CporCaseLine.id.asc())
-        ).all():
+        for line in _seed_lines(session, int(seed.id), customer_id=effective_customer):
             seed_lines.append(
                 {
                     "line_id": int(line.id),
@@ -1527,7 +1536,7 @@ def _quantity_public_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _quantity_lines(session: Session, case_id: int) -> list[CporCaseLine]:
-    """One live target per SKU for the customer/SKU quantity suggestion.
+    """One live target per customer and SKU for the quantity suggestion.
 
     Voided lines and split-source lines stay retired. ``is_voided_line`` is the
     same check the export uses, so a suggestion cannot put units back on them.
@@ -1543,10 +1552,10 @@ def _quantity_lines(session: Session, case_id: int) -> list[CporCaseLine]:
             .order_by(CporCaseLine.id.asc())
         ).all()
     )
-    targets: dict[int, CporCaseLine] = {}
+    targets: dict[tuple[int | None, int], CporCaseLine] = {}
     for line in rows:
         if line.product_id is not None and not is_voided_line(line):
-            targets.setdefault(int(line.product_id), line)
+            targets.setdefault((line.customer_id, int(line.product_id)), line)
     return list(targets.values())
 
 
@@ -1568,20 +1577,25 @@ def preview_cip_quantities(
             "formula": QUANTITY_FORMULA,
             "lines": [],
         }
-    draft = build_promo_plan_draft(
-        session,
-        seed_case_id=int(case.id),
-        customer_id=int(case.customer_id),
-        tenant_id=tenant_id,
-        line_specs=[_spec_from_seed_line(line) for line in eligible],
-        # A case that has started must not learn from its own result.
-        as_of=case.window_start if case.window_start <= date.today() else None,
-    )
+    rows: list[dict[str, Any]] = []
+    for customer_id in case_customer_ids(case, eligible):
+        draft = build_promo_plan_draft(
+            session,
+            seed_case_id=int(case.id),
+            customer_id=customer_id,
+            tenant_id=tenant_id,
+            line_specs=[
+                _spec_from_seed_line(line) for line in eligible if line_customer_id(line, case) == customer_id
+            ],
+            # A case that has started must not learn from its own result.
+            as_of=case.window_start if case.window_start <= date.today() else None,
+        )
+        rows += draft.get("lines") or []
     return {
         "case_id": int(case.id),
         "blocks": False,
         "formula": QUANTITY_FORMULA,
-        "lines": [_quantity_public_row(row) for row in draft.get("lines") or []],
+        "lines": [_quantity_public_row(row) for row in rows],
     }
 
 

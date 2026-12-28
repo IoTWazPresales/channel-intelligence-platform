@@ -29,6 +29,7 @@ from app.models.cpor import CporCase, CporCaseEvent, CporCaseLine
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough
 from app.services.channel_intelligence.cst_read_model import _period_end
 from app.services.commercial_tenant_profile import reporting_today
+from app.services.cpor.case_customers import case_customer_ids, line_customer_id
 from app.services.cpor.lifecycle import STOCK_ACTION_ORIGIN, can_transition, workflow_status_for
 from app.services.cpor.line_window import effective_line_window, straddle_weeks
 from app.services.cpor.pivot import is_voided_line
@@ -62,6 +63,7 @@ class SaleRow(NamedTuple):
     sale_date: date
     units: float
     is_mtd_estimate: bool
+    customer_id: int | None = None  # None: the case's own customer
 
 
 def _f(value: Any) -> float:
@@ -129,30 +131,31 @@ def reconcile_window(
 ) -> dict[str, Any]:
     """Actual units in each window against the forecast target for that window.
 
-    Lines sharing a product and a window are one group, so one sale is never counted twice. A sale
+    Lines sharing a customer, a product and a window are one group, so one sale is never counted twice. A sale
     counts for a group when its date is inside the group's window (both ends included). Nothing is
     pro-rated.
     """
-    groups: dict[tuple[int, date, date], list[CporCaseLine]] = defaultdict(list)
+    own = getattr(case, "customer_id", None)
+    groups: dict[tuple[int, date, date, int | None], list[CporCaseLine]] = defaultdict(list)
     for line in lines:
         if line.product_id is None or is_voided_line(line):
             continue
         ws, we = effective_line_window(line, case)
         if ws is None or we is None:
             continue
-        groups[(int(line.product_id), ws, we)].append(line)
+        groups[(int(line.product_id), ws, we, line_customer_id(line, case))].append(line)
 
-    sales_by_pid: dict[int, list[SaleRow]] = defaultdict(list)
+    sales_by_pid: dict[tuple[int, int | None], list[SaleRow]] = defaultdict(list)
     for s in sales:
-        sales_by_pid[int(s.product_id)].append(s)
+        sales_by_pid[(int(s.product_id), s.customer_id if s.customer_id is not None else own)].append(s)
 
     out_lines: list[dict[str, Any]] = []
     total_target = 0.0
     total_actual = 0.0
     any_mtd = False
-    for (pid, ws, we), members in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+    for (pid, ws, we, cid), members in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][3] or 0)):
         target = sum(_f(ln.estimate_qty) for ln in members)
-        in_window = [s for s in sales_by_pid.get(pid, []) if ws <= s.sale_date <= we]
+        in_window = [s for s in sales_by_pid.get((pid, cid), []) if ws <= s.sale_date <= we]
         actual = sum(_f(s.units) for s in in_window)
         flags: list[str] = []
         if any(s.is_mtd_estimate for s in in_window):
@@ -165,6 +168,7 @@ def reconcile_window(
         out_lines.append(
             {
                 "product_id": pid,
+                "customer_id": cid,
                 "line_ids": sorted(int(ln.id) for ln in members if ln.id is not None),
                 "window_start": ws.isoformat(),
                 "window_end": we.isoformat(),
@@ -196,24 +200,31 @@ def reconcile_window(
     }
 
 
-def _customer_covered_through(session: Session, case: CporCase) -> date | None:
+def _customers_covered_through(session: Session, case: CporCase, customer_ids: list[int]) -> date | None:
+    """The day every customer of the case has sales through: the earliest of them, or None."""
     rows = session.execute(
         select(
+            FactCustomerSellthrough.customer_id,
             FactCustomerSellthrough.period_type,
             func.max(FactCustomerSellthrough.period_start_date),
         )
         .where(
             FactCustomerSellthrough.tenant_id == (case.tenant_id or "default"),
-            FactCustomerSellthrough.customer_id == int(case.customer_id),
+            FactCustomerSellthrough.customer_id.in_(customer_ids),
         )
-        .group_by(FactCustomerSellthrough.period_type)
+        .group_by(FactCustomerSellthrough.customer_id, FactCustomerSellthrough.period_type)
     ).all()
-    return sales_covered_through({str(r[0] or ""): r[1] for r in rows if r[1] is not None})
+    covered = [
+        sales_covered_through({str(r[1] or ""): r[2] for r in rows if int(r[0]) == cid and r[2] is not None})
+        for cid in customer_ids
+    ]
+    return min(covered) if covered and None not in covered else None
 
 
 def reconcile_case_window(session: Session, case: CporCase) -> dict[str, Any]:
     """Read the case lines and the customer's sell-through inside the case window; reconcile."""
     lines = list(session.scalars(select(CporCaseLine).where(CporCaseLine.case_id == case.id)).all())
+    customer_ids = case_customer_ids(case, lines)
     product_ids = sorted({int(ln.product_id) for ln in lines if ln.product_id is not None})
     sales: list[SaleRow] = []
     if product_ids and case.window_start is not None and case.window_end is not None:
@@ -223,16 +234,17 @@ def reconcile_case_window(session: Session, case: CporCase) -> dict[str, Any]:
                 FactCustomerSellthrough.period_start_date,
                 FactCustomerSellthrough.units_sold,
                 FactCustomerSellthrough.is_mtd_estimate,
+                FactCustomerSellthrough.customer_id,
             ).where(
                 FactCustomerSellthrough.tenant_id == (case.tenant_id or "default"),
-                FactCustomerSellthrough.customer_id == int(case.customer_id),
+                FactCustomerSellthrough.customer_id.in_(customer_ids),
                 FactCustomerSellthrough.product_id.in_(product_ids),
                 FactCustomerSellthrough.period_start_date >= case.window_start,
                 FactCustomerSellthrough.period_start_date <= case.window_end,
             )
         ).all()
-        sales = [SaleRow(int(r[0]), r[1], _f(r[2]), bool(r[3])) for r in rows]
-    covered = _customer_covered_through(session, case)
+        sales = [SaleRow(int(r[0]), r[1], _f(r[2]), bool(r[3]), int(r[4])) for r in rows]
+    covered = _customers_covered_through(session, case, customer_ids)
     return reconcile_window(case, lines, sales, covered_through=covered)
 
 

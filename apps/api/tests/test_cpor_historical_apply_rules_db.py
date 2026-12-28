@@ -355,15 +355,10 @@ def _parsed(n, **over):
     }
 
 
-def _has_duplicate(rows):
-    return "duplicate_line_grain" in validate_parsed_rows(rows)["case_blockers"].get("C1", [])
-
-
-def test_validate_duplicate_check_uses_the_start_date():
-    later = {"window_start": D(2025, 1, 13), "window_end": D(2025, 1, 19)}
-    assert not _has_duplicate([_parsed(1), _parsed(2, srp=900, **later)])
-    assert _has_duplicate([_parsed(1), _parsed(2, srp=900)])
-    assert not _has_duplicate([_parsed(1), _parsed(2, srp=900, skip_apply=True)])
+def test_validate_does_not_hold_rows_with_different_figures():
+    checked = validate_parsed_rows([_parsed(1), _parsed(2, srp=900)])
+    assert checked["case_blockers"] == {}
+    assert not any("duplicate_line_grain" in r["flags_json"]["flags"] for r in checked["rows"])
 
 
 # 6 ---------------------------------------------------------------------------
@@ -611,24 +606,24 @@ def test_stock_split_rows_become_one_line(env):
         ("srp", None, "SRP 1000 / blank"),
     ],
 )
-def test_rows_that_differ_in_price_are_held_with_the_difference(env, field, value, label):
+def test_rows_that_differ_in_price_are_two_lines_and_say_so(env, field, value, label):
     _row(env, 1)
     _row(env, 2, **{field: value})
     result = _apply(env)
-    assert _held(result, env) == ["duplicate_line_grain"]
-    assert label in result["held_notes"][env.code][0].replace(",", "")
-    assert _case(env) is None
+    assert _held(result, env) is None
+    assert [x.split_no for x in _lines(env)] == [0, 1]
+    assert label in result["review"][env.code][0].replace(",", "")
 
 
 # 12 --------------------------------------------------------------------------
 
 
-def test_a_case_with_two_customers_is_held_with_a_reason(env):
+def test_a_case_with_two_customers_stays_one_case(env):
     _row(env, 1, customer_token="First Shop")
     _row(env, 2, customer_token="Second Shop", resolved_customer_id=env.customers[1],
          resolved_product_id=env.products[1])
     result = _apply(env)
-    assert _held(result, env) == ["multiple_customers"]
-    note = result["held_notes"][env.code][0]
-    assert "more than one customer (First Shop, Second Shop)" in note and "not split" in note
-    assert _case(env) is None
+    assert _held(result, env) is None
+    note = result["review"][env.code][0]
+    assert "more than one customer (First Shop, Second Shop)" in note and "stays one case" in note
+    assert [x.customer_id for x in _lines(env)] == env.customers

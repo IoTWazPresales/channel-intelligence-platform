@@ -10,8 +10,9 @@ from fastapi import params as fastapi_params
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
+from app.core.my_accounts import account_view
 from app.core.security import Role, get_current_user, require_roles
 from app.core.tenant_scope import tenant_id_from_user, where_tenant
 from app.db.session_sync import SessionLocal
@@ -26,6 +27,16 @@ from app.services.cpor.case_supersession import (
     supersede_case,
 )
 from app.services.commercial_planner.term_proposals import used_promotion_types
+from app.services.cpor.case_customers import (
+    case_of_customer,
+    case_of_customers,
+    case_visible,
+    cases_with_hidden_lines,
+    line_customer_id,
+    line_visible,
+    load_case_customers,
+    shown_customer,
+)
 from app.services.cpor.case_margin import build_case_margin
 from app.services.cpor.claim_evidence_apply import apply_claim_evidence_to_case
 from app.services.cpor.cost_suggestion import (
@@ -54,6 +65,14 @@ from app.services.cpor.line_file_values import (
     not_in_file,
     split_file_marks,
 )
+from app.services.cpor.line_void import (
+    LineVoidRefused,
+    can_void,
+    get_line,
+    lines_with_voided,
+    restore_line,
+    void_line,
+)
 from app.services.cpor.line_window import default_line_window, follow_case_window
 from app.services.cpor.pivot import build_case_pivot
 from app.services.cpor.norms_and_comparable import build_comparable_cases, build_support_norms
@@ -71,7 +90,7 @@ from app.services.store_dc.stock_actions import (
 from app.services.cpor.portfolio_intelligence import build_portfolio_intelligence
 from app.services.cpor.settlement_book_read import build_settlement_book_read_model
 from app.services.cpor.support_bias import build_support_bias
-from app.services.cpor.payment_recon import load_payment_recon_by_case_id
+from app.services.cpor.payment_recon import load_payment_recon_by_case_id, shown_as_customer
 from app.services.cpor.promo_load_recon import build_promo_load_recon
 from app.services.cpor.promotion_type_vocab import (
     CPOR_CASE_STATUS_SET,
@@ -238,13 +257,17 @@ def _line_flags(line: CporCaseLine) -> list[str]:
     return flags
 
 
-def _line_json(line: CporCaseLine, product: DimProduct | None = None) -> dict[str, Any]:
+def _line_json(
+    line: CporCaseLine, product: DimProduct | None = None, customer_name: str | None = None
+) -> dict[str, Any]:
     flags = _line_flags(line)
     line_ws = getattr(line, "window_start", None)
     line_we = getattr(line, "window_end", None)
     return {
         "id": line.id,
         "case_id": line.case_id,
+        "customer_id": getattr(line, "customer_id", None),
+        "customer_name": customer_name,
         "product_id": line.product_id,
         "product_sku": product.sku if product else None,
         "product_sales_model_name": product.sales_model_name if product else None,
@@ -279,9 +302,18 @@ def _line_json(line: CporCaseLine, product: DimProduct | None = None) -> dict[st
     }
 
 
+def _voided_line_json(line: CporCaseLine, product: DimProduct | None, customer_name: str | None) -> dict[str, Any]:
+    return {
+        **_line_json(line, product, customer_name),
+        "voided_at": line.voided_at.isoformat() if line.voided_at else None,
+        "voided_by": line.voided_by,
+        "void_reason": line.void_reason,
+    }
+
+
 def _import_review(session: Session, case: CporCase) -> list[str]:
     """What the last historical import asked a person to look at on this case."""
-    if case.origin != "historical_import":
+    if getattr(case, "origin", None) != "historical_import" or cases_with_hidden_lines(session, [case.id]):
         return []
     payload = session.scalar(
         select(CporCaseEvent.payload_json)
@@ -296,9 +328,12 @@ def _case_json(
     case: CporCase,
     *,
     customer: DimCustomer | None = None,
+    customers: list[dict[str, Any]] | None = None,
     lines: list[dict] | None = None,
     include_lines: bool = False,
 ) -> dict[str, Any]:
+    """``customers``: everyone on the case with their share. ``customer_name`` and ``customer_code``
+    then name them all, so no screen shows only the first."""
     ttl_zar = None
     ttl_usd = None
     if lines:
@@ -347,6 +382,8 @@ def _case_json(
         "origin": getattr(case, "origin", None) or "native",
         **fx_fields_json(case),
     }
+    if customers:
+        out.update(shown_customer(customers), customers=customers)
     if include_lines and lines is not None:
         out["lines"] = lines
         all_flags: list[str] = []
@@ -377,34 +414,25 @@ def _last_claim_sale_by_case_id(session: Session, case_ids: list[int]) -> dict[i
     return {int(cid): d for cid, d in rows if d is not None}
 
 
-def _case_line_aggregates(session: Session, case_ids: list[int]) -> dict[int, dict[str, Any]]:
-    """Set-based line totals for the list view.
+def _case_line_aggregates(customers_by: dict[int, list[dict[str, Any]]]) -> dict[int, dict[str, Any]]:
+    """Line totals for the list view: the sum of each customer's share.
 
     List support must be the waterfall sum of ``cpor_case_line.ttl_support`` — the same figure
     the case workspace shows — never payment-recon ``owed_amount``.
     """
-    if not case_ids:
-        return {}
-    rows = session.execute(
-        select(
-            CporCaseLine.case_id,
-            func.count(CporCaseLine.id),
-            func.sum(CporCaseLine.estimate_qty),
-            func.sum(CporCaseLine.ttl_support),
-            func.sum(CporCaseLine.ttl_support_usd),
-        )
-        .where(CporCaseLine.case_id.in_(case_ids))
-        .group_by(CporCaseLine.case_id)
-    ).all()
-    out: dict[int, dict[str, Any]] = {}
-    for case_id, n_lines, est, ttl, ttl_usd in rows:
-        out[int(case_id)] = {
-            "line_count": int(n_lines or 0),
-            "estimate_qty_sum": float(est) if est is not None else None,
-            "ttl_support": float(ttl) if ttl is not None else None,
-            "ttl_support_usd": float(ttl_usd) if ttl_usd is not None else None,
+    def total(shares: list[dict[str, Any]], key: str) -> float | None:
+        given = [c[key] for c in shares if c[key] is not None]
+        return sum(given) if given else None
+
+    return {
+        case_id: {
+            "line_count": sum(c["line_count"] for c in shares),
+            "estimate_qty_sum": total(shares, "estimate_qty"),
+            "ttl_support": total(shares, "ttl_support_zar"),
+            "ttl_support_usd": total(shares, "ttl_support_usd"),
         }
-    return out
+        for case_id, shares in customers_by.items()
+    }
 
 
 def _status_counts(
@@ -430,11 +458,19 @@ def _status_counts(
     if promotion_family is not None:
         stmt = stmt.where(CporCase.promotion_type.in_(_family_types_or_400(promotion_family)))
         if _plain_param(reporting_only, False) is True:
-            stmt = stmt.join(DimCustomer, DimCustomer.id == CporCase.customer_id).join(
-                CustomerReportConfig, CustomerReportConfig.customer_id == DimCustomer.id
-            ).where(*reporting_customer_clauses())
+            stmt = stmt.where(_where_reporting_customer())
     rows = session.execute(stmt.group_by(CporCase.status)).all()
     return {str(status): int(n) for status, n in rows}
+
+
+def _where_reporting_customer() -> Any:
+    """One of the case's customers sends sales reports."""
+    reporting = (
+        select(DimCustomer.id)
+        .join(CustomerReportConfig, CustomerReportConfig.customer_id == DimCustomer.id)
+        .where(*reporting_customer_clauses())
+    )
+    return case_of_customers(lambda column: column.in_(reporting))
 
 
 def _plain_param(value: Any, default: Any) -> Any:
@@ -499,13 +535,72 @@ def _load_case(session: Session, case_id: int, user: dict | None = None) -> Cpor
         raise HTTPException(status_code=404, detail="CPOR case not found")
     if user is not None and (case.tenant_id or "default") != tenant_id_from_user(user):
         raise HTTPException(status_code=404, detail="CPOR case not found")
+    if not case_visible(session, case):
+        raise HTTPException(status_code=404, detail="CPOR case not found")
     return case
+
+
+def _load_line(session: Session, case: CporCase, line_id: int) -> CporCaseLine:
+    """A live line of this case that this person may see."""
+    line = session.get(CporCaseLine, line_id)
+    if not line or line.case_id != case.id or not line_visible(line):
+        raise HTTPException(status_code=404, detail="Line not found")
+    return line
+
+
+def _customer_name(session: Session, line: CporCaseLine) -> str | None:
+    return session.scalar(select(DimCustomer.name).where(DimCustomer.id == getattr(line, "customer_id", None)))
+
+
+def _case_detail(session: Session, case: CporCase) -> dict[str, Any]:
+    """One case with its lines, as this person sees it. Voided lines come apart: they count nowhere."""
+    with account_view():
+        every = lines_with_voided(session, case.id)
+        customers = load_case_customers(session, [case], lines=every)[int(case.id)]
+        names = {c["customer_id"]: c["customer_name"] for c in customers}
+        missing = {int(ln.customer_id) for ln in every} - set(names)
+        if missing:  # a customer whose lines are all voided
+            names.update(
+                session.execute(select(DimCustomer.id, DimCustomer.name).where(DimCustomer.id.in_(missing))).all()
+            )
+        pmap = _products_map(session, [int(ln.product_id) for ln in every])
+        line_jsons = [
+            {
+                **_line_json(ln, pmap.get(int(ln.product_id)), names.get(ln.customer_id)),
+                "cancelled_in_file": ln.file_status == "cancelled",
+            }
+            for ln in every
+            if ln.voided_at is None
+        ]
+        out = _case_json(case, customers=customers, lines=line_jsons, include_lines=True)
+        out["voided_lines"] = [
+            _voided_line_json(ln, pmap.get(int(ln.product_id)), names.get(ln.customer_id))
+            for ln in every
+            if ln.voided_at is not None
+        ]
+        out["can_void_lines"] = can_void(case)
+        basis = load_evidence_basis_by_case(session, [case]).get(int(case.id), EVIDENCE_NONE)
+        out["evidence_basis"] = basis
+        out["settle_readiness"] = build_settle_readiness(
+            case,
+            claim_row_count=load_claim_counts_by_case_id(session, [case.id]).get(int(case.id), 0),
+            open_assumption_count=sum(
+                1 for lj in line_jsons if count_open_assumptions_from_line_flags(lj.get("flags") or []) > 0
+            ),
+            evidence_basis=basis,
+        )
+        out["import_review"] = _import_review(session, case)
+        return out
 
 
 def _products_map(session: Session, product_ids: list[int]) -> dict[int, DimProduct]:
     if not product_ids:
         return {}
-    rows = session.scalars(select(DimProduct).where(DimProduct.id.in_(product_ids))).all()
+    # What a line shows. A product record has many more columns.
+    shown = load_only(
+        DimProduct.sku, DimProduct.name, DimProduct.sales_model_name, DimProduct.product_line, DimProduct.business_unit
+    )
+    rows = session.scalars(select(DimProduct).options(shown).where(DimProduct.id.in_(product_ids))).all()
     return {int(p.id): p for p in rows}
 
 
@@ -517,7 +612,7 @@ def _run_drift_check(session: Session, case: CporCase, actor: str | None, user: 
     for line in lines:
         fresh = suggest_cost_basis(
             session,
-            customer_id=case.customer_id,
+            customer_id=line_customer_id(line, case),
             product_id=line.product_id,
             as_of=as_of,
             exclude_case_id=case.id,
@@ -576,8 +671,19 @@ class CasePatch(BaseModel):
     notes: str | None = None
 
 
+class VoidLineBody(BaseModel):
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+class RestoreLineBody(BaseModel):
+    reason: str | None = Field(default=None, max_length=2000)
+
+
 class LineCreate(BaseModel):
     product_id: int
+    customer_id: int | None = Field(
+        default=None, description="One of the case's customers. Default: the case's first customer."
+    )
     distributor_id: int | None = None
     pod_quarter: str | None = None
     srp: float
@@ -672,7 +778,7 @@ def _apply_case_filters(
 ) -> Any:
     """The case-list filters, shared by the list and the exact-count endpoint so they cannot drift.
 
-    ``stmt`` must already join ``DimCustomer`` (the ``q`` filter reads the customer name and code).
+    A customer filter keeps a case when any of its lines is that customer's.
     ``promotion_family`` keeps only that family's stored types (``promotion_type_vocab.PROMOTION_FAMILIES``);
     an unknown family is a 400. ``open_only`` keeps open statuses, current (not replaced) cases whose
     window has not ended before ``today`` (server date when not given).
@@ -689,7 +795,7 @@ def _apply_case_filters(
             raise HTTPException(status_code=400, detail=f"Unknown status={status}")
         stmt = stmt.where(CporCase.status == status)
     if customer_id is not None:
-        stmt = stmt.where(CporCase.customer_id == customer_id)
+        stmt = stmt.where(case_of_customer(customer_id))
     if distributor_id is not None:
         stmt = stmt.where(
             exists(
@@ -729,16 +835,16 @@ def _apply_case_filters(
         stmt = stmt.where(CporCase.window_start <= window_to)
     if q and q.strip():
         needle = f"%{q.strip()}%"
+        named = select(DimCustomer.id).where(or_(DimCustomer.code.ilike(needle), DimCustomer.name.ilike(needle)))
         stmt = stmt.where(
-            (CporCase.case_code.ilike(needle))
-            | (CporCase.case_name.ilike(needle))
-            | (DimCustomer.code.ilike(needle))
-            | (DimCustomer.name.ilike(needle))
+            or_(
+                CporCase.case_code.ilike(needle),
+                CporCase.case_name.ilike(needle),
+                case_of_customers(lambda column: column.in_(named)),
+            )
         )
     if _plain_param(reporting_only, False) is True:
-        stmt = stmt.join(CustomerReportConfig, CustomerReportConfig.customer_id == DimCustomer.id).where(
-            *reporting_customer_clauses()
-        )
+        stmt = stmt.where(_where_reporting_customer())
     if _plain_param(official_promotion_types, False) is True:
         names = tenant_promotion_types(tenant_id)
         if names:
@@ -821,8 +927,7 @@ def list_cases(
     """
     with SessionLocal() as session:
         stmt = (
-            select(CporCase, DimCustomer)
-            .join(DimCustomer, DimCustomer.id == CporCase.customer_id)
+            select(CporCase)
             .where(where_tenant(CporCase.tenant_id, user))
             .order_by(CporCase.id.desc())
         )
@@ -854,13 +959,12 @@ def list_cases(
         else:
             total = None
 
-        rows = session.execute(stmt).all()
-        cases = [case for case, _ in rows]
-        cust_map = {cust.id: cust for _, cust in rows}
-        recon_by = load_payment_recon_by_case_id(session, cases, customers=cust_map)
+        cases = list(session.scalars(stmt).all())
+        customers_by = load_case_customers(session, cases)
+        recon_by = load_payment_recon_by_case_id(session, cases)
         readiness_by = load_settle_readiness_by_case_id(session, cases)
         basis_by = load_evidence_basis_by_case(session, cases)
-        line_agg = _case_line_aggregates(session, [c.id for c in cases])
+        line_agg = _case_line_aggregates(customers_by)
         claim_sale_by = _last_claim_sale_by_case_id(session, [c.id for c in cases])
         status_counts = _status_counts(
             session, user, promotion_family=promotion_family, reporting_only=reporting_only
@@ -869,11 +973,11 @@ def list_cases(
         review_queue_count = _review_queue_count(session, user)
 
         out = []
-        for case, cust in rows:
+        for case in cases:
             # List view: do not N+1 load every case line into JSON.
             # Support totals come from a set-based line aggregate (same grain as the workspace).
             # Owed/paid/outstanding stay on the payment-recon fields — they are not support.
-            row = _case_json(case, customer=cust, lines=None, include_lines=False)
+            row = _case_json(case, customers=customers_by[int(case.id)])
             recon = recon_by.get(case.id) or {}
             agg = line_agg.get(case.id) or {}
             row["line_count"] = int(agg.get("line_count") or 0)
@@ -950,7 +1054,6 @@ def count_cases(
         stmt = (
             select(CporCase.status, func.count())
             .select_from(CporCase)
-            .join(DimCustomer, DimCustomer.id == CporCase.customer_id)
             .where(where_tenant(CporCase.tenant_id, user))
             .where(CporCase.superseded_by_case_id.is_(None))
             .group_by(CporCase.status)
@@ -1049,27 +1152,7 @@ def create_case(
 def get_case(case_id: int, user: dict = Depends(get_current_user)):
     with SessionLocal() as session:
         case = _load_case(session, case_id, user=user)
-        cust = session.get(DimCustomer, case.customer_id)
-        lines = session.scalars(select(CporCaseLine).where(CporCaseLine.case_id == case.id)).all()
-        pmap = _products_map(session, [int(l.product_id) for l in lines])
-        line_jsons = [_line_json(l, pmap.get(int(l.product_id))) for l in lines]
-        claim_count = load_claim_counts_by_case_id(session, [case.id]).get(int(case.id), 0)
-        open_assumptions = sum(
-            1
-            for lj in line_jsons
-            if count_open_assumptions_from_line_flags(lj.get("flags") or []) > 0
-        )
-        out = _case_json(case, customer=cust, lines=line_jsons, include_lines=True)
-        basis = load_evidence_basis_by_case(session, [case]).get(int(case.id), EVIDENCE_NONE)
-        out["evidence_basis"] = basis
-        out["settle_readiness"] = build_settle_readiness(
-            case,
-            claim_row_count=claim_count,
-            open_assumption_count=open_assumptions,
-            evidence_basis=basis,
-        )
-        out["import_review"] = _import_review(session, case)
-        return out
+        return _case_detail(session, case)
 
 
 @router.get("/cases/{case_id}/margin")
@@ -1176,25 +1259,7 @@ def patch_case(
             recompute_report = recompute_case(session, case, actor=actor)
         session.commit()
         session.refresh(case)
-        cust = session.get(DimCustomer, case.customer_id)
-        lines = session.scalars(select(CporCaseLine).where(CporCaseLine.case_id == case.id)).all()
-        pmap = _products_map(session, [int(l.product_id) for l in lines])
-        line_jsons = [_line_json(l, pmap.get(int(l.product_id))) for l in lines]
-        claim_count = load_claim_counts_by_case_id(session, [case.id]).get(int(case.id), 0)
-        open_assumptions = sum(
-            1
-            for lj in line_jsons
-            if count_open_assumptions_from_line_flags(lj.get("flags") or []) > 0
-        )
-        out = _case_json(case, customer=cust, lines=line_jsons, include_lines=True)
-        basis = load_evidence_basis_by_case(session, [case]).get(int(case.id), EVIDENCE_NONE)
-        out["evidence_basis"] = basis
-        out["settle_readiness"] = build_settle_readiness(
-            case,
-            claim_row_count=claim_count,
-            open_assumption_count=open_assumptions,
-            evidence_basis=basis,
-        )
+        out = _case_detail(session, case)
         if recompute_report:
             out["recompute"] = recompute_report
         return out
@@ -1286,8 +1351,8 @@ def supersede_case_endpoint(
         )
         session.commit()
         session.refresh(loser)
-        cust = session.get(DimCustomer, loser.customer_id)
-        out = _case_json(loser, customer=cust)
+        with account_view():
+            out = _case_json(loser, customers=load_case_customers(session, [loser])[int(loser.id)])
         out["supersession"] = result
         return out
 
@@ -1309,8 +1374,8 @@ def restore_supersede_case(
         )
         session.commit()
         session.refresh(case)
-        cust = session.get(DimCustomer, case.customer_id)
-        out = _case_json(case, customer=cust)
+        with account_view():
+            out = _case_json(case, customers=load_case_customers(session, [case])[int(case.id)])
         out["supersession"] = result
         return out
 
@@ -1343,10 +1408,15 @@ def create_line(
         if not prod:
             raise HTTPException(status_code=400, detail=f"Unknown product_id={body.product_id}")
 
+        customer_id = body.customer_id if body.customer_id is not None else int(case.customer_id)
+        on_case = {c["customer_id"] for c in load_case_customers(session, [case])[int(case.id)]}
+        if customer_id not in on_case | {int(case.customer_id)}:
+            raise HTTPException(status_code=400, detail=f"customer_id={customer_id} is not on this case")
+
         margin = body.dealer_margin_pct
         margin_source = "manual_override"
         if margin is None:
-            default_m, src = resolve_default_margin(session, case.customer_id)
+            default_m, src = resolve_default_margin(session, customer_id)
             if default_m is None:
                 raise HTTPException(
                     status_code=400,
@@ -1363,7 +1433,7 @@ def create_line(
         if cost_basis is not None and (cost_source == "manual" or body.accept_cost_suggestion is False):
             sug = suggest_cost_basis(
                 session,
-                customer_id=case.customer_id,
+                customer_id=customer_id,
                 product_id=body.product_id,
                 as_of=as_of,
                 exclude_case_id=case.id,
@@ -1374,7 +1444,7 @@ def create_line(
         elif body.accept_cost_suggestion:
             sug = suggest_cost_basis(
                 session,
-                customer_id=case.customer_id,
+                customer_id=customer_id,
                 product_id=body.product_id,
                 as_of=as_of,
                 exclude_case_id=case.id,
@@ -1389,6 +1459,7 @@ def create_line(
 
         line = CporCaseLine(
             case_id=case.id,
+            customer_id=customer_id,
             product_id=body.product_id,
             distributor_id=body.distributor_id,
             pod_quarter=body.pod_quarter,
@@ -1425,7 +1496,7 @@ def create_line(
         )
         session.commit()
         session.refresh(line)
-        return _line_json(line, prod)
+        return _line_json(line, prod, _customer_name(session, line))
 
 
 @router.patch("/cases/{case_id}/lines/{line_id}")
@@ -1440,9 +1511,7 @@ def patch_line(
         case = _load_case(session, case_id)
         if case.status not in EDITABLE_STATUSES:
             raise HTTPException(status_code=409, detail=f"Lines not editable in status={case.status}")
-        line = session.get(CporCaseLine, line_id)
-        if not line or line.case_id != case.id:
-            raise HTTPException(status_code=404, detail="Line not found")
+        line = _load_line(session, case, line_id)
         data = body.model_dump(exclude_unset=True)
         if not data:
             raise HTTPException(status_code=400, detail="No fields to update")
@@ -1452,7 +1521,7 @@ def patch_line(
             line.cost_source = data.get("cost_source") or "manual"
             sug = suggest_cost_basis(
                 session,
-                customer_id=case.customer_id,
+                customer_id=line_customer_id(line, case),
                 product_id=line.product_id,
                 as_of=case.created_at.date() if case.created_at else date.today(),
                 exclude_case_id=case.id,
@@ -1485,7 +1554,7 @@ def patch_line(
         session.commit()
         session.refresh(line)
         prod = session.get(DimProduct, line.product_id)
-        return _line_json(line, prod)
+        return _line_json(line, prod, _customer_name(session, line))
 
 
 @router.get("/cases/{case_id}/cip-quantities")
@@ -1534,37 +1603,54 @@ def post_cip_quantities(case_id: int, user: dict = Depends(_require_cpor_planner
         return result
 
 
+def _void_or_restore(case_id: int, line_id: int, user: dict, change: Any) -> dict[str, Any]:
+    with SessionLocal() as session:
+        case = _load_case(session, case_id, user)
+        line = get_line(session, case, line_id)
+        if line is None or not line_visible(line):
+            raise HTTPException(status_code=404, detail="Line not found")
+        try:
+            change(session, case, line)
+        except LineVoidRefused as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        session.commit()
+        return _case_detail(session, case)
+
+
 @router.post("/cases/{case_id}/lines/{line_id}/void")
-def void_line(
+def void_case_line(
     case_id: int,
     line_id: int,
+    body: VoidLineBody,
     user: dict = Depends(_require_cpor_planner),
 ):
-    """Soft-remove: zero estimate + remark; no hard delete. Row retained."""
-    actor = _actor(user)
-    with SessionLocal() as session:
-        case = _load_case(session, case_id)
-        if case.status not in EDITABLE_STATUSES:
-            raise HTTPException(status_code=409, detail=f"Lines not editable in status={case.status}")
-        line = session.get(CporCaseLine, line_id)
-        if not line or line.case_id != case.id:
-            raise HTTPException(status_code=404, detail="Line not found")
-        line.estimate_qty = 0
-        line.cap_qty = 0
-        line.remark = (line.remark or "") + " [voided]"
-        recompute_case_line(session, line, case=case, write_event=False)
-        _record_event(
-            session,
-            case_id=case.id,
-            event_type="line_voided",
-            actor=actor,
-            payload={"line_id": line.id},
-            user=user,
-        )
-        session.commit()
-        session.refresh(line)
-        prod = session.get(DimProduct, line.product_id)
-        return _line_json(line, prod)
+    """Take a line out. It counts nowhere, keeps its figures, and shows who, when and why."""
+    return _void_or_restore(
+        case_id,
+        line_id,
+        user,
+        lambda session, case, line: void_line(
+            session, case, line, reason=body.reason, actor=_actor(user), trail=_actor_trail(user)
+        ),
+    )
+
+
+@router.post("/cases/{case_id}/lines/{line_id}/restore")
+def restore_case_line(
+    case_id: int,
+    line_id: int,
+    body: RestoreLineBody | None = None,
+    user: dict = Depends(_require_cpor_planner),
+):
+    """Put a voided line back with the figures it had."""
+    return _void_or_restore(
+        case_id,
+        line_id,
+        user,
+        lambda session, case, line: restore_line(
+            session, case, line, reason=body.reason if body else None, actor=_actor(user), trail=_actor_trail(user)
+        ),
+    )
 
 
 @router.post("/cases/{case_id}/lines/{line_id}/split-layers", status_code=201)
@@ -1580,9 +1666,7 @@ def split_layers(
         case = _load_case(session, case_id)
         if case.status not in EDITABLE_STATUSES:
             raise HTTPException(status_code=409, detail=f"Lines not editable in status={case.status}")
-        src = session.get(CporCaseLine, line_id)
-        if not src or src.case_id != case.id:
-            raise HTTPException(status_code=404, detail="Line not found")
+        src = _load_line(session, case, line_id)
         created = []
         for layer in body.layers:
             pq = layer.get("pod_quarter")
@@ -1590,6 +1674,8 @@ def split_layers(
                 raise HTTPException(status_code=400, detail="Each layer requires pod_quarter")
             new_line = CporCaseLine(
                 case_id=case.id,
+                customer_id=src.customer_id,
+                split_no=src.split_no,
                 product_id=src.product_id,
                 distributor_id=layer.get("distributor_id", src.distributor_id),
                 pod_quarter=str(pq),
@@ -1657,13 +1743,12 @@ def recompute(case_id: int, user: dict = Depends(_require_cpor_planner)):
 def cost_suggest(case_id: int, line_id: int):
     with SessionLocal() as session:
         case = _load_case(session, case_id)
-        line = session.get(CporCaseLine, line_id)
-        if not line or line.case_id != case.id:
-            raise HTTPException(status_code=404, detail="Line not found")
+        line = _load_line(session, case, line_id)
+        customer_id = line_customer_id(line, case)
         as_of = case.created_at.date() if case.created_at else date.today()
         sug = suggest_sellthrough_mac(
             session,
-            customer_id=case.customer_id,
+            customer_id=customer_id,
             product_id=line.product_id,
             tenant_id=case.tenant_id or "default",
         )
@@ -1672,7 +1757,7 @@ def cost_suggest(case_id: int, line_id: int):
             cost_source=line.cost_source,
             cost_evidence=line.cost_evidence_json,
             cost_basis=line.cost_basis,
-            customer_id=case.customer_id,
+            customer_id=customer_id,
             product_id=line.product_id,
             as_of=as_of,
         )
@@ -1691,7 +1776,7 @@ def cost_suggest(case_id: int, line_id: int):
             # D-062 check on stored cost: customer SOH from CST (BACKLOG-135), never an input.
             "soh_check": customer_soh_check(
                 session,
-                customer_id=case.customer_id,
+                customer_id=customer_id,
                 product_id=line.product_id,
                 as_of=as_of,
                 derived_mac=line.cost_basis,
@@ -1705,6 +1790,8 @@ def cost_suggest(case_id: int, line_id: int):
 def list_events(case_id: int):
     with SessionLocal() as session:
         _load_case(session, case_id)
+        # An event may name another customer's lines or figures: then its details stay out.
+        hidden = bool(cases_with_hidden_lines(session, [case_id]))
         rows = session.scalars(
             select(CporCaseEvent).where(CporCaseEvent.case_id == case_id).order_by(CporCaseEvent.id.asc())
         ).all()
@@ -1714,7 +1801,7 @@ def list_events(case_id: int):
                 "case_id": e.case_id,
                 "event_type": e.event_type,
                 "actor": e.actor,
-                "payload_json": e.payload_json,
+                "payload_json": None if hidden else e.payload_json,
                 "created_at": e.created_at.isoformat() if e.created_at else None,
             }
             for e in rows
@@ -1930,11 +2017,7 @@ def transition_case(
         # Fix payload 'from' — we already mutated status; re-read from event is fine for U3
         session.commit()
         session.refresh(case)
-        cust = session.get(DimCustomer, case.customer_id)
-        lines = session.scalars(select(CporCaseLine).where(CporCaseLine.case_id == case.id)).all()
-        pmap = _products_map(session, [int(l.product_id) for l in lines])
-        line_jsons = [_line_json(l, pmap.get(int(l.product_id))) for l in lines]
-        out = _case_json(case, customer=cust, lines=line_jsons, include_lines=True)
+        out = _case_detail(session, case)
         out["drifts"] = drifts
         out["budget_gate"] = evaluate_money_position(session, case_id=case.id, include_this_case=True)
         return out
@@ -2015,6 +2098,7 @@ def cpor_support_bias(
 def cpor_promo_load_recon(case_id: int) -> dict[str, Any]:
     """BACKLOG-093: CST vs approved case terms (promo load). Not settlement claim recon."""
     with SessionLocal() as session:
+        _load_case(session, case_id)
         try:
             return build_promo_load_recon(session, case_id)
         except ValueError as exc:
@@ -2029,9 +2113,9 @@ def cpor_payment_recon(
     """BACKLOG-092: paid vs owed. Owed = line ttl_support; paid = mapped evidence."""
     with SessionLocal() as session:
         case = _load_case(session, case_id, user)
-        cust = session.get(DimCustomer, case.customer_id)
+        customers = load_case_customers(session, [case])[int(case.id)]
         recon = load_payment_recon_by_case_id(
-            session, [case], customers={case.customer_id: cust} if cust else None
+            session, [case], customers={case.customer_id: shown_as_customer(customers)}
         )
         return recon[case.id]
 
@@ -2402,7 +2486,8 @@ async def import_claim_evidence(
             user=user,
         )
         session.commit()
-        consolidation = build_settlement_consolidation(session, case_id)
+        with account_view():
+            consolidation = build_settlement_consolidation(session, case_id)
         return {"import": result, "rollup": rollup, "settlement": consolidation}
 
 
@@ -2416,7 +2501,8 @@ def post_settlement_rollup(
         _load_case(session, case_id)
         rollup = rollup_result_qty_from_claims(session, case_id, actor=actor)
         session.commit()
-        return {"rollup": rollup, "settlement": build_settlement_consolidation(session, case_id)}
+        with account_view():
+            return {"rollup": rollup, "settlement": build_settlement_consolidation(session, case_id)}
 
 
 @router.get("/meta/lifecycle")

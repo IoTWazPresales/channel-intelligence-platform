@@ -382,7 +382,7 @@ def test_review_batch_endpoint_rejects_unavailable_targets_and_updates_summary(c
     assert result["candidate_snapshot"]["customer"][0]["token"] == name + " branch"
 
 
-def test_block_mixed_customers_reversed_and_unconfirmed_staged_product():
+def test_block_reversed_dates_and_unconfirmed_staged_product():
     from datetime import date
     from app.services.cpor.historical_import.resolve import historical_case_blockers
 
@@ -392,7 +392,7 @@ def test_block_mixed_customers_reversed_and_unconfirmed_staged_product():
                   window_start=first.window_end, window_end=first.window_start)
     assert historical_case_blockers([first], set()) == []
     assert historical_case_blockers([first, second], {("X", 7)}) == [
-        "multiple_customers", "previous_product_mapping", "reversed_window"
+        "previous_product_mapping", "reversed_window"  # two customers do not hold a case
     ]
 
 

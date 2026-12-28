@@ -1,12 +1,27 @@
 import type { SettleReadiness } from '@/features/cpor/fxDisplay';
 
+/** One customer's part of a case. The parts add up to the case. */
+export type CaseCustomerShare = {
+  customer_id: number;
+  customer_code: string | null;
+  customer_name: string | null;
+  line_count: number;
+  estimate_qty: number | null;
+  result_qty: number | null;
+  ttl_support_zar: number | null;
+  ttl_support_usd: number | null;
+  ttl_result: number | null;
+};
+
 export type CporCaseListRow = {
   id: number;
   case_code: string;
   case_name?: string | null;
   customer_id?: number;
   customer_code: string | null;
+  /** Every customer of the case, joined. */
   customer_name: string | null;
+  customers?: CaseCustomerShare[];
   promotion_type: string;
   window_start: string | null;
   window_end: string | null;
@@ -58,6 +73,10 @@ export type CporCasesPage = {
 
 export type CporCaseLine = {
   id: number;
+  customer_id?: number;
+  customer_name?: string | null;
+  /** The file says this row is cancelled. It is on the case beside rows that are not. */
+  cancelled_in_file?: boolean;
   product_id: number;
   product_sku: string | null;
   product_name: string | null;
@@ -78,7 +97,16 @@ export type CporCaseLine = {
   flags: string[];
 };
 
+export type CporVoidedLine = CporCaseLine & {
+  voided_at: string | null;
+  voided_by: string | null;
+  void_reason: string | null;
+};
+
 export type CporCaseDetail = {
+  customers?: CaseCustomerShare[];
+  voided_lines?: CporVoidedLine[];
+  can_void_lines?: boolean;
   id: number;
   case_code: string;
   case_name?: string | null;

@@ -14,18 +14,22 @@ from sqlalchemy import (
     CheckConstraint,
     Date,
     DateTime,
+    FetchedValue,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
+from app.db.case_line_scope import install_case_line_scope
 
 
 class CporCase(Base, TimestampMixin):
@@ -87,26 +91,40 @@ class CporCase(Base, TimestampMixin):
 class CporCaseLine(Base, TimestampMixin):
     __tablename__ = "cpor_case_line"
     # BACKLOG-137 / D-058: window_start is in the grain so a superseded line and its
-    # successor (same SKU, later week-aligned window) can both be stored.
+    # successor (same SKU, later week-aligned window) can both be stored. A voided line gives up
+    # its place in the key.
     __table_args__ = (
-        UniqueConstraint(
+        Index(
+            "uq_cpor_case_line_grain",
             "case_id",
             "product_id",
             "distributor_id",
             "pod_quarter",
             "window_start",
-            name="uq_cpor_case_line_grain",
+            "split_no",
+            unique=True,
+            postgresql_where=text("voided_at IS NULL"),
         ),
         CheckConstraint("window_end >= window_start", name="window_order"),
+        CheckConstraint(
+            "voided_at IS NULL OR (voided_by IS NOT NULL AND void_reason IS NOT NULL)", name="void_record"
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     case_id: Mapped[int] = mapped_column(ForeignKey("cpor_case.id"), nullable=False, index=True)
+    # The customer of this line. Left out on insert, the database takes the case's customer.
+    customer_id: Mapped[int] = mapped_column(
+        ForeignKey("dim_customer.id"), FetchedValue(), nullable=False, index=True
+    )
     product_id: Mapped[int] = mapped_column(ForeignKey("dim_product.id"), nullable=False, index=True)
     distributor_id: Mapped[int | None] = mapped_column(
         ForeignKey("dim_distributor.id"), nullable=True, index=True
     )
     pod_quarter: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # 0 for a line made in CIP. The historical import numbers the lines that share the key but differ
+    # in another figure or in customer (``case_rules.build_line_plans``).
+    split_no: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     # Effective window (Mon–Sun weeks; see services/cpor/line_window.py). Creation
     # defaults to the case window; a non-aligned window is flagged, never pro-rated.
     window_start: Mapped[date] = mapped_column(Date, nullable=False)
@@ -140,6 +158,15 @@ class CporCaseLine(Base, TimestampMixin):
     source_snapshot_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True, deferred=True)
     # Columns the imported file left empty (see ``services/cpor/line_file_values.py``).
     not_in_file: Mapped[list | None] = column_property(source_snapshot_json["not_in_file"])
+    # The status of the line's own file rows. Read only when asked for, as the record is large.
+    file_status: Mapped[str | None] = column_property(
+        source_snapshot_json[("source_rows", "0", "lifecycle_status")].astext, deferred=True
+    )
+    # Taken out by a person: the row and its figures stay, and nothing counts it
+    # (``db/case_line_scope.py``, ``services/cpor/line_void.py``).
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    voided_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    void_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     case: Mapped["CporCase"] = relationship("CporCase", back_populates="lines")
 
@@ -179,3 +206,6 @@ class CporClaimEvidenceLine(Base, TimestampMixin):
     unit_price: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
     raw_source_row: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     source_key: Mapped[str] = mapped_column(String(256), nullable=False)
+
+
+install_case_line_scope(CporCase, CporCaseLine)

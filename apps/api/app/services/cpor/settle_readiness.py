@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporCaseLine, CporClaimEvidenceLine
 
@@ -96,18 +96,13 @@ def load_open_assumption_counts_by_case_id(session: Session, case_ids: list[int]
     if not case_ids:
         return {}
     # Assumption flags use distributor, cost basis, and cost evidence only.
-    lines = session.scalars(
-        select(CporCaseLine)
-        .options(
-            load_only(
-                CporCaseLine.id,
-                CporCaseLine.case_id,
-                CporCaseLine.distributor_id,
-                CporCaseLine.cost_basis,
-                CporCaseLine.cost_evidence_json,
-            )
-        )
-        .where(CporCaseLine.case_id.in_(case_ids))
+    lines = session.execute(
+        select(
+            CporCaseLine.case_id,
+            CporCaseLine.distributor_id,
+            CporCaseLine.cost_basis,
+            CporCaseLine.cost_evidence_json["flags"].label("flags"),
+        ).where(CporCaseLine.case_id.in_(case_ids))
     ).all()
     by_case: dict[int, int] = {cid: 0 for cid in case_ids}
     for line in lines:
@@ -116,8 +111,7 @@ def load_open_assumption_counts_by_case_id(session: Session, case_ids: list[int]
             flags.append("no_distributor")
         if line.cost_basis is None:
             flags.append("no_cost_basis")
-        ev = line.cost_evidence_json or {}
-        for f in ev.get("flags") or []:
+        for f in line.flags or []:
             if f not in flags:
                 flags.append(str(f))
         if count_open_assumptions_from_line_flags(flags) > 0:

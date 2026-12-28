@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import or_, select
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Session, load_only
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.cpor_payment import CporPaymentEvidence
 from app.models.dimensions import DimCustomer
+from app.services.cpor.case_customers import cases_with_hidden_lines, line_visible, shown_customer
 from app.services.cpor.pivot import is_voided_line
 
 PAID_STATUSES = frozenset({"paid", "processed", "closed"})
@@ -228,6 +230,12 @@ def compute_case_payment_recon(
     }
 
 
+def shown_as_customer(customers: list[dict[str, Any]]) -> SimpleNamespace:
+    """The case's customers in the shape ``compute_case_payment_recon`` reads: every name."""
+    shown = shown_customer(customers)
+    return SimpleNamespace(id=shown["customer_id"], code=shown["customer_code"], name=shown["customer_name"])
+
+
 def load_payment_recon_by_case_id(
     session: Session,
     cases: list[CporCase],
@@ -254,6 +262,7 @@ def load_payment_recon_by_case_id(
                     CporCaseLine.ttl_support,
                     CporCaseLine.ttl_support_usd,
                     CporCaseLine.remark,
+                    CporCaseLine.voided_at,
                     CporCaseLine.estimate_qty,
                 )
             )
@@ -290,6 +299,9 @@ def load_payment_recon_by_case_id(
         ev_by[cid].append(ev)
 
     cust_map = customers or {}
+    # Part of a shared case: only payments that name one of this person's customers.
+    for cid in cases_with_hidden_lines(session, ids):
+        ev_by[cid] = [ev for ev in ev_by.get(cid, []) if line_visible(ev)]
     out: dict[int, dict[str, Any]] = {}
     for case in cases:
         cust = cust_map.get(case.customer_id)

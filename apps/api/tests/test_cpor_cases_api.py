@@ -7,7 +7,6 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -208,17 +207,16 @@ def test_case_line_aggregates_use_ttl_support_not_owed():
     """I1: list support is the line waterfall sum, never payment-recon owed."""
     from app.api.v1.endpoints.cpor_cases import _case_line_aggregates
 
-    session = MagicMock()
-    session.execute.return_value.all.return_value = [
-        (41, 4, 1820, 368_640, None),
-    ]
-    out = _case_line_aggregates(session, [41, 99])
+    def share(n, planned, support):
+        return {"line_count": n, "estimate_qty": planned, "ttl_support_zar": support, "ttl_support_usd": None}
+
+    out = _case_line_aggregates({41: [share(3, 1800.0, 368_000.0), share(1, 20.0, 640.0)], 99: [share(0, None, None)]})
     assert out[41]["line_count"] == 4
     assert out[41]["estimate_qty_sum"] == 1820.0
     assert out[41]["ttl_support"] == 368_640.0
-    assert 99 not in out
-    empty = _case_line_aggregates(session, [])
-    assert empty == {}
+    assert out[41]["ttl_support_usd"] is None
+    assert out[99] == {"line_count": 0, "estimate_qty_sum": None, "ttl_support": None, "ttl_support_usd": None}
+    assert _case_line_aggregates({}) == {}
 
 
 def test_no_delete_route():

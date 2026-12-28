@@ -31,6 +31,7 @@ import { CporComparableCasesPanel } from '@/app/(app)/commercial-planner/cpor-ca
 import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
 import { DualMoney } from '@/features/cpor/DualMoney';
+import { CaseCustomersPanel, VoidedLinesPanel, VoidLineDialog } from '@/features/promotions-funding/CaseLineExtras';
 import { CaseMarginPanel } from '@/features/promotions-funding/CaseMarginPanel';
 import { PLANNER_CAPABILITIES } from '@/features/promotions-funding/capabilities';
 import { fmtCompact, fmtInt, fmtMoney, fmtPct } from '@/features/promotions-funding/format';
@@ -119,6 +120,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
   const router = useRouter();
   const qc = useQueryClient();
   const [selectedLine, setSelectedLine] = useState<number | null>(null);
+  const [voidLine, setVoidLine] = useState<CporCaseLine | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectComment, setRejectComment] = useState('');
@@ -151,6 +153,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
   const editable = !!data && EDITABLE.has(data.status);
   const ccy = (data?.currency_code ?? '').trim() || null;
   const lines = data?.lines ?? [];
+  const shared = (data?.customers?.length ?? 0) > 1;
   const line = lines.find((l) => l.id === selectedLine) ?? null;
   const support = data ? (data.ttl_support_zar ?? supportFromLines(lines)) : 0;
   const units = estimateQtyFromLines(lines);
@@ -319,10 +322,12 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
               </Typography>
               <Typography variant="caption" color="text.secondary">
                 {p.data.product_sku} · layer {p.data.pod_quarter ?? '—'}
+                {p.data.cancelled_in_file ? ' · cancelled in the file' : ''}
               </Typography>
             </Box>
           ) : null,
       },
+      ...(shared ? [{ field: 'customer_name' as const, headerName: 'Customer', minWidth: 130, flex: 0.8 }] : []),
       {
         field: 'srp',
         headerName: 'Promo SRP',
@@ -390,7 +395,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
         cellStyle: (p) => (((p.value as string[]) ?? []).length ? { color: theme.palette.warning.main } : null),
       },
     ],
-    [ccy, editable, theme],
+    [ccy, editable, shared, theme],
   );
 
   if (isLoading) {
@@ -628,6 +633,8 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
         </Typography>
       </Panel>
 
+      <CaseCustomersPanel customers={data.customers} currency={ccy} />
+
       <HeadlineStrip columns={5}>
         <HeadlineFigure
           label="Lines"
@@ -716,6 +723,8 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
                       {l.product_sku} · SRP {notInFile(l, 'srp') ?? fmtMoney(l.srp, ccy)}
+                      {shared && l.customer_name ? ` · ${l.customer_name}` : ''}
+                      {l.cancelled_in_file ? ' · cancelled in the file' : ''}
                     </Typography>
                     <Stack direction="row" spacing={2} sx={{ mt: 0.75 }}>
                       <Typography variant="caption">
@@ -750,6 +759,14 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
           </Box>
         )}
       </Panel>
+
+      <VoidedLinesPanel
+        caseId={caseId}
+        lines={data.voided_lines}
+        currency={ccy}
+        canRestore={Boolean(data.can_void_lines)}
+        showCustomer={shared || (data.voided_lines ?? []).some((l) => l.customer_id !== data.customer_id)}
+      />
 
       <CaseMarginPanel caseId={caseId} />
 
@@ -850,6 +867,18 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
         currency={ccy}
         caseId={caseId}
         onClose={() => setSelectedLine(null)}
+        onVoid={data.can_void_lines && line ? () => setVoidLine(line) : undefined}
+      />
+
+      <VoidLineDialog
+        caseId={caseId}
+        line={voidLine}
+        onClose={() => setVoidLine(null)}
+        onVoided={() => {
+          setVoidLine(null);
+          setSelectedLine(null);
+          setToast('Line voided. It is listed under Voided lines.');
+        }}
       />
 
       <Dialog open={endOpen} onClose={() => !transition.isPending && setEndOpen(false)} maxWidth="sm" fullWidth>
@@ -1063,6 +1092,7 @@ function LineEvidencePanel({
   currency,
   caseId,
   onClose,
+  onVoid,
 }: {
   line: CporCaseLine | null;
   suggestion?: CipQtyLine;
@@ -1071,6 +1101,7 @@ function LineEvidencePanel({
   currency: string | null;
   caseId: number;
   onClose: () => void;
+  onVoid?: () => void;
 }) {
   const { data: suggest } = useQuery({
     queryKey: ['cpor', 'cost-suggest', caseId, line?.id],
@@ -1120,7 +1151,18 @@ function LineEvidencePanel({
             ]
           : []
       }
-      footer={line ? <Button variant="outlined" size="small" onClick={onClose}>Close</Button> : null}
+      footer={
+        line ? (
+          <Stack direction="row" spacing={1}>
+            <Button variant="outlined" size="small" onClick={onClose}>Close</Button>
+            {onVoid ? (
+              <Button variant="outlined" size="small" color="error" onClick={onVoid} data-testid="void-line">
+                Void line…
+              </Button>
+            ) : null}
+          </Stack>
+        ) : null
+      }
     >
       {line ? (
         <Stack spacing={2.5}>
@@ -1130,6 +1172,7 @@ function LineEvidencePanel({
             </Typography>
             <KeyValueList
               items={[
+                ...(line.customer_name ? [{ k: 'Customer', v: line.customer_name }] : []),
                 { k: 'Promo SRP', v: notInFile(line, 'srp') ?? fmtMoney(line.srp, currency) },
                 { k: 'Dealer %', v: notInFile(line, 'dealer_margin_pct') ?? fmtPct(line.dealer_margin_pct) },
                 { k: 'Dealer price', v: fmtMoney(line.dealer_price, currency) },

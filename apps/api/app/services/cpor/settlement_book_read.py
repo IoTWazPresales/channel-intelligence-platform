@@ -5,11 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase
 from app.models.dimensions import DimCustomer
 from app.services.commercial_tenant_profile import tenant_currency_code
+from app.services.cpor.case_customers import load_case_customers, shown_customer
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
 from app.services.cpor.evidence_basis import (
     CLAIM_EVIDENCED,
@@ -74,7 +75,6 @@ def build_settlement_book_read_model(session: Session, *, tenant_id: str = "defa
             select(CporCase)
             .where(CporCase.superseded_by_case_id.is_(None))
             .where(where_commercial_intelligence())
-            .options(joinedload(CporCase.lines))
         )
         .unique()
         .all()
@@ -105,6 +105,7 @@ def build_settlement_book_read_model(session: Session, *, tenant_id: str = "defa
             ),
         }
 
+    case_customers = load_case_customers(session, cases)
     customer_ids = {int(c.customer_id) for c in cases if c.customer_id is not None}
     cust_rows = (
         session.execute(
@@ -183,13 +184,13 @@ def build_settlement_book_read_model(session: Session, *, tenant_id: str = "defa
         bucket["outstanding"] += outstanding
 
         if outstanding > 0:
-            cust = cust_map.get(int(case.customer_id)) if case.customer_id else None
+            shown = shown_customer(case_customers.get(int(case.id)) or [])
             concentration.append(
                 {
                     "case_id": case.id,
                     "case_code": case.case_code,
-                    "customer_code": getattr(cust, "code", None),
-                    "customer_name": getattr(cust, "name", None),
+                    "customer_code": shown["customer_code"],
+                    "customer_name": shown["customer_name"],
                     "outstanding_amount": round(outstanding, 2),
                     "outstanding_usd": outstanding_usd,
                     "fx_blocked": fx_blocked,

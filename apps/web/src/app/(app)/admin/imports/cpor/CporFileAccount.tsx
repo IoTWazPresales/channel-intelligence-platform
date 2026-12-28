@@ -6,6 +6,7 @@ import { formatCporNumber } from './CporBulkActions';
 import type { CporFileAccountData, CporFileGroup, CporIgnoredCases } from './cporHistoricalSteward.config';
 
 const GROUPS: Array<{ id: CporFileGroup; before: string; after: string }> = [
+  { id: 'loaded', before: 'Loaded', after: 'Loaded' },
   { id: 'load', before: 'Ready to load', after: 'Loaded' },
   { id: 'held', before: 'Held cases', after: 'Held cases' },
   { id: 'ignored', before: 'Left out: a name was ignored', after: 'Left out: a name was ignored' },
@@ -16,7 +17,7 @@ const GROUPS: Array<{ id: CporFileGroup; before: string; after: string }> = [
 
 /** Every row of the file by where it goes. The groups add up to the whole file. */
 export function CporFileAccount({ account, applied = false }: { account?: CporFileAccountData; applied?: boolean }) {
-  if (!account) return null;
+  if (!account?.file) return null;
   return (
     <details data-testid="cpor-file-account">
       <summary>Where the rows of the file {applied ? 'went' : 'go'}</summary>

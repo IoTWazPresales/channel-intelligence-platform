@@ -47,8 +47,8 @@ def line_amount(qty: float | None, support_unit: float | None) -> float | None:
 
 
 def cip_amount_product_grain(lines: list[dict[str, Any]]) -> float | None:
-    """CST is per product_id. Summing the same CST across duplicate case lines would double-count."""
-    seen: set[int] = set()
+    """CST is per customer and product_id. Summing the same CST across duplicate case lines would double-count."""
+    seen: set[tuple[Any, int]] = set()
     total = 0.0
     any_cip = False
     for row in lines:
@@ -57,7 +57,7 @@ def cip_amount_product_grain(lines: list[dict[str, Any]]) -> float | None:
         support = row.get("support_unit")
         if pid is None or cip is None or support is None:
             continue
-        key = int(pid)
+        key = (row.get("customer_id"), int(pid))
         if key in seen:
             continue
         seen.add(key)

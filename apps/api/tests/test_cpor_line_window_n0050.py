@@ -53,8 +53,16 @@ def test_default_and_effective_window_fall_back_to_case() -> None:
 
 
 def test_model_grain_includes_window_start() -> None:
-    uq = next(c for c in CporCaseLine.__table__.constraints if c.name == "uq_cpor_case_line_grain")
-    assert [c.name for c in uq.columns] == ["case_id", "product_id", "distributor_id", "pod_quarter", "window_start"]
+    uq = next(i for i in CporCaseLine.__table__.indexes if i.name == "uq_cpor_case_line_grain")
+    assert uq.unique
+    assert [c.name for c in uq.columns] == [
+        "case_id",
+        "product_id",
+        "distributor_id",
+        "pod_quarter",
+        "window_start",
+        "split_no",
+    ]
     assert CporCaseLine.__table__.c.window_start.nullable is False
     assert CporCaseLine.__table__.c.window_end.nullable is False
 

@@ -367,7 +367,8 @@ def open_case_fx_counts_stmt(user: dict | None) -> Select[Any]:
         .where(where_tenant(CporCase.tenant_id, user))
         .where(where_commercial_intelligence())
     )
-    return apply_account_predicate(stmt, CporCase.customer_id)
+    # My accounts limits the cases for every read (``db/case_line_scope.py``).
+    return stmt
 
 
 def recon_rows_exist_stmt() -> Select[Any]:
@@ -394,15 +395,12 @@ async def _settlement_aggregates(db: AsyncSession, user: dict | None) -> dict[st
 
     assumption_lines = (
         await db.execute(
-            apply_account_predicate(
-                select(func.count(func.distinct(CporCaseLine.product_id)))
-                .join(CporCase, CporCase.id == CporCaseLine.case_id)
-                .where(CporCase.status.in_(_OPEN_CPOR_STATUSES))
-                .where(where_tenant(CporCase.tenant_id, user))
-                .where(where_commercial_intelligence())
-                .where(or_(CporCaseLine.cost_basis.is_(None), CporCaseLine.cost_source.is_(None))),
-                CporCase.customer_id,
-            )
+            select(func.count(func.distinct(CporCaseLine.product_id)))
+            .join(CporCase, CporCase.id == CporCaseLine.case_id)
+            .where(CporCase.status.in_(_OPEN_CPOR_STATUSES))
+            .where(where_tenant(CporCase.tenant_id, user))
+            .where(where_commercial_intelligence())
+            .where(or_(CporCaseLine.cost_basis.is_(None), CporCaseLine.cost_source.is_(None)))
         )
     ).scalar()
 
