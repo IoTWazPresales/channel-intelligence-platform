@@ -157,6 +157,63 @@ export type CporVersionRow = {
   case_codes: string[];
 };
 
+/** One of the products that share a name, with what the open rows say about it. */
+export type CporVersionProduct = {
+  product_id: number;
+  part_number: string | null;
+  ean: string | null;
+  name: string;
+  /** Catalogue fields that are not the same for all of them. */
+  differs: Array<{ field: string; value: string }>;
+  /** Open rows it is suggested for. */
+  rows: number;
+  customers: number;
+  high: number;
+  medium: number;
+  saved_rows: number;
+};
+
+/** The rows of one shared name without a suggestion. ``product_id``: suggested most often for the others. */
+export type CporRemainingVersions = CporVersionGroup & {
+  products: Array<{ product_id: number; label: string; rows: number; saved_rows: number }>;
+};
+
+export type CporMatchedName = {
+  /** One name matched to one record in one action. */
+  key: string;
+  id: number;
+  entity: CporEntityTabId;
+  token: string;
+  target_id: number;
+  target: string;
+  row_count: number;
+  how: 'whole_name' | 'apply_ready' | 'created' | 'rows';
+  level: CporVersionLevel | null;
+  by: string | null;
+  at: string | null;
+};
+
+/** What an undo would do (preview) or did, per match. */
+export type CporUndoAnswer = {
+  results: Array<{
+    key: string;
+    ok: boolean;
+    entity: CporEntityTabId | null;
+    token: string | null;
+    target: string | null;
+    /** Rows that go back to open. */
+    row_count: number;
+    stay_loaded: number;
+    stay_other: number;
+    remembered: boolean;
+    forgotten?: boolean;
+    detail: string | null;
+  }>;
+  totals: {
+    ok_count: number; not_ok_count: number; rows: number; stay_loaded: number; stay_other: number; remembered: number;
+  };
+};
+
 export type CporIgnoredName = {
   id: number;
   entity: CporEntityTabId;
@@ -189,6 +246,8 @@ export type CporHistoricalSummary = {
   version_levels?: Record<CporVersionLevel, { rows: number; cases: number; groups: number }>;
   /** Suggestions that wait for one bulk confirm. Sent for jobs of any size. */
   medium_versions?: CporVersionGroup[];
+  /** Rows of shared names without a suggestion, one line per name. */
+  remaining_versions?: CporRemainingVersions[];
   /** Automatic choices that can still be undone, newest first. */
   automatic_versions?: Array<{ batch: string; at: string; actor: string | null; rows: number }>;
   case_blockers?: Record<string, string[]>;

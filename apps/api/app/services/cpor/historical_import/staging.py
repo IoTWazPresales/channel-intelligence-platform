@@ -14,7 +14,12 @@ from app.models.cpor_historical import (
 )
 from app.models.ingestion import ImportJob
 from app.services.cpor.historical_import.ignored_names import ignored_entities, with_ignores
-from app.services.cpor.historical_import.product_versions import BY_HISTORY, CHOICE_KEY, UNDONE_KEY
+from app.services.cpor.historical_import.product_versions import (
+    BY_HISTORY,
+    CHOICE_KEY,
+    UNDONE_KEY,
+    UNMATCHED_KEY,
+)
 from app.services.cpor.historical_import.resolve import CARRIED_FROM_JOBS_KEY
 from app.services.cpor.historical_import.token_surrogate import surrogate_key
 from app.utils.json_safe import to_jsonable
@@ -180,6 +185,12 @@ def carry_person_choices(db: Session, job: ImportJob, rows: list[dict[str, Any]]
                 notes = {k: flags[k] for k in (CHOICE_KEY, UNDONE_KEY) if flags.get(k)}
                 if notes:
                     row["flags_json"] = {**(row.get("flags_json") or {}), **notes}
+            elif entity in (flags.get(UNMATCHED_KEY) or {}):
+                marks = (row.get("flags_json") or {}).get(UNMATCHED_KEY) or {}
+                row["flags_json"] = {
+                    **(row.get("flags_json") or {}),
+                    UNMATCHED_KEY: {**marks, entity: flags[UNMATCHED_KEY][entity]},
+                }
             ignored = ignored_entities(flags).get(entity)
             if ignored is not None:
                 # A person left this name out. It stays out until a person brings it back.

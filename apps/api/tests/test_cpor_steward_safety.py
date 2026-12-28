@@ -42,6 +42,8 @@ def test_preview_target_changed_missing_and_duplicate(monkeypatch):
         return 0 if kw["token"] == "4" else 1
 
     monkeypatch.setattr(apply, "map_staging_token", write)
+    recorded = []
+    monkeypatch.setattr(apply, "_record_names", lambda session, job_id, user, matched: recorded.append(matched))
     session = type("Stub", (), {"commit": lambda self: None})()
     result = apply.run_cpor_historical_resolution_plan_apply_orchestrator(
         session,
@@ -50,6 +52,7 @@ def test_preview_target_changed_missing_and_duplicate(monkeypatch):
     )
     assert called == ["2", "4"]
     assert result["applied"] == 1 and result["failed"] == 3 and result["partial_success"]
+    assert recorded == [{"product": {"2": 10}}]  # only what was written can be set back to open
 
 
 @pytest.fixture

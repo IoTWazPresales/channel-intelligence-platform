@@ -63,6 +63,8 @@ export type CporBulkResult = {
   target_label?: string | null;
   proposed_display_name?: string | null;
   existing?: { id: number; name: string; code: string | null } | null;
+  /** In a product preview, for a name several products share. */
+  shared_name?: { products: number; rows: number; other_rows: number; of_this_name: boolean } | null;
 };
 
 /** One confirmed action. The screen runs it, so the names lock and the list stays usable. */
@@ -139,6 +141,21 @@ function EffectNote({ effect, bringBack }: { effect: Effect; bringBack: boolean 
   );
 }
 
+/** What one product for the whole of a shared name means. */
+function SharedNote({ shared }: { shared: NonNullable<CporBulkResult['shared_name']> }) {
+  return (
+    <Typography variant="body2" color="warning.main" data-testid="cpor-bulk-shared">
+      {shared.of_this_name
+        ? `${shared.products} products share this name.`
+        : `${shared.products} ${shared.products === 1 ? 'product has' : 'products share'} this name, and this is not one of them.`}{' '}
+      {formatCporNumber(shared.rows)} row(s) get this version.{' '}
+      {shared.other_rows
+        ? `${formatCporNumber(shared.other_rows)} of them ${shared.other_rows === 1 ? 'has' : 'have'} a suggestion for another one.`
+        : 'None of them has a suggestion for another one.'}
+    </Typography>
+  );
+}
+
 function PreviewList({
   preview,
   mapExisting,
@@ -152,6 +169,8 @@ function PreviewList({
   const effect = preview.totals?.effect as Effect | undefined;
   const skipped = results.filter((r) => !r.ok);
   const existing = skipped.filter((r) => r.existing).map((r) => r.candidate_id);
+  const shared = results.filter((r) => r.ok && r.shared_name);
+  const others = shared.reduce((n, r) => n + r.shared_name!.other_rows, 0);
   const line = (r: CporBulkResult) => (
     <Box key={r.candidate_id} sx={{ borderTop: 1, borderColor: 'divider', py: 0.75, overflowWrap: 'anywhere' }}>
       <Typography variant="body2">
@@ -163,6 +182,7 @@ function PreviewList({
       <Typography variant="caption" color={r.ok ? 'text.secondary' : 'warning.main'} component="div">
         {r.row_count} row(s){r.detail ? ` · ${r.detail}` : ''}
       </Typography>
+      {r.ok && r.shared_name ? <SharedNote shared={r.shared_name} /> : null}
       {!r.ok && r.existing ? (
         <FormControlLabel
           control={(
@@ -180,6 +200,13 @@ function PreviewList({
   return (
     <Stack spacing={1.5} data-testid={CPOR_BULK_CONFIG.bulkTestIds.previewTable}>
       {effect ? <EffectNote effect={effect} bringBack={preview.action === 'restore'} /> : null}
+      {shared.length ? (
+        <Alert severity="warning" data-testid="cpor-bulk-shared-warning">
+          {shared.length === 1 ? 'Several products share this name.' : `Several products share ${shared.length} of these names.`}{' '}
+          Every open row gets the same version here, whatever its customer or dates.{' '}
+          {others ? `${formatCporNumber(others)} row(s) have a suggestion for another version.` : ''}
+        </Alert>
+      ) : null}
       {skipped.length ? (
         <Box data-testid="cpor-bulk-preview-skipped">
           <Typography variant="subtitle2">Skipped ({skipped.length}). The others still go through.</Typography>
@@ -233,6 +260,7 @@ export function CporBulkActions({
   onRun,
   onClose,
   previewAtOnce = false,
+  productId,
 }: {
   importJobId: number;
   entity: CporEntityTabId | null;
@@ -244,6 +272,8 @@ export function CporBulkActions({
   onClose: () => void;
   /** Nothing to fill in: go straight to the preview. */
   previewAtOnce?: boolean;
+  /** The product that was already picked elsewhere. */
+  productId?: number;
 }) {
   const [target, setTarget] = useState<CporDimPick | null>(null);
   const [preferred, setPreferred] = useState<CporDimPick | null>(null);
@@ -263,7 +293,10 @@ export function CporBulkActions({
     getBulkBodyExtras: (action) => {
       if (action === 'map_customer' || action === 'map_distributor') return { raw_token: undefined, remember_name: remember };
       if (action === 'resolve_product') {
-        return { raw_token: undefined, confirm_ineligible_product: undefined, audit_note: undefined };
+        return {
+          raw_token: undefined, confirm_ineligible_product: undefined, audit_note: undefined,
+          ...(productId ? { product_id: productId } : {}),
+        };
       }
       if (action.startsWith('create_')) {
         return {
@@ -277,12 +310,16 @@ export function CporBulkActions({
       const map = Object.fromEntries(
         seen.filter((r) => r.existing && mapExisting.has(r.candidate_id)).map((r) => [r.candidate_id, r.existing!.id])
       );
+      const others = Object.fromEntries(
+        seen.filter((r) => r.ok && r.shared_name).map((r) => [r.candidate_id, r.shared_name!.other_rows])
+      );
       onRun({
         action: run.action as CporBulkAction,
         rows,
         send: () => run.send({
           expected_rows: Object.fromEntries(seen.map((r) => [r.candidate_id, r.row_count])),
           ...(Object.keys(map).length ? { map_existing: map } : {}),
+          ...(Object.keys(others).length ? { expected_other_rows: others } : {}),
         }),
       });
     },
@@ -292,8 +329,9 @@ export function CporBulkActions({
   const creatingCustomer = action === 'create_provisional_customer';
 
   // The button that opened this names the action, also when the form is already open.
-  const { setBulkAction, bulkPreview } = bulk;
+  const { setBulkAction, setBulkProductId, bulkPreview } = bulk;
   useEffect(() => setBulkAction(initialAction), [initialAction, setBulkAction]);
+  useEffect(() => { if (productId) setBulkProductId(String(productId)); }, [productId, setBulkProductId]);
 
   // Ticks belong to the preview they were made in.
   useEffect(() => setMapExisting(new Set()), [bulk.previewData]);

@@ -38,12 +38,17 @@ from app.services.cpor.historical_import.job_view import (
     load_job_view,
     shown_view,
 )
+from app.services.cpor.historical_import.matched_names import (
+    UndoMatchesBody,
+    matched_names,
+    preview_undo,
+    undo_matches,
+)
 from app.services.cpor.historical_import.pipeline import ensure_default_mapping_profile
 from app.services.cpor.historical_import.provisional_parties import REMEMBER, _historical_source
 from app.services.cpor.historical_import.resolution_plan import build_cpor_historical_resolution_plan_sync
 from app.services.cpor.historical_import.resolve import (
     previous_product_reviews,
-    map_staging_token,
     map_staging_tokens,
     plan_class_counts,
 )
@@ -143,6 +148,8 @@ class VersionChoice(BaseModel):
     token: str = Field(min_length=1, max_length=256)
     product_id: int = Field(gt=0)
     line_ids: list[int] = Field(min_length=1, max_length=20000)
+    #: How many of these rows have a suggestion for another version, as the person was shown.
+    other_rows: int | None = Field(default=None, ge=0)
 
 
 class VersionChoicesBody(BaseModel):
@@ -455,7 +462,7 @@ def historical_job_summary(
         blocked = sum(1 for c in checks.values() if c.blockers)
         ready = len(checks) - blocked
         version_levels = product_versions.level_totals(unresolved["product"])
-        medium_versions = product_versions.shorten_groups(unresolved["product"])
+        medium_versions, remaining_versions = product_versions.shorten_groups(unresolved["product"])
         hist = (job.staged_metadata or {}).get("cpor_historical") or {}
         cases_left_out, cases_partly = ignored_cases(view.staged)
         ignored = ignored_names(
@@ -480,6 +487,8 @@ def historical_job_summary(
             "version_levels": version_levels,
             # Always sent: a large job has no candidate snapshot to find them in.
             "medium_versions": medium_versions,
+            # Rows of shared names without a suggestion, one line per name.
+            "remaining_versions": remaining_versions,
             "automatic_versions": product_versions.automatic_batches(job, view.rows),
             "cases_ready": ready,
             "cases_blocked": blocked,
@@ -606,14 +615,21 @@ def historical_product_versions(
     token: Annotated[str, Query(min_length=1, max_length=256)],
     _user: dict = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Every open row of one shared name, with the version suggested for it and why."""
+    """The products that share one name, and every open row of it with the version suggested and why."""
     with SessionLocal() as db:
         job = _get_job_sync(db, job_id)
-        rows, decisions, _ = product_versions.decisions_for_names(
-            db, job, [token], shared_history(db, job.tenant_id)
+        history = shared_history(db, job.tenant_id)
+        rows, decisions, versions = product_versions.decisions_for_names(
+            db, job, [token], history, history.known_catalogue()
+        )
+        products = product_versions.describe_products(
+            db, versions.get(token.strip(), []), rows, decisions,
+            product_versions.saved_versions(db, job, token),
         )
         return {
             "token": token.strip(),
+            "products": products,
+            "most_suggested": product_versions.most_suggested(products),
             "rows": product_versions.describe_rows(db, rows, decisions),
         }
 
@@ -627,17 +643,16 @@ def historical_choose_versions(
     """A person confirms or picks versions for the rows they saw. All of it or nothing."""
     names = {c.token for c in body.choices}
     with SessionLocal() as db:
-        # Read the history before taking the job: it takes seconds, and other saves need the job too.
-        job = _get_job_sync(db, job_id)
-        read_at = current_revision(db, job_id)
+        # The history is the one the screen was made from, so this waits for nothing. The job is
+        # shared with other saves: writing locks these rows, and only when they are still open.
+        job = _own_job(db, job_id, user)
+        history = shared_history(db, job.tenant_id)
+        job = _share_job(db, job)
         if body.revision:
             _refuse_old_list(db, job_id, body.revision)
-        _, decisions, versions = product_versions.decisions_for_names(db, job, names)
-        job = _claim_for_versions(db, job_id, user)
-        if body.revision:
-            _refuse_old_list(db, job_id, body.revision)
-        elif current_revision(db, job_id) != read_at:
-            _, decisions, versions = product_versions.decisions_for_names(db, job, names)
+        _, decisions, versions = product_versions.decisions_for_names(
+            db, job, names, history, history.known_catalogue()
+        )
         batch, updated = product_versions.new_batch_id(), 0
         try:
             for choice in body.choices:
@@ -645,6 +660,12 @@ def historical_choose_versions(
                 if choice.product_id not in versions.get(token, []):
                     raise product_versions.VersionChoiceError(
                         "This product does not have that name. Use Map to choose any other product."
+                    )
+                if choice.other_rows is not None and choice.other_rows != product_versions.rows_of_another(
+                    choice.line_ids, choice.product_id, decisions
+                ):
+                    raise product_versions.VersionChoiceError(
+                        "The suggestions changed since they were shown, so nothing was saved. Look at the name again."
                     )
                 updated += product_versions.write_choice(
                     db, job, token=token, product_id=choice.product_id, line_ids=choice.line_ids,
@@ -690,7 +711,8 @@ def historical_steward_bulk_preview(
     _may_do(body, user)
     with SessionLocal() as db:
         job = _own_job(db, job_id, user)
-        return _run_bulk(lambda: preview_bulk(db, job, body))
+        history = shared_history(db, job.tenant_id) if body.action == "resolve_product" else None
+        return _run_bulk(lambda: preview_bulk(db, job, body, history))
 
 
 @router.post("/historical-import/jobs/{job_id}/steward-bulk-apply")
@@ -702,14 +724,49 @@ def historical_steward_bulk_apply(
     """One matching action for one or many names. A name that cannot be done is skipped with its reason."""
     _may_do(body, user)
     with SessionLocal() as db:
+        history = (
+            shared_history(db, _own_job(db, job_id, user).tenant_id)
+            if body.action == "resolve_product" and body.expected_other_rows else None
+        )
         # New records take the job for themselves; the rest shares it with other saves, as a map does.
         job = _claim_for_versions(db, job_id, user) if body.action in CREATE_ACTIONS else _share_job(
             db, _own_job(db, job_id, user)
         )
         out = _run_bulk(
             lambda: apply_bulk(
-                db, job, body, _version_user(user), may_remember=user.get("role") in _RECORD_ROLES
+                db, job, body, _version_user(user), may_remember=user.get("role") in _RECORD_ROLES,
+                history=history,
             )
+        )
+        db.commit()
+        return out
+
+
+@router.get("/historical-import/jobs/{job_id}/matched-names")
+def historical_matched_names(job_id: int, user: dict = Depends(get_current_user)) -> dict[str, Any]:
+    """What people matched in this job and can set back to open, newest first."""
+    with SessionLocal() as db:
+        return {"names": matched_names(db, _own_job(db, job_id, user))}
+
+
+@router.post("/historical-import/jobs/{job_id}/matched-names/undo-preview")
+def historical_undo_matches_preview(
+    job_id: int, body: UndoMatchesBody, user: dict = Depends(_require_cpor_historical_writer)
+) -> dict[str, Any]:
+    """What would go back to open, what stays and which names are remembered. Reads only."""
+    with SessionLocal() as db:
+        return preview_undo(db, _own_job(db, job_id, user), body.keys)
+
+
+@router.post("/historical-import/jobs/{job_id}/matched-names/undo")
+def historical_undo_matches(
+    job_id: int, body: UndoMatchesBody, user: dict = Depends(_require_cpor_historical_writer)
+) -> dict[str, Any]:
+    """Set matches back to open. Rows of loaded cases, and rows something else matched, stay."""
+    with SessionLocal() as db:
+        job = _share_job(db, _own_job(db, job_id, user))
+        out = _run_bulk(
+            lambda: undo_matches(db, job, body, _version_user(user), may_forget=user.get("role") in _RECORD_ROLES)
         )
         db.commit()
         return out
@@ -774,6 +831,7 @@ def historical_map_token(
                 db, job, user, body.entity, {body.token: body.dim_id}
             )[0]
         previous = body.previous_product
+        written: list[int] = []
         if previous:
             if body.entity != "product":
                 raise HTTPException(409, "Only a staged product can be reviewed.")
@@ -788,10 +846,11 @@ def historical_map_token(
             updated = map_staging_tokens(
                 db, job_id=job_id, entity="product", tokens=[body.token], dim_id=body.dim_id,
                 previous_product_id=previous.product_id, expected_counts={body.token.strip(): previous.row_count},
+                line_ids=written,
             )
         else:
-            updated = map_staging_token(
-                db, job_id=job_id, entity=body.entity, token=body.token, dim_id=body.dim_id
+            updated = map_staging_tokens(
+                db, job_id=job_id, entity=body.entity, tokens=[body.token], dim_id=body.dim_id, line_ids=written
             )
         if not updated:
             raise HTTPException(status_code=409, detail="This selection changed. Refresh the job.")
@@ -805,7 +864,7 @@ def historical_map_token(
             import_job_id=job_id,
             target_dim=body.entity,
             target_id=body.dim_id,
-            payload={"updated": updated, "alias_id": alias_id,
+            payload={"updated": updated, "alias_id": alias_id, "line_ids": written,
                      "previous_product_id": previous.product_id if previous else None},
         )
         db.commit()
@@ -826,9 +885,10 @@ def historical_bulk_map_token(
     with SessionLocal() as db:
         job = _check_manual_target(db, job_id, body)
         aliases = _remember_names(db, job, user, body.entity, targets) if body.remember_name else []
+        written: list[int] = []
         updated = map_staging_tokens(
             db, job_id=job_id, entity=body.entity, tokens=tokens, dim_id=targets,
-            expected_counts={r.token.strip(): r.row_count for r in body.reviewed},
+            expected_counts={r.token.strip(): r.row_count for r in body.reviewed}, line_ids=written,
         )
         if not updated:
             raise HTTPException(status_code=409, detail="This selection changed. Refresh the job.")
@@ -846,6 +906,7 @@ def historical_bulk_map_token(
                 "tokens": tokens,
                 "reviewed_targets": targets,
                 "alias_ids": aliases,
+                "line_ids": written,
             },
             db=db,
         )

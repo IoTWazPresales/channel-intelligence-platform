@@ -72,6 +72,8 @@ _CPOR_WRITE_MATRIX: dict[tuple[str, str], frozenset[Role]] = {
     ("POST", f"{_P}/historical-import/jobs/{{job_id}}/resolution-plan"): _STEWARD_PLANNER,
     ("POST", f"{_P}/historical-import/jobs/{{job_id}}/product-versions/choose"): _STEWARD_PLANNER,
     ("POST", f"{_P}/historical-import/jobs/{{job_id}}/product-versions/undo"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/matched-names/undo-preview"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/historical-import/jobs/{{job_id}}/matched-names/undo"): _STEWARD_PLANNER,
     ("POST", f"{_P}/historical-import/jobs/{{job_id}}/resolution-plan/compute-async"): _STEWARD_PLANNER,
     ("POST", f"{_P}/historical-import/jobs/{{job_id}}/resolution-plan/apply-async"): _STEWARD_PLANNER,
     # cpor_payment_evidence.py — data-steward work

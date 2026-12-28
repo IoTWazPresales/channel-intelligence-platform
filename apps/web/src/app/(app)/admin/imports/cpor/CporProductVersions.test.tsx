@@ -4,9 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactElement } from 'react';
 
-import { apiGet, apiPost } from '@/lib/api';
-import { CporVersionBar, CporVersionChoices } from './CporProductVersions';
-import type { CporHistoricalSummary, CporVersionGroup, CporVersionRow } from './cporHistoricalSteward.config';
+import { apiPost } from '@/lib/api';
+import { CporVersionBar } from './CporProductVersions';
+import type { CporHistoricalSummary, CporVersionGroup } from './cporHistoricalSteward.config';
 
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
@@ -92,34 +92,40 @@ describe('CPOR product versions', () => {
     expect(await screen.findByText('4 rows set back to open.')).toBeInTheDocument();
   });
 
-  it('shows low rows first, unset, with the reason, and saves only what was picked', async () => {
+  it('offers the remaining rows of every shared name, one line each, not ticked', async () => {
     const user = userEvent.setup();
-    const row = (over: Partial<CporVersionRow>): CporVersionRow => ({
-      key: 1, customer: 'Shop', customer_matched: true, distributor: 'Dist', distributor_matched: true,
-      start: '2025-10-06', end: '2025-11-02', level: 'medium', product_id: 11, reason: 'Medium reason',
-      row_count: 1, line_ids: [1], case_codes: ['C1'], ...over,
-    });
-    vi.mocked(apiGet).mockResolvedValue({ token: 'MODEL A/1', rows: [
-      row({}),
-      row({ key: 2, level: 'low', product_id: null, line_ids: [5, 6], row_count: 2, customer: 'New shop',
-        customer_matched: false, reason: 'The customer is not matched yet.' }),
-    ] });
-    vi.mocked(apiPost).mockResolvedValue({ updated: 2 });
-    const onSave = vi.fn((_whole: boolean, save: () => Promise<unknown>) => { void save(); });
-    wrap(<CporVersionChoices importJobId={42} token="MODEL A/1" busy={false} onSave={onSave} versions={[
-      { dim_id: 11, label: 'Version one', score: 1, reason: '' }, { dim_id: 22, label: 'Version two', score: 1, reason: '' },
-    ]} />);
-    const reasons = await screen.findAllByText(/reason|not matched yet/);
-    expect(reasons.map((r) => r.textContent)).toEqual(['The customer is not matched yet.', 'Medium reason']);
-    expect(apiGet).toHaveBeenCalledWith(`${JOB}?token=MODEL%20A%2F1`, expect.anything());
-    expect(screen.getByText('New shop (not matched)')).toBeInTheDocument();
-    expect(screen.getByTestId('cpor-version-save')).toBeDisabled();
-    await user.click(screen.getByTestId('cpor-version-pick-2'));
+    vi.mocked(apiPost).mockResolvedValue({ updated: 8 });
+    const onChanged = vi.fn();
+    const products = [
+      { product_id: 11, label: 'Version one', rows: 4, saved_rows: 1 }, { product_id: 22, label: 'Version two', rows: 0, saved_rows: 0 },
+    ];
+    const low = (over: object) => ({ ...group({ level: 'low', reason: 'No history' }), products, ...over });
+    wrap(<CporVersionBar importJobId={42} busy={false} onChanged={onChanged} summary={summary({ remaining_versions: [
+      low({ id: -3, line_ids: [8, 9], row_count: 2 }),
+      low({ id: -4, token: 'MODEL-B', product_id: null, line_ids: [10], row_count: 1 }),
+    ] })} />);
+    expect(screen.getByTestId('cpor-version-review-medium')).toHaveTextContent('Review medium (2 groups) and remaining rows (2 names)');
+    await user.click(screen.getByTestId('cpor-version-review-medium'));
+    const rest = within(screen.getByTestId('cpor-version-remaining'));
+    const boxes = rest.getAllByRole('checkbox');
+    expect(boxes).toHaveLength(2);
+    boxes.forEach((b) => expect(b).not.toBeChecked());
+    expect(boxes[1]).toBeDisabled(); // no version to start from: pick one first
+    expect(rest.getAllByText('No clear history')).toHaveLength(2);
+    await user.click(rest.getByTestId('cpor-version-remaining-pick--4'));
     await user.click(await screen.findByRole('option', { name: 'Version two' }));
-    await user.click(screen.getByText('Save 2 rows'));
+    await user.click(rest.getByTestId('cpor-version-remaining-all'));
+    boxes.forEach((b) => expect(b).toBeChecked());
+    await user.click(screen.getByText('Confirm 8 rows'));
     await waitFor(() => expect(apiPost).toHaveBeenCalledWith(`${JOB}/choose`, {
-      choices: [{ token: 'MODEL A/1', product_id: 22, line_ids: [5, 6] }], confirm: true,
+      choices: [
+        { token: 'MODEL-A', product_id: 11, line_ids: [1, 2] },
+        { token: 'MODEL-A', product_id: 22, line_ids: [3, 4, 5] },
+        { token: 'MODEL-A', product_id: 11, line_ids: [8, 9], other_rows: 0 },
+        { token: 'MODEL-B', product_id: 22, line_ids: [10], other_rows: 0 },
+      ],
+      confirm: true,
     }));
-    expect(onSave.mock.calls[0]![0]).toBe(false); // the medium row stays open
+    expect(onChanged.mock.calls[0]![0]).toHaveLength(4);
   });
 });

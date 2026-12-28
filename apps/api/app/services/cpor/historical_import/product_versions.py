@@ -5,7 +5,8 @@ row (customer, distributor, promotion dates) by the shared scoring in
 ``app.services.imports.product_version_evidence`` and shown grouped by version and level.
 
 - High rows are ready rows of the resolution plan. Applying them writes one batch that can be undone.
-- Medium rows are preselected and wait for a person. Low rows are chosen by a person.
+- Medium rows are preselected and wait for a person. Low rows are chosen by a person, all that are
+  left of a name together or some of them.
 - A person's earlier choice is never replaced: a matched row is not touched, and an earlier choice
   for the name, or the version the case already has in CIP, comes before the history.
 
@@ -16,6 +17,7 @@ follows a customer or distributor as soon as it is matched.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Iterable
@@ -28,10 +30,11 @@ from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.cpor_historical import ImportCporHistoricalStagingLine
-from app.models.dimensions import DimCustomer, DimDistributor
+from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
 from app.models.ingestion import ImportJob
 from app.models.steward_audit import StewardAuditEvent
-from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
+from app.services.cpor.historical_import.ignored_names import name_column
+from app.services.imports.distributor_sales_inventory import ProductResolutionIndex, _product_token_key
 from app.services.imports.product_version_evidence import (
     HIGH,
     LOW,
@@ -50,6 +53,10 @@ if TYPE_CHECKING:
 
 CHOICE_KEY = "product_choice"
 UNDONE_KEY = "product_choice_undone"
+#: The same for a customer or distributor: entity -> what a person took back on this row.
+UNMATCHED_KEY = "steward_unmatched"
+#: Audit action for a match a person took back (:mod:`...matched_names`).
+UNDO_MATCH = "undo_match"
 BY_HISTORY = "history"
 BY_PERSON = "person"
 #: Audit payloads for some rows of a name carry this, so they never count as a choice for all of it.
@@ -79,32 +86,51 @@ def _scope(row: ImportCporHistoricalStagingLine) -> Scope:
     )
 
 
+def undone_target(flags: Any, entity: str) -> int | None:
+    """The record a person, or an undone batch, took off this row. Only a person puts it back."""
+    if not isinstance(flags, dict):
+        return None
+    mark = flags.get(UNDONE_KEY) if entity == "product" else (flags.get(UNMATCHED_KEY) or {}).get(entity)
+    target = (mark or {}).get("product_id" if entity == "product" else "target_id")
+    return int(target) if target is not None else None
+
+
+def jobs_with_choices(job: ImportJob) -> list[int]:
+    """This job and the jobs it took rows from: where a person's choices for its names are recorded."""
+    from app.services.cpor.historical_import.resolve import CARRIED_FROM_JOBS_KEY
+
+    return [int(job.id), *((job.staged_metadata or {}).get(CARRIED_FROM_JOBS_KEY) or [])]
+
+
 def _earlier_choices(
     db: Session, job: ImportJob, tokens: set[str]
 ) -> dict[str, tuple[int, StewardAuditEvent]]:
-    """The last version a person chose for a whole name in this job or a job it took rows from."""
-    from app.services.cpor.historical_import.resolve import CARRIED_FROM_JOBS_KEY
-
-    jobs = [job.id, *((job.staged_metadata or {}).get(CARRIED_FROM_JOBS_KEY) or [])]
-    out: dict[str, tuple[int, StewardAuditEvent]] = {}
+    """The last version a person chose for a whole name in this job or a job it took rows from, and
+    did not take back since."""
+    standing: dict[str, list[StewardAuditEvent]] = defaultdict(list)
     for event in db.scalars(
         select(StewardAuditEvent)
         .where(
-            StewardAuditEvent.import_job_id.in_(jobs),
+            StewardAuditEvent.import_job_id.in_(jobs_with_choices(job)),
             StewardAuditEvent.tenant_id == job.tenant_id,
             StewardAuditEvent.importer == "cpor",
             StewardAuditEvent.entity_type == "product",
-            StewardAuditEvent.action.in_(("map", "bulk_map")),
+            StewardAuditEvent.action.in_(("map", "bulk_map", UNDO_MATCH)),
         )
         .order_by(StewardAuditEvent.id)
     ):
         payload = event.payload_json or {}
         if payload.get("scope") == SCOPE_ROWS or event.target_id is None:
             continue
-        for token in [event.entity_token] if event.entity_token else payload.get("tokens", []):
-            if token and token.strip() in tokens:
-                out[token.strip()] = (int(event.target_id), event)
-    return out
+        for name in [event.entity_token] if event.entity_token else payload.get("tokens", []):
+            token = (name or "").strip()
+            if token not in tokens:
+                continue
+            if event.action == UNDO_MATCH:
+                standing[token] = [e for e in standing[token] if e.id != payload.get("event_id")]
+            else:
+                standing[token].append(event)
+    return {token: (int(events[-1].target_id), events[-1]) for token, events in standing.items() if events}
 
 
 def _loaded_versions(db: Session, codes: set[str], product_ids: set[int]) -> dict[str, set[int]]:
@@ -142,11 +168,13 @@ def decide_rows(
     ``versions``: name -> (the products that match it, whether the name matches as written).
     ``history`` reuses what it already read, and what was decided from it, while neither changed.
     """
+    rows = list(rows)
     open_rows = [r for r in rows if r.resolved_product_id is None and not r.skip_apply and _token(r) in versions]
     if not open_rows:
         return {}
     product_ids = {p for ids, _ in versions.values() for p in ids}
-    ends = [r.window_end for r in open_rows if r.window_end]
+    # Of matched rows too: when one is set back to open, what was read still reaches its last day.
+    ends = [r.window_end for r in rows if r.window_end]
     # Everyone's records, so the reason can say whether another version is known at all.
     until = max(ends) if ends else None
     decided: dict[tuple[tuple[int, ...], Scope], VersionDecision]
@@ -223,7 +251,10 @@ def add_version_groups(
         return {}
     decisions = decide_rows(db, job, index, versions, rows, history)
     by_token: dict[str, dict[tuple[str, int | None], list[Any]]] = defaultdict(lambda: defaultdict(list))
+    saved: dict[str, Counter[int]] = defaultdict(Counter)
     for row in rows:
+        if row.resolved_product_id is not None and _token(row) in versions:
+            saved[_token(row)][int(row.resolved_product_id)] += 1
         decision = decisions.get(int(row.id))
         if decision is not None:
             pid = None if decision.level == LOW else decision.product_id
@@ -263,7 +294,12 @@ def add_version_groups(
         for g in groups:
             won[g["product_id"]] += g["row_count"]
         total = sum(counts.values())
-        candidate["suggestions"].sort(key=lambda s: -won[int(s["dim_id"])])
+        mine = saved[candidate["token"]]
+        candidate["suggestions"].sort(key=lambda s: -(won[int(s["dim_id"])] + mine[int(s["dim_id"])]))
+        candidate["version_products"] = [
+            {"product_id": pid, "label": labels[pid], "rows": won[pid], "saved_rows": mine[pid]}
+            for pid in (int(s["dim_id"]) for s in candidate["suggestions"])
+        ]
         for s in candidate["suggestions"]:
             s["support"] = f"Suggested for {won[int(s['dim_id'])]} of {total} rows"
         candidate["version_groups"] = groups
@@ -271,6 +307,126 @@ def add_version_groups(
         candidate["confidence_band"] = max(LEVELS, key=lambda level: (counts[level], LEVELS.index(level)))
         candidate["match_reason"] = f"{len(labels)} products share this name. The version is chosen per row"
     return decisions
+
+
+def most_suggested(products: list[dict[str, Any]]) -> int | None:
+    """The product that most rows of the name have or are suggested for. None when no row says."""
+    best = max(products, key=lambda p: p["rows"] + p["saved_rows"], default=None)
+    return best["product_id"] if best and best["rows"] + best["saved_rows"] else None
+
+
+def saved_versions(db: Session, job: ImportJob, token: str) -> Counter[int]:
+    """How many rows of this name already have each product."""
+    line = ImportCporHistoricalStagingLine
+    return Counter(
+        int(pid)
+        for pid in db.scalars(
+            select(line.resolved_product_id).where(
+                line.import_job_id == job.id, line.skip_apply.is_(False), name_column("product") == token.strip(),
+                line.resolved_product_id.is_not(None),
+            )
+        )
+    )
+
+
+#: Catalogue columns that can tell two products with one name apart, besides the identifiers.
+_CATALOGUE_FIELDS = (
+    ("lifecycle_status", "Status"), ("name", "Name"), ("marketing_name", "Marketing name"),
+    ("country_code", "Country"), ("launch_date", "Launched"), ("retired_date", "Retired"),
+)
+#: Of the other catalogue columns, those about the article itself: not prices, weights or packing.
+_NOT_ABOUT_IT = re.compile(
+    r"cost|price|freight|weight|qty|quantity|pallet|plt|carton|unnamed|creat|date|code|unit|_id$|_seq$|_range$|mode|sku|part|ean|upc|status|marketing",
+    re.IGNORECASE,
+)
+_FIRST = ("memory", "storage", "processor", "cpu", "graphic", "gpu", "display", "operating", "os", "windows",
+          "language", "color", "colour", "warranty", "office")
+MAX_DIFFERENCES = 6
+
+
+def _text(value: Any) -> str:
+    if value is None or isinstance(value, (dict, list, bool)):
+        return ""
+    if isinstance(value, float) and value != value:
+        return ""
+    text = " ".join(str(value).split())
+    return text if len(text) <= 80 else text[:79] + "…"
+
+
+def catalogue_differences(products: list[DimProduct]) -> dict[int, list[dict[str, str]]]:
+    """Per product, its value for the fields that are not the same for all of them."""
+    from app.services.commercial_planner.read_model import specs_json_flat_string_map
+
+    columns: list[tuple[str, list[str]]] = [
+        (label, [_text(getattr(p, field)) for p in products]) for field, label in _CATALOGUE_FIELDS
+    ]
+    specs = [specs_json_flat_string_map(p.specs_json) for p in products]
+    keys = sorted(
+        {k for s in specs for k in s if re.search(r"[A-Za-z]{2}", k) and not _NOT_ABOUT_IT.search(k)},
+        key=lambda k: (next((i for i, w in enumerate(_FIRST) if w in k.lower().split("_")), len(_FIRST)), k),
+    )
+    for key in keys:
+        values = [_text(s.get(key)) for s in specs]
+        if any(re.search("[A-Za-z]", v) for v in values):
+            columns.append((key.removeprefix("cfg_").replace("_", " ").capitalize(), values))
+    out: dict[int, list[dict[str, str]]] = {int(p.id): [] for p in products}
+    seen: set[tuple[int, ...]] = set()
+    for label, values in columns:
+        groups = {v: i for i, v in enumerate(dict.fromkeys(v.casefold() for v in values))}
+        shape = tuple(groups[v.casefold()] for v in values)
+        # After a few fields, one more that splits them the same way says nothing new.
+        if len(groups) < 2 or (shape in seen and len(products) > 2 and len(out[int(products[0].id)]) >= 3):
+            continue
+        seen.add(shape)
+        for p, value in zip(products, values, strict=True):
+            out[int(p.id)].append({"field": label, "value": value or "not set"})
+        if len(out[int(products[0].id)]) >= MAX_DIFFERENCES:
+            break
+    return out
+
+
+def describe_products(
+    db: Session,
+    product_ids: list[int],
+    rows: list[ImportCporHistoricalStagingLine],
+    decisions: dict[int, VersionDecision],
+    saved: Counter[int],
+) -> list[dict[str, Any]]:
+    """One line per product that has this name, the most suggested first."""
+    products = list(db.scalars(select(DimProduct).where(DimProduct.id.in_(product_ids)).order_by(DimProduct.id)))
+    differs = catalogue_differences(products)
+    levels: dict[int, Counter[str]] = defaultdict(Counter)
+    customers: dict[int, set[Any]] = defaultdict(set)
+    for row in rows:
+        decision = decisions.get(int(row.id))
+        if decision is None or decision.level == LOW or decision.product_id is None:
+            continue
+        levels[decision.product_id][decision.level] += 1
+        customers[decision.product_id].add(row.resolved_customer_id or (row.customer_token or "").strip())
+    out = [
+        {
+            "product_id": int(p.id),
+            "part_number": p.part_number or p.sku,
+            "ean": _product_token_key(p.ean) or None,
+            "name": p.name,
+            "differs": differs[int(p.id)],
+            "rows": sum(levels[int(p.id)].values()),
+            "customers": len(customers[int(p.id)]),
+            "high": levels[int(p.id)][HIGH],
+            "medium": levels[int(p.id)][MEDIUM],
+            "saved_rows": saved[int(p.id)],
+        }
+        for p in products
+    ]
+    return sorted(out, key=lambda p: (-(p["rows"] + p["saved_rows"]), str(p["part_number"])))
+
+
+def rows_of_another(line_ids: Iterable[int], product_id: int, decisions: dict[int, VersionDecision]) -> int:
+    """How many of these rows have a suggestion for another product."""
+    return sum(
+        d is not None and d.level != LOW and d.product_id is not None and d.product_id != product_id
+        for d in (decisions.get(int(i)) for i in line_ids)
+    )
 
 
 def describe_rows(
@@ -330,17 +486,22 @@ def level_totals(candidates: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
     return out
 
 
-def shorten_groups(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Leave only what the list shows on each name; return the medium groups whole, for the review."""
-    medium = []
+def shorten_groups(candidates: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Leave only what the list shows on each name. Returns, for the review, the medium groups whole
+    and one line per name for its rows without a suggestion."""
+    medium, remaining = [], []
     for candidate in candidates:
         groups = candidate.get("version_groups") or []
+        products = candidate.pop("version_products", [])
         medium += [g for g in groups if g["level"] == MEDIUM]
+        remaining += [
+            {**g, "product_id": most_suggested(products), "products": products} for g in groups if g["level"] == LOW
+        ]
         if groups:
             candidate["version_groups"] = [
                 {k: g[k] for k in ("id", "level", "product_id", "label", "row_count")} for g in groups
             ]
-    return medium
+    return medium, sorted(remaining, key=lambda g: (-g["row_count"], g["token"]))
 
 
 # --------------------------------------------------------------------------- writing
@@ -489,24 +650,33 @@ def undo_batch(db: Session, job: ImportJob, batch_id: str, user: dict[str, Any] 
 
 
 def decisions_for_names(
-    db: Session, job: ImportJob, tokens: Iterable[str], history: HistoryStore | None = None
+    db: Session,
+    job: ImportJob,
+    tokens: Iterable[str],
+    history: HistoryStore | None = None,
+    index: ProductResolutionIndex | None = None,
 ) -> tuple[list[ImportCporHistoricalStagingLine], dict[int, VersionDecision], dict[str, list[int]]]:
-    """Open rows, decisions and matching products for some names, worked out now."""
+    """Open rows, decisions and matching products for some names, worked out now.
+
+    ``index``: the catalogue the person's screen was made from, so a save does not wait for a new one.
+    """
     from app.services.cpor.historical_import.resolve import _product_exact_ids
     from app.services.imports.product_resolution_index_cache import get_product_resolution_index
 
     wanted = {t.strip() for t in tokens if t and t.strip()}
     line = ImportCporHistoricalStagingLine
-    rows = [
-        r
-        for r in db.scalars(
-            select(line).where(
-                line.import_job_id == job.id, line.skip_apply.is_(False), line.resolved_product_id.is_(None)
+    rows = list(
+        db.scalars(
+            select(line)
+            .where(
+                line.import_job_id == job.id, line.skip_apply.is_(False), line.resolved_product_id.is_(None),
+                name_column("product").in_(wanted),
             )
+            .execution_options(populate_existing=True)
         )
-        if _token(r) in wanted
-    ]
-    index = get_product_resolution_index(db, tenant_id=job.tenant_id)
+    )
+    if index is None:
+        index = get_product_resolution_index(db, tenant_id=job.tenant_id)
     versions = {}
     for token in wanted:
         ids, tier = _product_exact_ids(index, token)

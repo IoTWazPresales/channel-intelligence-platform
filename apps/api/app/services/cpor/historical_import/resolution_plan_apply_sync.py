@@ -24,10 +24,12 @@ from app.models.ingestion import ImportJob
 from app.services.cpor.historical_import import product_versions
 from app.services.cpor.historical_import.history_store import HistoryStore
 from app.services.cpor.historical_import.job_view import current_revision
+from app.services.cpor.historical_import.matched_names import APPLY_READY
 from app.services.cpor.historical_import.resolution_plan import (
     build_cpor_historical_resolution_plan_sync,
 )
 from app.services.cpor.historical_import.resolve import map_staging_token
+from app.services.steward_audit import record_steward_audit_sync
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +55,22 @@ def _apply_version_rows(
             by=product_versions.BY_HISTORY,
             batch_id=batch_id,
             user=user,
+        )
+
+
+def _record_names(session: Session, job_id: int, user: Any, matched: dict[str, dict[str, int]]) -> None:
+    """Keep which whole names were matched, by whom and to what, so they can be set back to open."""
+    job = session.get(ImportJob, job_id)
+    for entity, targets in matched.items():
+        record_steward_audit_sync(
+            {**(user or {}), "tenant_id": job.tenant_id},
+            db=session,
+            action=APPLY_READY,
+            importer="cpor",
+            entity_type=entity,
+            import_job_id=job_id,
+            target_dim=entity,
+            payload={"token_count": len(targets), "reviewed_targets": targets},
         )
 
 
@@ -102,6 +120,7 @@ def run_cpor_historical_resolution_plan_apply_orchestrator(
             session.rollback()
             return {**combined, "list_changed": True}
 
+    matched: dict[str, dict[str, int]] = {}
     for idx, cid in enumerate(candidate_ids):
         row = rows_by_cid.get(cid)
         if row is None:
@@ -143,6 +162,8 @@ def run_cpor_historical_resolution_plan_apply_orchestrator(
                         token=str(row["token"]),
                         dim_id=int(row["suggested_target_id"]),
                     )
+                    if updated:
+                        matched.setdefault(str(row["entity"]), {})[str(row["token"])] = int(row["suggested_target_id"])
                 if updated:
                     combined["applied"] += 1
                     combined["results"].append(
@@ -164,6 +185,8 @@ def run_cpor_historical_resolution_plan_apply_orchestrator(
         if on_progress is not None:
             on_progress(idx + 1, total or 1)
 
+    if matched:
+        _record_names(session, job_id, payload.get("user"), matched)
     session.commit()
     combined["processed"] = total
     combined["partial_success"] = bool(combined["applied"] and combined["failed"])

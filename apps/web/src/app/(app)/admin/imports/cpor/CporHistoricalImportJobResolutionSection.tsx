@@ -61,7 +61,6 @@ import {
   invalidateCporHistoricalStewardQueries,
   type CporEntityTabId,
   type CporPlanClass,
-  type CporVersionGroup,
   describeBlockReason,
 } from './cporHistoricalSteward.config';
 import { CaseNotes } from './CaseNotes';
@@ -79,8 +78,10 @@ import {
 } from './CporBulkActions';
 import { CporFileAccount, CporIgnoredCasesNote } from './CporFileAccount';
 import { CporIgnoredNames, ignoredKey } from './CporIgnoredNames';
+import { CporMatchedNames } from './CporMatchedNames';
 import { CporNamesExport } from './CporNamesExport';
-import { CporVersionBar, CporVersionChoices, versionGroupDetail } from './CporProductVersions';
+import { CporVersionBar, versionGroupDetail, type MatchedRows } from './CporProductVersions';
+import { CporSharedName } from './CporSharedName';
 import { useCporCandidatesPage } from './useCporCandidatesPage';
 import { cporRowKey, useCporSaves } from './useCporSaves';
 
@@ -333,6 +334,8 @@ function HistoricalWorkspace({
   /** The action form for the ticked names. Every other action stays where it is meanwhile. */
   const [bulkAction, setBulkAction] = useState<CporBulkAction | null>(null);
   const [drawerAction, setDrawerAction] = useState<CporBulkAction | null>(null);
+  /** One product for all rows of a shared name: shown with what it means before it is saved. */
+  const [oneForAll, setOneForAll] = useState<{ row: CporBulkRow; productId: number } | null>(null);
   const [bulkResults, setBulkResults] = useState<Array<{ id: number; results: CporBulkResult[] }>>([]);
   const resultId = useRef(0);
   const [preview, setPreview] = useState<MappingPreview | null>(null);
@@ -511,11 +514,12 @@ function HistoricalWorkspace({
 
   const lockOf = (row: { token: string }) => saves.lockLabel(cporRowKey(activeTab, row.token));
 
-  /** Close what was open for these names and save. The rest of the list stays usable meanwhile. */
+  /** Close what was open for these names and save. The rest of the list stays usable meanwhile.
+   *  ``partial``: some rows stay open, so an open drawer stays for them. */
   const saveNames = (tokens: string[], send: () => Promise<unknown>, partial = false) => {
     const names = new Set(tokens);
     const ids = new Set(stewardRows.filter((r) => names.has(r.token)).map((r) => r.id));
-    setDetailCandidate(null);
+    if (!partial) setDetailCandidate(null);
     setSelectedIds((prev) => prev.filter((id) => !ids.has(id)));
     void saves
       .save(tokens.map((token) => ({ key: cporRowKey(activeTab, token), label: token, partial })), send)
@@ -595,7 +599,7 @@ function HistoricalWorkspace({
   };
 
   /** Medium groups a person confirmed: a name leaves the list when none of its rows stay open. */
-  const versionsChanged = (matched: CporVersionGroup[] = []) => {
+  const versionsChanged = (matched: MatchedRows[] = []) => {
     const done = new Map<string, number>();
     for (const g of matched) done.set(g.token, (done.get(g.token) ?? 0) + g.row_count);
     const known = summaryQuery.data?.candidate_snapshot?.product ?? candidatesPage.candidates;
@@ -708,10 +712,13 @@ function HistoricalWorkspace({
     );
   }
 
+  const sharedOpen = Boolean(effectiveDetailCandidate?.version_groups?.length && !effectiveDetailCandidate.previous);
+  // A shared name whose suggestions were just saved is ready for its other rows at once.
+  const nameLock = effectiveDetailCandidate ? lockOf(effectiveDetailCandidate) : null;
   const drawerBusy = jobBusy || (effectiveDetailCandidate != null &&
     (effectiveDetailCandidate.previous
       ? saves.lockLabel(previousKey(effectiveDetailCandidate.previous))
-      : lockOf(effectiveDetailCandidate)) != null);
+      : sharedOpen && !saves.isSaving(cporRowKey(activeTab, effectiveDetailCandidate.token)) ? null : nameLock) != null);
   const previousProducts = (summaryQuery.data?.previous_products ?? []).filter(
     (p) => !saves.isHidden(previousKey(p))
   );
@@ -721,14 +728,15 @@ function HistoricalWorkspace({
         key={effectiveDetailCandidate.id}
         candidate={effectiveDetailCandidate}
         planTarget={planTarget(effectiveDetailCandidate.id)}
-        versionChoices={effectiveDetailCandidate.version_groups?.length ? (
-          <CporVersionChoices
+        onMapShared={sharedOpen ? (productId) => setOneForAll({ row: effectiveDetailCandidate, productId }) : undefined}
+        sharedName={sharedOpen ? (
+          <CporSharedName
             importJobId={importJobId}
             token={effectiveDetailCandidate.token}
-            versions={effectiveDetailCandidate.suggestions ?? []}
             listReadAt={summaryQuery.dataUpdatedAt}
             busy={drawerBusy}
             onSave={(whole, send) => saveNames([effectiveDetailCandidate.token], send, !whole)}
+            onUseForAll={(productId) => setOneForAll({ row: effectiveDetailCandidate, productId })}
           />
         ) : undefined}
         otherActions={effectiveDetailCandidate.previous ? null : (
@@ -820,6 +828,33 @@ function HistoricalWorkspace({
         lockLabel={saves.lockLabel}
         onRun={runBulk}
       />
+
+      <CporMatchedNames
+        importJobId={importJobId}
+        listReadAt={summaryQuery.dataUpdatedAt}
+        busy={jobBusy}
+        mayForget={mayCreate}
+        lockLabel={saves.lockLabel}
+        onSave={(targets, send) => {
+          void saves.save(targets, send).then((saved) => { if (saved) onInvalidateProp?.(); });
+        }}
+      />
+
+      {oneForAll ? (
+        <CporBulkActions
+          key={`${oneForAll.row.id}-${oneForAll.productId}`}
+          importJobId={importJobId}
+          entity="product"
+          rows={[oneForAll.row]}
+          actions={['resolve_product']}
+          initialAction="resolve_product"
+          mayCreate={mayCreate}
+          previewAtOnce
+          productId={oneForAll.productId}
+          onRun={runBulk}
+          onClose={() => setOneForAll(null)}
+        />
+      ) : null}
 
       {bulkResults.map(({ id, results }) => {
         const existing = results.filter((r) => !r.ok && r.existing);

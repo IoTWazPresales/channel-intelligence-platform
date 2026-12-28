@@ -140,6 +140,7 @@ export function useCporSaves(importJobId: number | null, listReadAt: number) {
     /** A save is running somewhere on this list. */
     saving: [...rows.values()].some((r) => r.state === 'saving'),
     isHidden: (key: string) => rows.get(key)?.state === 'saved',
+    isSaving: (key: string) => rows.get(key)?.state === 'saving',
     /** What the row says while it is locked, or null. */
     lockLabel: (key: string) => {
       const state = rows.get(key)?.state;

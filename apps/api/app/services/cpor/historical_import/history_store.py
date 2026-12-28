@@ -3,6 +3,8 @@
 Two readings: the units that prove a product version (``product_version_evidence``) and the earliest
 days shown next to suggestions (``product_evidence``). Both are read for every customer and
 distributor of the products asked for, so matching a customer or distributor needs no new reading.
+Setting a name back to open asks for its products, and only those are read then. Shipments are read once
+for all products, because one product takes as long.
 More products or a later end date than asked for never change an answer: each question names its
 products and its own last day.
 
@@ -17,6 +19,7 @@ from __future__ import annotations
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
+from dataclasses import fields
 from datetime import date
 from typing import Any
 
@@ -26,9 +29,11 @@ from sqlalchemy.orm import Session
 from app.services.cpor.historical_import.product_evidence import SupportHistory, load_support_history
 from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
 from app.services.imports.product_version_evidence import (
+    Shipment,
     VersionEvidence,
     exact_namer,
     first_on_record,
+    load_shipments,
     load_version_evidence,
 )
 
@@ -76,6 +81,7 @@ class HistoryStore:
         self._clear()
 
     def _clear(self) -> None:
+        self._shipments: list[Shipment] | None = None
         self._evidence: VersionEvidence | None = None
         self._evidence_products: frozenset[int] = frozenset()
         self._evidence_until: date | None = None
@@ -104,6 +110,17 @@ class HistoryStore:
                 self._index, self._tables, self._evidence = index, None, None
             return self._index or index
 
+    def known_catalogue(self) -> ProductResolutionIndex | None:
+        """The catalogue the screen was last worked out from. A save follows from that screen, so it
+        need not wait for a new one to load."""
+        with self._lock:
+            return self._index
+
+    def _shipped(self, db: Session, tenant_id: str) -> list[Shipment]:
+        if self._shipments is None:
+            self._shipments = load_shipments(db, tenant_id)
+        return self._shipments
+
     def name_tables(self, index: ProductResolutionIndex, build: Callable[[ProductResolutionIndex], Any]) -> Any:
         """What matching derives from the catalogue, built once for it."""
         with self._lock:
@@ -126,21 +143,32 @@ class HistoryStore:
         wanted = frozenset(int(p) for p in product_ids)
         with self._lock:
             index = self.catalogue(index)
-            if (
-                self._evidence is None
-                or not wanted <= self._evidence_products
-                or (self._evidence_until is not None and (until is None or until > self._evidence_until))
+            known = self._evidence
+            if known is not None and self._evidence_until is not None and (
+                until is None or until > self._evidence_until
             ):
-                self._evidence = load_version_evidence(
+                known = None
+            missing = wanted if known is None else wanted - self._evidence_products
+            if known is None or missing:
+                read_until = until if known is None else self._evidence_until
+                more = load_version_evidence(
                     db,
                     tenant_id=tenant_id,
-                    product_ids=wanted,
+                    product_ids=missing,
                     names_product=exact_namer(index),
-                    until=until,
+                    until=read_until,
+                    shipments=self._shipped(db, tenant_id),
                 )
-                self._evidence_products, self._evidence_until = wanted, until
+                if known is None:
+                    self._evidence, self._evidence_products, self._evidence_until = more, wanted, until
+                    self.decisions = {}
+                else:
+                    # Every record is kept under its product, so nothing decided before changes.
+                    self._evidence = VersionEvidence(
+                        **{f.name: {**getattr(known, f.name), **getattr(more, f.name)} for f in fields(more)}
+                    )
+                    self._evidence_products |= missing
                 self._on_record = first_on_record(self._evidence)
-                self.decisions = {}
             return self._evidence, self._on_record, self.decisions
 
     def support_history(
@@ -167,7 +195,8 @@ class HistoryStore:
                 sellout |= self._sellout_products
                 until = max(until, self._support_until or until)
                 self._support = load_support_history(
-                    db, tenant_id, product_ids=products, sellout_ids=sellout, until=until
+                    db, tenant_id, product_ids=products, sellout_ids=sellout, until=until,
+                    shipped_lines=self._shipped(db, tenant_id),
                 )
                 self._support_products, self._sellout_products = products, sellout
                 self._support_until = until

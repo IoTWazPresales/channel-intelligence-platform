@@ -25,6 +25,7 @@ from app.services.imports.distributor_sales_inventory import (
     _product_token_key,
 )
 from app.services.imports.parsers.customer_sell_through_grain import period_end
+from app.services.imports.product_version_evidence import Shipment
 from app.services.imports.shipment_evidence_read import shipment_evidence_read_model
 from app.services.imports.tenant_mapping_scope import tenant_scope_predicate
 
@@ -145,16 +146,30 @@ _NO_HISTORY = SupportHistory({}, {}, {})
 
 
 def load_support_history(
-    db: Session, tenant_id: str, *, product_ids: Iterable[int], sellout_ids: Iterable[int], until: date
+    db: Session, tenant_id: str, *, product_ids: Iterable[int], sellout_ids: Iterable[int], until: date,
+    shipped_lines: Iterable[Shipment] | None = None,
 ) -> SupportHistory:
-    """Read each source once. Only the earliest day matters: every question is "by this date?"."""
+    """Read each source once. Only the earliest day matters: every question is "by this date?".
+
+    ``shipped_lines`` (``product_version_evidence.load_shipments``) saves reading them again."""
     products, sold_products = sorted(set(product_ids)), sorted(set(product_ids) | set(sellout_ids))
     shipments: Evidence = defaultdict(set)
     sellout: Evidence = defaultdict(set)
     history: dict[tuple[str, int, int], date] = {}
     schema = inspect(db.connection())
     shipment = shipment_evidence_read_model()
-    if products and schema.has_table(shipment.__tablename__):
+    if shipped_lines is not None:
+        wanted = set(products)
+        for dist, pid, day, landed, _units in shipped_lines:
+            if dist is None or pid not in wanted or day is None or day > until:
+                continue
+            shipments[dist, pid].add((0, day))
+            if landed and landed >= day:
+                key = ("Landed", dist, pid)
+                history[key] = min(landed, history.get(key, landed))
+        for key, days in shipments.items():
+            shipments[key] = {min(days)}
+    elif products and schema.has_table(shipment.__tablename__):
         landed_after_shipping = shipment.pod_date >= shipment.ship_confirm_date
         stmt = (
             select(

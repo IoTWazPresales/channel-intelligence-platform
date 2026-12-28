@@ -14,9 +14,9 @@ from app.models.cpor_historical import ImportCporHistoricalStagingLine
 from app.models.ingestion import ImportJob
 from app.models.steward_audit import StewardAuditEvent
 from app.services.cpor.historical_import import case_rules
-from app.services.cpor.historical_import.ignored_names import ignored_entities
+from app.services.cpor.historical_import.ignored_names import NAME_FIELDS, ignored_entities
 from app.services.cpor.historical_import.product_evidence import add_history_support
-from app.services.cpor.historical_import.product_versions import add_version_groups
+from app.services.cpor.historical_import.product_versions import add_version_groups, undone_target
 from app.services.cpor.historical_import.token_surrogate import (
     get_or_create_token_surrogate,
     load_token_surrogate_ids,
@@ -665,9 +665,14 @@ def resolve_staging_entities(db: Session, *, job_id: int) -> dict[str, Any]:
 
     p_n = c_n = d_n = 0
     for row in rows:
+        # A record a person took off this row comes back only when a person chooses it again.
         if row.resolved_product_id is None and row.sales_model_token:
             exact_ids, tier = products[row.sales_model_token]
-            if len(exact_ids) == 1 and tier != "inferred_base":
+            if (
+                len(exact_ids) == 1
+                and tier != "inferred_base"
+                and undone_target(row.flags_json, "product") != exact_ids[0]
+            ):
                 row.resolved_product_id = exact_ids[0]
                 p_n += 1
 
@@ -676,13 +681,13 @@ def resolve_staging_entities(db: Session, *, job_id: int) -> dict[str, Any]:
             alias_id = aliases.get(customer_source_token_alias_key(row.customer_token))
             if alias_id is not None:
                 choices.add(alias_id)
-            if len(choices) == 1:
+            if len(choices) == 1 and choices != {undone_target(row.flags_json, "customer")}:
                 row.resolved_customer_id = choices.pop()
                 c_n += 1
 
         if row.resolved_distributor_id is None and row.distributor_token:
             ids = distributors.get(_norm(row.distributor_token)) or []
-            if len(ids) == 1:
+            if len(ids) == 1 and undone_target(row.flags_json, "distributor") != ids[0]:
                 row.resolved_distributor_id = ids[0]
                 d_n += 1
 
@@ -716,8 +721,11 @@ def map_staging_tokens(
     dim_id: int | dict[str, int],
     expected_counts: dict[str, int] | None = None,
     previous_product_id: int | None = None,
+    line_ids: list[int] | None = None,
 ) -> int:
-    """One set-based write to a common master or individually reviewed party targets."""
+    """One set-based write to a common master or individually reviewed party targets.
+
+    ``line_ids`` receives the rows written, for the audit: that is how a match is taken back later."""
     line = ImportCporHistoricalStagingLine
     fields = {
         "product": (line.sales_model_token, line.resolved_product_id),
@@ -743,24 +751,32 @@ def map_staging_tokens(
         if entity != "product" or len(wanted) != 1 or not isinstance(dim_id, int) or not expected_counts:
             raise ValueError("Invalid product review")
         with db.begin_nested() as savepoint:
-            changed = db.execute(stmt.values({target: dim_id})).rowcount
-            if changed != expected_counts.get(next(iter(wanted))):
+            written = list(db.scalars(stmt.values({target: dim_id}).returning(line.id)))
+            if len(written) != expected_counts.get(next(iter(wanted))):
                 savepoint.rollback()
                 return 0
-            return changed
+            if line_ids is not None:
+                line_ids += written
+            return len(written)
     if isinstance(dim_id, dict):
         if entity not in {"customer", "distributor"} or set(dim_id) != wanted or not expected_counts:
             raise ValueError("Invalid reviewed party selection")
         # Roll back the whole set if another steward resolved any of these rows.
         with db.begin_nested() as savepoint:
-            changed = Counter(db.scalars(
-                stmt.values({target: case(dim_id, value=key)}).returning(key)
-            ))
+            written = db.execute(
+                stmt.values({target: case(dim_id, value=key)}).returning(key, line.id)
+            ).all()
+            changed = Counter(k for k, _ in written)
             if dict(changed) != expected_counts:
                 savepoint.rollback()
                 return 0
+            if line_ids is not None:
+                line_ids += [int(i) for _, i in written]
             return sum(changed.values())
-    return db.execute(stmt.values({target: dim_id})).rowcount
+    written = list(db.scalars(stmt.values({target: dim_id}).returning(line.id)))
+    if line_ids is not None:
+        line_ids += written
+    return len(written)
 
 
 def _new_token_aggregate() -> dict[str, Any]:
@@ -805,6 +821,24 @@ def _accumulate_token(
     if row.ttl_result_usd is not None:
         agg["total_reported_value"] += float(row.ttl_result_usd)
         agg["has_reported_value"] = True
+
+
+def _hold_undone(
+    rows: list[ImportCporHistoricalStagingLine], candidates: dict[str, list[dict[str, Any]]]
+) -> None:
+    """A match that a person took back is not "ready" again for the same record."""
+    undone: dict[tuple[str, str, int], None] = {}
+    for row in rows:
+        for entity, (name, target_name) in NAME_FIELDS.items():
+            if getattr(row, target_name) is None and (target := undone_target(row.flags_json, entity)) is not None:
+                undone[entity, str(getattr(row, name) or "").strip(), target] = None
+    for entity, found in candidates.items():
+        for item in found:
+            if item["plan_class"] == "ready_to_map" and item["suggestions"] and (
+                (entity, item["token"], int(item["suggestions"][0]["dim_id"])) in undone
+            ):
+                item["plan_class"] = "needs_review"
+                item["set_back"] = True
 
 
 def list_unresolved_candidates(
@@ -910,6 +944,7 @@ def list_unresolved_candidates(
         "customer": _pack(customers, "customer"),
         "distributor": _pack(distributors, "distributor"),
     }
+    _hold_undone(rows, result)
     add_version_groups(db, job, product_index, result["product"], rows, history)
     add_history_support(
         db, job.tenant_id, product_index, result["product"], rows,
@@ -918,6 +953,8 @@ def list_unresolved_candidates(
     )
     for group in result.values():
         for item in group:
+            if item.pop("set_back", False):
+                item["match_reason"] = "A person set this match back to open"
             if item["plan_class"] == "ready_to_map":
                 item["confidence_band"] = "high"
             elif item["suggestions"]:

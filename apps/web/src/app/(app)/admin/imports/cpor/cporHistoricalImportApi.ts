@@ -5,6 +5,9 @@ import type {
   CporEntityTabId,
   CporPlanClass,
   CporHistoricalSummary,
+  CporMatchedName,
+  CporUndoAnswer,
+  CporVersionProduct,
   CporVersionRow,
 } from './cporHistoricalSteward.config';
 
@@ -92,22 +95,30 @@ export async function mapReviewedCporNames(args: {
   );
 }
 
-/** Every open row of one shared name, with the version suggested for it and why. */
+/** The products that share one name, and every open row of it with the version suggested and why. */
 export async function fetchCporProductVersions(
   jobId: number,
   token: string,
   signal?: AbortSignal
-): Promise<{ token: string; rows: CporVersionRow[] }> {
+): Promise<{ token: string; products: CporVersionProduct[]; most_suggested: number | null; rows: CporVersionRow[] }> {
   return apiGet(
     `/api/v1/cpor/historical-import/jobs/${jobId}/product-versions?token=${encodeURIComponent(token)}`,
     { signal }
   );
 }
 
+export type CporVersionChoiceInput = {
+  token: string;
+  product_id: number;
+  line_ids: number[];
+  /** Of these rows, how many have a suggestion for another version, as shown. */
+  other_rows?: number;
+};
+
 /** A person's versions for exactly the rows they saw. The server saves all of them or none. */
 export async function chooseCporProductVersions(args: {
   jobId: number;
-  choices: Array<{ token: string; product_id: number; line_ids: number[] }>;
+  choices: CporVersionChoiceInput[];
   /** Of the list the choices were shown in. The server refuses them when it is no longer current. */
   revision?: string;
 }): Promise<{ updated: number }> {
@@ -122,6 +133,32 @@ export async function undoCporProductVersions(args: {
 }): Promise<{ undone: number }> {
   return apiPost(`/api/v1/cpor/historical-import/jobs/${args.jobId}/product-versions/undo`, {
     batch: args.batch, confirm: true,
+  });
+}
+
+const matchedPath = (jobId: number) => `/api/v1/cpor/historical-import/jobs/${jobId}/matched-names`;
+
+/** What people matched in this job and can set back to open, newest first. */
+export async function fetchCporMatchedNames(
+  jobId: number,
+  signal?: AbortSignal
+): Promise<{ names: CporMatchedName[] }> {
+  return apiGet(matchedPath(jobId), { signal });
+}
+
+export async function previewCporUndo(jobId: number, keys: string[]): Promise<CporUndoAnswer> {
+  return apiPost(`${matchedPath(jobId)}/undo-preview`, { keys });
+}
+
+export async function undoCporMatches(args: {
+  jobId: number;
+  keys: string[];
+  /** Rows per match as the preview showed them: one that changed since is left alone. */
+  expectedRows: Record<string, number>;
+  forget: string[];
+}): Promise<CporUndoAnswer> {
+  return apiPost(`${matchedPath(args.jobId)}/undo`, {
+    keys: args.keys, expected_rows: args.expectedRows, forget: args.forget,
   });
 }
 

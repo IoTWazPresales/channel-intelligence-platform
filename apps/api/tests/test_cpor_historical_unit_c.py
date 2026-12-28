@@ -411,6 +411,8 @@ def test_apply_orchestrator_applies_ready_and_skips_not_ready(monkeypatch):
         return 3
 
     monkeypatch.setattr(resolution_plan_apply_sync, "map_staging_token", _fake_map)
+    recorded: list[dict] = []
+    monkeypatch.setattr(resolution_plan_apply_sync, "_record_names", lambda *args: recorded.append(args[-1]))
 
     session = _FakeSession()
     out = resolution_plan_apply_sync.run_cpor_historical_resolution_plan_apply_orchestrator(
@@ -419,6 +421,7 @@ def test_apply_orchestrator_applies_ready_and_skips_not_ready(monkeypatch):
     assert out["applied"] == 1
     assert out["skipped_not_ready"] == 1
     assert out["failed"] == 0
+    assert recorded == [{"customer": {"Acme": 10}}]
     assert calls == [(1, "customer", "Acme", 10)]  # per-token, its own target — never bulk single-target
     statuses = {r["candidate_id"]: r["status"] for r in out["results"]}
     assert statuses[1] == "applied"
@@ -446,6 +449,7 @@ def test_apply_orchestrator_two_ready_candidates_map_to_different_targets(monkey
         "map_staging_token",
         lambda session, *, job_id, entity, token, dim_id: calls.append((token, dim_id)) or 1,
     )
+    monkeypatch.setattr(resolution_plan_apply_sync, "_record_names", lambda *args: None)
     out = resolution_plan_apply_sync.run_cpor_historical_resolution_plan_apply_orchestrator(
         _FakeSession(), 1, {"candidate_ids": [1, 2]}
     )

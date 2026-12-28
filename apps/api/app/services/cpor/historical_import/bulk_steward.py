@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
@@ -26,6 +26,7 @@ from app.models.dimensions import DimChannel, DimCustomer, DimDistributor, DimPr
 from app.models.ingestion import ImportJob
 from app.services.commercial_tenant_profile import tenant_currency_code
 from app.services.cpor.historical_import import ignored_names as ignores
+from app.services.cpor.historical_import import product_versions
 from app.services.cpor.historical_import.provisional_parties import (
     REMEMBER,
     NewParty,
@@ -38,6 +39,9 @@ from app.services.cpor.historical_import.resolve import map_staging_tokens
 from app.services.imports.dsi_steward_candidate_ops import StewardOpError
 from app.services.merge_redirect import living_customer_clause, living_distributor_clause
 from app.services.steward_audit import record_steward_audit_sync
+
+if TYPE_CHECKING:
+    from app.services.cpor.historical_import.history_store import HistoryStore
 
 MAP_ACTIONS = {"map_customer": "customer", "map_distributor": "distributor", "resolve_product": "product"}
 CREATE_ACTIONS = {
@@ -52,6 +56,7 @@ _Line = ImportCporHistoricalStagingLine
 
 NOT_OPEN = "It has no open rows any more. It was matched or ignored in the meantime."
 CHANGED = "Its rows changed since the preview, so nothing was done. Look at it again."
+SUGGESTIONS_CHANGED = "Its suggestions changed since the preview, so nothing was done. Look at it again."
 
 
 class CporBulkStewardBody(BaseModel):
@@ -84,6 +89,8 @@ class CporBulkStewardBody(BaseModel):
     notes: str | None = Field(default=None, max_length=400)
     #: Rows per candidate as the preview showed them.
     expected_rows: dict[int, int] = Field(default_factory=dict)
+    #: For a name several products share: rows with a suggestion for another product, as shown.
+    expected_other_rows: dict[int, int] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _complete(self) -> CporBulkStewardBody:
@@ -304,7 +311,30 @@ def _totals(results: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def preview_bulk(db: Session, job: ImportJob, body: CporBulkStewardBody) -> dict[str, Any]:
+def _shared_names(
+    db: Session, job: ImportJob, names: list[_Name], target: int, history: HistoryStore | None
+) -> dict[int, dict[str, int]]:
+    """Of these names, the ones several products share, with what one product for all rows means."""
+    if not names:
+        return {}
+    _, decisions, products = product_versions.decisions_for_names(
+        db, job, [n.token or "" for n in names], history, history.known_catalogue() if history else None
+    )
+    return {
+        n.candidate_id: {
+            "products": len(products[n.token or ""]),
+            "rows": len(n.rows),
+            "other_rows": product_versions.rows_of_another([r.id for r in n.rows], target, decisions),
+            "of_this_name": target in products[n.token or ""],
+        }
+        for n in names
+        if n.token in products
+    }
+
+
+def preview_bulk(
+    db: Session, job: ImportJob, body: CporBulkStewardBody, history: HistoryStore | None = None
+) -> dict[str, Any]:
     """What the action would do, name by name. Nothing is written."""
     ignored = body.action == "restore"
     names = _load_names(db, int(job.id), body.candidate_ids, ignored=ignored)
@@ -313,8 +343,11 @@ def preview_bulk(db: Session, job: ImportJob, body: CporBulkStewardBody) -> dict
     effect = None
     if body.action in MAP_ACTIONS:
         label = _target_name(db, job, entity or "", body.target_id or 0)
+        shared = _shared_names(db, job, usable, body.target_id or 0, history) if entity == "product" else {}
         for n in usable:
-            answers[n.candidate_id] = n.answer(True, proposed_display_name=label, detail=None)
+            answers[n.candidate_id] = n.answer(
+                True, proposed_display_name=label, detail=None, shared_name=shared.get(n.candidate_id)
+            )
     elif body.action in CREATE_ACTIONS:
         checked = check_new_parties(
             db, job, entity or "", [n.token or "" for n in usable], _options(db, body, usable)
@@ -340,13 +373,21 @@ def preview_bulk(db: Session, job: ImportJob, body: CporBulkStewardBody) -> dict
 
 
 def apply_bulk(
-    db: Session, job: ImportJob, body: CporBulkStewardBody, user: dict[str, Any], *, may_remember: bool
+    db: Session, job: ImportJob, body: CporBulkStewardBody, user: dict[str, Any], *, may_remember: bool,
+    history: HistoryStore | None = None,
 ) -> dict[str, Any]:
     """Do it. The caller holds the job and commits; an exception means nothing was done at all."""
     ignored = body.action == "restore"
     names = _load_names(db, int(job.id), body.candidate_ids, lock=True, ignored=ignored)
     entity = _entity_of(body.action)
     usable, answers = _sort_out(names, entity, expected=body.expected_rows, ignored=ignored)
+    if body.action == "resolve_product" and body.expected_other_rows:
+        asked = [n for n in usable if n.candidate_id in body.expected_other_rows]
+        now = _shared_names(db, job, asked, body.target_id or 0, history)
+        for n in asked:
+            if now.get(n.candidate_id, {}).get("other_rows", 0) != body.expected_other_rows[n.candidate_id]:
+                answers[n.candidate_id] = n.skipped("changed", SUGGESTIONS_CHANGED)
+        usable = [n for n in usable if n.candidate_id not in answers]
     if body.action in MAP_ACTIONS:
         answers |= _map(db, job, body, user, entity or "", usable, may_remember=may_remember)
     elif body.action in CREATE_ACTIONS:
@@ -397,7 +438,10 @@ def _map(
                 problem[token] = "Mapped, but not remembered: this source already has a match for the name, or it is a placeholder."
     _audit(
         db, job, user, entity, action="bulk_map", target_dim=entity, target_id=target,
-        payload={"updated": updated, "token_count": len(tokens), "tokens": tokens, "alias_ids": remembered},
+        payload={
+            "updated": updated, "token_count": len(tokens), "tokens": tokens, "alias_ids": remembered,
+            "line_ids": [r.id for n in names for r in n.rows],
+        },
     )
     return {
         n.candidate_id: n.answer(
@@ -461,7 +505,7 @@ def _create(
             db, job, user, entity,
             action=f"create_provisional_{entity}" if outcome == "created" else "map",
             entity_token=item.token, target_dim=entity, target_id=targets[item.token],
-            payload={"updated": len(n.rows), "alias_id": alias or None},
+            payload={"updated": len(n.rows), "alias_id": alias or None, "line_ids": [r.id for r in n.rows]},
         )
         out[n.candidate_id] = n.answer(
             True, outcome=outcome, target_id=targets[item.token], target_label=label,

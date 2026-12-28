@@ -388,6 +388,39 @@ def _describe(source: str, versions: Sequence[VersionUnits]) -> str:
 # --------------------------------------------------------------------------- loading
 
 
+#: (distributor, product, shipped, landed, units)
+Shipment = tuple[int | None, int, date | None, date | None, float]
+
+
+def load_shipments(db: Session, tenant_id: str) -> list[Shipment]:
+    """Every shipped line that names its product, added up per day, for all products of the tenant.
+
+    The current state of a shipment line is worked out over the whole table, so all products take as
+    long as one. Whoever asks again for other products can pass this on.
+    """
+    from app.models.ingestion import ImportJob
+    from app.services.imports.shipment_evidence_read import shipment_evidence_read_model
+    from app.services.imports.tenant_mapping_scope import tenant_scope_predicate
+
+    ship = shipment_evidence_read_model()
+    if not inspect(db.connection()).has_table(ship.__tablename__):
+        return []
+    days = (ship.distributor_id, ship.product_id, ship.ship_confirm_date, ship.pod_date)
+    stmt = (
+        select(*days, func.sum(ship.quantity))
+        .join(ImportJob, ImportJob.id == ship.import_job_id)
+        .where(
+            tenant_scope_predicate(ImportJob, tenant_id),
+            ship.product_id.is_not(None),
+            ship.line_state == "shipped",
+            ship.quantity > 0,
+            ship.product_resolution_status.in_(("resolved", "resolved_unique")),
+        )
+        .group_by(*days)
+    )
+    return [(did, pid, shipped, landed, float(units)) for did, pid, shipped, landed, units in db.execute(stmt)]
+
+
 def load_version_evidence(
     db: Session,
     *,
@@ -397,11 +430,13 @@ def load_version_evidence(
     customers: Iterable[int] | None = None,
     distributors: Iterable[int] | None = None,
     until: date | None = None,
+    shipments: Iterable[Shipment] | None = None,
 ) -> VersionEvidence:
     """Read each source once, keeping only records that name their product by themselves.
 
     ``names_product`` gives the one product a report's own text identifies, or None when it fits
     several (a shared model name) or none. ``customers``/``distributors`` None means all.
+    ``shipments`` (:func:`load_shipments`) saves reading them again.
     """
     from app.models.fact_customer_sellthrough import FactCustomerSellthrough as St
     from app.models.facts import FactInventoryDistributor as Inv
@@ -497,7 +532,18 @@ def load_version_evidence(
                     add(out.distributor_stock, (did, pid), Units(day, day, float(units)))
 
     ship = shipment_evidence_read_model()
-    if dids != [] and has(ship.__tablename__):
+    if shipments is not None:
+        wanted = set(pids)
+        by_day: dict[tuple[int, int, date], float] = defaultdict(float)
+        for did, pid, shipped, landed, units in shipments:
+            if (
+                did is not None and pid in wanted and shipped and landed and landed >= shipped
+                and (dids is None or did in dids) and (until is None or landed <= until)
+            ):
+                by_day[did, pid, landed] += units
+        for (did, pid, landed), units in by_day.items():
+            add(out.landed, (did, pid), Units(landed, landed, units))
+    elif dids != [] and has(ship.__tablename__):
         # Shipment lines carry the item code, so a uniquely resolved line names its version.
         stmt = (
             select(ship.distributor_id, ship.product_id, ship.pod_date, func.sum(ship.quantity))

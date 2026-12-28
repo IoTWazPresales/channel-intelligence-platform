@@ -73,12 +73,12 @@ def with_ignores(flags: dict[str, Any] | None, ignores: dict[str, dict[str, Any]
 
 # --------------------------------------------------------------------------- writing
 
-_flags = case((func.jsonb_typeof(_Line.flags_json) == "object", _Line.flags_json), else_=literal({}, JSONB))
-_ignored = func.coalesce(_flags.op("->", return_type=JSONB)(IGNORED_KEY), literal({}, JSONB))
-_has_ignore = or_(_flags.has_key(IGNORED_KEY), _flags.has_key(_OLD_PRODUCT_KEYS[0]))
+row_flags = case((func.jsonb_typeof(_Line.flags_json) == "object", _Line.flags_json), else_=literal({}, JSONB))
+_ignored = func.coalesce(row_flags.op("->", return_type=JSONB)(IGNORED_KEY), literal({}, JSONB))
+_has_ignore = or_(row_flags.has_key(IGNORED_KEY), row_flags.has_key(_OLD_PRODUCT_KEYS[0]))
 
 
-def _write(db: Session, ids: list[int], values: dict[Any, Any]) -> None:
+def write_rows(db: Session, ids: list[int], values: dict[Any, Any]) -> None:
     for i in range(0, len(ids), 5000):
         db.execute(
             update(_Line)
@@ -123,12 +123,12 @@ def ignore_cpor_tokens(
         **({"notes": notes} if notes else {}),
     }
     marked = _ignored.op("||", return_type=JSONB)(literal({entity: info}, JSONB))
-    _write(
+    write_rows(
         db,
         [int(r[0]) for r in rows],
         {
             _Line.skip_apply: True,
-            _Line.flags_json: _flags.op("||", return_type=JSONB)(func.jsonb_build_object(IGNORED_KEY, marked)),
+            _Line.flags_json: row_flags.op("||", return_type=JSONB)(func.jsonb_build_object(IGNORED_KEY, marked)),
         },
     )
     counts: dict[str, int] = defaultdict(int)
@@ -147,7 +147,7 @@ def restore_cpor_tokens(
     name = name_column(entity)
     is_ignored = _ignored.has_key(entity)
     if entity == "product":
-        is_ignored = or_(is_ignored, _flags.has_key(_OLD_PRODUCT_KEYS[0]))
+        is_ignored = or_(is_ignored, row_flags.has_key(_OLD_PRODUCT_KEYS[0]))
     ids = list(
         db.scalars(
             select(_Line.id)
@@ -157,17 +157,17 @@ def restore_cpor_tokens(
         )
     )
     rest = _ignored.op("-", return_type=JSONB)(entity)
-    kept = _flags.op("-", return_type=JSONB)(IGNORED_KEY)
+    kept = row_flags.op("-", return_type=JSONB)(IGNORED_KEY)
     still = rest != literal({}, JSONB)
     if entity == "product":
         for key in _OLD_PRODUCT_KEYS:
             kept = kept.op("-", return_type=JSONB)(key)
     else:
-        still = or_(still, _flags.has_key(_OLD_PRODUCT_KEYS[0]))
+        still = or_(still, row_flags.has_key(_OLD_PRODUCT_KEYS[0]))
     by_file = func.coalesce(
-        _flags.op("->", return_type=JSONB)("flags").has_any(array(FILE_LEAVES_OUT)), False
+        row_flags.op("->", return_type=JSONB)("flags").has_any(array(FILE_LEAVES_OUT)), False
     )
-    _write(
+    write_rows(
         db,
         ids,
         {

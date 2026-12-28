@@ -60,13 +60,16 @@ export function CporCandidateStewardDrawer({
   onClose,
   onMap,
   otherActions,
-  versionChoices,
+  sharedName,
+  onMapShared,
   planTarget,
 }: {
   /** Create and ignore: the same actions as for the ticked names of the list. */
   otherActions?: ReactNode;
-  /** For a name several products share: the choice per customer and period. */
-  versionChoices?: ReactNode;
+  /** For a name several products share: the products, and the choice per customer and period. */
+  sharedName?: ReactNode;
+  /** For a shared name: one product for all its rows, which is checked before it is saved. */
+  onMapShared?: (dimId: number) => void;
   planTarget?: string;
   candidate: CporStewardRow;
   entity: CporEntityTabId;
@@ -128,6 +131,32 @@ export function CporCandidateStewardDrawer({
 
   const caseCodes = (candidate.case_codes ?? []).filter(Boolean);
 
+  const override = (
+    <Stack spacing={1} data-testid="cpor-historical-drawer-override-search">
+      <Typography variant="subtitle2">None of these — search…</Typography>
+      <EntitySearchAutocomplete<CporDimPick>
+        label={`Map ${entity} to…`}
+        value={target}
+        onChange={setTarget}
+        fetchOptions={fetchOptions}
+        getOptionLabel={cporDimLabel}
+        disabled={busy || pending}
+      />
+      <Button
+        variant="outlined"
+        disabled={!target || busy || pending}
+        onClick={() => {
+          if (!target) return;
+          if (onMapShared) onMapShared(target.id);
+          else void runMap(target.id);
+        }}
+        data-testid="cpor-historical-drawer-map"
+      >
+        {pending && mappingDimId === target?.id ? 'Mapping…' : onMapShared ? 'Use this product for all open rows…' : 'Map token (override)'}
+      </Button>
+    </Stack>
+  );
+
   return (
     <StewardDrawerChrome
       title={`Map ${entity}`}
@@ -181,42 +210,20 @@ export function CporCandidateStewardDrawer({
             label="When I map this name, remember it for future imports from this source"
           />
         )}
-        {versionChoices}
-        {entity === 'product' && suggestions.some((s) => s.support) ? (
+        {sharedName}
+        {!sharedName && entity === 'product' && suggestions.some((s) => s.support) ? (
           <Typography variant="caption" color="text.secondary">
-            {versionChoices
-              ? 'Mapping the whole name below gives every open row the same version, whatever its customer or period.'
-              : 'A scope is one distributor, customer and promotion. History runs up to the end of the promotion. Stock may have sold since.'}
+            A scope is one distributor, customer and promotion. History runs up to the end of the promotion. Stock may
+            have sold since.
           </Typography>
         ) : null}
-        <StewardSuggestionCards
-          suggestions={suggestionItems}
-          testId="cpor-historical-suggestion"
-          overrideSlot={
-            <Stack spacing={1} data-testid="cpor-historical-drawer-override-search">
-              <Typography variant="subtitle2">None of these — search…</Typography>
-              <EntitySearchAutocomplete<CporDimPick>
-                label={`Map ${entity} to…`}
-                value={target}
-                onChange={setTarget}
-                fetchOptions={fetchOptions}
-                getOptionLabel={cporDimLabel}
-                disabled={busy || pending}
-              />
-              <Button
-                variant="outlined"
-                disabled={!target || busy || pending}
-                onClick={() => {
-                  if (!target) return;
-                  void runMap(target.id);
-                }}
-                data-testid="cpor-historical-drawer-map"
-              >
-                {pending && mappingDimId === target?.id ? 'Mapping…' : 'Map token (override)'}
-              </Button>
-            </Stack>
-          }
-        />
+        {sharedName ? override : (
+          <StewardSuggestionCards
+            suggestions={suggestionItems}
+            testId="cpor-historical-suggestion"
+            overrideSlot={override}
+          />
+        )}
 
         {otherActions}
 
