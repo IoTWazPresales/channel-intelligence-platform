@@ -1,6 +1,19 @@
 # CURRENT state
 
-## 28 Dec 2026 — CPOR matching no longer waits for a recompute (newest; `ec6e681e`, deployed)
+## 28 Dec 2026 — CPOR cases have the matching actions of the other importers (newest; `e2aeb61d`, deployed)
+
+- **What changed:** see BACKLOG-307 and "Matching actions" in `docs/audits/CPOR_IMPORT_CENTRE_DIFFERENCES_20261211.md`. No migration, no writes to `cip`.
+- **Job 1714, read only:** open names, totals and the hash of its rows are the same before the work and after the deploy.
+- **Times through the API** (`cip_test`, 20,268 rows): one save 0.3 to 0.4 s; 100 names ignored in 1.5 s and brought back in 2.0 s; refresh 1.7 to 4.3 s. In the server only: 100 new customers 0.65 s, 100 new distributors 0.70 s.
+- **API tests on `cip_test`:** all 47 CPOR files with the role and import boundary files, 708 passed. Shipments, sell-through and steward files pass. DSI: one failure, `test_plan_customer_similar_name_ambiguous_falls_through_to_provisional`, which fails the same way on `a6680a1a`.
+- **Web tests:** 363 in the import, shipment and shared steward folders. In the full parallel run one sell-through test timed out under load and one file could not be read from the temp folder; both pass alone. `tsc` has no errors.
+- **Full round on `cip_test` with the real worker:** ignore, validate again, new job with the same rows, apply. The ignore stayed and every row of the file was accounted for.
+- **Screens** viewed at 1280x800 and 390x844 next to DSI and shipments; no overflow on the CPOR screens.
+- **Not checked:** the live app in a signed-in browser.
+- **Deployed:** web BUILD_ID `LXNQHxsft_KCIOZruCiTT`; worker, API and web restarted one by one through the supervisor (pid 2996, public address unchanged). No import was running. `cip-deploy.ps1` was not used, for the reason given below.
+- **Next (Warren):** reload any open tab of job 1714, then go on matching.
+
+## 28 Dec 2026 — CPOR matching no longer waits for a recompute (`ec6e681e`, deployed)
 
 - **What changed:** see BACKLOG-307. Speed only. No migration, no writes to `cip`, job 1714 not changed.
 - **Times on job 1714's data:** saving a mapping 0.02 to 0.05 s, a new customer 0.11 s (`cip_test`, server time only). Background refresh with suggestions and totals together: 1.9 to 2.1 s alone, 2.8 to 4.9 s through the API with the screen open. Before: plan 15 to 20 s and summary 36 to 41 s, each for itself; 42 to 62 s in the live worker.
