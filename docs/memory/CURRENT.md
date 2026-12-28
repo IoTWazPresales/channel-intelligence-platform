@@ -1,6 +1,18 @@
 # CURRENT state
 
-## 27 Dec 2026 — CPOR import: product version chosen per row (newest; `cb50a7f2`, deployed)
+## 28 Dec 2026 — CPOR matching no longer waits for a recompute (newest; `ec6e681e`, deployed)
+
+- **What changed:** see BACKLOG-307. Speed only. No migration, no writes to `cip`, job 1714 not changed.
+- **Times on job 1714's data:** saving a mapping 0.02 to 0.05 s, a new customer 0.11 s (`cip_test`, server time only). Background refresh with suggestions and totals together: 1.9 to 2.1 s alone, 2.8 to 4.9 s through the API with the screen open. Before: plan 15 to 20 s and summary 36 to 41 s, each for itself; 42 to 62 s in the live worker.
+- **Still slow:** the first load after an API restart or after an import changes the history, 19 to 26 s.
+- **Same results:** old and new code on `cip`, read only: 23,015 fields, 0 differences. On `cip_test` with job 1714's data in temporary tables, after 10 mappings and a new customer: 20,979 fields, 0 differences against a full recompute by the new and by the old code.
+- **Tests:** CPOR, role and import boundary files pass on `cip_test`, 13 of them new. Web: 347 import and shipment tests; two failed in the full parallel run and pass in a smaller one (a sell-through test that times out under load, and a new test since made independent of machine speed). `tsc` and `eslint` have no errors.
+- **Screens** viewed at 1280x800 and 390x844 with real answers read from `cip` and saves answered in the browser only; no overflow.
+- **Not checked:** the live app in a signed-in browser, and refresh times in the live API process, where the old code ran about 2.5 times slower than in a separate process. The cause of that is not known.
+- **Deployed:** web BUILD_ID `GJ4OV4nC9fCofgS-H5v9X`; API, worker and web restarted one by one through the supervisor (pid 2996, public address unchanged). No import was running. API and worker on `cip`, public login 200. `cip-deploy.ps1` was not used, for the reason given below.
+- **Next (Warren):** reload any open tab of job 1714, then go on matching.
+
+## 27 Dec 2026 — CPOR import: product version chosen per row (`cb50a7f2`, deployed)
 
 - **What changed:** see BACKLOG-307. No migration, no writes to `cip`, job 1714 not changed.
 - **Job 1714, read only at 13:00 SAST:** 88 shared names, 2,625 open rows in 695 cases. Before: all Low. Now: High 233 rows (118 cases), Medium 2,190 (582), Low 202 (120). Cases ready: 393 now, 453 after High is applied, 705 if every Medium is confirmed too. 472 of the rows have no matched customer and 63 no matched distributor; they are at most Medium until matched.
