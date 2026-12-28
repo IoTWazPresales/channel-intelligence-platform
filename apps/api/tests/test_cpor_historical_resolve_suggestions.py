@@ -240,12 +240,9 @@ def test_suggest_helpers_do_not_mutate_index():
     assert {k: list(v) for k, v in index.items()} == before_ids
 
 
-def test_demote_cpor_line_ignore_no_catalogue_unblocks_product():
-    from app.services.cpor.historical_import.resolve import (
-        case_apply_blockers,
-        demote_cpor_staging_line_for_product_ignore,
-    )
-    from app.services.imports.dsi_product_running_change import IGNORE_REASON_NO_CATALOGUE
+def test_an_ignored_product_does_not_block_its_row():
+    from app.services.cpor.historical_import.ignored_names import with_ignores
+    from app.services.cpor.historical_import.resolve import case_apply_blockers
 
     row = SimpleNamespace(
         resolved_product_id=None,
@@ -255,13 +252,11 @@ def test_demote_cpor_line_ignore_no_catalogue_unblocks_product():
         window_start="2026-01-01",
         window_end="2026-01-31",
         flags_json={"flags": []},
-        skip_apply=False,
     )
     assert "unresolved_product" in case_apply_blockers(row)  # type: ignore[arg-type]
-    demote_cpor_staging_line_for_product_ignore(row, IGNORE_REASON_NO_CATALOGUE)  # type: ignore[arg-type]
-    assert row.skip_apply is True
-    assert row.flags_json["steward_ignore_reason_code"] == IGNORE_REASON_NO_CATALOGUE
-    assert any(str(d).startswith("steward_ignored_line:") for d in row.flags_json["diagnostics"])
+    row.flags_json = with_ignores(row.flags_json, {"product": {"by": "Steward"}})
+    assert "unresolved_product" not in case_apply_blockers(row)  # type: ignore[arg-type]
+    row.flags_json = {"flags": [], "steward_ignore_reason_code": "ignore_no_catalogue"}
     assert "unresolved_product" not in case_apply_blockers(row)  # type: ignore[arg-type]
 
 

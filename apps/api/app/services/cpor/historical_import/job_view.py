@@ -22,6 +22,7 @@ from app.models.cpor_historical import ImportCporHistoricalStagingLine
 from app.models.ingestion import ImportJob
 from app.services.cpor.historical_import.case_state import CaseCheck, check_cases
 from app.services.cpor.historical_import.history_store import Shared, read_scope, shared_history
+from app.services.cpor.historical_import.ignored_names import left_out_by_person
 from app.services.cpor.historical_import.resolution_plan import plan_from_candidates
 from app.services.cpor.historical_import.resolve import (
     list_unresolved_candidates,
@@ -152,7 +153,8 @@ def _compute(db: Session, job: ImportJob, state: _JobState) -> JobView:
     job_id = int(job.id)
     staged, revision = state.staged(db, job_id)
     rows = [r for r in staged if not r.skip_apply]
-    _create_missing_ids(db, job_id, rows)
+    # An ignored name keeps its id too: that is how it is brought back.
+    _create_missing_ids(db, job_id, [*rows, *(r for r in staged if left_out_by_person(r))])
     history = shared_history(db, job.tenant_id)
     candidates = list_unresolved_candidates(db, job_id=job_id, rows=rows, history=history)
     reviews = previous_product_reviews(db, job, rows)

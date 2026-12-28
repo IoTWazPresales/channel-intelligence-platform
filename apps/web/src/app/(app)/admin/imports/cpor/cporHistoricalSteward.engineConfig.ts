@@ -1,13 +1,21 @@
 /**
- * CPOR historical steward engine — plan core only (Unit C Phase 5).
+ * CPOR historical steward engine: plan core (Unit C Phase 5) and the shared bulk actions (BACKLOG-307).
  *
- * Mirrors shipment consumer #2 (`shipmentSteward.engineConfig.ts`) plan half: no DSI geo
- * compose, no bulk engine (CPOR has no bulk steward in Unit C). Own resolution-plan slot —
+ * Mirrors shipment consumer #2 (`shipmentSteward.engineConfig.ts`): no DSI geo compose. Every bulk
+ * action answers at once, so there is no background task to poll. Own resolution-plan slot:
  * poll via `.../resolution-plan-task/{task_id}` (never the SLOT_MAIN `.../progress` endpoint).
  */
 import type { QueryClient } from '@tanstack/react-query';
 
-import type { StewardPlanEngineConfig } from '@/features/import-steward/stewardEngine.types';
+import {
+  chunkDsiBulkCandidateIds,
+  mergeDsiBulkApplyResponses,
+  mergeDsiBulkPreviewResponses,
+} from '@/features/import-steward/stewardBulkStewardChunking';
+import type {
+  StewardBulkEngineConfig,
+  StewardPlanEngineConfig,
+} from '@/features/import-steward/stewardEngine.types';
 
 import { pollCporResolutionPlanTask } from './cporResolutionPlanTaskPoll';
 import {
@@ -16,7 +24,7 @@ import {
 } from './cporHistoricalSteward.config';
 
 async function cporWaitForBulkIdle(_importJobId: number): Promise<void> {
-  /* CPOR has no bulk steward in Unit C — nothing to wait on. */
+  /* CPOR bulk actions hold no background slot — nothing to wait on. */
 }
 
 function cporNotifyAsyncPipelineStarted(
@@ -98,5 +106,59 @@ export const CPOR_HISTORICAL_ENGINE_CONFIG: StewardPlanEngineConfig = {
     refreshPendingLabel: 'Computing plan…',
     computingMessage: 'Computing the resolution plan across all tabs and pages…',
     refreshingMessage: 'Updating mappings across all tabs and pages…',
+  },
+};
+
+const bulkPath = (importJobId: number, step: 'preview' | 'apply') =>
+  `/api/v1/cpor/historical-import/jobs/${importJobId}/steward-bulk-${step}`;
+
+/** Align with ``MAX_CREATE`` and ``MAX_NAMES`` in ``bulk_steward.py``. An ignore is never split: its preview
+ *  says which cases would not load at all, and that is only right for all names together. */
+const CPOR_BULK_MAX_CREATE = 200;
+const CPOR_BULK_MAX_NAMES = 5000;
+
+/** Bulk binding for the CPOR historical steward. */
+export const CPOR_BULK_CONFIG: StewardBulkEngineConfig = {
+  candidatesQueryKey: CPOR_HISTORICAL_ENGINE_CONFIG.candidatesQueryKey,
+  invalidateStewardQueries: CPOR_HISTORICAL_ENGINE_CONFIG.invalidateStewardQueries,
+  bulkPreviewPath: (importJobId) => bulkPath(importJobId, 'preview'),
+  bulkApplyPath: (importJobId) => bulkPath(importJobId, 'apply'),
+  bulkAppliesAtOnce: true,
+  bulkIgnoreAsyncPath: (importJobId) => bulkPath(importJobId, 'apply'),
+  bulkIgnoreBackgroundKind: 'cpor_resolution_plan',
+  bulkIgnoreBackgroundLabel: (importJobId) => `CPOR matching (job ${importJobId})`,
+  pollBulkProvisionalTask: async () => {
+    throw new Error('CPOR matching actions do not run in the background.');
+  },
+  bulkChunkSize: (action) => (action.startsWith('create_') ? CPOR_BULK_MAX_CREATE : CPOR_BULK_MAX_NAMES),
+  chunkBulkCandidateIds: (ids, size) => chunkDsiBulkCandidateIds(ids, size),
+  mergeBulkPreviewResponses: (importJobId, action, parts) =>
+    parts.length === 1 ? parts[0]! : mergeDsiBulkPreviewResponses(importJobId, action as never, parts as never),
+  mergeBulkApplyResponses: (importJobId, action, parts) =>
+    parts.length === 1 ? parts[0]! : mergeDsiBulkApplyResponses(importJobId, action as never, parts as never),
+  bulkActionToStewardAction: () => null,
+  optimisticallyApplyBulk: () => undefined,
+  formatBulkProposedLabel: (row) => String(row.proposed_display_name ?? ''),
+  formatBulkAliasEvidence: (row) => String(row.token ?? ''),
+  bulkTestIds: {
+    actionForm: 'cpor-bulk-form',
+    formCancel: 'cpor-bulk-cancel',
+    actionSelectLabelId: 'cpor-bulk-action-label',
+    planChannelLabelId: 'cpor-bulk-plan-channel-label',
+    provCustomerHint: 'cpor-bulk-customer-hint',
+    regionLabelId: 'cpor-bulk-region-label',
+    channelLabelId: 'cpor-bulk-channel-label',
+    tierLabelId: 'cpor-bulk-tier-label',
+    provDistHint: 'cpor-bulk-distributor-hint',
+    distSuspicious: 'cpor-bulk-placeholder-ok',
+    previewInline: 'cpor-bulk-preview',
+    apply: 'cpor-bulk-apply',
+    previewError: 'cpor-bulk-preview-error',
+    applyError: 'cpor-bulk-apply-error',
+    applySummary: 'cpor-bulk-summary',
+    previewTable: 'cpor-bulk-preview-list',
+    applyAllConfirm: 'cpor-bulk-apply-all-confirm',
+    customerSearch: 'cpor-bulk-customer-search',
+    customerSelect: 'cpor-bulk-customer-select',
   },
 };

@@ -22,6 +22,38 @@ import type { useStewardBulkSteward } from './useStewardBulkSteward';
 
 type BulkSteward = ReturnType<typeof useStewardBulkSteward>;
 
+const ACTION_GROUPS: Array<{ title: string; items: Array<{ value: string; label: string; onlyWhenNamed?: boolean }> }> = [
+  {
+    title: 'Map to existing master (one shared target)',
+    items: [
+      { value: 'map_customer', label: 'Map to existing customer' },
+      { value: 'map_distributor', label: 'Map to existing distributor' },
+      { value: 'resolve_product', label: 'Resolve product (ProductAlias)' },
+    ],
+  },
+  {
+    title: 'Create provisional masters (one per selected candidate)',
+    items: [
+      { value: 'create_provisional_customer', label: 'Create provisional customers' },
+      { value: 'create_provisional_distributor', label: 'Create provisional distributors' },
+    ],
+  },
+  {
+    title: 'Plan (resolution suggestions only)',
+    items: [
+      { value: 'apply_suggested_region', label: 'Apply suggested region to plan' },
+      { value: 'set_plan_fallback_channel', label: 'Set job fallback channel' },
+    ],
+  },
+  {
+    title: 'Other',
+    items: [
+      { value: 'ignore', label: 'Ignore candidate' },
+      { value: 'restore', label: 'Bring back', onlyWhenNamed: true },
+    ],
+  },
+];
+
 export function StewardBulkActionInlineForm({
   bulk,
   regions,
@@ -29,13 +61,25 @@ export function StewardBulkActionInlineForm({
   onCancel,
   testIds,
   renderMapCustomerFields,
+  actions,
+  actionLabels,
+  actionFieldLabel = 'Bulk action',
+  renderTargetField,
+  renderPreferredDistributorField,
+  allowRawToken = true,
+  extraFields,
+  title = 'Bulk steward',
+  hint,
+  previewLabel = 'Preview bulk steward',
+  previewDisabled = false,
+  applyInPreviewOnly = false,
 }: {
   bulk: BulkSteward;
   regions: StewardCatalogOpt[];
   channels: StewardCatalogOpt[];
   onCancel: () => void;
   testIds: StewardBulkTestIds;
-  renderMapCustomerFields: (args: {
+  renderMapCustomerFields?: (args: {
     searchQuery: string;
     onSearchQueryChange: (q: string) => void;
     customerId: number | '';
@@ -43,6 +87,23 @@ export function StewardBulkActionInlineForm({
     searchTestId: string;
     selectTestId: string;
   }) => ReactNode;
+  /** The actions this importer has here. Left out, all of them. */
+  actions?: readonly string[];
+  /** Other words for an action, where this importer does something else with it. */
+  actionLabels?: Record<string, string>;
+  actionFieldLabel?: string;
+  /** A search in place of the id field, for a map to one existing record. */
+  renderTargetField?: (action: string) => ReactNode;
+  renderPreferredDistributorField?: () => ReactNode;
+  allowRawToken?: boolean;
+  /** More fields for the chosen action. */
+  extraFields?: ReactNode;
+  title?: string;
+  hint?: ReactNode;
+  previewLabel?: string;
+  previewDisabled?: boolean;
+  /** Confirm in the preview dialog only, not with a second button here. */
+  applyInPreviewOnly?: boolean;
 }) {
   const {
     bulkAction,
@@ -82,6 +143,10 @@ export function StewardBulkActionInlineForm({
   } = bulk;
 
   const [bulkCustQ, setBulkCustQ] = useState('');
+  const groups = ACTION_GROUPS.map((g) => ({
+    ...g,
+    items: g.items.filter((i) => (actions ? actions.includes(i.value) : !i.onlyWhenNamed)),
+  })).filter((g) => g.items.length > 0);
 
   return (
     <Stack
@@ -96,35 +161,32 @@ export function StewardBulkActionInlineForm({
       }}
     >
       <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" useFlexGap>
-        <Typography variant="subtitle2">Bulk steward</Typography>
+        <Typography variant="subtitle2">{title}</Typography>
         <Button size="small" onClick={onCancel} data-testid={testIds.formCancel}>
           Cancel
         </Button>
       </Stack>
-      <Typography variant="caption" color="text.secondary">
-        Bulk raw-token override applies only to <strong>map / resolve product</strong>; provisional creates always use
-        each candidate&apos;s own samples for aliases.
-      </Typography>
+      {allowRawToken ? (
+        <Typography variant="caption" color="text.secondary">
+          Bulk raw-token override applies only to <strong>map / resolve product</strong>; provisional creates always use
+          each candidate&apos;s own samples for aliases.
+        </Typography>
+      ) : null}
+      {hint}
       <FormControl size="small" fullWidth>
-        <InputLabel id={testIds.actionSelectLabelId}>Bulk action</InputLabel>
+        <InputLabel id={testIds.actionSelectLabelId}>{actionFieldLabel}</InputLabel>
         <Select
           labelId={testIds.actionSelectLabelId}
-          label="Bulk action"
+          label={actionFieldLabel}
           value={bulkAction}
           onChange={(e) => setBulkAction(e.target.value)}
         >
-          <ListSubheader disableSticky>Map to existing master (one shared target)</ListSubheader>
-          <MenuItem value="map_customer">Map to existing customer</MenuItem>
-          <MenuItem value="map_distributor">Map to existing distributor</MenuItem>
-          <MenuItem value="resolve_product">Resolve product (ProductAlias)</MenuItem>
-          <ListSubheader disableSticky>Create provisional masters (one per selected candidate)</ListSubheader>
-          <MenuItem value="create_provisional_customer">Create provisional customers</MenuItem>
-          <MenuItem value="create_provisional_distributor">Create provisional distributors</MenuItem>
-          <ListSubheader disableSticky>Plan (resolution suggestions only)</ListSubheader>
-          <MenuItem value="apply_suggested_region">Apply suggested region to plan</MenuItem>
-          <MenuItem value="set_plan_fallback_channel">Set job fallback channel</MenuItem>
-          <ListSubheader disableSticky>Other</ListSubheader>
-          <MenuItem value="ignore">Ignore candidate</MenuItem>
+          {groups.flatMap((g) => [
+            <ListSubheader key={g.title} disableSticky>{g.title}</ListSubheader>,
+            ...g.items.map((i) => (
+              <MenuItem key={i.value} value={i.value}>{actionLabels?.[i.value] ?? i.label}</MenuItem>
+            )),
+          ])}
         </Select>
       </FormControl>
       {bulkAction === 'ignore' ? (
@@ -136,8 +198,9 @@ export function StewardBulkActionInlineForm({
           size="small"
         />
       ) : null}
-      {bulkAction === 'map_customer'
-        ? renderMapCustomerFields({
+      {renderTargetField?.(bulkAction)}
+      {bulkAction === 'map_customer' && !renderTargetField
+        ? renderMapCustomerFields?.({
             searchQuery: bulkCustQ,
             onSearchQueryChange: setBulkCustQ,
             customerId: bulkCustomerId === '' ? '' : Number(bulkCustomerId),
@@ -146,7 +209,7 @@ export function StewardBulkActionInlineForm({
             selectTestId: testIds.customerSelect,
           })
         : null}
-      {bulkAction === 'map_distributor' ? (
+      {bulkAction === 'map_distributor' && !renderTargetField ? (
         <TextField
           label="Distributor id"
           value={bulkDistributorId}
@@ -157,7 +220,7 @@ export function StewardBulkActionInlineForm({
           size="small"
         />
       ) : null}
-      {bulkAction === 'resolve_product' ? (
+      {bulkAction === 'resolve_product' && !renderTargetField ? (
         <Stack spacing={1}>
           <TextField
             label="Product id"
@@ -279,14 +342,16 @@ export function StewardBulkActionInlineForm({
               <MenuItem value="long_tail">long_tail</MenuItem>
             </Select>
           </FormControl>
-          <TextField
-            label="Preferred distributor id (optional)"
-            value={bulkPreferredDistributorId}
-            onChange={(e) => setBulkPreferredDistributorId(e.target.value)}
-            type="number"
-            fullWidth
-            size="small"
-          />
+          {renderPreferredDistributorField ? renderPreferredDistributorField() : (
+            <TextField
+              label="Preferred distributor id (optional)"
+              value={bulkPreferredDistributorId}
+              onChange={(e) => setBulkPreferredDistributorId(e.target.value)}
+              type="number"
+              fullWidth
+              size="small"
+            />
+          )}
           <TextField
             label="Notes appended to each new customer (optional)"
             value={bulkProvisionalNotes}
@@ -321,7 +386,7 @@ export function StewardBulkActionInlineForm({
           </label>
         </Stack>
       ) : null}
-      {(bulkAction === 'map_customer' || bulkAction === 'map_distributor' || bulkAction === 'resolve_product') ? (
+      {allowRawToken && (bulkAction === 'map_customer' || bulkAction === 'map_distributor' || bulkAction === 'resolve_product') ? (
         <TextField
           label="Raw token override for all selected (optional)"
           value={bulkRawToken}
@@ -330,27 +395,28 @@ export function StewardBulkActionInlineForm({
           size="small"
         />
       ) : null}
+      {extraFields}
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
         <StewardPendingButton
           variant="outlined"
           pending={bulkPreview.isPending}
           pendingLabel="Previewing…"
-          disabled={!bulkFormReady || bulkApply.isPending}
+          disabled={!bulkFormReady || bulkApply.isPending || previewDisabled}
           onClick={() => void bulkPreview.mutateAsync().catch(() => {})}
           data-testid={testIds.previewInline}
         >
-          Preview bulk steward
+          {previewLabel}
         </StewardPendingButton>
-        <StewardPendingButton
+        {applyInPreviewOnly ? null : <StewardPendingButton
           variant="contained"
           pending={bulkApply.isPending}
           pendingLabel="Applying…"
           disabled={!applyReady || !bulkFormReady || bulkPreview.isPending}
-          onClick={() => void bulkApply.mutateAsync().catch(() => {})}
+          onClick={bulk.confirmApply}
           data-testid={testIds.apply}
         >
           Apply bulk steward
-        </StewardPendingButton>
+        </StewardPendingButton>}
       </Stack>
       {bulkPreview.isError ? (
         <Alert severity="error" data-testid={testIds.previewError}>

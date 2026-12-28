@@ -14,6 +14,7 @@ from app.models.cpor_historical import ImportCporHistoricalStagingLine
 from app.models.ingestion import ImportJob
 from app.models.steward_audit import StewardAuditEvent
 from app.services.cpor.historical_import import case_rules
+from app.services.cpor.historical_import.ignored_names import ignored_entities
 from app.services.cpor.historical_import.product_evidence import add_history_support
 from app.services.cpor.historical_import.product_versions import add_version_groups
 from app.services.cpor.historical_import.token_surrogate import (
@@ -34,11 +35,6 @@ from app.services.imports.distributor_sales_inventory import (
 from app.services.imports.dsi_customer_alias_scope import (
     customer_alias_scope_key,
     load_approved_customer_aliases_for_scopes,
-)
-from app.services.imports.dsi_product_running_change import (
-    IGNORE_REASON_NO_CATALOGUE,
-    STEWARD_IGNORED_LINE_DIAG_PREFIX,
-    steward_ignored_line_diagnostic,
 )
 from app.services.imports.dsi_product_token_identity import trailing_separator_bases
 from app.services.imports.product_identifier_keys import peeled_key
@@ -929,105 +925,6 @@ def list_unresolved_candidates(
     return result
 
 
-def _cpor_flags_dict(row: ImportCporHistoricalStagingLine) -> dict[str, Any]:
-    fj = row.flags_json
-    return dict(fj) if isinstance(fj, dict) else {}
-
-
-def _cpor_line_product_catalogue_ignored(row: ImportCporHistoricalStagingLine) -> bool:
-    """True when the line was demoted for product ignore_no_catalogue (or sibling ignore codes)."""
-    fj = _cpor_flags_dict(row)
-    reason = str(fj.get("steward_ignore_reason_code") or "").strip()
-    if reason == IGNORE_REASON_NO_CATALOGUE:
-        return True
-    for code in fj.get("diagnostics") or []:
-        if isinstance(code, str) and code.startswith(STEWARD_IGNORED_LINE_DIAG_PREFIX):
-            return True
-    return False
-
-
-def demote_cpor_staging_line_for_product_ignore(
-    row: ImportCporHistoricalStagingLine, reason_code: str
-) -> None:
-    """Mark a CPOR staging line as steward-ignored for product — drop out of apply + queue.
-
-    Mirrors DSI demote semantics as closely as CPOR staging allows: ``skip_apply=True`` plus
-    ``flags_json`` diagnostic ``steward_ignored_line:<reason>``. Never clears resolved FKs.
-    """
-    if row.resolved_product_id is not None:
-        return
-    reason = (reason_code or "").strip() or IGNORE_REASON_NO_CATALOGUE
-    fj = _cpor_flags_dict(row)
-    diag = list(fj.get("diagnostics") or [])
-    tag = steward_ignored_line_diagnostic(reason)
-    if tag not in diag:
-        diag.append(tag)
-    fj["diagnostics"] = diag
-    fj["steward_ignore_reason_code"] = reason
-    row.flags_json = fj
-    row.skip_apply = True
-
-
-def ignore_cpor_product_tokens(
-    db: Session,
-    *,
-    job_id: int,
-    tokens: list[str],
-    reason_code: str = IGNORE_REASON_NO_CATALOGUE,
-) -> dict[str, Any]:
-    """Demote staging lines for the given product tokens (skip_apply + ignore diagnostic)."""
-    wanted = {str(t).strip() for t in tokens if str(t).strip()}
-    if not wanted:
-        return {"tokens": 0, "lines_demoted": 0, "reason_code": reason_code}
-    rows = list(
-        db.scalars(
-            select(ImportCporHistoricalStagingLine).where(
-                ImportCporHistoricalStagingLine.import_job_id == job_id,
-                ImportCporHistoricalStagingLine.skip_apply.is_(False),
-                ImportCporHistoricalStagingLine.resolved_product_id.is_(None),
-            )
-        ).all()
-    )
-    n = 0
-    hit_tokens: set[str] = set()
-    for row in rows:
-        tok = (row.sales_model_token or "").strip()
-        if tok not in wanted:
-            continue
-        demote_cpor_staging_line_for_product_ignore(row, reason_code)
-        hit_tokens.add(tok)
-        n += 1
-    db.flush()
-    return {
-        "tokens": len(hit_tokens),
-        "lines_demoted": n,
-        "reason_code": reason_code,
-        "ignored_tokens": sorted(hit_tokens),
-    }
-
-
-def ignore_cpor_product_no_match_tokens(db: Session, *, job_id: int) -> dict[str, Any]:
-    """Absolute product ``no_match`` after trailer-aware suggest → ``ignore_no_catalogue``.
-
-    Reuses the DSI reason code; ignored lines leave the active steward queue
-    (``list_unresolved_candidates`` filters ``skip_apply``) and no longer hard-block case apply.
-    """
-    unresolved = list_unresolved_candidates(db, job_id=job_id)
-    no_match_tokens = [
-        str(c["token"]).strip()
-        for c in unresolved.get("product") or []
-        if c.get("plan_class") == "no_match" and str(c.get("token") or "").strip()
-    ]
-    out = ignore_cpor_product_tokens(
-        db,
-        job_id=job_id,
-        tokens=no_match_tokens,
-        reason_code=IGNORE_REASON_NO_CATALOGUE,
-    )
-    out["discovered_no_match"] = len(no_match_tokens)
-    return out
-
-
 def case_apply_blockers(row: ImportCporHistoricalStagingLine) -> list[str]:
     """Hard blockers for a staging line's case (FLAG≠BLOCK: parity alone does not block)."""
     blockers: list[str] = []
@@ -1040,7 +937,7 @@ def case_apply_blockers(row: ImportCporHistoricalStagingLine) -> list[str]:
     ):
         if f in flags:
             blockers.append(f)
-    if row.resolved_product_id is None and not _cpor_line_product_catalogue_ignored(row):
+    if row.resolved_product_id is None and "product" not in ignored_entities(row.flags_json):
         blockers.append("unresolved_product")
     if row.resolved_customer_id is None:
         blockers.append("unresolved_customer")

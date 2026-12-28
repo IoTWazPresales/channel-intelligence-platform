@@ -60,7 +60,7 @@ export async function fetchCporHistoricalCandidates(
 
 export async function mapCporHistoricalToken(args: {
   previousProduct?: { product_id: number; row_count: number };
-  rememberCustomer?: boolean;
+  rememberName?: boolean;
   jobId: number;
   entity: CporEntityTabId;
   token: string;
@@ -70,7 +70,7 @@ export async function mapCporHistoricalToken(args: {
     `/api/v1/cpor/historical-import/jobs/${args.jobId}/map-token`,
     {
       entity: args.entity, token: args.token, dim_id: args.dimId,
-      ...(args.rememberCustomer ? { remember_customer: true } : {}),
+      ...(args.rememberName ? { remember_name: true } : {}),
       ...(args.previousProduct ? { previous_product: args.previousProduct } : {}),
     }
   );
@@ -78,31 +78,17 @@ export async function mapCporHistoricalToken(args: {
 
 export type ReviewedPartyMapping = { token: string; dim_id: number; row_count: number };
 
-export async function bulkMapCporHistoricalTokens(args: {
+/** Review suggestions: each confirmed name to its own master, all of them or none. */
+export async function mapReviewedCporNames(args: {
   jobId: number;
   entity: 'customer' | 'distributor';
   reviewed: ReviewedPartyMapping[];
-  rememberCustomer?: boolean;
-} | {
-  jobId: number;
-  entity: CporEntityTabId;
-  tokens: string[];
-  dimId: number;
+  rememberName?: boolean;
 }): Promise<{ updated: number }> {
-  if ('reviewed' in args) {
-    return apiPost<{ updated: number }>(
-      `/api/v1/cpor/historical-import/jobs/${args.jobId}/bulk-map-token`,
-      { entity: args.entity, reviewed: args.reviewed, confirm: true,
-        ...(args.rememberCustomer ? { remember_customer: true } : {}) }
-    );
-  }
-  const tokens = args.tokens.map((t) => t.trim()).filter(Boolean);
-  if (tokens.length === 0) return { updated: 0 };
-
-  // Keep one transaction. A missing target must never trigger per-token retries.
   return apiPost<{ updated: number }>(
     `/api/v1/cpor/historical-import/jobs/${args.jobId}/bulk-map-token`,
-    { entity: args.entity, tokens, dim_id: args.dimId }
+    { entity: args.entity, reviewed: args.reviewed, confirm: true,
+      ...(args.rememberName ? { remember_name: true } : {}) }
   );
 }
 

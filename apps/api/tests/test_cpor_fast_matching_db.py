@@ -20,6 +20,7 @@ from app.services.cpor.historical_import import history_store, job_view, resolut
 from app.services.cpor.historical_import.resolution_plan_apply_sync import (
     run_cpor_historical_resolution_plan_apply_orchestrator as run_apply,
 )
+from app.services.cpor.historical_import.token_surrogate import get_or_create_token_surrogate
 from fastapi import HTTPException
 from sqlalchemy.orm import sessionmaker
 
@@ -95,6 +96,15 @@ def _refused(call, *args):
         call(*args)
     assert refused.value.status_code == 409
     return refused.value.detail
+
+
+def _create(screen, name):
+    screen.env.db.commit()
+    with screen.make() as db:
+        cid = get_or_create_token_surrogate(db, job_id=screen.job, entity="customer", token=name)
+        db.commit()
+    body = api.CporBulkStewardBody(action="create_provisional_customer", candidate_ids=[cid])
+    return api.historical_steward_bulk_apply(screen.job, body, screen.user)
 
 
 def _ready_body(summary, **over):
@@ -274,9 +284,8 @@ def test_a_new_customer_whose_sales_make_other_rows_high(screen):
     _case(env, resolved_customer_id=None, customer_token=name)
     _case(env, date(2025, 10, 13), date(2025, 11, 9), resolved_customer_id=None, customer_token=name)
     assert screen.summary()["version_levels"]["high"]["rows"] == 0
-    env.db.commit()
-    body = api.ProvisionalCustomersBody(tokens=[name], confirm=True)
-    assert api.historical_create_provisional_customers(screen.job, body, screen.user) == {"created": 1, "updated": 2}
+    [made] = _create(screen, name)["results"]
+    assert (made["outcome"], made["row_count"]) == ("created", 2)
     created = env.db.query(DimCustomer).filter_by(name=name).one()
     after = screen.summary()
     assert after["unresolved_counts"]["customer"] == 0
@@ -404,11 +413,7 @@ def test_a_running_plan_does_not_refuse_a_new_customer_but_an_apply_does(screen,
         _case(env, resolved_customer_id=None, customer_token=name)
     env.db.commit()
 
-    def create(name):
-        body = api.ProvisionalCustomersBody(tokens=[name], confirm=True)
-        return api.historical_create_provisional_customers(screen.job, body, screen.user)
-
     api._write_cpor_resolution_plan_slot(screen.job, "t1", async_poll=True, label=api.PLAN_COMPUTE_LABEL)
-    assert create(names[0])["created"] == 1
+    assert _create(screen, names[0])["applied"] == 1
     api._write_cpor_resolution_plan_slot(screen.job, "t2", async_poll=True, label=api.PLAN_APPLY_LABEL)
-    assert _refused(create, names[1])["error"] == "cpor_resolution_plan_busy"
+    assert _refused(_create, screen, names[1])["error"] == "cpor_resolution_plan_busy"

@@ -4683,6 +4683,14 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 ## BACKLOG-307 — CPOR Import Centre: blocked rows from the 11 Dec move (open, 11 Dec 2026)
 
+**28 Dec 2026, CPOR cases have the matching actions of the other importers.** Map, create provisional customers and distributors, ignore and bring back, from the row, for ticked names and in the drawer. Comparison: `docs/audits/CPOR_IMPORT_CENTRE_DIFFERENCES_20261211.md`, "Matching actions". No migration.
+- **Server:** `historical_import/bulk_steward.py` (`steward-bulk-preview`, `steward-bulk-apply`), `provisional_parties.py` (checks and creation, replaces `provisional_customers.py`), `ignored_names.py`. Each name stands alone: a name that exists, is not valid or changed since the preview is skipped with its reason.
+- **Ignore** is `flags_json.steward_ignored` per kind with who, when and notes, plus `skip_apply`. A row can carry several; it comes back when the last one is taken off and the file itself does not leave it out. `carry_person_choices` keeps it on a new validation and in a new job.
+- **Totals:** `file_account` in the summary and in the apply result splits every row of the file into loaded, held, ignored, left out by the file and without a case ID. A case that loads without some rows says so in its review note.
+- **Shared engine:** only optional settings were added to `StewardBulkSection`, `StewardBulkActionInlineForm` and `useStewardBulkSteward`. The defaults are what DSI, shipments and sell-through had.
+- **Regression traps:** `skip_apply` alone does not mean a person ignored the row; ask `left_out_by_person`. Creating needs a steward or an admin, also as part of a batch. `/provisional-customers` is gone and `bulk-map-token` takes reviewed pairs only: reload tabs opened before this deploy.
+- **Open:** (i) DSI on a phone cuts the left edge of its matching screen; seen while comparing, not changed. (j) After a newer job has taken over the same rows, the older job shows 0 rows. **TRIGGER** — (i) someone matches DSI names on a phone; (j) an old job must be read after a newer upload.
+
 **28 Dec 2026, matching no longer waits for a recompute.** Speed only: suggestions, levels, reasons, counts and held cases are the same (old and new code compared field by field on job 1714). No migration.
 - **One result:** `historical_import/job_view.py` works the candidates out once and gives the list, the plan and the totals. The summary endpoint returns all three plus a `revision` of the staged rows. Simultaneous requests share one computation. The screen no longer starts `compute-async`; the route stays for old tabs.
 - **History read once:** `historical_import/history_store.py` keeps sales, stock and shipments per tenant and per what the user may see. PostgreSQL's write counters for the source tables show when to read again; they can lag a commit by about 10 seconds. Applying always reads fresh.

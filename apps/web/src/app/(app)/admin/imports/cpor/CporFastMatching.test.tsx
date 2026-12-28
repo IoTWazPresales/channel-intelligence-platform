@@ -78,6 +78,7 @@ class Server {
   }
 
   get = async (path: string) => {
+    if (path.startsWith('/api/v1/catalog/')) return [];
     if (!path.startsWith(`${JOB}/summary`)) throw new Error(`unexpected read ${path}`);
     this.reads += 1;
     const answer = this.summary();
@@ -86,6 +87,17 @@ class Server {
   };
 
   post = async (path: string, body: unknown) => {
+    if (path.includes('/steward-bulk-')) {
+      const { action, candidate_ids: ids } = body as { action: string; candidate_ids: number[] };
+      const names = [...this.open].filter(([, id]) => ids.includes(id));
+      if (path.endsWith('apply')) names.forEach(([n]) => this.open.delete(n));
+      return {
+        import_job_id: 42, action, applied: names.length, failed: 0, totals: { ok_count: names.length },
+        results: names.map(([token, id]) => ({
+          candidate_id: id, entity_type: 'customer', token, ok: true, row_count: 2, outcome: 'created',
+        })),
+      };
+    }
     const { token, tokens = [token], reviewed } = body as {
       token: string; tokens?: string[]; reviewed?: Array<{ token: string }>;
     };
@@ -205,10 +217,12 @@ describe('CPOR matching without waiting', () => {
     await waitFor(() => expect(server.reads).toBe(2));
     await user.click(screen.getByTestId('cpor-historical-row-map-302'));
     const drawer = within(await screen.findByTestId('cpor-historical-candidate-steward-drawer'));
-    await user.click(drawer.getByRole('button', { name: 'Add provisional customer' }));
-    await user.click(await screen.findByRole('button', { name: 'Create and map' }));
+    await user.click(drawer.getByRole('button', { name: 'Create provisional customer…' }));
+    await user.click(screen.getByTestId('cpor-bulk-preview'));
+    await user.click(await screen.findByRole('button', { name: 'Create 1' }));
     await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
-      `${JOB}/provisional-customers`, { tokens: ['Shop B'], confirm: true }
+      `${JOB}/steward-bulk-apply`,
+      expect.objectContaining({ action: 'create_provisional_customer', candidate_ids: [302], expected_rows: { 302: 2 } })
     ));
     await waitFor(() => expect(row('Shop B')).toBeNull());
     release();

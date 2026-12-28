@@ -7,7 +7,6 @@ import type { ReactElement } from 'react';
 import { apiPost } from '@/lib/api';
 import { stewardWriteAccess, useStewardWriteAccess } from '@/features/shell/stewardAccess';
 import { CporCandidateStewardDrawer } from './CporCandidateStewardDrawer';
-import { CporProvisionalCustomerAction } from './CporProvisionalCustomerAction';
 import { fetchCporHistoricalCandidates, fetchCporHistoricalSummary } from './cporHistoricalImportApi';
 import { CporHistoricalImportJobResolutionSection } from './CporHistoricalImportJobResolutionSection';
 import type { CporHistoricalCandidate, CporPlanClass } from './cporHistoricalSteward.config';
@@ -183,7 +182,7 @@ describe('CporHistoricalImportJobResolutionSection', () => {
     await user.click(screen.getByText('Map confirmed (2)'));
     await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
       '/api/v1/cpor/historical-import/jobs/42/bulk-map-token',
-      { entity: 'customer', confirm: true, remember_customer: true, reviewed: [
+      { entity: 'customer', confirm: true, remember_name: true, reviewed: [
         { token: 'IC', dim_id: 90, row_count: 2 },
         { token: 'ABC', dim_id: 91, row_count: 3 },
       ] }
@@ -378,7 +377,7 @@ describe('CporHistoricalImportJobResolutionSection', () => {
   });
 });
 
-describe('CPOR provisional customer access', () => {
+describe('CPOR name memory', () => {
   it('only remembers customer mappings when explicitly requested', async () => {
     const user = userEvent.setup();
     vi.mocked(useStewardWriteAccess).mockReturnValue(stewardWriteAccess('steward'));
@@ -397,35 +396,7 @@ describe('CPOR provisional customer access', () => {
     expect(remember).not.toBeChecked();
     await user.click(remember);
     await user.click(screen.getByTestId('cpor-historical-suggestion-map-24'));
-    expect(onMap).toHaveBeenCalledWith({ token: 'Partner', dimId: 24, rememberCustomer: true });
-  });
-
-  it('hides master creation from planners', () => {
-    vi.mocked(useStewardWriteAccess).mockReturnValue(stewardWriteAccess('planner'));
-    wrap(<CporProvisionalCustomerAction importJobId={42} tokens={['Retail']} disabled={false} onSave={vi.fn()} />);
-    expect(screen.queryByRole('button', { name: 'Add provisional customer' })).not.toBeInTheDocument();
-  });
-
-  it('requires explicit steward confirmation and submits the previewed names only once', async () => {
-    const user = userEvent.setup();
-    vi.clearAllMocks();
-    vi.mocked(useStewardWriteAccess).mockReturnValue(stewardWriteAccess('steward'));
-    const onSave = vi.fn((_names: string[], save: () => Promise<unknown>) => { void save(); });
-    wrap(<CporProvisionalCustomerAction
-      importJobId={42} tokens={['Store A', 'Store B', 'Store A']} disabled={false} onSave={onSave}
-    />);
-    await user.click(screen.getByRole('button', { name: 'Add 2 provisional customers' }));
-    const preview = within(await screen.findByRole('dialog'));
-    expect(preview.getByText('Store A')).toBeInTheDocument();
-    expect(preview.getByText('Store B')).toBeInTheDocument();
-    expect(apiPost).not.toHaveBeenCalled();
-    await user.click(preview.getByRole('button', { name: 'Create and map' }));
-    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-    expect(onSave.mock.calls[0]![0]).toEqual(['Store A', 'Store B']);
-    expect(apiPost).toHaveBeenCalledTimes(1);
-    expect(apiPost).toHaveBeenCalledWith('/api/v1/cpor/historical-import/jobs/42/provisional-customers', {
-      tokens: ['Store A', 'Store B'], confirm: true,
-    });
+    expect(onMap).toHaveBeenCalledWith({ token: 'Partner', dimId: 24, rememberName: true });
   });
 });
 

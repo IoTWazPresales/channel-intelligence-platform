@@ -157,7 +157,31 @@ export type CporVersionRow = {
   case_codes: string[];
 };
 
+export type CporIgnoredName = {
+  id: number;
+  entity: CporEntityTabId;
+  token: string;
+  row_count: number;
+  case_count: number;
+  total_units: number;
+  total_support: number;
+  by: string | null;
+  at: string | null;
+  notes: string | null;
+};
+
+/** Cases that ignored names leave out whole, and the rows missing from cases that load. */
+export type CporIgnoredCases = { cases_left_out: string[]; cases_partly: Record<string, number> };
+
+export type CporFileGroup = 'load' | 'held' | 'ignored' | 'file_leaves_out' | 'no_case_id' | 'file';
+export type CporFileAccountData = Record<CporFileGroup, { rows: number; cases: number } & Partial<Record<
+  'estimate_qty' | 'result_qty' | 'ttl_support' | 'ttl_support_usd' | 'ttl_result' | 'ttl_result_usd', number
+>>>;
+
 export type CporHistoricalSummary = {
+  ignored?: CporIgnoredCases & { names: CporIgnoredName[] };
+  /** Every row of the file, by what happens to it when the ready cases are applied. */
+  file_account?: CporFileAccountData;
   /** The plan, from the same candidates as the totals. */
   plan?: Record<string, unknown>;
   /** The staged rows this was made from. Sent back when applying, so an old list is refused. */

@@ -13,6 +13,7 @@ import type {
   StewardBulkAsyncEnqueueResponse,
   StewardBulkEngineConfig,
   StewardBulkPreviewResponse,
+  StewardBulkRun,
   StewardEngineCandidateRow,
 } from './stewardEngine.types';
 
@@ -30,6 +31,8 @@ export function useStewardBulkSteward({
   onShrinkPlanScope,
   getBulkBodyExtras,
   validateBulkForm,
+  applyInBackground,
+  initialAction = 'ignore',
   config,
 }: {
   importJobId: number;
@@ -51,11 +54,17 @@ export function useStewardBulkSteward({
   getBulkBodyExtras?: (action: string) => Record<string, unknown>;
   /** When set, replaces default ready check for create_provisional_customer (and may gate other actions). */
   validateBulkForm?: () => boolean;
+  /**
+   * The screen runs the save: the preview closes at once and the list stays usable meanwhile.
+   * Left out, the dialog waits for the answer.
+   */
+  applyInBackground?: (run: StewardBulkRun) => void;
+  initialAction?: string;
   config: StewardBulkEngineConfig;
 }) {
   const qc = useQueryClient();
 
-  const [bulkAction, setBulkAction] = useState<string>('ignore');
+  const [bulkAction, setBulkAction] = useState<string>(initialAction);
   const [bulkNotes, setBulkNotes] = useState('');
   const [bulkCustomerId, setBulkCustomerId] = useState('');
   const [bulkDistributorId, setBulkDistributorId] = useState('');
@@ -139,7 +148,7 @@ export function useStewardBulkSteward({
   const previewToken = useMemo(() => JSON.stringify(buildBulkBody()), [buildBulkBody]);
 
   const bulkFormReady = useMemo(() => {
-    if (bulkAction === 'ignore') return true;
+    if (bulkAction === 'ignore' || bulkAction === 'restore') return true;
     if (bulkAction === 'map_customer') {
       return bulkCustomerId.trim() !== '' && Number.isFinite(Number(bulkCustomerId));
     }
@@ -206,6 +215,20 @@ export function useStewardBulkSteward({
     },
   });
 
+  const applyChunks = async (
+    action: string,
+    ids: number[],
+    body: Record<string, unknown>
+  ): Promise<StewardBulkApplyResponse> => {
+    const parts: StewardBulkApplyResponse[] = [];
+    for (const candidate_ids of config.chunkBulkCandidateIds(ids, config.bulkChunkSize(action))) {
+      parts.push(
+        await apiPost<StewardBulkApplyResponse>(config.bulkApplyPath(importJobId), { ...body, candidate_ids })
+      );
+    }
+    return config.mergeBulkApplyResponses(importJobId, action, parts);
+  };
+
   const bulkApply = useMutation({
     mutationFn: async () => {
       if (bulkAction === 'apply_suggested_region' && applySuggestedRegion) {
@@ -236,7 +259,7 @@ export function useStewardBulkSteward({
         } satisfies StewardBulkApplyResponse;
       }
       const body = buildBulkBody();
-      if (bulkAction === 'ignore') {
+      if (bulkAction === 'ignore' && !config.bulkAppliesAtOnce) {
         let taskId: string | undefined;
         try {
           const enqueued = await apiPost<StewardBulkAsyncEnqueueResponse>(
@@ -259,7 +282,7 @@ export function useStewardBulkSteward({
           void qc.invalidateQueries({ queryKey: ['background-tasks-active'] });
         }
       }
-      if (bulkAction === 'create_provisional_customer') {
+      if (bulkAction === 'create_provisional_customer' && !config.bulkAppliesAtOnce) {
         const provisionalPath = config.bulkProvisionalCustomersAsyncPath;
         if (!provisionalPath) throw new Error('Provisional customers are not offered for this import');
         let taskId: string | undefined;
@@ -281,17 +304,7 @@ export function useStewardBulkSteward({
           void qc.invalidateQueries({ queryKey: ['background-tasks-active'] });
         }
       }
-      const chunkSize = config.bulkChunkSize(bulkAction);
-      const chunks = config.chunkBulkCandidateIds(selectedIds, chunkSize);
-      const parts: StewardBulkApplyResponse[] = [];
-      for (const candidate_ids of chunks) {
-        const part = await apiPost<StewardBulkApplyResponse>(
-          config.bulkApplyPath(importJobId),
-          { ...body, candidate_ids }
-        );
-        parts.push(part);
-      }
-      return config.mergeBulkApplyResponses(importJobId, bulkAction, parts);
+      return applyChunks(bulkAction, selectedIds, body);
     },
     onMutate: async () => {
       if (
@@ -360,7 +373,25 @@ export function useStewardBulkSteward({
 
   const applyReady = previewApplyToken !== null && previewApplyToken === previewToken && previewData !== null;
 
+  /** What the Apply buttons do. */
+  const confirmApply = () => {
+    if (!applyInBackground) {
+      void bulkApply.mutateAsync().catch(() => {});
+      return;
+    }
+    if (!applyReady || !previewData) return;
+    const run = { action: bulkAction, candidateIds: [...selectedIds], body: buildBulkBody(), preview: previewData };
+    setPreviewOpen(false);
+    setPreviewData(null);
+    setPreviewApplyToken(null);
+    setBulkMode('normal');
+    setSelectedIds([]);
+    applyInBackground({ ...run, send: (extra) => applyChunks(run.action, run.candidateIds, { ...run.body, ...extra }) });
+    onBulkClosed?.();
+  };
+
   return {
+    confirmApply,
     bulkAction,
     setBulkAction,
     bulkNotes,

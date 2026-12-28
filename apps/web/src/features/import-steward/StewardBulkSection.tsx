@@ -19,7 +19,7 @@ import {
 } from '@mui/material';
 
 import { StewardPendingButton } from './StewardPendingButton';
-import type { StewardBulkPlanSlice, StewardBulkTestIds } from './stewardEngine.types';
+import type { StewardBulkPlanSlice, StewardBulkPreviewResponse, StewardBulkTestIds } from './stewardEngine.types';
 import type { useStewardBulkSteward } from './useStewardBulkSteward';
 
 type BulkSteward = ReturnType<typeof useStewardBulkSteward>;
@@ -31,6 +31,12 @@ export function StewardBulkSection({
   formatProposedLabel,
   formatAliasEvidence,
   showApplyAllDialog = true,
+  title = 'Bulk steward preview',
+  applyLabel = 'Apply',
+  applyDisabled = false,
+  onPreviewClose,
+  previewMaxWidth = 'lg',
+  renderPreview,
 }: {
   bulk: BulkSteward;
   plan: StewardBulkPlanSlice;
@@ -39,6 +45,14 @@ export function StewardBulkSection({
   formatAliasEvidence: (row: Record<string, unknown>) => string | React.ReactNode;
   /** Shipment keeps apply-all in the plan toolbar — suppress duplicate dialog. */
   showApplyAllDialog?: boolean;
+  title?: string;
+  applyLabel?: string;
+  applyDisabled?: boolean;
+  /** Closed without applying. */
+  onPreviewClose?: () => void;
+  previewMaxWidth?: 'sm' | 'md' | 'lg';
+  /** In place of the standard table, for an importer that has more to show before a confirm. */
+  renderPreview?: (preview: StewardBulkPreviewResponse) => React.ReactNode;
 }) {
   const {
     bulkAction,
@@ -90,6 +104,11 @@ export function StewardBulkSection({
     applyAllProvisionalStats = { provisionalCustomerReady: 0, unassignedGeoReady: 0, fallbackGeoReady: 0 },
   } = plan;
 
+  const closePreview = () => {
+    setPreviewOpen(false);
+    onPreviewClose?.();
+  };
+
   return (
     <>
       {bulkApplySummary ? (
@@ -98,10 +117,10 @@ export function StewardBulkSection({
                 </Alert>
               ) : null}
 
-      <Dialog open={previewOpen} onClose={() => setPreviewOpen(false)} fullWidth maxWidth="lg">
-              <DialogTitle>Bulk steward preview</DialogTitle>
+      <Dialog open={previewOpen} onClose={closePreview} fullWidth maxWidth={previewMaxWidth}>
+              <DialogTitle>{title}</DialogTitle>
               <DialogContent>
-                {previewData ? (
+                {previewData && renderPreview ? renderPreview(previewData) : previewData ? (
                   <Stack spacing={2} sx={{ mt: 1 }}>
                     <Typography variant="body2">
                       Action <strong>{previewData.action}</strong> · ok count{' '}
@@ -145,15 +164,15 @@ export function StewardBulkSection({
                 ) : null}
               </DialogContent>
               <DialogActions>
-                <Button onClick={() => setPreviewOpen(false)}>Close</Button>
+                <Button onClick={closePreview}>Close</Button>
                 <StewardPendingButton
                   variant="contained"
                   pending={bulkApply.isPending}
                   pendingLabel="Applying…"
-                  disabled={!applyReady || !bulkFormReady}
-                  onClick={() => void bulkApply.mutateAsync().catch(() => {})}
+                  disabled={!applyReady || !bulkFormReady || applyDisabled}
+                  onClick={bulk.confirmApply}
                 >
-                  Apply
+                  {applyLabel}
                 </StewardPendingButton>
               </DialogActions>
             </Dialog>

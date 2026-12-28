@@ -182,6 +182,8 @@ export type StewardBulkEngineConfig = Pick<
 > & {
   bulkPreviewPath: (importJobId: number) => string;
   bulkApplyPath: (importJobId: number) => string;
+  /** Every action answers at once on ``bulkApplyPath``: no background task for ignore and creates (CPOR). */
+  bulkAppliesAtOnce?: boolean;
   bulkIgnoreAsyncPath: (importJobId: number) => string;
   /** Bulk "create provisional customers"; left out where it is not offered (CST, Warren 2026-12-04). */
   bulkProvisionalCustomersAsyncPath?: (importJobId: number) => string;
@@ -252,6 +254,16 @@ export type StewardGeoEngineConfig = {
 export type StewardEngineConfig = StewardPlanEngineConfig &
   StewardBulkEngineConfig &
   StewardGeoEngineConfig;
+
+/** A confirmed bulk action, for a screen that runs its saves itself (``applyInBackground``). */
+export type StewardBulkRun = {
+  action: string;
+  candidateIds: number[];
+  body: Record<string, unknown>;
+  preview: StewardBulkPreviewResponse;
+  /** ``extra``: what the person decided in the preview. */
+  send: (extra?: Record<string, unknown>) => Promise<StewardBulkApplyResponse>;
+};
 
 /** Minimal plan slice for StewardBulkSection apply-all dialog. */
 export type StewardBulkPlanSlice = {

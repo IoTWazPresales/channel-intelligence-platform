@@ -8,10 +8,17 @@ from app.models.cpor_historical import ImportCporHistoricalStagingLine as Line
 from app.models.dimensions import DimCustomer
 from app.models.ingestion import ImportJob, ImportTemplate, SourceDefinition
 from app.services.cpor.historical_import import resolution_plan_apply_sync as apply
-from app.services.cpor.historical_import.provisional_customers import create_for_tokens
+from app.services.cpor.historical_import.bulk_steward import CporBulkStewardBody, apply_bulk
+from app.services.cpor.historical_import.token_surrogate import get_or_create_token_surrogate
 from app.services.cpor.historical_import.resolve import map_staging_tokens
 from app.services.imports.dsi_steward_candidate_ops import StewardOpError
 from sqlalchemy import select, text
+
+
+def create_customers(db, job, tokens, user):
+    ids = [get_or_create_token_surrogate(db, job_id=job.id, entity="customer", token=t) for t in tokens]
+    body = CporBulkStewardBody(action="create_provisional_customer", candidate_ids=ids)
+    return {r["token"]: r for r in apply_bulk(db, job, body, user, may_remember=True)["results"]}
 
 
 def test_preview_target_changed_missing_and_duplicate(monkeypatch):
@@ -90,8 +97,10 @@ def cpor_job():
 
 def test_explicit_creation_and_existing_mapping_protection(cpor_job):
     db, job, name, user = cpor_job
-    result = create_for_tokens(db, job, [name, name + " branch"], user)
-    assert result == {"created": 2, "updated": 3}
+    result = create_customers(db, job, [name, name + " branch"], user)
+    assert {t: (r["outcome"], r["row_count"]) for t, r in result.items()} == {
+        name: ("created", 2), name + " branch": ("created", 1),
+    }
     ids = list(
         db.scalars(
             select(Line.resolved_customer_id)
@@ -104,29 +113,26 @@ def test_explicit_creation_and_existing_mapping_protection(cpor_job):
     assert not map_staging_tokens(
         db, job_id=job.id, entity="customer", tokens=[name], dim_id=ids[4]
     )
-    with pytest.raises(StewardOpError, match="existing customer"):
-        create_for_tokens(db, job, [name.lower()], user)
+    [twin] = create_customers(db, job, [name.lower()], user).values()
+    assert twin["skip_reason"] == "already_exists" and twin["existing"]["id"] == ids[0]
 
 
-def test_reject_duplicate_or_stale_batch(cpor_job):
+def test_a_duplicate_or_stale_name_is_skipped_and_the_rest_is_made(cpor_job):
     db, job, name, user = cpor_job
-    with pytest.raises(StewardOpError, match="Duplicate"):
-        create_for_tokens(db, job, [name, name.upper()], user)
-    with pytest.raises(StewardOpError, match="Selection changed"), db.begin_nested():
-        create_for_tokens(db, job, [name, name + " stale"], user)
-    assert db.scalar(select(DimCustomer.id).where(DimCustomer.name == name)) is None
-    assert not any(
-        db.scalars(select(Line.resolved_customer_id).where(Line.import_job_id == job.id))
-    )
+    result = create_customers(db, job, [name, name.lower(), name + " stale"], user)
+    assert {t: r["ok"] for t, r in result.items()} == {name: True, name.lower(): False, name + " stale": False}
+    assert result[name.lower()]["existing"]["id"] == result[name]["target_id"]
+    assert result[name + " stale"]["skip_reason"] == "not_open"
+    assert db.scalar(select(DimCustomer.id).where(DimCustomer.name == name + " stale")) is None
 
 
 def test_manual_memory_is_source_specific_and_never_replaces_an_alias(cpor_job):
-    from app.services.cpor.historical_import.provisional_customers import approve_source_name
+    from app.services.cpor.historical_import.provisional_parties import approve_source_name
     from app.services.cpor.historical_import.resolve import _customer_aliases
     from app.services.imports.provisional_entity_identity import customer_source_token_alias_key
 
     db, job, name, user = cpor_job
-    create_for_tokens(db, job, [name + " branch"], user)
+    create_customers(db, job, [name + " branch"], user)
     target = db.scalar(select(DimCustomer.id).where(DimCustomer.name == name + " branch"))
     assert target
     assert _customer_aliases(db, job, {name}, {target: name}) == {}
@@ -239,7 +245,7 @@ def test_payment_suggestions_are_review_only_and_mapping_preserves_existing_targ
 
 def test_other_source_alias_for_review_only(cpor_job):
     from app.models.import_distributor_si import CustomerSourceTokenAlias as Alias
-    from app.services.cpor.historical_import.provisional_customers import approve_source_name
+    from app.services.cpor.historical_import.provisional_parties import approve_source_name
     from app.services.cpor.historical_import.resolve import (
         _review_party_evidence,
         add_party_suggestions_for_review,
@@ -247,7 +253,7 @@ def test_other_source_alias_for_review_only(cpor_job):
     )
 
     db, job, name, user = cpor_job
-    create_for_tokens(db, job, [name + " branch"], user)
+    create_customers(db, job, [name + " branch"], user)
     target = db.scalar(select(DimCustomer.id).where(DimCustomer.name == name + " branch"))
     assert target and approve_source_name(db, job, name, target)
     alias = db.scalar(select(Alias).where(Alias.raw_token == name))
@@ -350,7 +356,7 @@ def test_review_batch_endpoint_rejects_unavailable_targets_and_updates_summary(c
         api.historical_bulk_map_token(job.id, batch, user)
     assert err.value.status_code == 404
     batch.reviewed[1].dim_id = ids[1]
-    batch.remember_customer = True
+    batch.remember_name = True
     with pytest.raises(HTTPException) as denied:
         api.historical_bulk_map_token(job.id, batch, {**user, "role": api.Role.PLANNER})
     assert denied.value.status_code == 403

@@ -59,11 +59,12 @@ export function CporCandidateStewardDrawer({
   busy,
   onClose,
   onMap,
-  customerAction,
+  otherActions,
   versionChoices,
   planTarget,
 }: {
-  customerAction?: ReactNode;
+  /** Create and ignore: the same actions as for the ticked names of the list. */
+  otherActions?: ReactNode;
   /** For a name several products share: the choice per customer and period. */
   versionChoices?: ReactNode;
   planTarget?: string;
@@ -71,11 +72,11 @@ export function CporCandidateStewardDrawer({
   entity: CporEntityTabId;
   busy?: boolean;
   onClose: () => void;
-  onMap: (args: { token: string; dimId: number; rememberCustomer?: boolean }) => Promise<void>;
+  onMap: (args: { token: string; dimId: number; rememberName?: boolean }) => Promise<void>;
 }) {
   const access = useStewardWriteAccess();
   const [remember, setRemember] = useState(false);
-  const allowAlias = entity === 'customer' && access.known && access.allowed;
+  const allowAlias = entity !== 'product' && access.known && access.allowed;
   const [target, setTarget] = useState<CporDimPick | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -91,7 +92,7 @@ export function CporCandidateStewardDrawer({
     setPending(true);
     setMappingDimId(dimId);
     try {
-      await onMap({ token: candidate.token, dimId, rememberCustomer: allowAlias && remember });
+      await onMap({ token: candidate.token, dimId, rememberName: allowAlias && remember });
       setTarget(null);
       onClose();
     } catch (e) {
@@ -213,10 +214,11 @@ export function CporCandidateStewardDrawer({
               >
                 {pending && mappingDimId === target?.id ? 'Mapping…' : 'Map token (override)'}
               </Button>
-              {customerAction}
             </Stack>
           }
         />
+
+        {otherActions}
 
         <StewardEvidenceSummary
           sampleRawValues={candidate.sample_raw_values}

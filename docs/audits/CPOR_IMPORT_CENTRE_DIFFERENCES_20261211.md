@@ -67,7 +67,7 @@ Verdict: the current code does **not** overwrite the workflow state of a case cr
 | V1 | Validate, historical | Async (`imports.process_job`), progress panel, bell task `cpor_historical_import` | Same bar | MIGRATE | Same endpoint and progress, inside the Import Centre |
 | V2 | Validate, payments | Synchronous in the upload request; no progress; no bell | Async + progress + bell | MIGRATE | `/imports/jobs/{id}/process` (existing, async) + `ImportJobValidateProgressPanel` + bell registration |
 | V3 | Validate failure | H: generic "Validation failed… retry upload". P: a parse failure left a failed job with no message | Job error summary shown | MIGRATE | Failed state shows the job's error summary and blocking errors |
-| W1 | Steward, historical | `CporHistoricalImportJobResolutionSection` already composes the shared engine (S1 shell, S2 tabs, S3 filters + 300 ms search, S4 columns, S5–S7 drawer, S8 bulk, S9 plan, S12 pagination, S13 feedback) | `DsiImportJobResolutionSection` | MIGRATE | Moved (git mv, not copied) to `admin/imports/cpor/` as the importer's one section file (contract rule 5); mounted in the Import Centre |
+| W1 | Steward, historical | `CporHistoricalImportJobResolutionSection` already composes the shared engine (S1 shell, S2 tabs, S3 filters + 300 ms search, S4 columns, S5–S7 drawer, S8 bulk, S9 plan, S12 pagination, S13 feedback) | `DsiImportJobResolutionSection` | MIGRATE | Moved (git mv, not copied) to `admin/imports/cpor/` as the importer's one section file (contract rule 5); mounted in the Import Centre. **Corrected 28 Dec 2026: this row was wrong.** The section used the shared parts, but not the shared actions: S8 bulk was only "Map selected to", there was no way to create a distributor, to ignore a name or to bring one back, and one bad name stopped a whole batch of new customers. See "Matching actions" below |
 | W2 | Steward, payments | Bare MUI tabs, flat list cut at 40 rows, inline "Map" form, no drawer, no counts, no filters, no search, no selection | Shared engine S1–S13 | MIGRATE | `CporPaymentImportJobResolutionSection` composes `StewardWorkspaceViewportShell`, `StewardEntityTabsBar` (with counts), `StewardCandidateFilters` + debounced search, `ImportStewardCandidateWorkspace`, `StewardCandidateDrawer` + `StewardEvidenceSummary` + override search, `BulkSelectionToolbar` |
 | W3 | S7 ranked suggestions, payments | Payment resolve is exact name/code only; candidates carry no suggestions | Ranked cards | BLOCKED | Needs a suggestion engine for payment tokens (new resolver). Drawer shows evidence + search-any-master override |
 | W4 | S8 bulk, payments | None | Preview → apply with per-row errors | MIGRATE | Bulk map: preview dialog lists the tokens, apply runs the existing `map-token` per token and reports per-token errors |
@@ -95,3 +95,36 @@ Verdict: the current code does **not** overwrite the workflow state of a case cr
 
 Closed in commits `b186053f` (API), `db5ee84f` (web) and `ee437c3d` (payment apply, job note,
 refresh after async runs, copy). BLOCKED rows are BACKLOG-307.
+
+## Matching actions compared (28 Dec 2026)
+
+Rendered on `cip_test` with the same names in a DSI, a shipment and a CPOR cases job, at 1280x800 and 390x844. "Before" is the CPOR screen at `a6680a1a`.
+
+| Action or state | DSI | Shipments | CPOR before | Mark | CPOR now |
+|---|---|---|---|---|---|
+| Map one name | Drawer | Drawer | Drawer | - | Row, drawer |
+| Map several to one record | Bulk menu | Bulk form | Own bar, separate mode | BUILD | Bulk menu |
+| Create a customer | Drawer, bulk | Drawer, bulk | Own dialog, all or nothing | BUILD | Row, drawer, bulk |
+| Create a distributor | Drawer, bulk | No | No | BUILD | Row, drawer, bulk; same name checks as DSI |
+| Change the name of a new record | Bulk | Bulk | No | BUILD | Row, drawer, bulk |
+| Region, channel, tier, preferred distributor, notes on a new customer | Yes | Partly | No | BUILD | Yes |
+| Distributor code, confirm a placeholder name | Yes | No | No | BUILD | Yes |
+| One bad name does not stop the batch | Yes | Yes | No | BUILD | Yes, with the reason per name |
+| Map to the existing record from a create | No | No | No | BUILD | In the preview and in the result |
+| Ignore | Drawer, bulk | Drawer, bulk | Server code only, products only, never called | BUILD | Row, drawer, bulk; all three kinds |
+| See what an ignore leaves out | No | No | No | BUILD | Rows, cases, units, support, and which cases do not load |
+| Bring an ignored name back | No | No | No | BUILD | One or several |
+| Preview, confirm, result per name | Yes | Yes | Map only | BUILD | Every action |
+| Actions stay when the form is open | No, the toolbar changes | No | No | BUILD | Yes |
+| Remember a distributor name | Alias on map | Alias on map | Customers only | BUILD | Customers and distributors, only when ticked |
+| Names as CSV | Yes | No | No | BUILD | Yes |
+| Map only the ready rows, all or ticked | Yes | Yes | Yes | - | Unchanged |
+| Review suggestions, versions per customer and period, group undo | No | No | Yes | - | Kept, CPOR only |
+| Mark Open Channel | Yes | Special category | No | NOT NEEDED | Open Channel is an ordinary customer record in CPOR; map to it |
+| Special category | No | Yes | No | NOT NEEDED | Ignore with a note does this |
+| Suggested region, fallback channel | Yes | No | No | NOT NEEDED | CPOR files carry no region evidence |
+| Raw token override | Yes | No | No | NOT NEEDED | One CPOR row is one exact name |
+| Remember a product name for every import | Yes | No | No | NOT NEEDED | Which version a name means depends on customer and dates; choices carry over to the next job |
+| Duplicate and strategic customer hints | Yes | Partly | No | NOT NEEDED | The create check finds an existing name and offers it |
+
+Nothing is BLOCKED. `matchingActionParity.test.tsx` fails when a matching screen loses an action or gains one that is not written down.

@@ -36,6 +36,7 @@ import { apiGet, apiPost, apiPostFormData, safeDisplayError } from '@/lib/api';
 
 import { ImportFileUploadZone } from '../ImportFileUploadZone';
 import { CaseNotes } from './CaseNotes';
+import { CporFileAccount, CporIgnoredCasesNote } from './CporFileAccount';
 import { CporHistoricalImportJobResolutionSection } from './CporHistoricalImportJobResolutionSection';
 import { CporPaymentImportJobResolutionSection } from './CporPaymentImportJobResolutionSection';
 import {
@@ -46,6 +47,8 @@ import {
 import {
   CPOR_HISTORICAL_STEWARD_CONFIG,
   invalidateCporHistoricalStewardQueries,
+  type CporFileAccountData,
+  type CporIgnoredCases,
   describeBlockReason,
 } from './cporHistoricalSteward.config';
 import { fetchCporMappingState, saveCporFieldMapping, type CporImportSlug } from './cporImportMappingApi';
@@ -375,6 +378,11 @@ export function CporImportFlow({
     },
   });
 
+  const ignoredCases = historicalSummary.data?.ignored;
+  const ignoredText = ignoredCases?.names.length
+    ? ` ${ignoredCases.names.length} name(s) are ignored: ${ignoredCases.cases_left_out.length} case(s) do not load and ` +
+      `${Object.keys(ignoredCases.cases_partly).length} load without some rows.`
+    : '';
   const blockingErrors = blockingErrorsFromJob(job, slug);
   const histApply = ((job?.staged_metadata?.cpor_historical as Record<string, unknown> | undefined)?.apply ?? null) as
     | {
@@ -384,6 +392,8 @@ export function CporImportFlow({
         outcomes?: { created: number; updated: number; source_record_only: number; unchanged: number };
         held_notes?: Record<string, string[]>;
         review?: Record<string, string[]>;
+        ignored?: CporIgnoredCases;
+        file_account?: CporFileAccountData;
       }
     | null;
   const paymentApplied =
@@ -593,6 +603,8 @@ export function CporImportFlow({
             <Alert severity="info" data-testid="cpor-import-apply-summary">
               {historicalSummary.data.cases_ready} case(s) ready to apply · {historicalSummary.data.cases_blocked}{' '}
               blocked · See case reasons in Resolve · {historicalSummary.data.staging_count} staged rows.
+              <CporIgnoredCasesNote ignored={historicalSummary.data.ignored} />
+              <CporFileAccount account={historicalSummary.data.file_account} />
             </Alert>
           ) : null}
           {!historical && paymentSummary.data ? (
@@ -633,6 +645,8 @@ export function CporImportFlow({
               ) : null}
               <CaseNotes title="Held cases: what differs" notes={histApply.held_notes} />
               <CaseNotes title="Loaded cases that need a check" notes={histApply.review} />
+              <CporIgnoredCasesNote ignored={histApply.ignored} />
+              <CporFileAccount account={histApply.file_account} applied />
               {Object.keys(histApply.blocked_detail ?? {}).length > 0 ? (
                 <Stack component="ul" sx={{ pl: 2, m: 0, mt: 0.5 }} data-testid="cpor-import-blocked-cases">
                   {Object.entries(histApply.blocked_detail ?? {})
@@ -681,7 +695,7 @@ export function CporImportFlow({
             <DialogContent>
               <Typography variant="body2">
                 {historical
-                  ? `${historicalSummary.data?.cases_ready ?? 0} ready case(s) are written as historical cases. Blocked cases stay staged. A case created in CIP is never overwritten.`
+                  ? `${historicalSummary.data?.cases_ready ?? 0} ready case(s) are written as historical cases. Blocked cases stay staged. A case created in CIP is never overwritten.${ignoredText}`
                   : `${paymentSummary.data?.summary.row_count ?? 0} row(s) are written as payment evidence. Case status in the file is kept as evidence only.`}
               </Typography>
             </DialogContent>

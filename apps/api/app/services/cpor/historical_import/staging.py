@@ -13,6 +13,7 @@ from app.models.cpor_historical import (
     ImportCporHistoricalTokenSurrogate,
 )
 from app.models.ingestion import ImportJob
+from app.services.cpor.historical_import.ignored_names import ignored_entities, with_ignores
 from app.services.cpor.historical_import.product_versions import BY_HISTORY, CHOICE_KEY, UNDONE_KEY
 from app.services.cpor.historical_import.resolve import CARRIED_FROM_JOBS_KEY
 from app.services.cpor.historical_import.token_surrogate import surrogate_key
@@ -153,6 +154,7 @@ def carry_person_choices(db: Session, job: ImportJob, rows: list[dict[str, Any]]
         )
     }
     kept = {entity: 0 for entity, _, _ in _CHOICES}
+    left_out = dict(kept)
     tokens: set[tuple[str, str]] = set()
     sources: set[int] = set()
     for old in earlier:
@@ -178,18 +180,16 @@ def carry_person_choices(db: Session, job: ImportJob, rows: list[dict[str, Any]]
                 notes = {k: flags[k] for k in (CHOICE_KEY, UNDONE_KEY) if flags.get(k)}
                 if notes:
                     row["flags_json"] = {**(row.get("flags_json") or {}), **notes}
+            ignored = ignored_entities(flags).get(entity)
+            if ignored is not None:
+                # A person left this name out. It stays out until a person brings it back.
+                row["skip_apply"] = True
+                row["flags_json"] = with_ignores(row.get("flags_json"), {entity: ignored})
+                left_out[entity] += 1
             if getattr(old, id_name) is not None:
                 row[id_name] = getattr(old, id_name)
                 kept[entity] += 1
-            elif entity == "product" and flags.get("steward_ignore_reason_code"):
-                # A person set the product aside as not in the catalogue.
-                row["skip_apply"] = True
-                row["flags_json"] = {
-                    **(row.get("flags_json") or {}),
-                    "diagnostics": flags.get("diagnostics") or [],
-                    "steward_ignore_reason_code": flags["steward_ignore_reason_code"],
-                }
-            else:
+            elif ignored is None:
                 continue
             tokens.add(key)
             sources.add(jid)
@@ -211,7 +211,7 @@ def carry_person_choices(db: Session, job: ImportJob, rows: list[dict[str, Any]]
         meta[CARRIED_FROM_JOBS_KEY] = sorted(chain)
         job.staged_metadata = meta
     db.flush()
-    return kept
+    return {**kept, **{f"ignored_{entity}": n for entity, n in left_out.items() if n}}
 
 
 def upsert_historical_staging_lines(

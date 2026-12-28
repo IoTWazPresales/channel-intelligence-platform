@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from typing import Any, Iterable
 
 from sqlalchemy import select
@@ -17,6 +18,11 @@ from app.models.cpor_historical import ImportCporHistoricalStagingLine
 from app.models.ingestion import ImportJob
 from app.services.cpor.close_for_review import CLOSE_FOR_REVIEW_TRIGGER
 from app.services.cpor.historical_import import case_rules as rules
+from app.services.cpor.historical_import.ignored_names import (
+    NAME_FIELDS,
+    ignored_entities,
+    left_out_by_person,
+)
 from app.services.cpor.historical_import.resolve import historical_case_blockers, previous_product_reviews
 
 IMPORT_EVENT = "historical_import"
@@ -86,11 +92,12 @@ def load_histories(db: Session, codes: list[str]) -> dict[str, CaseHistory]:
 class CaseCheck:
     code: str
     rows: list[Any]  # rows that would be loaded, in workbook order
-    all_rows: list[Any]  # also the rows the file marks as not to load
+    all_rows: list[Any]  # also the rows the file marks as not to load, never what a person ignored
     history: CaseHistory
     blockers: list[str]
     notes: list[str]  # plain reasons for the held case
     review: list[str]  # loaded, but a person should look
+    ignored: list[Any] = field(default_factory=list)  # rows a person left out
 
 
 def _person(e: CporCaseEvent) -> str:
@@ -98,8 +105,30 @@ def _person(e: CporCaseEvent) -> str:
     return f"{f'user {e.actor}' if e.actor else 'a person'}{when}"
 
 
-def review_notes(rows: list[Any], all_rows: list[Any], history: CaseHistory) -> list[str]:
+def ignored_note(ignored: list[Any]) -> str | None:
+    """What a case is loaded without, because a person ignored a name on these rows."""
+    if not ignored:
+        return None
+    names: dict[tuple[str, str], int] = {}
+    for row in ignored:
+        for entity in ignored_entities(row.flags_json):
+            key = (entity, str(getattr(row, NAME_FIELDS[entity][0]) or "").strip())
+            names[key] = names.get(key, 0) + 1
+    said = ", ".join(f"{entity} {token} ({n})" for (entity, token), n in sorted(names.items()))
+    planned, sold, support = (rules.total(ignored, f) for f in ("estimate_qty", "result_qty", "ttl_support"))
+    return (
+        f"{len(ignored)} row(s) are left out because a person ignored a name: {said}. Not in this case: "
+        f"{rules.plain(planned or 0)} planned units, {rules.plain(sold or 0)} sold units and "
+        f"{rules.plain(support or 0)} support."
+    )
+
+
+def review_notes(
+    rows: list[Any], all_rows: list[Any], history: CaseHistory, ignored: list[Any] | None = None
+) -> list[str]:
     out = []
+    if note := ignored_note(ignored or []):
+        out.append(note)
     status = rules.decide_status(all_rows)
     case = history.case
     if status.differs:
@@ -173,10 +202,13 @@ def check_cases(
     histories = load_histories(db, codes)
     out = {}
     for code in codes:
-        all_rows = by_case[code]
+        every = by_case[code]
+        ignored = [r for r in every if left_out_by_person(r)]
+        # An ignored row is out of the import, so it has no say in the status either.
+        all_rows = [r for r in every if not left_out_by_person(r)] if ignored else every
         rows = [r for r in all_rows if not r.skip_apply]
         history = histories.get(code) or CaseHistory()
-        seen = (tuple(all_rows), _history_key(history), frozenset(recheck & _products(rows)) if recheck else None)
+        seen = (tuple(every), _history_key(history), frozenset(recheck & _products(rows)) if recheck else None)
         earlier = known.get(code) if known is not None else None
         if earlier is not None and earlier[0] == seen:
             out[code] = replace(earlier[1], history=history)
@@ -198,8 +230,55 @@ def check_cases(
         if rules.decide_status(all_rows).status is None:
             blockers.add("status_unknown")
         out[code] = CaseCheck(
-            code, rows, all_rows, history, sorted(blockers), notes, review_notes(rows, all_rows, history)
+            code, rows, all_rows, history, sorted(blockers), notes,
+            review_notes(rows, all_rows, history, ignored), ignored,
         )
         if known is not None:
             known[code] = (seen, replace(out[code], history=CaseHistory()))
     return out
+
+
+def ignored_cases(staged: Iterable[Any]) -> tuple[list[str], dict[str, int]]:
+    """Cases that ignored names leave out whole, and cases that lose some rows: code -> rows."""
+    lost: dict[str, int] = defaultdict(int)
+    loads = set()
+    for row in staged:
+        code = (row.case_code or "").strip()
+        if not row.skip_apply:
+            loads.add(code)
+        elif code and left_out_by_person(row):
+            lost[code] += 1
+    return sorted(set(lost) - loads), {c: n for c, n in sorted(lost.items()) if c in loads}
+
+
+#: Where each row of the file goes. Every row is in exactly one, so together they are the file.
+ROW_GROUPS = ("load", "held", "ignored", "file_leaves_out", "no_case_id")
+
+
+def account_for_file(staged: Iterable[Any], loads: set[str]) -> dict[str, dict[str, float]]:
+    """Rows, cases and totals per group, and of the whole file. ``loads``: codes of the cases that
+    load, or did load."""
+    sums = {g: [Decimal(0)] * len(rules.SUM_FIELDS) for g in (*ROW_GROUPS, "file")}
+    count = dict.fromkeys(sums, 0)
+    codes: dict[str, set[str]] = {g: set() for g in sums}
+    for row in staged:
+        code = (row.case_code or "").strip()
+        if row.skip_apply:
+            group = "ignored" if left_out_by_person(row) else "file_leaves_out"
+        elif not code:
+            group = "no_case_id"
+        else:
+            group = "load" if code in loads else "held"
+        values = [getattr(row, f) for f in rules.SUM_FIELDS]
+        for g in (group, "file"):
+            count[g] += 1
+            codes[g].add(code)
+            sums[g] = [a if b is None else a + Decimal(b) for a, b in zip(sums[g], values, strict=True)]
+    return {
+        g: {
+            "rows": count[g],
+            "cases": len(codes[g] - {""}),
+            **{f: float(v) for f, v in zip(rules.SUM_FIELDS, sums[g], strict=True)},
+        }
+        for g in sums
+    }

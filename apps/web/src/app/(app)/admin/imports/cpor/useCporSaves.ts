@@ -88,7 +88,11 @@ export function useCporSaves(importJobId: number | null, listReadAt: number) {
 
   /** Runs one save. False when it failed (the message is in ``failures``) or a name is already saving. */
   const save = useCallback(
-    async (targets: CporSaveTarget[], send: () => Promise<unknown>): Promise<boolean> => {
+    async (
+      targets: CporSaveTarget[],
+      /** Can answer with the names that were not done (``stillOpen``): those come back at once. */
+      send: () => Promise<unknown>
+    ): Promise<boolean> => {
       const keys = targets.map((t) => t.key);
       if (keys.some((k) => running.current.has(k))) return false;
       keys.forEach((k) => running.current.set(k, true));
@@ -99,8 +103,10 @@ export function useCporSaves(importJobId: number | null, listReadAt: number) {
       setRows((prev) => new Map([...prev, ...keys.map((k) => [k, { state: 'saving', at: 0 }] as const)]));
       void qc.cancelQueries({ queryKey: keyRef.current });
       let failure: string | null = null;
+      let stillOpen: string[] = [];
       try {
-        await send();
+        const answer = await send();
+        stillOpen = (answer as { stillOpen?: string[] } | undefined)?.stillOpen ?? [];
       } catch (e) {
         failure = safeDisplayError(e);
       }
@@ -112,8 +118,8 @@ export function useCporSaves(importJobId: number | null, listReadAt: number) {
         const at = Date.now();
         if (failure == null) {
           setRows((prev) => new Map([
-            ...prev,
-            ...targets.map((t) => [t.key, { state: t.partial ? 'partial' : 'saved', at }] as const),
+            ...without(prev, stillOpen),
+            ...targets.filter((t) => !stillOpen.includes(t.key)).map((t) => [t.key, { state: t.partial ? 'partial' : 'saved', at }] as const),
           ]));
         } else {
           setRows((prev) => without(prev, keys));

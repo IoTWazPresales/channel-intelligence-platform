@@ -26,7 +26,13 @@ from app.services.commercial_tenant_profile import (
     require_tenant_currency_code,
 )
 from app.services.cpor.historical_import import case_rules as rules
-from app.services.cpor.historical_import.case_state import IMPORT_EVENT, CaseCheck, check_cases
+from app.services.cpor.historical_import.case_state import (
+    IMPORT_EVENT,
+    CaseCheck,
+    account_for_file,
+    check_cases,
+    ignored_cases,
+)
 from app.services.cpor.lifecycle import workflow_status_for
 from app.services.cpor.promotion_type_vocab import require_channel
 from app.services.imports.import_job_background_metadata import persist_clear_background_task_metadata
@@ -152,6 +158,7 @@ def run_cpor_historical_apply_sync(
             _emit("applying_cases", "Applying historical CPOR cases", idx + 1, total)
 
         applied, blocked = sum(outcomes.values()), len(held)
+        cases_left_out, cases_partly = ignored_cases(staged)
         result = {
             "applied_cases": applied,
             "blocked_cases": blocked,
@@ -161,6 +168,10 @@ def run_cpor_historical_apply_sync(
             "held_notes": held_notes,
             "review": review,
             "lines_not_in_file": lines_not_in_file,
+            # Names a person ignored: cases left out whole, and rows missing from cases that load.
+            "ignored": {"cases_left_out": cases_left_out, "cases_partly": cases_partly},
+            # Every row of the file, by where it went.
+            "file_account": account_for_file(staged, set(checks) - set(held)),
             "totals": {
                 "file": {k: float(v) for k, v in file_totals.items()},
                 "loaded": _stored_totals(db, line_ids),
