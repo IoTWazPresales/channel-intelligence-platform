@@ -1,6 +1,18 @@
 # CURRENT state
 
-## 28 Dec 2026 — CPOR cases have the matching actions of the other importers (newest; `e2aeb61d`, deployed)
+## 28 Dec 2026 — CPOR: shared product names in two clicks, and matches can be undone (newest; `dccc4833`, deployed)
+
+- **What changed:** see BACKLOG-307. No migration, no writes to `cip`.
+- **Job 1714, read only:** between the two readings (20:10 and 21:25 SAST) only Warren's own 12 matches were added (audit 446 to 457); no open product names are left. Of the 66 shared names Warren matched as a whole, the evidence would give another version for 0 rows. X1504ZA-I38512BL0W: 236 rows on 90NB1021-M020T0. X1504ZA-I58512BL0W: 210 rows on 90NB1021-M00XV0, one of them without a suggestion.
+- **Clicks and times in a browser** (`cip_test`, 20,268 rows, a name with 269 rows): 2 clicks after opening the name. Each save 0.33 to 0.36 s, undo of all 269 rows 0.26 s, refresh 1.8 s. Read-only on `cip`: the list of 243 matches 0.65 s.
+- **API tests on `cip_test`:** 589 passed (all CPOR files, roles, import boundary), then 43 in the new file after the last text and count fixes. DSI, shipment, sell-through and steward files run next to each other gave database deadlocks; the failed ones pass alone, except the known `test_plan_customer_similar_name_ambiguous_falls_through_to_provisional`.
+- **Web tests:** 53 in the CPOR import folder and 267 in the other import and shared steward folders; one of those, a sell-through test, failed under load and passes alone. `tsc` and `eslint` have no errors.
+- **Screens** viewed at 1280x800 and 390x844; no overflow, no console errors.
+- **Not checked:** the live app in a signed-in browser.
+- **Deployed:** web BUILD_ID `ksacSurAmfQYvDbiI4sF6`; worker, API and web restarted one by one through the supervisor at 21:38 SAST (pid 2996, public address unchanged). No import was running. API and worker on `cip`, public login 200. `cip-deploy.ps1` was not used, for the reason given below.
+- **Next (Warren):** reload any open tab of job 1714. Wrong matches can be set back under "Matched names".
+
+## 28 Dec 2026 — CPOR cases have the matching actions of the other importers (`e2aeb61d`, deployed)
 
 - **What changed:** see BACKLOG-307 and "Matching actions" in `docs/audits/CPOR_IMPORT_CENTRE_DIFFERENCES_20261211.md`. No migration, no writes to `cip`.
 - **Job 1714, read only:** open names, totals and the hash of its rows are the same before the work and after the deploy.

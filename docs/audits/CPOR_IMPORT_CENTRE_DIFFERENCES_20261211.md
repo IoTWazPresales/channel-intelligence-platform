@@ -120,6 +120,8 @@ Rendered on `cip_test` with the same names in a DSI, a shipment and a CPOR cases
 | Names as CSV | Yes | No | No | BUILD | Yes |
 | Map only the ready rows, all or ticked | Yes | Yes | Yes | - | Unchanged |
 | Review suggestions, versions per customer and period, group undo | No | No | Yes | - | Kept, CPOR only |
+| Set a person's match back to open | No | No | No | BUILD | "Matched names": one or several, all three kinds (`dccc4833`) |
+| Warning when several products share the name | No | No | No | BUILD | Drawer, search and Bulk map (`dccc4833`) |
 | Mark Open Channel | Yes | Special category | No | NOT NEEDED | Open Channel is an ordinary customer record in CPOR; map to it |
 | Special category | No | Yes | No | NOT NEEDED | Ignore with a note does this |
 | Suggested region, fallback channel | Yes | No | No | NOT NEEDED | CPOR files carry no region evidence |
