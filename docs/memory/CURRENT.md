@@ -1,6 +1,19 @@
 # CURRENT state
 
-## 29 Dec 2026 — CPOR payments: the matching of the other imports, and finding the case (newest; `36596e04`, deployed)
+## 30 Dec 2026 — Known failing tests at zero; nightly backup ready to install (newest; `901a1512`, `3f176913`, `8f66f935`, `fad38421`, deployed)
+
+- **What changed:** see BACKLOG-247, 303, 343, 345 and 346. No migration, no writes to `cip`.
+- **After an import:** the count of rows left on merged customers and distributors reads each table once instead of once per merged customer. On `cip_test`: about 19 minutes (3.3 s for one of 335 customers) to 3.6 to 4.5 s for all. The totals are the same, proven on two tenants with leftovers in several tables.
+- **Settings page:** typing in the tenant form no longer redraws seven other panels (about 30% less work per run of its test).
+- **Tests:** every test of the list passes alone and next to others. Tests that change table rules work on a private copy of the tables (`tests/_private_schema.py`), so they no longer have to run alone. Tests do not inherit `CIP_LISTING_LIVE_FETCH` from `.env`. Each changed test was shown to fail when its behaviour is broken.
+- **Known gap, not a failing test:** today's 55 Evetech addresses have no URL pattern (BACKLOG-345).
+- **Backup:** the restore of 29 Dec was good. It was recorded as failed because Windows PowerShell 5.1 broke the success line at the window width. Pester in PowerShell 5.1: 103 passed. No real backup or restore was run and the task is not registered.
+- **Reviewed** by Codex, two rounds; its reports are in `docs/.tmp/overnight/`.
+- **Deployed:** web BUILD_ID `Gel4THHuVyw_2GtFjMC3D`; worker, API and web restarted one by one through the supervisor at 01:04 to 01:06 SAST (supervisor pid 27292, public address unchanged). No import was running. API and worker on `cip`, public login 200. `cip-deploy.ps1` was not used, for the reason given below.
+- **Not checked:** the live app in a signed-in browser.
+- **Next (Warren):** the three steps in BACKLOG-247.
+
+## 29 Dec 2026 — CPOR payments: the matching of the other imports, and finding the case (`36596e04`, deployed)
 
 - **What changed:** see BACKLOG-307. No migration. Nothing was linked, matched or applied on `cip`.
 - **Payments on `cip`, read only:** 3,375 payments with 2,544 codes, all from job 977 (`ken_cpor_pending.xlsx`, applied 12 Aug 2026), payment dates 10 Jan 2020 to 3 Aug 2026. 283 have a case, 3,092 do not.
