@@ -1,6 +1,6 @@
 # Backup local cip database (custom format). Returns an object with Kind 'cip-backup', Path and Bytes.
-# Never prints the user or password. A URL that is not plain is refused, because pg_dump repeats parts
-# of an address it cannot read in its error text.
+# Never prints the user or password. A URL that is not plain is refused. The dump is written under a
+# .partial name and gets its own name only when pg_dump succeeded, so a broken file never counts as a backup.
 param(
   [string]$DatabaseUrl,
   [string]$OutDir = "",
@@ -27,8 +27,14 @@ if (-not (Test-Path $pgDump)) {
 }
 
 Write-Host "Dumping $(Get-PgDisplayName $DatabaseUrl) -> $out"
-& $pgDump -Fc -d $DatabaseUrl -f $out
-if ($LASTEXITCODE -ne 0) { throw "pg_dump failed with exit $LASTEXITCODE" }
+$partial = "$out.partial"
+Invoke-PgProgram $pgDump $DatabaseUrl @("-Fc", "-f", $partial)
+if ($LASTEXITCODE -ne 0) {
+  $code = $LASTEXITCODE
+  if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
+  throw "pg_dump failed with exit $code"
+}
+Move-Item -LiteralPath $partial -Destination $out
 $bytes = (Get-Item -LiteralPath $out).Length
 Write-Host "OK dump size=$bytes bytes path=$out"
 [pscustomobject]@{ Kind = "cip-backup"; Path = $out; Bytes = $bytes }

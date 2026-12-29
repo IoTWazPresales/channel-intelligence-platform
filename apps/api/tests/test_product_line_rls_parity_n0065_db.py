@@ -297,6 +297,25 @@ def _expand(v: str | None, names: dict[str, str]) -> str | None:
     return ",".join(names.get(x, x) for x in v.split(","))
 
 
+# Migration 0053 creates the two link tables with row security forced and one policy per command, for every row.
+LISTING_POLICIES_0053 = sorted(
+    (table, True, f"cip_{table}_{command.lower()}", command, using, check)
+    for table in LISTING_LINKS
+    for command, using, check in (("SELECT", "true", None), ("INSERT", None, "true"), ("UPDATE", "true", "true"))
+)
+
+
+def _listing_policies(conn) -> list[tuple]:
+    """Read from the shared tables, whatever policies they have: not through the policies under test."""
+    return sorted(
+        (tuple(r) for r in conn.execute(text(
+            "select c.relname, c.relrowsecurity and c.relforcerowsecurity, p.policyname, p.cmd, p.qual, p.with_check "
+            "from pg_class c left join pg_policies p on p.schemaname = 'public' and p.tablename = c.relname "
+            "where c.relnamespace = 'public'::regnamespace and c.relname = any(:t)"), {"t": sorted(LISTING_LINKS)})),
+        key=lambda r: (r[0], r[2] or ""),
+    )
+
+
 def run_version(ver: int) -> dict:
     eng = _engine()
     conn = eng.connect()
@@ -312,6 +331,7 @@ def run_version(ver: int) -> dict:
             engaged = engage_nonsuperuser_role(conn)
             m25 = _load(_M25)
             shared = [t for t, _ in m25.protected_tables(conn)]
+            out["listing_policies"] = _listing_policies(conn)
             use_private_schema(conn, ["dim_product", *shared])
             from alembic.operations import Operations
             from alembic.runtime.migration import MigrationContext
@@ -638,7 +658,10 @@ def test_parity_0024_to_0027_every_protected_table() -> None:
     for run in (r24, r25, r26, r27):
         measured = set(run["tables"]) - {"dim_product"}
         assert measured - LISTING_LINKS == MEASURED, sorted(measured ^ MEASURED)
-        assert measured & LISTING_LINKS in (set(), LISTING_LINKS), sorted(measured & LISTING_LINKS)
+        if not measured & LISTING_LINKS:  # built by 0053: these two have its policies, all of them, and no others
+            assert run["listing_policies"] == LISTING_POLICIES_0053, run["listing_policies"]
+        else:
+            assert measured & LISTING_LINKS == LISTING_LINKS, sorted(measured & LISTING_LINKS)
     assert not s24["mismatches"], s24["mismatches"][:5]
     assert not s25["mismatches"], s25["mismatches"][:5]
     assert not s26["mismatches"], s26["mismatches"][:5]

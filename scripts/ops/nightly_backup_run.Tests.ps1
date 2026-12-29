@@ -12,7 +12,9 @@ class Stub {
     static int Main(string[] a) {
         string me = Path.GetFileNameWithoutExtension(Environment.GetCommandLineArgs()[0]).ToLowerInvariant();
         string step = me;
-        if (me == "pg_restore" && a[0] == "--list") {
+        bool list = me == "pg_restore" && a[0] == "--list";
+        if (!list && Environment.GetEnvironmentVariable("PGPASSWORD") != "S3cret-Pw!") { Console.Error.WriteLine("no password supplied"); return 9; }
+        if (list) {
             Console.WriteLine(";\n; Archive created at 2026-12-29 22:40:46\n;\n215; 1259 16385 TABLE public dim_product cip");
             return 0;
         }
@@ -24,18 +26,17 @@ class Stub {
             if (sql == "") { step = "wipe"; Console.WriteLine("DROP SCHEMA"); }
             else if (sql.Contains("current_database")) Console.WriteLine(db);
             else if (sql.Contains("version_num")) Console.WriteLine("20261229_0073_a_long_revision_name");
-            else if (sql.Contains("query_to_xml")) Console.WriteLine(Env("SOURCE_TABLES"));
-            else if (sql.Contains("pg_relation_size")) Console.WriteLine(Env("COPY_TABLES"));
-            else if (sql.Contains("cpor_case")) Console.WriteLine(copy ? "1200" : Env("SOURCE_CASES"));
+            else if (sql.Contains("query_to_xml")) Console.WriteLine(Env(copy ? "COPY_TABLES" : "SOURCE_TABLES"));
+            else if (sql.Contains("cpor_case")) Console.WriteLine(Env(copy ? "COPY_CASES" : "SOURCE_CASES"));
             else Console.WriteLine("18177");
         }
-        if (Env("FAIL") == step) { Console.Error.WriteLine(step + ": error: stand-in failure"); return 3; }
+        if (Env("FAIL") == step) { Console.Error.WriteLine(step + ": error: stand-in failure of " + string.Join(" ", a)); return 3; }
         return 0;
     }
 }
 '@
 
-$script:Password = 'S3cret-Pw'
+$script:Password = 'S3cret-Pw'  # written S3cret-Pw%21 in the URLs, which is S3cret-Pw!
 $script:Bin = Join-Path ([IO.Path]::GetTempPath()) ('cip_ops_bin_' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $script:Bin | Out-Null
 Add-Type -TypeDefinition $script:Stub -OutputAssembly (Join-Path $script:Bin 'psql.exe') -OutputType ConsoleApplication
@@ -69,9 +70,9 @@ function Invoke-Nightly {
 exit `$LASTEXITCODE
 "@)
     $values = @{
-        SRC = "postgresql://cip_backup:$($script:Password)@127.0.0.1:5432/cip"
-        DST = "postgresql://cip_backup:$($script:Password)@127.0.0.1:5432/cip_restore_smoke"
-        CALLS = "$dir\calls.txt"; FAIL = ''; SOURCE_CASES = '1200'
+        SRC = "postgresql://cip_backup:$($script:Password)%21@127.0.0.1:5432/cip"
+        DST = "postgresql://cip_backup:$($script:Password)%21@127.0.0.1:5432/cip_restore_smoke"
+        CALLS = "$dir\calls.txt"; FAIL = ''; SOURCE_CASES = '1200'; COPY_CASES = '1200'
         SOURCE_TABLES = 'cpor_case:1,cpor_payment_evidence:1,dim_product:1,import_job:1,never_used:0'
         COPY_TABLES = 'cpor_case:1,cpor_payment_evidence:1,dim_product:1,import_job:1,never_used:0'
     }
@@ -154,6 +155,13 @@ Describe 'the restored copy is compared with the source' {
         $r.Restore.result | Should Be 'failed'
         $r.Restore.detail | Should Match "$What.*with rows in the source: cpor_case\."
     }
+    It 'fails when a counted table is empty in the copy, whatever the table list says' {
+        $r = Invoke-Nightly -Stub @{ COPY_CASES = '0' }
+        $r.Exit | Should Be 1
+        $r.Restore.result | Should Be 'failed'
+        $r.Restore.detail | Should Match 'cpor_case is empty in the copy and has 1200 rows in the source'
+        $r.Everything | Should Not Match 'RESTORE_SMOKE_OK'
+    }
     It 'notes other differences and stays ok' {
         $r = Invoke-Nightly -Stub @{ SOURCE_CASES = '1203'; SOURCE_TABLES = 'a_new_table:0,cpor_case:1,cpor_payment_evidence:1,dim_product:1,import_job:1,never_used:0' }
         $r.Exit | Should Be 0
@@ -181,10 +189,20 @@ Describe 'a backup that cannot be made' {
         $r.Dumps.Count | Should BeLessThan 41
         @($r.Backup.pruned).Count | Should BeGreaterThan 0
     }
+    It 'refuses a URL that names another database' {
+        $r = Invoke-Nightly -Stub @{ SRC = "postgresql://cip_backup:$($script:Password)%21@127.0.0.1:5432/cip_test" } -OldDumps $old
+        $r.Exit | Should Be 1
+        $r.Backup.error | Should Be "CIP_STUB_SRC names the database 'cip_test', not 'cip'. No dump was made."
+        $r.Calls | Should Be ''
+        $r.Dumps.Count | Should Be 40
+    }
     It 'records a failed pg_dump without the password, and deletes and restores nothing' {
         $r = Invoke-Nightly -Stub @{ FAIL = 'pg_dump' } -OldDumps $old
         $r.Exit | Should Be 1
         $r.Backup.error | Should Be 'pg_dump failed with exit 3'
+        $r.Everything | Should Match 'stand-in failure of -d postgresql://cip_backup@127.0.0.1:5432/cip '
+        $r.Dumps.Count | Should Be 40
+        @(Get-ChildItem $r.Out -Filter '*.partial').Count | Should Be 0
         @($r.Backup.pruned).Count | Should Be 0
         $r.Restore | Should BeNullOrEmpty
         $r.Everything.Contains($script:Password) | Should Be $false

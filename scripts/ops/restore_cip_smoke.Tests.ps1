@@ -1,9 +1,6 @@
 # Pester 3 behavioral tests. Every native command and filesystem probe is mocked.
 # A mock wiring failure throws before any executable can be launched.
-function psql.exe {
-    param($d, $v, $tAc, $c)
-    throw 'Unmocked psql is forbidden in restore unit tests'
-}
+function psql.exe { throw 'Unmocked psql is forbidden in restore unit tests' }
 function pg_restore.exe { throw 'Unmocked pg_restore is forbidden in restore unit tests' }
 
 . (Join-Path $PSScriptRoot 'nightly_backup_lib.ps1')
@@ -21,7 +18,10 @@ Describe 'restore smoke native failures and identity checks' {
         Mock Join-Path { $ChildPath } -ParameterFilter { $Path -eq 'cip-test-native' }
         Mock Write-Host { $global:CipSmokeCase.Messages += "$Object" }
         Mock psql.exe {
-            $isSource = $d -eq 'postgresql://u:p@h/cip'
+            $given = @{}; for ($i = 0; $i -lt $args.Count - 1; $i += 2) { $given["$($args[$i])"] = $args[$i + 1] }
+            $c = $given['-c']; $tAc = $given['-tAc']
+            if ($env:PGPASSWORD -ne 'p' -or "$args" -match 'u:p@') { throw 'the password belongs in the environment, not in the arguments' }
+            $isSource = $given['-d'] -eq 'postgresql://u@h/cip'
             if ($c) {
                 $step = 'wipe'; $value = ''
             } elseif ($tAc -eq 'SELECT current_database();') {
@@ -34,7 +34,7 @@ Describe 'restore smoke native failures and identity checks' {
                 $step = 'job count'; $value = '2'
             } elseif ($tAc -like '*query_to_xml*' -and $isSource) {
                 $step = 'source tables'; $value = $global:CipSmokeCase.SourceTables
-            } elseif ($tAc -like '*pg_relation_size*' -and -not $isSource) {
+            } elseif ($tAc -like '*query_to_xml*') {
                 $step = 'copy tables'; $value = $global:CipSmokeCase.CopyTables
             } elseif ($tAc -eq 'SELECT count(*) FROM cpor_case;') {
                 if ($isSource) { $step = 'source cases'; $value = $global:CipSmokeCase.SourceCases } else { $step = 'cases'; $value = '7' }

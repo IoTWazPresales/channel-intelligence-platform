@@ -222,6 +222,26 @@ function Get-PgDisplayName {
     return "database $($p.Database) on $($p.HostPort)"
 }
 
+function Split-PgPassword {
+    # The URL without its password, and the password itself ($null when the URL has none).
+    param([string]$Url)
+    if ($Url -notmatch '^(postgres(?:ql)?://[^:/@]*):([^@/]*)(@.*)$') { return [pscustomobject]@{ Url = $Url; Password = $null } }
+    return [pscustomobject]@{ Url = $matches[1] + $matches[3]; Password = [Uri]::UnescapeDataString($matches[2]) }
+}
+
+function Invoke-PgProgram {
+    # Runs pg_dump, pg_restore or psql against -Url. The password goes in the environment of the program,
+    # so it is in no error text and no process list. The caller checks $LASTEXITCODE.
+    param($Program, [string]$Url, [string[]]$Arguments)
+    $p = Split-PgPassword $Url
+    $before = $env:PGPASSWORD
+    $global:LASTEXITCODE = $null
+    try {
+        if ($null -ne $p.Password) { $env:PGPASSWORD = $p.Password }
+        & $Program -d $p.Url @Arguments
+    } finally { $env:PGPASSWORD = $before }
+}
+
 function Hide-Password {
     # Text safe to log: the password of any connection URL or password= setting in it is replaced.
     param([string]$Text)

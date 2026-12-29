@@ -129,6 +129,11 @@ def use_private_schema(conn, tables: Iterable[str]) -> str:
     _lock_shared(conn, wanted)
     functions, rest = _definitions(conn, wanted)
     conn.exec_driver_sql(f"CREATE SCHEMA {schema}")
+    # The test may switch to another role to be subject to row security. Without these rights that role would
+    # not see the schema, and its SQL would reach the shared tables. The rows are the test's own.
+    conn.exec_driver_sql(f"GRANT USAGE ON SCHEMA {schema} TO PUBLIC")
+    for kind in ("TABLES", "SEQUENCES"):
+        conn.exec_driver_sql(f"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT ALL ON {kind} TO PUBLIC")
     for table in wanted:
         conn.exec_driver_sql(f'CREATE TABLE {schema}."{table}" (LIKE public."{table}" INCLUDING ALL)')
     _keep_index_names(conn, schema, wanted)
@@ -147,7 +152,15 @@ def use_private_schema(conn, tables: Iterable[str]) -> str:
 
 
 def assert_shared_tables_unlocked(conn) -> None:
-    """This transaction holds nothing on a shared table that another test would wait for."""
+    """This transaction worked on its private tables and holds nothing on a shared one that others wait for."""
+    hidden = conn.execute(
+        text(
+            "select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace "
+            "where n.nspname = (current_schemas(false))[1] and c.relkind = 'r' and not pg_table_is_visible(c.oid)"
+        )
+    ).scalars().all()
+    first = conn.execute(text("select (current_schemas(false))[1]")).scalar_one()
+    assert first.startswith("private_") and hidden == [], f"names do not reach the private tables: {first} {hidden}"
     strong = conn.execute(
         text(
             "select c.relname, l.mode from pg_locks l join pg_class c on c.oid = l.relation "

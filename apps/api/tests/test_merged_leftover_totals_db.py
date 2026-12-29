@@ -32,6 +32,7 @@ def conn():
     connection = eng.connect()
     try:
         db = connection.execute(text("select current_database()")).scalar_one()
+        print("current_database:", db)
         if db != "cip_test":
             pytest.skip(f"runs on cip_test only (current_database()={db})")
         connection.rollback()

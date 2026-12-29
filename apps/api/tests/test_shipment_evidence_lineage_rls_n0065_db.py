@@ -114,8 +114,8 @@ def lineage():
     tx = conn.begin()
     engaged = False
     try:
-        use_private_schema(conn, ["dim_product", *TABLES])
         engaged = engage_nonsuperuser_role(conn)
+        use_private_schema(conn, ["dim_product", *TABLES])
         assert _applied(rev, "20261009_0026"), f"cip_test must have 0026 applied, is at {rev}"
         tag = uuid.uuid4().hex[:8]
         lines = {"A": f"N0065L-A-{tag}", "B": f"N0065L-B-{tag}"}
@@ -408,8 +408,8 @@ def no_product():
     tx = conn.begin()
     engaged = False
     try:
-        use_private_schema(conn, ["dim_product", *NO_PRODUCT_TABLES])
         engaged = engage_nonsuperuser_role(conn)
+        use_private_schema(conn, ["dim_product", *NO_PRODUCT_TABLES])
         _require_0027(conn)
         tag = uuid.uuid4().hex[:8]
         lines = {"A": f"N0065N-A-{tag}", "B": f"N0065N-B-{tag}"}

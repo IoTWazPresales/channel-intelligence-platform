@@ -213,7 +213,7 @@ Describe 'restore_cip_smoke.ps1 checks every native step (review round 1, P1)' {
         $marker | Should BeGreaterThan 0
         $lastCheck = $text.LastIndexOf('$LASTEXITCODE -ne 0')
         $lastCheck | Should BeLessThan $marker
-        foreach ($step in @('& $psql -d $TargetUrl -v ON_ERROR_STOP=1 -c', '& $pgRestore')) {
+        foreach ($step in @('Invoke-PgProgram $psql $TargetUrl', 'Invoke-PgProgram $pgRestore $TargetUrl')) {
             $i = $text.IndexOf($step); $i | Should BeGreaterThan 0
             $text.Substring($i, [Math]::Min(700, $text.Length - $i)) | Should Match 'LASTEXITCODE -ne 0'
         }
@@ -324,6 +324,27 @@ Describe 'nothing printed or logged holds a password' {
             $lines = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot $f) | Where-Object { $_ -match '(Write-Host|Write-Log|throw)\b.*\$(DatabaseUrl|TargetUrl|SourceUrl|url|target)\b' -and $_ -notmatch 'Get-PgDisplayName \$DatabaseUrl' })
             ($lines -join '; ') | Should Be ''
         }
+    }
+}
+
+Describe 'the password is not an argument of the PostgreSQL programs' {
+    It 'takes it out of <Url>' -TestCases @(
+        @{ Url = 'postgresql://u:a%40b%21@h:5432/cip?sslmode=require'; Clean = 'postgresql://u@h:5432/cip?sslmode=require'; Password = 'a@b!' }
+        @{ Url = 'postgresql://u@h/cip'; Clean = 'postgresql://u@h/cip'; Password = $null }
+        @{ Url = 'postgresql://u:@h/cip'; Clean = 'postgresql://u@h/cip'; Password = '' }
+    ) {
+        param($Url, $Clean, $Password)
+        $p = Split-PgPassword $Url
+        $p.Url | Should Be $Clean
+        $p.Password | Should Be $Password
+    }
+    It 'puts back what the environment held before' {
+        $was = $env:PGPASSWORD
+        try {
+            $env:PGPASSWORD = 'other'
+            Invoke-PgProgram { "$env:PGPASSWORD $args" } 'postgresql://u:p1@h/cip' @('-x') | Should Be 'p1 -d postgresql://u@h/cip -x'
+            $env:PGPASSWORD | Should Be 'other'
+        } finally { $env:PGPASSWORD = $was }
     }
 }
 

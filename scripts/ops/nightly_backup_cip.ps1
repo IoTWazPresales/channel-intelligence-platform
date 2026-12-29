@@ -15,6 +15,8 @@
 # <OutDir>\nightly_backup.log, and the exit code (Task Scheduler "Last Run Result"): 0 = all ok.
 param(
     [string]$DatabaseUrlEnv = 'CIP_BACKUP_DATABASE_URL',
+    # The database that must be backed up. A URL that names another one is a recorded failure.
+    [string]$SourceDatabase = 'cip',
     [string]$RestoreTargetUrlEnv = 'CIP_RESTORE_SMOKE_URL',
     [string]$OutDir = (Join-Path $env:LOCALAPPDATA 'CIP\backups'),
     [int]$KeepDaily = 14,
@@ -74,6 +76,8 @@ $exitCode = 0
 try {
     $url = [Environment]::GetEnvironmentVariable($DatabaseUrlEnv)
     if ([string]::IsNullOrWhiteSpace($url)) { throw "environment variable $DatabaseUrlEnv is not set" }
+    $named = Get-EffectiveDatabaseName $url
+    if ($named -and $named -ne $SourceDatabase) { throw "$DatabaseUrlEnv names the database '$named', not '$SourceDatabase'. No dump was made." }
     # Before the dump, so a full disk is a plain recorded failure and not a broken dump file.
     $free = Get-FreeBytes $OutDir
     $newest = @($existing | Where-Object { Get-DumpStamp $_ } | Sort-Object -Descending | Select-Object -First 1)

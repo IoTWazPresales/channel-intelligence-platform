@@ -1,11 +1,15 @@
 """N-0102: product URL patterns come from confirmed listing URLs.
 
-The URLs and seeds are fixed samples of the confirmed rows this was built on (Nov 2026).
-They were read from live cip before, so the test failed when a retailer changed its
-addresses. Pattern writes run only on cip_test and roll back.
+The URLs and the 63 seeds are fixed copies of the confirmed rows (fixtures/listing_confirmed_urls.json,
+copied on 30 Dec 2026). They were read from live cip before, so the test failed when a retailer
+changed its addresses. Evetech did: the addresses this was built on are below, today's are in the file and
+have no pattern (BACKLOG-345). Pattern writes run only on cip_test and roll back.
 """
 
 from __future__ import annotations
+
+import json
+from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -25,17 +29,10 @@ from app.services.listing_capture.url_pattern import (
 
 _SLASH = chr(47)
 PROOF_MARKET = "evetech"
+_ROWS = json.loads((Path(__file__).parent / "fixtures" / "listing_confirmed_urls.json").read_text(encoding="utf-8"))
 # market: confirmed URLs, product pattern, page id of the first URL
 CONFIRMED = {
-    "amazon": (
-        [
-            "https://www.amazon.co.za/dp/B0DGGBSFZR",
-            "https://www.amazon.co.za/dp/B0C6CWMX2F",
-            "https://www.amazon.co.za/dp/B0CND6Z887",
-        ],
-        "https://www.amazon.co.za/dp/{page_id}",
-        "B0DGGBSFZR",
-    ),
+    "amazon": (_ROWS["amazon"], "https://www.amazon.co.za/dp/{page_id}", "B08B9WQFTL"),
     "evetech": (
         [
             "https://www.evetech.co.za/asus-laptops/laptops-for-sale/40354",
@@ -45,25 +42,24 @@ CONFIRMED = {
         "https://www.evetech.co.za/asus-laptops/laptops-for-sale/{page_id}",
         "40354",
     ),
-    "takealot": (
-        [
-            "https://www.takealot.com/asus-zenscreen-mb169ck-15-6-inch-fhd-ips-portable-monitor/PLID98174082",
-            "https://www.takealot.com/asus-rog-xbox-ally-x-amd-ryzen-z2-extr-24gb-ram-1tb-handheld-gam/PLID99667176",
-            "https://www.takealot.com/asus-expertbook-p1-pm1503cda-15-6-fhd-amd-ryzen-5-8gb-ddr5-512gb/PLID100617233",
-        ],
-        "https://www.takealot.com/{slug}/PLID{page_id}",
-        "98174082",
-    ),
+    "takealot": (_ROWS["takealot"], "https://www.takealot.com/{slug}/PLID{page_id}", "100947350"),
 }
 # Proposed seeds of the proof market: model names, not page ids.
-SEEDS = (
-    "X1504VA-I38512BL2W",
-    "X1504VA-I78512BL0W-P",
-    "M1502YA-58512S2W",
-    "P1503CVA-I58512G0X",
-    "FA506NCG-78512B0W",
-    "PM1503CDA-R716512G0X",
-)
+SEEDS = _ROWS["evetech_seeds"]
+
+
+def test_the_fixed_rows_are_complete() -> None:
+    assert {name: len(rows) for name, rows in _ROWS.items()} == {
+        "amazon": 51, "takealot": 36, "evetech_2026_12": 55, "evetech_seeds": 63,
+    }
+
+
+def test_todays_evetech_addresses_have_no_pattern_and_give_no_page() -> None:
+    """The name before the page number changes per product. Known gap (BACKLOG-345): no pattern, and so no
+    guessed page for any seed. A change that finds a pattern must reproduce all 55 addresses."""
+    derived = derive_listing_url_pattern(_ROWS["evetech_2026_12"])
+    assert derived is None
+    assert {page_for_external_id(derived, seed) for seed in SEEDS} == {NO_PATTERN}
 
 
 @pytest.mark.parametrize("market", sorted(CONFIRMED))

@@ -23,7 +23,9 @@ Defaults:
 - Output: `.tmp/backups/cip_YYYYMMDD_HHMMSS.dump`
 
 The script prints the database, host and port, never the address with its password. A URL it cannot
-read is refused without being shown.
+read is refused without being shown. The password reaches the PostgreSQL programs through their
+environment (`PGPASSWORD`), not as an argument, so it is in no error text and no process list. The dump
+is written as `<name>.dump.partial` and gets its name only when `pg_dump` succeeded.
 
 Never commit `*.dump` files.
 
@@ -66,8 +68,8 @@ The script:
 5. Checks product/job counts, the Alembic revision and the source product count, and compares the
    copy with the source: the number of tables, and the rows in `dim_product`, `cpor_case` and
    `cpor_payment_evidence`. A difference is a note, because the source may have changed since the
-   dump. A table that is missing or empty in the copy and has rows in the source is a failure, and
-   the message names it. Only after all checks succeed does the script print `RESTORE_SMOKE_OK`,
+   dump. A table that is missing or empty in the copy and has rows in the source is a failure, also
+   when one of those three counts is zero, and the message names it. Only after all checks succeed does the script print `RESTORE_SMOKE_OK`,
    return its result and exit zero.
 
 The nightly caller requires **both exit code zero and a complete result for its target**. The result
@@ -87,7 +89,8 @@ Optional alternate (needs a role with `CREATEDB`, via env `CIP_PG_ADMIN_URL`): c
 `scripts/ops/nightly_backup_cip.ps1` runs `backup_cip.ps1`, checks the dump with `pg_restore --list`, prunes old dumps, and every 7 days restores the new dump into a disposable database with `restore_cip_smoke.ps1`.
 
 - **Where:** dumps go to `%LOCALAPPDATA%\CIP\backups\cip_YYYYMMDD_HHMMSS.dump`. The log is `nightly_backup.log` in the same folder.
-- **Disk space:** before the dump, free space must cover the newest dump plus 5 GB (`-FreeSpaceMarginGB`). If not, the run is recorded as failed with the figures, no dump is made and nothing is deleted.
+- **Source:** the URL must name the database `cip` (`-SourceDatabase`). Another one is a recorded failure, and no dump is made.
+- **Disk space:** before the dump, free space must cover the newest dump plus 5 GB (`-FreeSpaceMarginGB`). If not, the run is recorded as failed with the figures, no dump is made and nothing is deleted. When the free space cannot be read (a network folder) the run goes on and says so in the log.
 - **Time limit:** two hours. On 29 Dec 2026 a dump of 4.1 GB took 7 min 6 s and the restore 8 min 2 s, 15 min 8 s in all, so the limit is about eight times the run.
 - **Laptop:** the task starts and keeps running on battery, and starts as soon as it can after a missed time.
 - **Retention:** the newest 14 daily dumps, plus the newest dump of each of the newest 8 ISO weeks. Only files with that exact name are ever deleted, and the newest dump is always kept. Change this with `-KeepDaily` and `-KeepWeekly`.
@@ -129,8 +132,8 @@ If the API does not run as the same Windows user, set `CIP_OPS_STATE_DIR` to the
   `Invoke-Pester .\scripts\ops\nightly_backup_cip.Tests.ps1`,
   `Invoke-Pester .\scripts\ops\restore_cip_smoke.Tests.ps1` and
   `Invoke-Pester .\scripts\ops\nightly_backup_run.Tests.ps1`. The last one runs the whole nightly script
-  in windows of 80 and 120 characters with stand-ins for the PostgreSQL programs. 30 Dec 2026: 49, 32
-  and 13 passed. The added restore tests mock
+  in windows of 80 and 120 characters with stand-ins for the PostgreSQL programs. 30 Dec 2026: 53, 32
+  and 15 passed. The added restore tests mock
   native commands and filesystem probes; they exercise identity mismatches and failures at
   every native step without restoring anything.
 - Pytest: `tests/unit/test_ops_health.py` covers missing, pending, untracked and stale/future
