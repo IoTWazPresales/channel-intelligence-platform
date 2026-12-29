@@ -14,6 +14,7 @@ const edge = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/api', () => ({
   ...edge,
+  apiErrorStatus: () => null,
   safeDisplayError: (e: unknown) => e instanceof Error ? e.message : String(e),
 }));
 vi.mock('next/dynamic', () => ({ default: () => () => null }));
@@ -151,21 +152,23 @@ describe('D-0141 startup with a retained QueryClient (PR #111 B1)', () => {
     expect(window.location.search).toBe('?start=my_accounts');
   });
 
-  it('does not use the public list success while identity is still loading', async () => {
+  it('asks for no list while identity is still loading, then for the list of this person once', async () => {
     const identity = deferred<CurrentUser>();
     const authenticatedList = deferred<{ items: Dashboard[] }>();
     const defaultGet = edge.apiGet.getMockImplementation()!;
     edge.apiGet.mockImplementation((path: string) =>
       path === '/api/v1/auth/me' ? identity.promise : defaultGet(path));
-    readList.mockResolvedValueOnce({ items: [] }).mockReturnValue(authenticatedList.promise);
+    readList.mockReturnValue(authenticatedList.promise);
     window.history.replaceState(null, '', '/dashboards?start=my_accounts');
     renderWithProviders(workspace());
 
-    await waitFor(() => expect(qc.getQueryData(['dashboards', null, null])).toEqual({ items: [] }));
+    await waitFor(() => expect(edge.apiGet).toHaveBeenCalledWith('/api/v1/auth/me'));
+    expect(readList).not.toHaveBeenCalled();
+    expect(screen.queryByText('No dashboards yet.')).not.toBeInTheDocument();
     expect(edge.apiPost).not.toHaveBeenCalled();
     expect(window.location.search).toBe('?start=my_accounts');
     await act(async () => identity.resolve(me));
-    await waitFor(() => expect(readList).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(readList).toHaveBeenCalledTimes(1));
     expect(edge.apiPost).not.toHaveBeenCalled();
     expect(window.location.search).toBe('?start=my_accounts');
     await act(async () => authenticatedList.resolve({ items: [board(22, me, true)] }));

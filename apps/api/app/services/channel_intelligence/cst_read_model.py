@@ -2,6 +2,13 @@
 
 Per (customer, product [, site]): trailing velocity, weeks-of-cover, aged/dead-stock
 flag, velocity trend. Explainable factors only — no composite score. No schema writes.
+
+Stock follows the "Reported stock on hand" tile (``sell_through_overview.load_stock_positions``): the
+customer's latest stock report on or before the day measured to, every row of that report added up,
+and 0 for a product that report does not list. A customer that never reports stock has no figure.
+
+The table is wide and long, so rows are never loaded as ORM objects: the database picks the products
+that can be on the answer and only the columns the rule reads are fetched for those.
 """
 
 from __future__ import annotations
@@ -12,7 +19,20 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import (
+    Float,
+    Integer,
+    Text,
+    and_,
+    case,
+    cast,
+    column,
+    func,
+    literal,
+    or_,
+    select,
+    values,
+)
 from sqlalchemy.orm import Session
 
 from app.models.dimensions import DimCustomer, DimProduct
@@ -61,12 +81,17 @@ def _period_end(period_start: date, period_type: str) -> date:
     return period_start + timedelta(days=6)
 
 
+def _dec(v: Any) -> Decimal:
+    return v if isinstance(v, Decimal) else Decimal(str(v))
+
+
 def build_observations(rows: list[Any]) -> list[PeriodObs]:
     out: list[PeriodObs] = []
-    for r in rows:
-        units = Decimal(str(r.units_sold or 0))
-        soh = Decimal(str(r.reported_soh)) if r.reported_soh is not None else None
-        price = Decimal(str(r.unit_sell_price)) if r.unit_sell_price is not None else None
+    # By date, then by row id: which row is "last" never depends on the order the database returns.
+    for r in sorted(rows, key=lambda x: (x.period_start_date, getattr(x, "id", None) or 0)):
+        units = _dec(r.units_sold or 0)
+        soh = _dec(r.reported_soh) if r.reported_soh is not None else None
+        price = _dec(r.unit_sell_price) if r.unit_sell_price is not None else None
         pt = str(r.period_type or "weekly")
         out.append(
             PeriodObs(
@@ -78,8 +103,26 @@ def build_observations(rows: list[Any]) -> list[PeriodObs]:
                 weekly_equiv_units=_weekly_equiv(units, pt),
             )
         )
-    out.sort(key=lambda o: o.period_start)
     return out
+
+
+# Not given: work the stock date out from the series itself.
+_FROM_SERIES: Any = object()
+
+
+def reported_stock(obs: list[PeriodObs], *, as_of: date, stock_date: Any = _FROM_SERIES) -> tuple[Decimal | None, date | None]:
+    """Stock on hand and the report date it is from.
+
+    ``stock_date`` is the customer's latest stock report (None: the customer never reports stock).
+    Every row of that date counts, so two rows for one product, store and date are added together. A
+    product the report does not list holds 0.
+    """
+    if stock_date is _FROM_SERIES:
+        stock_date = max((o.period_start for o in obs if o.reported_soh is not None and o.period_start <= as_of), default=None)
+    if stock_date is None:
+        return None, None
+    held = [o.reported_soh for o in obs if o.period_start == stock_date and o.reported_soh is not None]
+    return sum(held, Decimal("0")), stock_date
 
 
 def sum_weekly_equiv_in_window(
@@ -122,8 +165,12 @@ def compute_entity_metrics(
     as_of: date | None = None,
     min_observed_weeks: int = DEFAULT_MIN_OBSERVED_WEEKS,
     aged_lookback_weeks: int = DEFAULT_AGED_LOOKBACK_WEEKS,
+    stock_date: Any = _FROM_SERIES,
 ) -> dict[str, Any]:
-    """Pure metrics for one (customer, product [, site]) observation series."""
+    """Pure metrics for one (customer, product [, site]) observation series.
+
+    ``stock_date``: the customer's latest stock report date, see ``reported_stock``.
+    """
     if not obs:
         return {
             "data_state": "insufficient_data",
@@ -164,20 +211,11 @@ def compute_entity_metrics(
     v_prior = velocity_units_per_week(sum_prior, 4)
     trend = classify_trend(v4, v_prior)
 
-    # Latest SOH + sell price at or before as_of
-    latest_soh: Decimal | None = None
-    latest_soh_date: date | None = None
-    latest_price: Decimal | None = None
-    for o in reversed(obs):
-        if o.period_start > anchor:
-            continue
-        if latest_soh is None and o.reported_soh is not None:
-            latest_soh = o.reported_soh
-            latest_soh_date = o.period_start
-        if latest_price is None and o.unit_sell_price is not None:
-            latest_price = o.unit_sell_price
-        if latest_soh is not None and latest_price is not None:
-            break
+    latest_soh, latest_soh_date = reported_stock(obs, as_of=anchor, stock_date=stock_date)
+    latest_price: Decimal | None = next(
+        (o.unit_sell_price for o in reversed(obs) if o.period_start <= anchor and o.unit_sell_price is not None),
+        None,
+    )
 
     aged_sum, _ = sum_weekly_equiv_in_window(obs, as_of=anchor, window_weeks=aged_lookback_weeks)
     aged_vel = velocity_units_per_week(aged_sum, aged_lookback_weeks)
@@ -315,6 +353,177 @@ def _attach_display_names(session: Session, items: list[dict[str, Any]]) -> None
             it["product_sku"], it["product_name"], it["sales_model_name"] = p
 
 
+# What ``str.strip`` removes that a store label can carry; ``btrim`` alone removes spaces only.
+_LABEL_BLANKS = " \t\n\r\f\v\u00a0"
+
+
+def _conditions(
+    f: Any, *, tenant_id: str, customer_id: int | None, product_id: int | None, site_label: str | None
+) -> list[Any]:
+    out = [f.tenant_id == tenant_id]
+    if customer_id is not None:
+        out.append(f.customer_id == customer_id)
+    if product_id is not None:
+        out.append(f.product_id == product_id)
+    if site_label is not None:
+        out.append(f.site_label == site_label)
+    return out
+
+
+def _report_dates(session: Session, conds: list[Any], as_of: date | None) -> dict[int, tuple[date, date | None]]:
+    """customer -> (latest row of any kind, latest stock report on or before ``as_of``)."""
+    f = FactCustomerSellthrough
+    has_stock = f.reported_soh.is_not(None)
+    if as_of is not None:
+        has_stock = and_(has_stock, f.period_start_date <= as_of)
+    stmt = (
+        select(
+            f.customer_id,
+            func.max(f.period_start_date).label("last_row"),
+            func.max(f.period_start_date).filter(has_stock).label("last_stock"),
+        )
+        .where(*conds)
+        .group_by(f.customer_id)
+    )
+    return {int(r.customer_id): (r.last_row, r.last_stock) for r in session.execute(stmt)}
+
+
+def _site_expr(f: Any) -> Any:
+    return func.coalesce(func.btrim(f.site_label, _LABEL_BLANKS), "")
+
+
+def _weekly_units_expr(f: Any) -> Any:
+    """``_weekly_equiv`` in SQL."""
+    monthly = func.lower(func.btrim(func.coalesce(f.period_type, ""))).like("month%")
+    return case((monthly, f.units_sold / literal(MONTHLY_TO_WEEKLY)), else_=f.units_sold)
+
+
+def _aged_keys(conds: list[Any], stock_dates: dict[int, date | None], *, as_of: date, aged_lookback_weeks: int) -> Any | None:
+    """The customer, product and store keys that can be aged: stock on the customer's latest report at a store
+    where the product did not move. A little wider than the rule, which decides on the rows."""
+    f = FactCustomerSellthrough
+    reports = [and_(f.customer_id == cid, f.period_start_date == d) for cid, d in sorted(stock_dates.items()) if d]
+    if not reports:
+        return None
+    site = _site_expr(f).label("site")
+    held = select(f.customer_id, f.product_id, site).where(*conds, f.reported_soh > 0, or_(*reports)).distinct().subquery("held")
+    moves = (
+        select(f.customer_id, f.product_id, site)
+        .where(*conds, f.period_start_date.between(as_of - timedelta(days=aged_lookback_weeks * 7 - 1), as_of))
+        .group_by(f.customer_id, f.product_id, site)
+        .having(func.sum(_weekly_units_expr(f)) > literal(VELOCITY_NEAR_ZERO * aged_lookback_weeks + Decimal("0.001")))
+        .subquery("moves")
+    )
+    same = and_(
+        moves.c.customer_id == held.c.customer_id, moves.c.product_id == held.c.product_id, moves.c.site == held.c.site
+    )
+    return (
+        select(held.c.customer_id, held.c.product_id, held.c.site)
+        .select_from(held.outerjoin(moves, same))
+        .where(moves.c.product_id.is_(None))
+        .subquery("picked")
+    )
+
+
+def _page_keys(
+    session: Session, conds: list[Any], *, as_of: date, page: int, page_size: int
+) -> tuple[list[tuple[int, int, str | None]], int]:
+    """The keys on one page of the full list, and how many there are: most recently reported first,
+    then the busiest sellers over the last four weeks."""
+    f = FactCustomerSellthrough
+    site = _site_expr(f).label("site")
+    recent = f.period_start_date.between(as_of - timedelta(days=4 * 7 - 1), as_of)
+    keys = (
+        select(
+            f.customer_id,
+            f.product_id,
+            site,
+            func.max(f.period_start_date).label("last_period"),
+            cast(func.coalesce(func.sum(_weekly_units_expr(f)).filter(recent), 0), Float).label("recent_units"),
+        )
+        .where(*conds)
+        .group_by(f.customer_id, f.product_id, site)
+        .subquery("keys")
+    )
+    total = int(session.scalar(select(func.count()).select_from(keys)) or 0)
+    rows = session.execute(
+        select(keys.c.customer_id, keys.c.product_id, keys.c.site)
+        .order_by(
+            keys.c.last_period.desc(),
+            keys.c.recent_units.desc(),
+            keys.c.customer_id,
+            keys.c.product_id,
+            keys.c.site,
+        )
+        .offset(max(0, (page - 1) * page_size))
+        .limit(page_size)
+    )
+    return [(int(r.customer_id), int(r.product_id), _site_key(r.site)) for r in rows], total
+
+
+def _read_rows(session: Session, conds: list[Any], picked: Any) -> list[Any]:
+    """The columns the rule reads, for the picked customer, product and store keys only."""
+    f = FactCustomerSellthrough
+    same = and_(
+        picked.c.customer_id == f.customer_id, picked.c.product_id == f.product_id, picked.c.site == _site_expr(f)
+    )
+    return list(
+        session.execute(
+            select(
+                f.id,
+                f.customer_id,
+                f.product_id,
+                f.site_label,
+                f.period_start_date,
+                f.period_type,
+                f.units_sold,
+                f.reported_soh,
+                f.unit_sell_price,
+            )
+            .join(picked, same)
+            .where(*conds)
+        ).all()
+    )
+
+
+def _picked(keys: list[tuple[int, int, str | None]]) -> Any:
+    columns = (column("customer_id", Integer), column("product_id", Integer), column("site", Text))
+    return values(*columns, name="picked").data([(c, p, site or "") for c, p, site in keys])
+
+
+def build_items(
+    rows: list[Any],
+    *,
+    as_of: date,
+    stock_dates: dict[int, date | None],
+    min_observed_weeks: int = DEFAULT_MIN_OBSERVED_WEEKS,
+    aged_lookback_weeks: int = DEFAULT_AGED_LOOKBACK_WEEKS,
+) -> list[dict[str, Any]]:
+    """The rule on rows already read: one item per customer, product and store."""
+    grouped: dict[tuple[int, int, str | None], list[Any]] = defaultdict(list)
+    for r in rows:
+        grouped[(int(r.customer_id), int(r.product_id), _site_key(r.site_label))].append(r)
+    items: list[dict[str, Any]] = []
+    for (cid, pid, site), group_rows in grouped.items():
+        obs = build_observations(group_rows)
+        items.append(
+            {
+                "customer_id": cid,
+                "product_id": pid,
+                "site_label": site,
+                "last_period": obs[-1].period_start.isoformat(),
+                **compute_entity_metrics(
+                    obs,
+                    as_of=as_of,
+                    min_observed_weeks=min_observed_weeks,
+                    aged_lookback_weeks=aged_lookback_weeks,
+                    stock_date=stock_dates.get(cid),
+                ),
+            }
+        )
+    return items
+
+
 def load_cst_read_model(
     session: Session,
     *,
@@ -331,16 +540,10 @@ def load_cst_read_model(
 ) -> dict[str, Any]:
     """Aggregate CST facts → per-entity metrics. Compute-on-read; no writes."""
     tid = (tenant_id or "default").strip() or "default"
-    stmt = select(FactCustomerSellthrough).where(FactCustomerSellthrough.tenant_id == tid)
-    if customer_id is not None:
-        stmt = stmt.where(FactCustomerSellthrough.customer_id == customer_id)
-    if product_id is not None:
-        stmt = stmt.where(FactCustomerSellthrough.product_id == product_id)
-    if site_label is not None:
-        stmt = stmt.where(FactCustomerSellthrough.site_label == site_label)
-
-    rows = list(session.scalars(stmt).all())
-    if not rows:
+    scope = {"tenant_id": tid, "customer_id": customer_id, "site_label": site_label}
+    conds = _conditions(FactCustomerSellthrough, product_id=product_id, **scope)
+    dates = _report_dates(session, conds, as_of)
+    if not dates:
         return {
             "items": [],
             "total": 0,
@@ -354,48 +557,39 @@ def load_cst_read_model(
     # Warren 2026-10-19: every row is measured up to the same day (the latest figures in view), so
     # a product with nothing since January reads as not selling now, not as "ok" in January.
     if as_of is None:
-        as_of = max(r.period_start_date for r in rows)
-
-    grouped: dict[tuple[int, int, str | None], list[Any]] = defaultdict(list)
-    for r in rows:
-        key = (int(r.customer_id), int(r.product_id), _site_key(r.site_label))
-        grouped[key].append(r)
-
-    items: list[dict[str, Any]] = []
-    for (cid, pid, site), group_rows in grouped.items():
-        obs = build_observations(group_rows)
-        metrics = compute_entity_metrics(
-            obs,
-            as_of=as_of,
-            min_observed_weeks=min_observed_weeks,
-            aged_lookback_weeks=aged_lookback_weeks,
-        )
-        items.append(
-            {
-                "customer_id": cid,
-                "product_id": pid,
-                "site_label": site,
-                "last_period": max(o.period_start for o in obs).isoformat(),
-                **metrics,
-            }
-        )
+        as_of = max(last_row for last_row, _stock in dates.values())
+    if product_id is not None:
+        # A product filter narrows what is counted on a report, never which report is the latest.
+        dates = _report_dates(session, _conditions(FactCustomerSellthrough, product_id=None, **scope), as_of)
+    stock_dates = {cid: last_stock for cid, (_row, last_stock) in dates.items()}
+    rule = {
+        "as_of": as_of,
+        "stock_dates": stock_dates,
+        "min_observed_weeks": min_observed_weeks,
+        "aged_lookback_weeks": aged_lookback_weeks,
+    }
 
     if aged_only:
         # Dashboard stock health: only aged / no-movement stock, the most units on hand first.
-        items = [x for x in items if x.get("aged_dead_stock")]
+        picked = _aged_keys(conds, stock_dates, as_of=as_of, aged_lookback_weeks=aged_lookback_weeks)
+        rows = _read_rows(session, conds, picked) if picked is not None else []
+        items = [x for x in build_items(rows, **rule) if x.get("aged_dead_stock")]
         items.sort(
-            key=lambda x: (float((x.get("aged_factors") or {}).get("latest_soh") or 0), -x["customer_id"], -x["product_id"]),
-            reverse=True,
+            key=lambda x: (
+                -float((x.get("aged_factors") or {}).get("latest_soh") or 0),
+                x["customer_id"],
+                x["product_id"],
+                x["site_label"] or "",
+            )
         )
+        total = len(items)
+        start = max(0, (page - 1) * page_size)
+        page_items = items[start : start + page_size]
     else:
-        # Most recently reported first, then the busiest sellers.
-        items.sort(
-            key=lambda x: (x["last_period"], x.get("velocity_4wk") or 0.0, -x["customer_id"], -x["product_id"]),
-            reverse=True,
-        )
-    total = len(items)
-    start = max(0, (page - 1) * page_size)
-    page_items = items[start : start + page_size]
+        keys, total = _page_keys(session, conds, as_of=as_of, page=page, page_size=page_size)
+        rows = _read_rows(session, conds, _picked(keys)) if keys else []
+        by_key = {(x["customer_id"], x["product_id"], x["site_label"]): x for x in build_items(rows, **rule)}
+        page_items = [by_key[k] for k in keys if k in by_key]
     _attach_display_names(session, page_items)
 
     return {

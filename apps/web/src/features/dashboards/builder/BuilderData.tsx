@@ -11,6 +11,7 @@ import { createContext, useContext, type ReactNode } from 'react';
 
 import { executeV2 } from './api';
 import type { V2Request, V2Response } from './types';
+import { tileRetry, tileSignal } from '@/lib/tileQuery';
 import { useMyAccountsChoice } from '@/lib/useMyAccountsCleared';
 
 export type V2Executor = (req: V2Request, signal?: AbortSignal) => Promise<V2Response>;
@@ -35,10 +36,10 @@ export function useV2Query(req: V2Request | null, opts: { enabled?: boolean; tag
   const accountsChoice = useMyAccountsChoice();
   return useQuery({
     queryKey: ['v2-execute', opts.tag ?? 'main', accountsChoice ?? 'default', req],
-    queryFn: ({ signal }) => execute(req as V2Request, signal),
+    queryFn: ({ signal }) => execute(req as V2Request, tileSignal(signal)),
     enabled: Boolean(req) && opts.enabled !== false,
     placeholderData: req ? keepPreviousData : undefined,
     staleTime: 60_000,
-    retry: false,
+    retry: tileRetry,
   });
 }

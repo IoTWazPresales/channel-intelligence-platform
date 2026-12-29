@@ -26,7 +26,7 @@ import {
   type ChartClickEvent,
   type MeasureUnit,
 } from '@/features/workbench-ui/charts';
-import { safeDisplayError } from '@/lib/api';
+import { tileErrorText } from '@/lib/tileQuery';
 
 import type { WidgetVisual } from '../types';
 import { breakdownLabel, chartUnit, definitionMeasures, measureOf, measureUnit, isRatio, isAdditive } from './catalog';
@@ -332,7 +332,7 @@ export function V2WidgetBody(props: V2WidgetBodyProps) {
     [result, props.comparison, def]);
   const displayed = compared?.ok ? compared.response : result;
   const comparisonNote = props.comparison ? props.comparison.loading || props.comparison.stale ? 'Updating comparison…'
-    : props.comparison.error ? `Comparison could not load: ${safeDisplayError(props.comparison.error)}`
+    : props.comparison.error ? `Comparison could not load: ${tileErrorText(props.comparison.error)}`
     : compared?.note ?? (props.comparison.result && !props.comparison.result.ok ? 'Comparison was refused; current figures remain visible.' : undefined) : undefined;
   const tcols = useMemo(
     () => tableCols(displayed, (c) => measureOf(catalog, c.id) ? measureUnit(measureOf(catalog, c.id)) : chartUnit(c.unit)),
@@ -360,7 +360,7 @@ export function V2WidgetBody(props: V2WidgetBodyProps) {
           ) : undefined
         }
       >
-        {safeDisplayError(error)}
+        {tileErrorText(error)}
       </StatePanel>
     );
   }

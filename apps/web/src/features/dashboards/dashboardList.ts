@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 
 import { useCurrentUser, type CurrentUser } from '@/features/shell/useCurrentUser';
 import { apiGet } from '@/lib/api';
+import { tileRetry } from '@/lib/tileQuery';
 
 import type { Dashboard } from './types';
 
@@ -24,12 +25,14 @@ export function dashboardListQueryOptions(me: Pick<CurrentUser, 'id' | 'tenant_i
   return {
     queryKey: dashboardListKey(me),
     queryFn: ({ signal }: { signal: AbortSignal }) => apiGet<DashboardList>('/api/v1/dashboards', { signal }),
-    retry: false,
+    retry: tileRetry,
   };
 }
 
 export function useDashboardList() {
-  const { data: me } = useCurrentUser();
-  const query = useQuery(dashboardListQueryOptions(me));
+  const { data: me, isFetched } = useCurrentUser();
+  // Asked once it is known who asks. Before that the key is nobody's: the request was sent, cancelled when the person
+  // arrived, and sent again behind everything else on the page.
+  const query = useQuery({ ...dashboardListQueryOptions(me), enabled: Boolean(me) || isFetched });
   return { me, queryKey: dashboardListKey(me), query };
 }

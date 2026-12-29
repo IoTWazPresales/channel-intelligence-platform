@@ -10,6 +10,7 @@ import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { apiPost } from '@/lib/api';
+import { tileRetry, tileSignal } from '@/lib/tileQuery';
 import { useMyAccountsChoice } from '@/lib/useMyAccountsCleared';
 
 import { chartToPng, exportableSvg } from './builder/exportPng';
@@ -136,13 +137,18 @@ function V1WidgetCard({ widget, metric, onEdit, onDelete, onPromote, onDuplicate
       widget.filters,
       accountsChoice ?? 'default',
     ],
-    queryFn: () =>
-      apiPost<QueryResult>('/api/v1/query/execute', {
-        metric: widget.metric_key,
-        grains: widget.grains,
-        filters: widget.filters || {},
-        period_grain: widget.period_grain,
-      }),
+    queryFn: ({ signal }) =>
+      apiPost<QueryResult>(
+        '/api/v1/query/execute',
+        {
+          metric: widget.metric_key,
+          grains: widget.grains,
+          filters: widget.filters || {},
+          period_grain: widget.period_grain,
+        },
+        { signal: tileSignal(signal) },
+      ),
+    retry: tileRetry,
   });
 
   const definition = plainDefinition(metric?.formula ?? q.data?.data_vintage?.formula, widget.metric_key);

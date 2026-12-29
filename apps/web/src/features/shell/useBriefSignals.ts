@@ -3,6 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 
 import { apiGet } from '@/lib/api';
+import { tileRetry, tileSignal } from '@/lib/tileQuery';
 import { briefSignalsQueryKey, type MyAccountsChoice } from '@/lib/myAccounts';
 import { useMyAccountsChoice } from '@/lib/useMyAccountsCleared';
 
@@ -27,7 +28,8 @@ export function briefSignalsQueryOptions(accountsChoice: MyAccountsChoice) {
   return {
     queryKey: briefSignalsQueryKey(accountsChoice),
     queryFn: ({ signal }: { signal: AbortSignal }) =>
-      apiGet<BriefSignalsPayload>(BRIEF_SIGNALS_URL, { signal }),
+      apiGet<BriefSignalsPayload>(BRIEF_SIGNALS_URL, { signal: tileSignal(signal) }),
+    retry: tileRetry,
     staleTime: 60_000,
   };
 }

@@ -9,7 +9,7 @@ import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
 import { ChartControls, useChartControls } from '@/features/workbench-ui/ChartControls';
 import { applyTopN, sortRows } from '@/features/workbench-ui/chartRows';
 import { HeadlineFigure } from '@/features/workbench-ui/HeadlineFigure';
-import { safeDisplayError } from '@/lib/api';
+import { tileErrorText } from '@/lib/tileQuery';
 import { gridRowMetrics } from '@/theme/gridDensity';
 
 import type { QueryResult, WidgetVisual } from './types';
@@ -75,7 +75,7 @@ export function WidgetBody({ metricKey, metricLabel, formula, visual: saved, gra
       </Box>
     );
   }
-  if (error) return <Alert severity="error">{safeDisplayError(error)}</Alert>;
+  if (error) return <Alert severity="error">{tileErrorText(error)}</Alert>;
   if (!result) return null;
   if (!result.ok) {
     return (

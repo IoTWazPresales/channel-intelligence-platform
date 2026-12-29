@@ -43,7 +43,16 @@ class StaleWhileRevalidate:
         if value is None:
             self._store.pop(key, None)
             return
-        self._store[key] = (self._clock(), value)
+        self._keep(key, value)
+
+    def _keep(self, key: Hashable, value: Any) -> None:
+        """Store a value and drop the ones too old to serve, so keys nobody asks for again are freed.
+        With no lifetime (``stale_seconds=0``) nothing is stored: only loads in flight are shared."""
+        now = self._clock()
+        for k in [k for k, (at, _v) in self._store.items() if now - at >= self._stale]:
+            del self._store[k]
+        if self._stale > 0:
+            self._store[key] = (now, value)
 
     def _start(self, key: Hashable, loader: Loader) -> asyncio.Task[Any]:
         task = self._inflight.get(key)
@@ -54,7 +63,7 @@ class StaleWhileRevalidate:
             try:
                 value = await loader()
                 if value is not None:
-                    self._store[key] = (self._clock(), value)
+                    self._keep(key, value)
                 return value
             finally:
                 self._inflight.pop(key, None)

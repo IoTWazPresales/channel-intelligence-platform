@@ -506,7 +506,7 @@ export function DashboardWorkspace({ hidePageHeader = false }: { hidePageHeader?
                 <Chip size="small" label={d.visibility} sx={{ ml: 1 }} />
               </Button>
             ))}
-            {!listQ.isLoading && !listQ.isError && (listQ.data?.items?.length ?? 0) === 0 && (
+            {listQ.isSuccess && (listQ.data?.items?.length ?? 0) === 0 && (
               <Typography variant="body2" color="text.secondary">
                 No dashboards yet.
               </Typography>

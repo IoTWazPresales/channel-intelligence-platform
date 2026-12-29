@@ -25,7 +25,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Date, Integer, Numeric, and_, bindparam, case, cast, func, literal, literal_column, or_, select
+from sqlalchemy import Date, Integer, Numeric, and_, bindparam, case, cast, func, literal, literal_column, or_, select, tuple_
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.sql import ColumnElement, Select
 
@@ -505,6 +505,92 @@ def _stock_cover_source(
     if key_names:
         outer = outer.group_by(*[inner.c[name] for name in key_names])
     return outer.subquery("stock_cover")
+
+
+def compile_stock_by_customer(
+    dm: DataModel,
+    model: FactModel,
+    *,
+    stock: Measure,
+    units: Measure,
+    tenant_id: str,
+    period_from: date | None,
+    period_to: date | None,
+    customer_ids: list[Any] | None,
+) -> Select:
+    """Stock, sales and weeks of cover per customer, and over all of them, from one read of the table.
+
+    ``compile_plan`` reads the wide sell-through table up to four times per statement and runs three
+    statements per tile. Here the few columns are read once into ``base`` and every figure comes from
+    that. The figures themselves are the same expressions (``_measure_expr``, ``_stock_cover_source``)
+    over ``base`` instead of the table, so they cannot drift from the general route.
+
+    Rows: ``is_total`` false, one per customer; ``is_total`` true, exactly one for the whole.
+    """
+    from app.core.my_accounts import account_predicate
+
+    ctx = _Ctx(dm, model, tenant_id)
+    f = ctx.f
+    assert model.time is not None
+    day = f.c[model.time.column]
+    conds: list[ColumnElement[bool]] = [f.c[model.tenant_column] == ctx.tid]
+    if period_to is not None:
+        conds.append(day <= bindparam("period_to", value=period_to, type_=Date))
+    if customer_ids is not None:
+        conds.append(f.c.customer_id.in_(bindparam("filter_customer", value=customer_ids, expanding=True)))
+    account_on = account_predicate(f.c.customer_id)
+    if account_on is not None:
+        conds.append(account_on)
+    base = (
+        select(f.c.customer_id, day, f.c.period_type, f.c.period_grain, f.c[units.column], f.c[stock.column])
+        .where(*conds)
+        .cte("base")
+        .prefix_with("MATERIALIZED")
+    )
+    bday = base.c[model.time.column]
+    latest = (
+        select(base.c.customer_id.label("k"), func.max(bday).label("d"))
+        .where(base.c[stock.column].is_not(None))
+        .group_by(base.c.customer_id)
+        .cte("latest")
+    )
+    ctx.f = base
+    fr = base.outerjoin(latest, latest.c.k == base.c.customer_id)
+    window: ColumnElement[bool] | None = None
+    counted: list[ColumnElement[bool]] = []
+    if period_from is not None:
+        window = bday >= bindparam("period_from", value=period_from, type_=Date)
+        counted.append(or_(window, bday == latest.c.d))
+    weeks = None
+    if period_from is not None and period_to is not None:
+        weeks = Decimal((period_to - period_from).days + 1) / Decimal(7)
+    units_sum = _measure_expr(ctx, units, window, latest)
+    is_total = (func.grouping(base.c.customer_id) == 1).label("is_total")
+    agg = (
+        select(
+            is_total,
+            base.c.customer_id,
+            units_sum.label("units"),
+            _measure_expr(ctx, stock, window, latest).label("stock"),
+            (_num(units_sum) / func.nullif(bindparam("weeks_in_window", value=weeks, type_=Numeric), 0)).label("units_per_week"),
+            func.min(bday).label("vintage_min"),
+            func.max(bday).label("vintage_max"),
+        )
+        .select_from(fr)
+        .where(*counted)
+        .group_by(func.grouping_sets(tuple_(base.c.customer_id), tuple_()))
+        .cte("agg")
+    )
+    plan = Plan(model=model, period_from=period_from, period_to=period_to)
+    by_customer = _stock_cover_source(ctx, plan, [_Breakdown(id="customer", kind="entity", key_expr=base.c.customer_id)], fr, latest, [])
+    overall = _stock_cover_source(ctx, plan, [], fr, latest, []).alias("stock_cover_all")
+    cover = case(
+        (agg.c.is_total, select(overall.c.weeks).scalar_subquery()),
+        else_=by_customer.c.weeks,
+    ).label("cover")
+    return select(agg, cover).select_from(
+        agg.outerjoin(by_customer, and_(~agg.c.is_total, agg.c.customer_id == by_customer.c.customer_id))
+    )
 
 
 def _num(x: Any) -> Any:

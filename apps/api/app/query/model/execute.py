@@ -29,6 +29,8 @@ from app.query.model.compiler import (
 from app.query.model.explain import build_explain
 from app.query.model.graph import Plan, Refusal, V2Request, plan_request
 from app.query.model.loader import DataModel, default_model
+from app.query.model.stock_by_customer import covers, read_stock_by_customer, tile_rows, tile_totals
+from app.query.shared_reads import shared_read
 
 _SCOPE_SQL = "SELECT current_setting('cip.product_lines', true) AS pl, current_setting('cip.request_role', true) AS role"
 _GRAIN_RANK = {"week": 1, "month": 2, "quarter": 3, "year": 4}
@@ -171,6 +173,18 @@ async def run_v2(
             cached["cache"] = {"hit": True, "ttl_seconds": DEFAULT_TTL_SECONDS, "key": key}
             return cached
 
+    async def compute() -> dict[str, Any]:
+        return await _run_compiled(db, dm, plan, compiled, tid=tid, version=version, key=key, skip_cache=skip_cache)
+
+    if skip_cache:
+        return await compute()
+    # The same question asked twice at once is answered once; the key already carries the scope.
+    return dict(await shared_read("v2-execute", {"key": key}, tid, compute, keep="flight"))
+
+
+async def _run_compiled(
+    db: AsyncSession, dm: DataModel, plan: Plan, compiled: Compiled, *, tid: str, version: str, key: str, skip_cache: bool
+) -> dict[str, Any]:
     t0 = time.perf_counter()
     await db.execute(text(STATEMENT_TIMEOUT_SQL))
     scope_row = (await db.execute(text(_SCOPE_SQL))).one()
@@ -184,17 +198,29 @@ async def run_v2(
             explain = build_explain(dm, plan, compiled, catalog_version=version, scope=scope)
             return _response(ok=False, refusals=refusals, explain=explain)
 
-    result = list((await db.execute(compiled.rows)).all())
-    truncated = len(result) > plan.limit
-    result = result[: plan.limit]
-    row_count = len(result) if not truncated else int((await db.execute(compiled.count)).scalar_one())
-    trow = (await db.execute(compiled.totals)).one()._mapping
+    cover_total: Any = None
+    if covers(dm, plan):
+        # Stock and cover tiles: one read of the table, shared by every tile that needs it.
+        shared = await read_stock_by_customer(db, dm, plan, tenant_id=tid, version=version, reuse=not skip_cache)
+        result = tile_rows(plan, compiled.measure_labels, shared)
+        row_count = len(result)
+        truncated = row_count > plan.limit
+        result = result[: plan.limit]
+        trow, cover_total = tile_totals(plan, compiled.total_labels, shared)
+    else:
+        result = list((await db.execute(compiled.rows)).all())
+        truncated = len(result) > plan.limit
+        result = result[: plan.limit]
+        row_count = len(result) if not truncated else int((await db.execute(compiled.count)).scalar_one())
+        trow = (await db.execute(compiled.totals)).one()._mapping
+        if compiled.stock_cover_total is not None:
+            cover_total = (await db.execute(compiled.stock_cover_total)).scalar_one()
     ms = round((time.perf_counter() - t0) * 1000, 1)
 
     rows = await _rows_from(db, plan, compiled, result)
     base_totals: dict[str, Decimal | None] = {mid: trow[lab] for mid, lab in compiled.total_labels.items()}
     if compiled.stock_cover_total is not None and compiled.stock_cover_id:
-        base_totals[compiled.stock_cover_id] = (await db.execute(compiled.stock_cover_total)).scalar_one()
+        base_totals[compiled.stock_cover_id] = cover_total
     vmin = as_date(trow.get("vintage_min")) if "vintage_min" in trow else None
     vmax = as_date(trow.get("vintage_max")) if "vintage_max" in trow else None
     weeks = compiled.weeks_in_window or window_weeks(

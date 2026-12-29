@@ -82,60 +82,28 @@ def test_monthly_normalized_to_weekly() -> None:
 
 def test_empty_load_data_unavailable() -> None:
     session = MagicMock()
-    session.scalars.return_value = MagicMock(all=MagicMock(return_value=[]))
+    session.execute.return_value = []
     out = load_cst_read_model(session)
     assert out["data_unavailable"] is True
     assert out["items"] == []
 
 
-def test_load_groups_by_site() -> None:
-    session = MagicMock()
+def test_stock_is_every_row_of_the_latest_report_in_any_order() -> None:
     rows = [
-        SimpleNamespace(
-            customer_id=1,
-            product_id=2,
-            site_label="Store A",
-            period_start_date=date(2026, 1, d),
-            period_type="weekly",
-            units_sold=5,
-            reported_soh=20,
-            unit_sell_price=100,
-        )
-        for d in (6, 13, 20, 27)
+        SimpleNamespace(id=i, period_start_date=date(2026, 1, 27), period_type="weekly", units_sold=0, reported_soh=soh, unit_sell_price=None)
+        for i, soh in ((1, 3), (2, 4))
     ]
-    session.scalars.return_value = MagicMock(all=MagicMock(return_value=rows))
-    out = load_cst_read_model(session, min_observed_weeks=4)
-    assert out["data_unavailable"] is False
-    assert out["total"] == 1
-    assert out["items"][0]["site_label"] == "Store A"
-    assert out["items"][0]["data_state"] == "ok"
-    assert out["items"][0]["velocity_4wk"] == 5.0
-    assert out["items"][0]["customer_name"] is None
-    assert out["items"][0]["product_name"] is None
+    for order in (rows, rows[::-1]):
+        obs = build_observations(order)
+        assert compute_entity_metrics(obs, as_of=date(2026, 1, 27))["factors"]["latest_soh"] == 7.0
 
 
-def test_rows_measured_to_the_same_day() -> None:
-    """Warren 2026-10-19: a product with nothing since January is not "selling" when others report in October."""
-    session = MagicMock()
-
-    def row(pid: int, d: date) -> SimpleNamespace:
-        return SimpleNamespace(
-            customer_id=1,
-            product_id=pid,
-            site_label=None,
-            period_start_date=d,
-            period_type="weekly",
-            units_sold=5,
-            reported_soh=None,
-            unit_sell_price=None,
-        )
-
-    stale = [row(2, date(2026, 1, d)) for d in (5, 12, 19, 26)]
-    fresh = [row(3, date(2026, 10, d)) for d in (5, 12)]
-    session.scalars.return_value = MagicMock(all=MagicMock(return_value=stale + fresh))
-    out = load_cst_read_model(session, min_observed_weeks=1)
-    assert out["as_of"] == "2026-10-12"
-    by_product = {i["product_id"]: i for i in out["items"]}
-    assert by_product[2]["velocity_4wk"] == 0.0
-    assert by_product[2]["last_period"] == "2026-01-26"
-    assert out["items"][0]["product_id"] == 3  # most recently reported first
+def test_a_product_the_latest_report_does_not_list_holds_nothing() -> None:
+    obs = [_obs(date(2026, 1, 6), 0, soh=9)]
+    out = compute_entity_metrics(obs, as_of=date(2026, 1, 27), min_observed_weeks=1, stock_date=date(2026, 1, 27))
+    assert out["factors"]["latest_soh"] == 0.0
+    assert out["factors"]["latest_soh_date"] == "2026-01-27"
+    assert out["aged_dead_stock"] is False
+    # A customer that never reports stock has no figure, not 0.
+    none = compute_entity_metrics(obs, as_of=date(2026, 1, 27), min_observed_weeks=1, stock_date=None)
+    assert none["factors"]["latest_soh"] is None

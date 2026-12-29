@@ -1,3 +1,4 @@
+import logging
 import math
 from contextlib import asynccontextmanager
 from typing import Any
@@ -8,15 +9,18 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from app.api.v1.router import api_router, public_router
 from app.core.config import get_settings
 from app.core.dev_celery_logging import DEV_CELERY_LOGGER
-from app.core.logging_setup import configure_api_app_logging
+from app.core.logging_setup import RequestTimer, configure_access_log_duration, configure_api_app_logging
 from app.db.session import AsyncSessionLocal
+from app.query.shared_reads import is_statement_timeout
 
 settings = get_settings()
 configure_api_app_logging()
+configure_access_log_duration()
 
 
 @asynccontextmanager
@@ -63,6 +67,15 @@ async def validation_error_with_finite_input(_request: Request, exc: RequestVali
     return JSONResponse(status_code=422, content={"detail": jsonable_encoder(_finite_safe(exc.errors()))})
 
 
+@app.exception_handler(DBAPIError)
+async def statement_timeout_in_plain_words(_request: Request, exc: DBAPIError) -> JSONResponse:
+    """A statement stopped at its time limit is a busy moment, not a crash. Anything else stays a 500."""
+    if not is_statement_timeout(exc):
+        raise exc
+    logging.getLogger("app.main").warning("statement stopped at its time limit: %s %s", _request.method, _request.url.path)
+    return JSONResponse(status_code=503, content={"detail": "This took too long to load. Try again in a moment."})
+
+
 @app.middleware("http")
 async def add_no_store_headers(request: Request, call_next):
     response = await call_next(request)
@@ -80,6 +93,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Added last, so it is the outermost layer and times the whole request.
+app.add_middleware(RequestTimer)
 
 # public_router (login and invite accept) is mounted first and carries no auth dependency;
 # api_router requires get_current_user on every route (see app/api/v1/router.py).

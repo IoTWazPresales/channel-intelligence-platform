@@ -9,8 +9,9 @@ cached query results it feeds.
 
 The key carries the tenant, the read's arguments and the request scope (product lines, role,
 My accounts) that row security applies, so a read made under one scope never serves another.
-A load that fails for one caller (its session went away) is retried once on the caller's own
-session instead of failing the callers that were waiting on it.
+A load that fails for one caller (its session went away) is retried once on another caller's
+session, and that retry is shared too. A load that ran into the statement timeout is not retried
+here: running it again at once is what makes a busy database slower.
 """
 
 from __future__ import annotations
@@ -26,6 +27,20 @@ from app.services.brief_swr_cache import StaleWhileRevalidate
 
 # No stale serving: the same freshness the query result cache already promises.
 _SHARED = StaleWhileRevalidate(fresh_seconds=DEFAULT_TTL_SECONDS, stale_seconds=DEFAULT_TTL_SECONDS)
+# Slow reads that move with imports, not clicks. Never older than this.
+LONG_TTL_SECONDS = 300
+_SHARED_LONG = StaleWhileRevalidate(fresh_seconds=LONG_TTL_SECONDS, stale_seconds=LONG_TTL_SECONDS)
+# Only loads in flight: for answers that already have their own result cache.
+_IN_FLIGHT = StaleWhileRevalidate(fresh_seconds=0, stale_seconds=0)
+
+
+def is_statement_timeout(exc: BaseException) -> bool:
+    """The database stopped the statement at its time limit (SQLSTATE 57014)."""
+    orig = getattr(exc, "orig", None)
+    for e in (exc, orig, getattr(orig, "__cause__", None)):
+        if e is not None and "57014" in (getattr(e, "sqlstate", None), getattr(e, "pgcode", None)):
+            return True
+    return False
 
 
 def _scope() -> dict[str, Any]:
@@ -38,6 +53,12 @@ def _scope() -> dict[str, Any]:
         "role": request_role.get(),
         "my_account_ids": sorted(ids) if ids else None,
     }
+
+
+def request_scope_key() -> tuple[Any, ...]:
+    """The request scope as a hashable key part, for caches that keep their own keys."""
+    s = _scope()
+    return (s["product_lines"], s["role"], tuple(s["my_account_ids"] or ()))
 
 
 def _key(namespace: str, args: dict[str, Any], tenant_id: str) -> str:
@@ -57,26 +78,33 @@ async def shared_read(
     compute: Callable[[], Awaitable[Any]],
     *,
     reuse: bool = True,
+    keep: str = "short",
 ) -> Any:
     """Return ``compute()``, sharing one load between callers with the same tenant, scope and args.
 
     The result is handed to every caller as is: callers must treat it as read-only.
     ``reuse=False`` (a query that asked to skip its cache) loads again and replaces the shared
     value, so a later reader is not served the figure the recompute just replaced.
+    ``keep``: ``short`` (the query cache's TTL), ``long`` (five minutes) or ``flight`` (only while it
+    is being worked out, for an answer that has its own cache).
     """
+    store = {"short": _SHARED, "long": _SHARED_LONG, "flight": _IN_FLIGHT}[keep]
     key = _key(namespace, args, tenant_id)
     if not reuse:
         value = await compute()
-        _SHARED.put(key, value)
+        store.put(key, value)
         return value
     try:
-        return await _SHARED.get(key, compute)
+        return await store.get(key, compute)
     except asyncio.CancelledError:
         raise
-    except Exception:  # noqa: BLE001 - the shared load ran on another caller's session
-        return await compute()
+    except Exception as exc:  # noqa: BLE001 - the shared load ran on another caller's session
+        if is_statement_timeout(exc):
+            raise
+        return await store.get(key, compute)
 
 
 def clear_shared_reads() -> None:
     """Test helper."""
-    _SHARED.clear()
+    for store in (_SHARED, _SHARED_LONG, _IN_FLIGHT):
+        store.clear()

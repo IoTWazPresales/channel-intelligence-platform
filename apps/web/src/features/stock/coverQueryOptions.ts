@@ -60,8 +60,6 @@ export type CoverDistributionWarm = CoverDistribution;
 
 export const coverDistributionQueryKey = ['channel-ops', 'cover-distribution'] as const;
 
-const stockChromeCoverQueryKey = ['channel-ops', 'cover-distribution', 'stock-chrome'] as const;
-
 export const COVER_DISTRIBUTION_STALE_MS = 60_000;
 
 export function fetchCoverDistribution(signal: AbortSignal): Promise<CoverDistribution> {
@@ -82,16 +80,5 @@ export function coverDistributionQueryOptions(): UseQueryOptions<
   };
 }
 
-/** StockChrome header uses a distinct key so the grid fetch is not blocked on chrome-only warm-up. */
-export function stockChromeCoverQueryOptions(): UseQueryOptions<
-  CoverDistribution,
-  Error,
-  CoverDistribution,
-  typeof stockChromeCoverQueryKey
-> {
-  return {
-    queryKey: stockChromeCoverQueryKey,
-    queryFn: ({ signal }) => fetchCoverDistribution(signal),
-    staleTime: COVER_DISTRIBUTION_STALE_MS,
-  };
-}
+/** The Stock header reads the same answer as the Cover view: one key, so it is asked for once. */
+export const stockChromeCoverQueryOptions = coverDistributionQueryOptions;

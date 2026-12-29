@@ -1,12 +1,13 @@
 'use client';
 
-import { Box, Link, Stack, Typography } from '@mui/material';
+import { Box, Button, Link, Stack, Typography } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
 import NextLink from 'next/link';
 
 import { moneyFormat } from '@/features/settings/moneyFormat';
 import { Panel, PanelRow } from '@/features/workbench-ui/Panel';
 import { apiGet } from '@/lib/api';
+import { tileErrorText, tileRetry, tileSignal } from '@/lib/tileQuery';
 
 /** One distributor x product cover pair (GET /channel-ops/cover-distribution; the existing lab bands). */
 export type CoverPair = {
@@ -61,6 +62,15 @@ const num = (v: number | null | undefined, digits = 0) => {
   }).format(v);
 };
 
+function LoadFailed({ error, onRetry, testId }: { error: unknown; onRetry: () => void; testId: string }) {
+  return (
+    <Stack direction="row" spacing={1} alignItems="center" data-testid={testId}>
+      <Typography variant="body2" color="text.secondary">{tileErrorText(error)}</Typography>
+      <Button size="small" onClick={onRetry}>Retry</Button>
+    </Stack>
+  );
+}
+
 /** A column heading stays in view while a long list scrolls inside the panel, so its Open link is always reachable. */
 const STICKY_HEAD = { position: 'sticky', top: 0, zIndex: 1, bgcolor: 'background.paper', py: 0.25 } as const;
 
@@ -72,15 +82,15 @@ const STICKY_HEAD = { position: 'sticky', top: 0, zIndex: 1, bgcolor: 'backgroun
 export function StockHealthPanel() {
   const coverQ = useQuery({
     queryKey: ['channel-ops', 'cover-distribution'],
-    queryFn: ({ signal }) => apiGet<CoverResponse>('/api/v1/channel-ops/cover-distribution', { signal }),
+    queryFn: ({ signal }) => apiGet<CoverResponse>('/api/v1/channel-ops/cover-distribution', { signal: tileSignal(signal) }),
     staleTime: 60_000,
-    retry: false,
+    retry: tileRetry,
   });
   const agedQ = useQuery({
     queryKey: ['channel-intelligence', 'aged', ROWS],
-    queryFn: ({ signal }) => apiGet<AgedResponse>(`/api/v1/channel-intelligence?aged_only=true&page_size=${ROWS}`, { signal }),
+    queryFn: ({ signal }) => apiGet<AgedResponse>(`/api/v1/channel-intelligence?aged_only=true&page_size=${ROWS}`, { signal: tileSignal(signal) }),
     staleTime: 60_000,
-    retry: false,
+    retry: tileRetry,
   });
   const h = coverQ.data?.headlines;
   const low = replenishmentRows(coverQ.data?.items);
@@ -102,7 +112,9 @@ export function StockHealthPanel() {
           </Stack>
           {coverQ.isLoading ? (
             <Typography variant="body2" color="text.secondary">Loading cover.</Typography>
-          ) : coverQ.isError || coverQ.data?.data_unavailable ? (
+          ) : coverQ.isError && !coverQ.data ? (
+            <LoadFailed error={coverQ.error} onRetry={() => void coverQ.refetch()} testId="stock-health-cover-error" />
+          ) : coverQ.data?.data_unavailable ? (
             <Typography variant="body2" color="text.secondary">Cover is not available yet.</Typography>
           ) : (
             <>
@@ -136,7 +148,9 @@ export function StockHealthPanel() {
           </Stack>
           {agedQ.isLoading ? (
             <Typography variant="body2" color="text.secondary">Loading aged stock.</Typography>
-          ) : agedQ.isError || agedQ.data?.data_unavailable ? (
+          ) : agedQ.isError && !agedQ.data ? (
+            <LoadFailed error={agedQ.error} onRetry={() => void agedQ.refetch()} testId="stock-health-aged-error" />
+          ) : agedQ.data?.data_unavailable ? (
             <Typography variant="body2" color="text.secondary">Aged stock is not available yet.</Typography>
           ) : (
             <>

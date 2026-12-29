@@ -25,6 +25,7 @@ import { ActionButton } from '@/features/workbench-ui/ActionButton';
 import { DomainHeader } from '@/features/workbench-ui/DomainHeader';
 import { PanelRow } from '@/features/workbench-ui/Panel';
 import { apiDelete, apiGet, apiPut, safeDisplayError } from '@/lib/api';
+import { tileRetry, tileSignal } from '@/lib/tileQuery';
 import { briefSignalsQueryKey } from '@/lib/myAccounts';
 import { useMyAccountsChoice } from '@/lib/useMyAccountsCleared';
 
@@ -100,7 +101,8 @@ export function OverviewHub() {
   });
   const briefQ = useQuery({
     queryKey: briefSignalsQueryKey(accountsChoice),
-    queryFn: ({ signal }) => apiGet<BriefSignalsResponse>('/api/v1/brief/signals', { signal }),
+    queryFn: ({ signal }) => apiGet<BriefSignalsResponse>('/api/v1/brief/signals', { signal: tileSignal(signal) }),
+    retry: tileRetry,
     staleTime: 30_000,
   });
   // The editor's identity-scoped list: an edit there (e.g. deleting a widget) refreshes this view too.
@@ -114,19 +116,19 @@ export function OverviewHub() {
   const catalogV2Q = useQuery({
     queryKey: ['semantics-v2-catalog'],
     queryFn: ({ signal }) => fetchCatalogV2(signal),
-    retry: false,
+    retry: tileRetry,
     staleTime: 5 * 60_000,
   });
   const reportsQ = useQuery({
     queryKey: ['saved-reports'],
     queryFn: ({ signal }) => apiGet<{ items: SavedReportItem[]; count: number }>('/api/v1/saved-reports', { signal }),
-    retry: false,
+    retry: tileRetry,
   });
   const gridQ = useQuery({
     queryKey: homeGridQueryKey(me),
     queryFn: ({ signal }) => apiGet<HomeGridResponse>(HOME_GRID_URL, { signal }),
     enabled: Boolean(me?.id),
-    retry: false,
+    retry: tileRetry,
     staleTime: 60_000,
   });
 

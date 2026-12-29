@@ -278,11 +278,11 @@ async def _sell_through_attention(user: dict | None) -> dict[str, Any] | None:
     from app.services.channel_intelligence.sell_through_overview import sell_through_attention
     from app.services.commercial_tenant_profile import reporting_today
 
-    from app.core.my_accounts import request_my_account_ids
+    from app.query.shared_reads import request_scope_key
 
     tid = tenant_id_from_user(user)
-    raw_ids = request_my_account_ids.get()
-    key = (tid, tuple(sorted(raw_ids)) if raw_ids else ())
+    # Row security filters these counts by product lines, so the scope is part of the key.
+    key = (tid, request_scope_key())
 
     def _work() -> dict[str, Any] | None:
         today = reporting_today(tid)
@@ -554,6 +554,7 @@ async def _promo_not_activated_count(user: dict | None) -> int | None:
     from app.core.my_accounts import request_my_account_ids
     from app.core.tenant_scope import tenant_id_from_user
     from app.db.session_sync import SessionLocal
+    from app.query.shared_reads import request_scope_key
 
     tid = tenant_id_from_user(user if isinstance(user, dict) else None)
     account_ids = request_my_account_ids.get()
@@ -571,7 +572,7 @@ async def _promo_not_activated_count(user: dict | None) -> int | None:
             logging.getLogger(__name__).exception("promo_not_activated attention count failed")
             return None
 
-    key = (tid, tuple(sorted(account_ids)) if account_ids else ())
+    key = (tid, request_scope_key())
     return await _PROMO_CACHE.get(key, _load)
 
 async def build_brief_payload(db: AsyncSession, user: dict | None) -> dict[str, Any]:

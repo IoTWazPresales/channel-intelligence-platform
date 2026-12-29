@@ -90,6 +90,17 @@ export async function readFetchError(res: Response): Promise<string> {
   return `Request failed (${res.status}): ${body}`;
 }
 
+/** An error that remembers the HTTP status it came from; the message is unchanged. */
+function httpError(status: number, message: string): Error {
+  return Object.assign(new Error(message), { status });
+}
+
+/** The HTTP status of a failed API call, or null when the request got no answer. */
+export function apiErrorStatus(e: unknown): number | null {
+  const status = e && typeof e === 'object' ? (e as { status?: unknown }).status : null;
+  return typeof status === 'number' ? status : null;
+}
+
 /** Safe string for React alert children when displaying mutation errors. */
 export function safeDisplayError(e: unknown): string {
   if (e instanceof Error) return e.message;
@@ -141,7 +152,7 @@ export async function apiGet<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     redirectToLoginOn401(res.status, path);
-    throw new Error(await readFetchError(res));
+    throw httpError(res.status, await readFetchError(res));
   }
   return res.json() as Promise<T>;
 }
@@ -306,7 +317,7 @@ function parseConflictError(status: number, text: string): Error {
       return new HttpConflictError(plain || 'Conflict', [], previewId);
     }
   }
-  return new Error(errorMessageFromResponse(status, text));
+  return httpError(status, errorMessageFromResponse(status, text));
 }
 
 function parseDeleteError(status: number, text: string): Error {

@@ -1120,10 +1120,21 @@ async def channel_ops_cover_distribution(
     db: AsyncSession = Depends(get_db),
     user: dict | None = Depends(get_optional_current_user),
 ) -> dict[str, Any]:
-    """Book-wide weeks-of-cover histogram for Stock · Cover lens (read-model only)."""
+    """Book-wide weeks-of-cover histogram for Stock · Cover lens (read-model only).
+
+    The Dashboard, the Stock header and the Cover view ask for the same answer: identical calls share
+    one load (``shared_read``: per tenant, role, product lines and My accounts).
+    """
     from app.core.tenant_scope import tenant_id_from_user
+    from app.query.shared_reads import shared_read
 
     tid = tenant_id_from_user(user if isinstance(user, dict) else None)
+    return await shared_read(
+        "cover-distribution", {"today": date.today()}, tid, lambda: _cover_distribution(db, tid)
+    )
+
+
+async def _cover_distribution(db: AsyncSession, tid: str) -> dict[str, Any]:
     # The latest tape, open inbound, and the weekly flow do not depend on each
     # other. Overlapping them is what keeps this route inside its time budget.
     obs, inbound_open, weekly_flow = await gather_reads(
