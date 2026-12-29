@@ -1,6 +1,20 @@
 # CURRENT state
 
-## 29 Dec 2026 — Costs and reserves per quarter; misread listing prices marked (newest; `f6fe074b`, deployed)
+## 29 Dec 2026 — CPOR payments: the matching of the other imports, and finding the case (newest; `36596e04`, deployed)
+
+- **What changed:** see BACKLOG-307. No migration. Nothing was linked, matched or applied on `cip`.
+- **Payments on `cip`, read only:** 3,375 payments with 2,544 codes, all from job 977 (`ken_cpor_pending.xlsx`, applied 12 Aug 2026), payment dates 10 Jan 2020 to 3 Aug 2026. 283 have a case, 3,092 do not.
+- **Would link now:** 1,023 payments in 800 cases. Exact code: 1,004 payments, 790 cases, USD 12,019,965.72 and ZAR 115,451.30. Part of a combined code: 19 payments, 10 cases, USD 80,885.72. More than one case: 0. Still without a case: 2,069 payments, 1,474 codes, USD 20,931,599.62 and ZAR 1,025,761.77.
+- **Paid and owed, before and after such a link (calculated, not written):** owed ZAR 478,418,383.78, paid ZAR 115,451.30 and outstanding ZAR 478,302,932.48 stay the same. Paid in another currency goes from USD 12,990,459.20 to 13,071,344.92, only in the 10 cases with a combined code. The case pages already count payments with the exact code.
+- **Names:** 51 customer names are open; approved names of other imports match 11 of them, 1,230 rows.
+- **Times:** on `cip_test`, a file of 3,000 rows: refresh 0.88 s, map one name 0.02 s, 100 new customers 0.66 s, undo 0.02 s, apply 2.78 s. In the browser on `cip_test`: map or ignore a name 0.2 to 0.3 s, link 0.4 s. On `cip`, read only: the list of job 977 2.6 s, the link preview 0.63 s, paid and owed of all 1,324 cases 0.73 s.
+- **Tests:** API on `cip_test`: 2,142 passed (CPOR, settlement, budget, access, DSI, shipments, sell-through); 1 fails, the known `test_plan_customer_similar_name_ambiguous_falls_through_to_provisional`. In `test_dsi_customer_ignore_revalidate.py` one test did not finish in 11 minutes, because the DSI apply ends with a count of merged-customer leftovers in every table; with only that count switched off all 8 pass. Web: 2,358 of 2,360 passed; the other two time out under load and pass alone. `tsc` and eslint have no errors.
+- **Screens** viewed on `cip_test` at 1280x800 and 390x844, next to the CPOR cases screen.
+- **Deployed:** web BUILD_ID `uFxi5SAiIsI-Fksmoitpp`; worker, API and web restarted one by one through the supervisor at 20:52 to 20:54 SAST (supervisor pid 27292, public address unchanged). No import was running. API and worker on `cip`, public login 200. `cip-deploy.ps1` was not used, for the reason given below.
+- **Not checked:** the live app in a signed-in browser.
+- **Test data** is removed from `cip_test`. 52 budget rows stay there, because that table is append-only; they net to zero.
+
+## 29 Dec 2026 — Costs and reserves per quarter; misread listing prices marked (`f6fe074b`, deployed)
 
 - **What changed:** see BACKLOG-344 and BACKLOG-342.
 - **Written on `cip`** (Warren's approval, backup `cip_20261229_180733.dump`, 4.08 GB, readable): migration `20261229_0073`; 14,783 Amazon and 3,048 Evetech readings marked as failed. Every count equalled its preview. The 31 cost rows are identical and undated. Readings of the other sites are unchanged. Nothing was deleted. To put the readings back: `scripts/ops/mark_misread_listing_prices.py --db cip --site <site> --undo --apply --allow-cip`.

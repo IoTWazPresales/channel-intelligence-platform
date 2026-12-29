@@ -69,11 +69,11 @@ Verdict: the current code does **not** overwrite the workflow state of a case cr
 | V3 | Validate failure | H: generic "Validation failed… retry upload". P: a parse failure left a failed job with no message | Job error summary shown | MIGRATE | Failed state shows the job's error summary and blocking errors |
 | W1 | Steward, historical | `CporHistoricalImportJobResolutionSection` already composes the shared engine (S1 shell, S2 tabs, S3 filters + 300 ms search, S4 columns, S5–S7 drawer, S8 bulk, S9 plan, S12 pagination, S13 feedback) | `DsiImportJobResolutionSection` | MIGRATE | Moved (git mv, not copied) to `admin/imports/cpor/` as the importer's one section file (contract rule 5); mounted in the Import Centre. **Corrected 28 Dec 2026: this row was wrong.** The section used the shared parts, but not the shared actions: S8 bulk was only "Map selected to", there was no way to create a distributor, to ignore a name or to bring one back, and one bad name stopped a whole batch of new customers. See "Matching actions" below |
 | W2 | Steward, payments | Bare MUI tabs, flat list cut at 40 rows, inline "Map" form, no drawer, no counts, no filters, no search, no selection | Shared engine S1–S13 | MIGRATE | `CporPaymentImportJobResolutionSection` composes `StewardWorkspaceViewportShell`, `StewardEntityTabsBar` (with counts), `StewardCandidateFilters` + debounced search, `ImportStewardCandidateWorkspace`, `StewardCandidateDrawer` + `StewardEvidenceSummary` + override search, `BulkSelectionToolbar` |
-| W3 | S7 ranked suggestions, payments | Payment resolve is exact name/code only; candidates carry no suggestions | Ranked cards | BLOCKED | Needs a suggestion engine for payment tokens (new resolver). Drawer shows evidence + search-any-master override |
-| W4 | S8 bulk, payments | None | Preview → apply with per-row errors | MIGRATE | Bulk map: preview dialog lists the tokens, apply runs the existing `map-token` per token and reports per-token errors |
-| W5 | S9 resolution plan, payments | None | Plan compute/apply | BLOCKED | No suggestions to plan from (W3); a payment plan engine is new backend |
-| W6 | S10 async apply, payments | `POST /payment-evidence/jobs/{id}/apply` writes in the request | Async apply + progress | BLOCKED | Needs a new worker task kind. Kept synchronous; the UI shows a running state and the result |
-| W7 | Unlinked cases / shell | "Unlinked cases" tab → "Mark shell"; customer map has "also mark shell cases" checkbox | — (CPOR-specific) | MIGRATE | Third entity tab "Unlinked cases"; drawer action "Create shell case on apply"; checkbox kept in the customer drawer |
+| W3 | S7 ranked suggestions, payments | Payment resolve is exact name/code only; candidates carry no suggestions | Ranked cards | BLOCKED | Needs a suggestion engine for payment tokens (new resolver). Drawer shows evidence + search-any-master override **Built 29 Dec 2026: ranked suggestions, see the last section** |
+| W4 | S8 bulk, payments | None | Preview → apply with per-row errors | MIGRATE | Bulk map: preview dialog lists the tokens, apply runs the existing `map-token` per token and reports per-token errors **Built 29 Dec 2026: the bulk menu of CPOR cases** |
+| W5 | S9 resolution plan, payments | None | Plan compute/apply | BLOCKED | No suggestions to plan from (W3); a payment plan engine is new backend **Built 29 Dec 2026: the CPOR cases plan, on payment rows** |
+| W6 | S10 async apply, payments | `POST /payment-evidence/jobs/{id}/apply` writes in the request | Async apply + progress | BLOCKED | Needs a new worker task kind. Kept synchronous; the UI shows a running state and the result **Built 29 Dec 2026: `imports.cpor_payment_apply` in the worker, with progress** |
+| W7 | Unlinked cases / shell | "Unlinked cases" tab → "Mark shell"; customer map has "also mark shell cases" checkbox | — (CPOR-specific) | MIGRATE | Third entity tab "Unlinked cases"; drawer action "Create shell case on apply"; checkbox kept in the customer drawer **Built 29 Dec 2026: replaced by the Cases tab. A new case is made only for ticked codes that no case fits** |
 | W8 | Case ID focus | `payment-evidence-import?code=…` shows applied evidence for that case ID and filters tokens | — | MIGRATE | `?code=` is carried to the Import Centre; the payment step shows the applied evidence for that case ID and pre-fills the steward search |
 | W9 | Resolution destination (D-066) | CPOR tokens are not in `/admin/mappings?workspace=resolve` | Contract rule 7 | BLOCKED | Adding CPOR entity types to the mappings workspace is its own unit; unchanged by this one |
 | A1 | Apply, historical | Inline warning + Confirm, async apply, progress, "Apply finished… origin=historical_import" | Apply step, confirm, progress, load report | MIGRATE | Apply step: confirm dialog, same endpoint, progress panel, result |
@@ -89,7 +89,7 @@ Verdict: the current code does **not** overwrite the workflow state of a case cr
 | X6 | Historical job note | A later successful apply left the earlier "N case(s) blocked; 0 applied" note in the jobs grid | Note matches the last apply | CORRECT | The note is written from each apply's own counts |
 | X7 | Learn a column map | Plan templates had a separate **Learn a column map** button | Mapping step per job | CORRECT | Button removed; `?learn=1` redirects to the Import Centre type, where the mapping step does this job by job (see M4 for remembering it) |
 | X8 | Payment amounts | Payment candidates carried no amount | Evidence shows value | CORRECT | `amount_total` per token in all three candidate branches; shown in the grid and drawer |
-| W10 | Payment S14 stable IDs | Payment candidates have no persisted surrogate ID (historical has one, Unit C) | Stable row IDs | BLOCKED | Needs a table (schema change). Rows key on the token for now |
+| W10 | Payment S14 stable IDs | Payment candidates have no persisted surrogate ID (historical has one, Unit C) | Stable row IDs | BLOCKED | Needs a table (schema change). Rows key on the token for now **Built 29 Dec 2026: payments use the same stored IDs as CPOR cases; no schema change was needed** |
 | F1 | Planner case reads "ready" | Validate flags only `origin == "native"`; a planner case (`proposed_by_cip`) with the same case ID reads ready until Apply blocks it (`native_collision`) | Collision shown at validate | BLOCKED (finding) | Apply is safe (proven on cip_test: workflow unchanged). Showing it at validate changes the validate rules; recorded |
 | F2 | Live configuration | The live tenant profile has no `cpor_channels` and no `profit_reservation_margins` | — | BLOCKED (config) | Historical apply reports "no CPOR channels are set up (Settings)" per case until channels are set in Settings. Not changed on `cip` |
 
@@ -130,3 +130,65 @@ Rendered on `cip_test` with the same names in a DSI, a shipment and a CPOR cases
 | Duplicate and strategic customer hints | Yes | Partly | No | NOT NEEDED | The create check finds an existing name and offers it |
 
 Nothing is BLOCKED. `matchingActionParity.test.tsx` fails when a matching screen loses an action or gains one that is not written down.
+
+## Payments matching compared (29 Dec 2026)
+
+Read from the code of the four screens and seen on `cip_test` at 1280x800 and 390x844. "Payments before" is the screen at `6a1a0d40`. The test `matchingActionParity.test.tsx` fails when a screen, or its drawer, lacks a map, create, new case or ignore action it should have; `CporPaymentImportJobResolutionSection.test.tsx` covers the other actions.
+
+**One name (row and drawer)**
+
+| Action or state | CPOR cases | DSI | Payments before | Mark | Payments now |
+|---|---|---|---|---|---|
+| Map to a customer or distributor | Row, drawer | Drawer | Drawer | BUILD (row) | Row, drawer |
+| Map to a case | - | - | No | BUILD | Row, drawer |
+| Ranked suggestions with High, Medium, Low and the reason | Yes | Yes | No | BUILD | Yes; approved names of other imports and the linked cases are evidence |
+| Create a provisional customer | Row, drawer | Drawer | No | BUILD | Row, drawer |
+| Create a provisional distributor | Row, drawer | Drawer | No | BUILD | Row, drawer |
+| New case for a code | - | - | "Mark shell", for any code | BUILD | Only when no case fits, only for ticked codes |
+| Ignore | Row, drawer | Drawer | No | BUILD | Row, drawer, also for case codes |
+| Bring back | Yes | No | No | BUILD | Yes |
+| Undo a match | Matched names | No | No | BUILD | Matched names |
+| Both cases shown when two fit | - | - | No, no case was given | BUILD | Yes |
+| What the payments of a code are about (customer, dates, amount) | - | - | No | BUILD | Row and drawer |
+| Search any record | Yes | Yes | Yes | - | Yes, also cases |
+| Map to a product, product versions, shared names | Yes | Product only | No | NOT NEEDED | A payment row names no product |
+| Mark Open Channel | No | Drawer, bulk | No | NOT NEEDED | It is an ordinary customer record; map to it |
+| Duplicate names: "same entity" and "different entity" | No | Drawer | No | NOT NEEDED | Tick the names and map them together. The create check finds a name that exists |
+| Raw token override | No | Drawer (product) | No | NOT NEEDED | One payment name is one exact name |
+
+**Several names (toolbar and menu)**
+
+| Action or state | CPOR cases | DSI | Payments before | Mark | Payments now |
+|---|---|---|---|---|---|
+| Map ticked names to one record | Yes | Yes | Customer and distributor, one request per name | BUILD | One request, all three kinds |
+| Create provisional records for ticked names | Yes | Yes | No | BUILD | Yes; a name that exists or is not valid is skipped with its reason |
+| Ignore ticked names | Yes | Yes | No | BUILD | Yes |
+| New cases for ticked codes | - | - | One by one | BUILD | Yes; asks for the channel when there are several |
+| Preview, confirm, result per name | Yes | Yes | Map only | BUILD | Every action |
+| Rows and amounts left out, before an ignore | Units and support | No | No | BUILD | Payments and amount per currency, and how many are in CIP already |
+| Select visible ready, Apply selected ready, Apply all ready | Yes | Yes | No | BUILD | Yes |
+| Review suggestions in one step | Yes | No | No | BUILD | Yes, Medium first, "Tick all Medium names" |
+| Bring back and undo several | Yes | No | No | BUILD | Yes |
+| Names as CSV | Yes | Products only | No | BUILD | Yes, one amount column per currency |
+| Filter by plan class, search | Yes | Yes | Search on the page | BUILD | Yes; the search covers the whole tab |
+| Counts per tab, progress, old list refused | Yes | Yes | Counts only | BUILD | Yes |
+| Every row of the file accounted for | Yes | Load report | No | BUILD | Before and after apply, per currency |
+| Apply in the background | Yes | Yes | No, in the request | BUILD | Yes |
+| Names wait for a person who may create (planner) | Yes | Yes | - | BUILD | Yes: a planner matches, a steward creates |
+| Region, suggested region, fallback channel | Region | Yes | No | NOT NEEDED | Payment files have no region or channel evidence. Region can be set in the create form |
+| Re-run validation on the server | No | Yes | No | NOT NEEDED | Each save already refreshes suggestions and counts |
+| Dependency nudge (map the distributor first) | No | Yes | No | NOT NEEDED | No payment name waits for another name |
+
+**Case link of payments that are in CIP**
+
+| Action or state | Payments before | Mark | Payments now |
+|---|---|---|---|
+| Find the case by an exact code | Only during the import of the payment | BUILD | Also later |
+| Find the case by a part of a combined code | No | BUILD | Yes |
+| Show payments that have a case now, per currency | No | BUILD | Payments screen, and after a historical case import |
+| Link them after a preview, with one button | No | BUILD | Yes; two cases that fit wait for a choice |
+| Move from a new empty case to the real one | No | BUILD | Same preview |
+| Paid and owed per customer of a case | No | BUILD | Case page |
+| Undo a link | No | BLOCKED | Not asked for. Each link keeps its rule, batch and previous case, so it can be built without a migration |
+
+Nothing else is BLOCKED.
