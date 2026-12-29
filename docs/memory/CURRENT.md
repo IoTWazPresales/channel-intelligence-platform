@@ -1,6 +1,18 @@
 # CURRENT state
 
-## 29 Dec 2026 — CPOR: held cases can load, lines can be voided, settled cases close (newest; `1afedeaf`, deployed)
+## 29 Dec 2026 — Opening the Dashboard no longer freezes the app (newest; `86f3ceff`, deployed)
+
+- **What changed:** see BACKLOG-343. No migration, no index, no PostgreSQL setting, no writes to `cip`.
+- **Figures that changed:** only the aged list and the stock in the Channel intelligence workspace. Aged lines 5,721 to 1,753, units 19,343 to 7,236. All 3,968 lines that left are products the customer's latest stock report does not list. Full list, local file: `docs/.tmp/dashboard-speed/aged-list-changes.csv`.
+- **Same before and after on `cip`, read only:** 166 tile requests (four starters, dates, filters, product lines, My accounts), 115 requests for the live widgets, saved reports and older chart metrics, cover and attention in 5 access scopes, and every other field of the 19,957 aged-list rows.
+- **Times, new version on live data, own API, read only:** normal load 4.9 s, first tile with figures 1.7 s, `/health` at most 0.1 s, memory +3 MB. First load after an API start 8.2 to 9.2 s (11.3 s on a phone screen), `/health` at most 0.9 s, memory +92 MB. With a heavy import one second later 8.0 s, `/health` at most 0.3 s.
+- **Old against new on `cip_test`** (118,682 rows, same import one second later, API just started): 30.1 s to 7.5 s, memory +1,774 MB to +35 MB, `/health` 1.1 s to 0.3 s. The old version was not run on live data: one aged call needs about 5.6 GB. The import rewrites 115,339 staging rows and runs the apply pass, writes no new facts, and was rolled back.
+- **API tests on `cip_test`:** 611 passed, 3 skipped, 1 failed; that one also fails on `3545d59d` (BACKLOG-343, open d). **Web tests:** all 356 files; two starting-screen tests failed on the dashboard list change, were updated and pass. `tsc` has no errors.
+- **Screens** viewed at 1280x800 and 390x844 on live data.
+- **Deployed:** web BUILD_ID `O08060QCcZ-teX_HAKj86`; worker, API and web restarted one by one through the supervisor at 14:01 to 14:03 SAST (pid 2996, public address unchanged). No import was running. API and worker on `cip`, public login 200.
+- **Live, one load, the first after the restart** (from the API log): each request once, no 5xx, Needs attention 11.0 s, Stock health 5.1 s, tiles 1.2 to 4.2 s each, memory +106 MB, `/health` at most 0.3 s.
+
+## 29 Dec 2026 — CPOR: held cases can load, lines can be voided, settled cases close (`1afedeaf`, deployed)
 
 - **What changed:** see BACKLOG-307. Commits `79ab3389` and `1afedeaf`.
 - **Written on `cip`** (Warren's approval, backup `cip_20261229_105729.dump`): migration `20261228_0072`, then the 8 surplus lines on C24770181 and C24770182 voided. Before and after: all 1,051 cases, 9,569 lines and 435 ledger rows the same, except the void columns of those 8 lines. Planned units that count went from 325,502.7626 to 325,466.7626 (36 on C24770182). Sold units, support and result did not change.

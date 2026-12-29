@@ -5243,3 +5243,20 @@ Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery f
 **Next** — Check that the reader no longer makes them, then mark the old readings as failed. That is a write to `cip`, so it needs Warren's go.
 
 **TRIGGER** — Before Amazon shelf prices are used for a price decision.
+
+## BACKLOG-343 — Opening the Dashboard froze the app (done, 29 Dec 2026)
+
+**Status** — **Done.** Causes and the measurements before: `docs/.tmp/dashboard-speed/REPORT.md` (local file). No migration, no index, no PostgreSQL setting.
+
+- **Aged list** (`cst_read_model.py`: Stock health and the unfiltered Channel intelligence workspace): the database picks the customer, product and store keys that can be aged, and only the needed columns are read. The rule itself still decides in Python. Answers are kept for 5 minutes per tenant, role, product lines and My accounts (`shared_read(..., keep="long")`).
+- **Stock in the aged list follows the "Reported stock on hand" tile:** the customer's latest stock report, all its rows added up, and 0 for a product that report does not list. Before, a product kept the figure of its own last report, however old. On `cip` the list went from 5,721 to 1,753 lines and from 19,343 to 7,236 units; nothing was added and the 1,753 did not change. Two rows for one customer, product, store and date do not exist on `cip` (0 of 348,469 stock rows): the import key is unique. If they ever do, they are added together.
+- **Stock and cover tiles** (`query/model/stock_by_customer.py`, `compiler.compile_stock_by_customer`): one read of the table for all of them. Only total or per customer, with no filter or a customer filter; every other request keeps the general route.
+- **Identical requests run once:** `run_v2`, `cover-distribution` and the aged list share a load that is under way.
+- **The double load** came from `MoneyFormatScope`: it remounts the page when the tenant's currency format arrives, which cancelled every request of the page and sent it again. `keepRequestsInFlight` lets the new page join them. The dashboard list is now asked for once the signed-in person is known.
+- **Slow tiles** (`lib/tileQuery.ts`): 30 s per try, one more try by itself (not after a 4xx), then a plain message. A statement stopped at its time limit is a 503 with a plain text, not a 500.
+- **API log:** every access line ends with the duration, for example `200 OK 412ms`.
+- **Access:** the attention counts were kept per tenant and My accounts only. Row security filters them by product lines, so one person could get another's counts for up to 30 minutes. Role and product lines are now in the key.
+
+**Regression traps** — A cache in front of a sell-through read needs the request scope in its key (`request_scope_key()`). A new measure on the shared stock route must be added to `covers()` and `_value()`; `test_dashboard_load_db.py` compares it with the general route. Anything that remounts the page must keep requests in flight.
+
+**Open** — (a) With a heavy import running, all tiles take about 8 s instead of 6. (b) "Stock, cover and sell-through" by product, or with "stores reporting", still uses the general route: 5 to 12 s for a single request with others beside it, and the 10 s limit applies. (c) After an API restart the attention counts are the last tile: 8 to 11 s the first time (11.0 s live). (d) `test_saved_query_execution_fidelity.py::test_import_trigger_bypasses_cache_after_sorted_governed_report_routes_to_v2` fails on `3545d59d` too: it moves a case to another customer, and since `79ab3389` a line has its own. **TRIGGER** — (a) to (c) someone finds these slow; (d) the next change to CPOR support figures or report delivery.
