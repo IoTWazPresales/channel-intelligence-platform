@@ -5234,21 +5234,21 @@ Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery f
 
 ---
 
-## BACKLOG-342 — Misread Amazon shelf prices are stored as real ones (open, 27 Dec 2026)
+## BACKLOG-342 — Misread Amazon and Evetech shelf prices were stored as real ones (done, 29 Dec 2026)
 
-**Status** — **Reader fixed, marking waits for Warren's go on `cip`** (29 Dec 2026). Found while learning price endings. Amazon listings hold readings that cannot be prices: 19 on all 51 listings (9 Aug 2026), 3,520,911,266,375 on 45 listings (3,416 readings, 13 to 19 Oct) and 165,165 on 17 listings (1,340 readings, 7 Oct to 4 Nov). They are marked `ok`.
+**Status** — **Done** 29 Dec 2026: reader deployed, 14,783 Amazon and 3,048 Evetech readings marked as failed on `cip` (Warren's approval). Found while learning price endings. Amazon listings hold readings that cannot be prices: 19 on all 51 listings (9 Aug 2026), 3,520,911,266,375 on 45 listings (3,416 readings, 13 to 19 Oct) and 165,165 on 17 listings (1,340 readings, 7 Oct to 4 Nov). They were marked `ok`.
 
-**Effect** — Price endings are not affected: each different price counts once. The planner's "lower shelf price" and any listing price history can still read them for Amazon.
+**Effect** — Price endings were not affected: each different price counts once. The planner's "lower shelf price" and any listing price history could read them.
 
-**Cause** — The text fallback took the first digits after an "R" anywhere in the page source: picture addresses (`SR116,116`), tokens, and other products. It still did so. On all 125 saved pages that show the product's own price, the stored price was another number.
+**Cause** — The text fallback took the first digits after an "R" anywhere in the page source: picture addresses (`SR116,116`), tokens, and other products. On all 125 saved pages that show the product's own price, the stored price was another number.
 
 **Fixed** — `observation.py` (`lc-v0.4`) reads only shown text, not links, scripts or addresses. A page that marks its own price blocks has its price there; when they are empty there is no price, also when a "newer model" shows one. Tests from two real saved pages: `test_misread_listing_prices.py`. On 1,155 saved pages it reads 123 own prices correctly and none on the other 1,032.
 
-**Marking** — `scripts/ops/mark_misread_listing_prices.py`: reads each saved page again and marks a stored price that the page does not show. Nothing is deleted and `--undo` puts it back. Preview on `cip`: 14,783 of 14,783 Amazon readings from the fallback, 0 right, 0 that cannot be checked. Prices from structured data are never looked at.
+**Marking** — `scripts/ops/mark_misread_listing_prices.py`: reads each saved page again and marks a stored price that the page does not show. The price moves to `parse_flags.misread_price`; nothing is deleted and `--undo` puts it back. Prices from structured data are never looked at. Marked on `cip`: all 14,783 Amazon readings (19 to 3.5 trillion) and the 3,048 Evetech readings of exactly 4,000, a menu link "Under R4000" on pages that load no product. Kept, unchanged: Evetech from 6,999, Takealot from 229, Incredible from 1,799.
 
-**Open** — The same mistake gave 3,048 Evetech readings of exactly 4,000 (a menu link "Under R4000"). Not marked: Warren's approval covers Amazon only. The script works for it with `--site`. **TRIGGER** — Warren's go.
+**Checked before marking** — 1,032 of the 1,155 saved Amazon pages have no price of their own: 963 "Currently unavailable", 67 "See All Buying Options" (no price in the buying box), 2 "Continue shopping" checks. A sample of 20 over 20 listings: 18 and 2.
 
-**TRIGGER** — Before Amazon shelf prices are used for a price decision.
+**Open** — Amazon has not been read since 4 Nov 2026: the site has no reader set (`listing_site.adapter_key` is empty), so each run skips its 51 listings. Those listings now have no usable price. For the 67 "See All Buying Options" pages the price is one click further, which the reader does not follow. **TRIGGER** — Warren wants Amazon prices; or before Amazon shelf prices are used for a price decision.
 
 ## BACKLOG-343 — Opening the Dashboard froze the app (done, 29 Dec 2026)
 
@@ -5269,9 +5269,9 @@ Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery f
 
 ---
 
-## BACKLOG-344 — Costs and reserves are kept per quarter (built, 29 Dec 2026)
+## BACKLOG-344 — Costs and reserves are kept per quarter (done, 29 Dec 2026)
 
-**Status** — **Built and proved on `cip_test`; `cip` waits for Warren's backup and go.** Migration `20261229_0073`.
+**Status** — **Done** (`f6fe074b`, deployed). Migration `20261229_0073` is on `cip`; the 31 rows from before are unchanged and undated. 65 answers that use these values are the same before and after on `cip`.
 
 **What was wrong** — `commercial_sku_assumption` held one row per product. A new quarter's file replaced the values of every earlier quarter: on a copy of the live data, uploading 2026Q3 moved the 2026Q2 reservation from 133,699 to 233,973 USD. The missing-products file also left out a product that had a row from any quarter, and an empty reserve or split became 10% and 50%.
 

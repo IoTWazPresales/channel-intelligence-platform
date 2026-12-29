@@ -1,6 +1,19 @@
 # CURRENT state
 
-## 29 Dec 2026 — Opening the Dashboard no longer freezes the app (newest; `86f3ceff`, deployed)
+## 29 Dec 2026 — Costs and reserves per quarter; misread listing prices marked (newest; `f6fe074b`, deployed)
+
+- **What changed:** see BACKLOG-344 and BACKLOG-342.
+- **Written on `cip`** (Warren's approval, backup `cip_20261229_180733.dump`, 4.08 GB, readable): migration `20261229_0073`; 14,783 Amazon and 3,048 Evetech readings marked as failed. Every count equalled its preview. The 31 cost rows are identical and undated. Readings of the other sites are unchanged. Nothing was deleted. To put the readings back: `scripts/ops/mark_misread_listing_prices.py --db cip --site <site> --undo --apply --allow-cip`.
+- **Same before and after on `cip`, read only:** 65 answers that use these values (budget per quarter, line-ups, plans, promotion margins, rankings). The reservation is still empty in every quarter: no quarter has a reserve, VAT and exchange rate yet.
+- **What waits for data:** products without a complete set: 2026Q3 77 of 77, 2026Q2 161 of 177, 2026Q1 88 of 91, 2025Q4 94 of 102, 2025Q3 85 of 91, 2025Q2 90 of 100, 2025Q1 48 of 58.
+- **Where to upload:** `/costs` (Planning, Costs), or "Costs and reserves" in a line-up.
+- **API tests on `cip_test`:** 921 passed in the affected files. 12 listing tests fail, the same 12 on `dcef87be`. **Web tests:** all affected folders pass, `tsc` has no errors.
+- **Deployed:** web BUILD_ID `4-QMDwWkHLsdIqfluUk5j`; worker, API and web restarted one by one through the supervisor at 18:34 to 18:36 SAST (supervisor pid 27292, public address unchanged). No import was running. API and worker on `cip`, public login 200. `cip-deploy.ps1` was not used, for the reason given below.
+- **Not checked:** the live app in a signed-in browser.
+- **Test data** is removed from `cip_test`; it stays at `20261229_0073`.
+- **Open:** Amazon has no reader set, so it has not been read since 4 Nov 2026 (BACKLOG-342).
+
+## 29 Dec 2026 — Opening the Dashboard no longer freezes the app (`86f3ceff`, deployed)
 
 - **What changed:** see BACKLOG-343. No migration, no index, no PostgreSQL setting, no writes to `cip`.
 - **Figures that changed:** only the aged list and the stock in the Channel intelligence workspace. Aged lines 5,721 to 1,753, units 19,343 to 7,236. All 3,968 lines that left are products the customer's latest stock report does not list. Full list, local file: `docs/.tmp/dashboard-speed/aged-list-changes.csv`.
