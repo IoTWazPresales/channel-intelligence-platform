@@ -34,7 +34,6 @@ from app.models.commercial_lineup import (
     CommercialLineupCasePo,
     CommercialLineupLine,
 )
-from app.models.commercial_planner import CommercialSkuAssumption
 from app.models.dimensions import DimCustomer, DimProduct
 from app.models.purchase_order import PurchaseOrder
 from app.services.commercial_planner.lineup_open_channel import effective_lineup_customer_id
@@ -43,6 +42,7 @@ from app.services.commercial_planner.open_channel_customer import (
     canonical_open_channel_customer_id,
     get_open_channel_canonical_and_aliases,
 )
+from app.services.commercial_planner.quarter_values import ValueBook, load_values_async, quarter_of
 from app.services.imports.shipment_evidence_read import (
     active_evidence_line_predicate,
     apply_active_evidence_filter,
@@ -194,7 +194,7 @@ class _BatchData:
         self.po_with_shipments: dict[int, set[int]] = {}
         self.ship_dates: dict[tuple[int, int], Any] = {}
         self.meta: dict[int, dict[str, Any]] = {}
-        self.fx_by_product: dict[int, float] = {}
+        self.values = ValueBook()
         self.customer_names: dict[int, str] = {}
 
 
@@ -409,16 +409,7 @@ async def _fetch_batch(db: AsyncSession, case_ids: list[int]) -> _BatchData:
             )
         ).all():
             d.meta[int(pid)] = {"product_name": name, "product_line": pline, "business_unit": bu}
-        for pid, fx in (
-            await db.execute(
-                select(
-                    CommercialSkuAssumption.product_id,
-                    CommercialSkuAssumption.fx_plan_currency_per_cost_currency,
-                ).where(CommercialSkuAssumption.product_id.in_(sorted(product_ids)))
-            )
-        ).all():
-            if fx is not None:
-                d.fx_by_product[int(pid)] = float(fx)
+        d.values = await load_values_async(db, product_ids, customer_ids=customer_ids)
     if customer_ids:
         for cid, name in (
             await db.execute(
@@ -485,7 +476,7 @@ def _build_case_payload(case: CommercialLineupCase, d: _BatchData) -> dict[str, 
 
     product_ids = sorted({pid for _c, pid in set(planned) | set(shipped)})
     meta = d.meta
-    fx_by_product = d.fx_by_product
+    quarter = quarter_of(case.period_label, case.inferred_period_start)
     customer_names = d.customer_names
 
     cust_keys: set[int | None] = {c for c, _ in planned} | {c for c, _ in shipped}
@@ -539,7 +530,8 @@ def _build_case_payload(case: CommercialLineupCase, d: _BatchData) -> dict[str, 
                 if flag is not None:
                     slice_summary[flag] += 1
 
-            fx = fx_by_product.get(pid)
+            values = d.values.get(pid, quarter, cust_id)
+            fx = values.fx_plan_currency_per_cost_currency if values is not None else None
             if fx is None:
                 value_status = "fx_unavailable"
                 shipped_value_plan = None

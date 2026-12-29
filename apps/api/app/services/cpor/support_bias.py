@@ -3,7 +3,8 @@
 CPOR-owned (not Plan vs Executed). Planned reservation is derived_from_profit:
 SKU ``reserve_total_pct`` × sell-in economics on case ``estimate_qty`` (campaign split).
 Actual = Σ non-voided ``ttl_support_usd`` on the **same lines** that contribute planned
-reservation. Lines missing SKU assumption are flagged, not fabricated as zero planned, and
+reservation. The reserve, promotion share, VAT and exchange rate are the product's values for the
+line's own customer in the quarter the promotion starts; the cost is not needed. Lines missing one are flagged, not fabricated as zero planned, and
 are excluded from both sides of the ratio (mixed-denominator 391% was a bug).
 """
 
@@ -18,7 +19,6 @@ from sqlalchemy.orm import Session, joinedload
 from app.models.commercial_planner import (
     CommercialCustomerTerm,
     CommercialDistributorTerm,
-    CommercialSkuAssumption,
 )
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer, DimProduct
@@ -27,8 +27,14 @@ from app.services.commercial_planner.calculator import (
     CommercialCalcInputs,
     compute_line_economics,
 )
+from app.services.commercial_planner.quarter_values import ProductValues, load_values
 from app.services.commercial_tenant_profile import configured_vat_rate_pct, profit_reservation_margins
-from app.services.cpor.case_customers import case_customer_ids, case_of_customer, line_customer_id
+from app.services.cpor.case_customers import (
+    case_customer_ids,
+    case_of_customer,
+    line_customer_id,
+    promotion_quarter,
+)
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
 from app.services.cpor.pivot import _line_ttl_support_usd, is_voided_line
 
@@ -58,7 +64,7 @@ def _case_in_period(case: CporCase, period_start: date | None, period_end: date 
 def _planned_campaign_reserve_for_line(
     line: CporCaseLine,
     *,
-    sku: CommercialSkuAssumption | None,
+    sku: ProductValues | None,
     cust_term: CommercialCustomerTerm | None,
     dist_term: CommercialDistributorTerm | None,
     margins: dict[str, float] | None = None,
@@ -83,13 +89,17 @@ def _planned_campaign_reserve_for_line(
             "flags": ["missing_sku_assumption"],
             "included": False,
         }
-    cost = _f(sku.controlled_cost_amount)
-    if cost is None or cost <= 0:
-        return {
-            "planned_usd": None,
-            "flags": ["missing_sku_economics"],
-            "included": False,
-        }
+    unknown = [
+        flag
+        for flag, value in (
+            ("missing_exchange_rate", sku.fx_plan_currency_per_cost_currency),
+            ("missing_reserve", sku.reserve_total_pct),
+            ("missing_promotion_share", sku.promo_reserve_split_pct),
+        )
+        if value is None
+    ]
+    if unknown:
+        return {"planned_usd": None, "flags": ["missing_sku_economics", *unknown], "included": False}
     srp = line_srp(line) or 0.0
     if srp <= 0:
         return {
@@ -128,18 +138,19 @@ def _planned_campaign_reserve_for_line(
             target_srp_local=srp,
             promo_srp_local=srp,
             promo_mix_pct=1.0,
-            fx_plan_currency_per_cost_currency=_f(sku.fx_plan_currency_per_cost_currency, 1.0) or 1.0,
+            fx_plan_currency_per_cost_currency=sku.fx_plan_currency_per_cost_currency,
             vat_rate_pct=vat,
-            controlled_cost_amount=cost,
+            controlled_cost_amount=sku.controlled_cost_amount,
             customer_margin_pct=float(cust_m),
             customer_rebate_pct=cust_r,
             distributor_margin_pct=float(dist_m),
-            reserve_total_pct=_f(sku.reserve_total_pct, 0.0) or 0.0,
-            promo_reserve_split_pct=_f(sku.promo_reserve_split_pct, 0.5) or 0.5,
+            reserve_total_pct=sku.reserve_total_pct,
+            promo_reserve_split_pct=sku.promo_reserve_split_pct,
         )
     )
-    flags = list(result.flags)
-    if "missing_or_invalid_controlled_cost" in flags or "impossible_economics" in flags:
+    # The reservation does not need the cost.
+    flags = [f for f in result.flags if f != "missing_or_invalid_controlled_cost"]
+    if result.calc_campaign_support_reserve_amount is None or "impossible_economics" in flags:
         return {"planned_usd": None, "flags": flags + ["missing_sku_economics"], "included": False}
 
     return {
@@ -170,6 +181,7 @@ def build_support_bias(
                 CporCaseLine.customer_id,
                 CporCaseLine.product_id,
                 CporCaseLine.distributor_id,
+                CporCaseLine.window_start,
                 CporCaseLine.estimate_qty,
                 CporCaseLine.remark,
                 CporCaseLine.voided_at,
@@ -220,14 +232,7 @@ def build_support_bias(
             if line.distributor_id is not None:
                 distributor_ids.add(int(line.distributor_id))
 
-    sku_by_pid = {
-        int(r.product_id): r
-        for r in session.scalars(
-            select(CommercialSkuAssumption).where(
-                CommercialSkuAssumption.product_id.in_(list(product_ids) or [-1])
-            )
-        ).all()
-    }
+    book = load_values(session, product_ids, customer_ids=customer_ids)
     cust_terms = {
         int(r.customer_id): r
         for r in session.scalars(
@@ -285,7 +290,7 @@ def build_support_bias(
             if est <= 0:
                 continue
             usd = _line_ttl_support_usd(line)
-            sku = sku_by_pid.get(int(line.product_id))
+            sku = book.get(line.product_id, promotion_quarter(line, case), line_customer_id(line, case))
             tenant = str(case.tenant_id or "default")
             plan = _planned_campaign_reserve_for_line(
                 line,

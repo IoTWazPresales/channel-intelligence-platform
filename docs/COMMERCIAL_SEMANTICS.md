@@ -124,7 +124,7 @@ Status values: **IMPLEMENTED** (transcribed from tree) · **SPEC ONLY** (defined
 | A1-06 | **Pipeline (inbound)** | IMPLEMENTED | Σ `pipeline_units` (open_order) on in-plan rows; pending split = inbound vs cold | same | open_order evidence on linked POs | Plan vs Executed |
 | A1-07 | **Volume bias (BU / PM)** | IMPLEMENTED | Mean **signed** (shipped − planned) / planned by **BU** (`product_line` / business line). Exclude planned = 0; report excluded count. Min lines per bucket (`VOLUME_BIAS_MIN_LINES`). Direction is the finding. **PM (Q-009):** tenant `pm_attribution_mode=business_line` → PM grain = same business-line buckets (NB/NR/NV/NX); `by_pm` mirrors `by_bu`. Other tenants may use `person_field` / `none` via commercial profile. | BU + business-line PM | same as fill | Plan vs Executed |
 | A1-08 | **Slip** | IMPLEMENTED | Lineup quarter vs **actual ship quarter** on linked POs; signed quarter delta. Uses **ship_confirm_date** then **schedule_ship_date** — **not** POD. | linked PO / plan line × product | shipped evidence ship date + lineup period | Plan vs Executed |
-| A1-09 | **Support bias** | IMPLEMENTED | Planned reservation vs actual CPOR spend. **CPOR-owned**, not PvE. Planned reservation = **derived from profit** (Q-002; `reservation_source=derived_from_profit`) via SKU `reserve_total_pct` × case `estimate_qty` economics (`GET /cpor/intelligence/support-bias`). Missing `commercial_sku_assumption` → `missing_sku_assumption` (never fabricate 0). Actual = Σ non-voided `ttl_support_usd`. Bias = (actual − planned) / planned when planned > 0. | case / portfolio | derived reservation + CPOR spend | **CPOR Cases** |
+| A1-09 | **Support bias** | IMPLEMENTED | Planned reservation vs actual CPOR spend. **CPOR-owned**, not PvE. Planned reservation = **derived from profit** (Q-002; `reservation_source=derived_from_profit`) via SKU `reserve_total_pct` × case `estimate_qty` economics (`GET /cpor/intelligence/support-bias`). Reserve, VAT and exchange rate are those of the line's own customer in the quarter of the promotion's start date (`quarter_values`, 2026-12-29). Missing → `missing_sku_assumption` (never fabricate 0). The cost is not needed. Actual = Σ non-voided `ttl_support_usd`. Bias = (actual − planned) / planned when planned > 0. | case / portfolio | derived reservation + CPOR spend | **CPOR Cases** |
 
 UI label: scorecard shows **Over-plan intake** (A1-02; BACKLOG-091 resolved 2026-08-01). API keeps `deal_stock_*` keys with `over_plan_intake_*` aliases.
 
@@ -206,8 +206,13 @@ CST `/channel-intelligence` remains a **separate** customer×product×site veloc
 
 **Consumes:** B1 `fact_demand_forecast` (rollup), A3 derived stock, inbound `fact_inbound_shipment`
 (`line_state='shipped'` ∧ `pod_date` for landed; `open_order` + shipped-not-landed for in-transit).
-**SKU economics:** steward-seeded `commercial_sku_assumption` only (never backfilled from
-assumptions). SRP inputs come from plan/lineup authoring evidence (`dap_evidence_local` /
+**Product values per quarter (2026-12-29):** PM cost, landed cost, currency, exchange rate, VAT, reserve and
+promotion share are kept per product and quarter in `commercial_sku_assumption`, optionally for one customer.
+Every reader uses `services/commercial_planner/quarter_values.py`: that customer in that quarter, then the quarter,
+then an undated row (labelled "no quarter"). Another quarter's value is never used, only shown as "last known". An
+empty value is unknown: there is no 10% reserve or 50% split default, and it is never 0. The reservation needs
+reserve, VAT and exchange rate, not the cost. A new upload keeps the older version. Values are never backfilled
+from assumptions. SRP inputs come from plan/lineup authoring evidence (`dap_evidence_local` /
 `msrp_local` or operator-entered SRP) — never a silent SKU backfill (`CommercialSkuAssumption`
 has cost + reserve % only).
 

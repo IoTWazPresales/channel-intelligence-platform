@@ -19,6 +19,7 @@ from app.core.my_accounts import account_view, request_account_view_ids, request
 from app.db.case_line_scope import case_has_customer
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer
+from app.services.commercial_planner.quarter_values import quarter_of
 
 SHARED_CASE_MESSAGE = (
     "This case has lines of more than one customer. {what} would show each customer the other's lines."
@@ -30,6 +31,12 @@ def line_customer_id(line: Any, case: Any) -> int | None:
     own = getattr(line, "customer_id", None)
     value = own if own is not None else getattr(case, "customer_id", None)
     return int(value) if value is not None else None
+
+
+def promotion_quarter(line: Any, case: Any) -> str | None:
+    """The quarter the promotion starts in: the line's own start date, else the case's."""
+    start = getattr(line, "window_start", None) or getattr(case, "window_start", None)
+    return quarter_of(start=start)
 
 
 def case_of_customer(customer_id: int) -> Any:

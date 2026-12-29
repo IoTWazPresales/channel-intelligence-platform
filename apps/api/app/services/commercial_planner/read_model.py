@@ -237,28 +237,35 @@ def _field_provenance(
     join_customer_term_present: bool,
     join_distributor_term_present: bool,
     join_sku_assumption_present: bool,
+    sku_value_sources: dict[str, str] | None = None,
 ) -> dict[str, dict[str, str | bool]]:
-    """Source labels for waterfall / trust UI (no new DB fields)."""
+    """Source labels for waterfall / trust UI (no new DB fields).
+
+    ``sku_value_sources``: field -> customer | quarter | no_quarter, for the values that exist.
+    """
 
     def prov_entry(
         *,
         override_set: bool,
         term_present: bool,
         sku_field: bool,
-        placeholder_flag: str | None = None,
+        value_name: str | None = None,
     ) -> dict[str, str | bool]:
         if override_set:
             return {"source": "line_override", "trusted": True}
         if sku_field and join_sku_assumption_present:
-            return {"source": "sku_economics_input", "trusted": True}
+            if sku_value_sources is None:
+                return {"source": "sku_economics_input", "trusted": True}
+            if value_name in sku_value_sources:
+                return {
+                    "source": "sku_economics_input",
+                    "trusted": True,
+                    "values_from": sku_value_sources[value_name],
+                }
         if not sku_field and term_present:
             return {"source": "planner_default_terms", "trusted": True}
-        if sku_field and not join_sku_assumption_present:
-            return {
-                "source": "placeholder_or_missing",
-                "trusted": False,
-                "detail": placeholder_flag or "missing_sku_assumption",
-            }
+        if sku_field:
+            return {"source": "placeholder_or_missing", "trusted": False, "detail": "missing_sku_assumption"}
         if not sku_field and not term_present:
             return {"source": "missing", "trusted": False}
         return {"source": "unknown", "trusted": False}
@@ -284,31 +291,31 @@ def _field_provenance(
             override_set=line.override_vat_rate_pct is not None,
             term_present=False,
             sku_field=True,
-            placeholder_flag="economics_placeholder_vat_without_sku",
+            value_name="vat_rate_pct",
         ),
         "fx_plan_currency_per_cost_currency": prov_entry(
             override_set=line.override_fx_plan_currency_per_cost_currency is not None,
             term_present=False,
             sku_field=True,
-            placeholder_flag="economics_placeholder_fx_without_sku",
+            value_name="fx_plan_currency_per_cost_currency",
         ),
         "reserve_total_pct": prov_entry(
             override_set=line.override_reserve_total_pct is not None,
             term_present=False,
             sku_field=True,
-            placeholder_flag="economics_placeholder_reserves_without_sku",
+            value_name="reserve_total_pct",
         ),
         "promo_reserve_split_pct": prov_entry(
             override_set=line.override_promo_reserve_split_pct is not None,
             term_present=False,
             sku_field=True,
-            placeholder_flag="economics_placeholder_reserves_without_sku",
+            value_name="promo_reserve_split_pct",
         ),
         "controlled_cost_amount": prov_entry(
             override_set=line.override_controlled_cost_amount is not None,
             term_present=False,
             sku_field=True,
-            placeholder_flag="missing_sku_assumption",
+            value_name="controlled_cost_amount",
         ),
     }
 
@@ -330,6 +337,7 @@ def plan_line_read_model_extensions(
     join_customer_term_present: bool = False,
     join_distributor_term_present: bool = False,
     join_sku_assumption_present: bool = False,
+    sku_value_sources: dict[str, str] | None = None,
     distributor_code: str | None = None,
     fallback_vat_rate_pct: float | None = None,
 ) -> dict[str, Any]:
@@ -364,6 +372,7 @@ def plan_line_read_model_extensions(
         join_customer_term_present=join_customer_term_present,
         join_distributor_term_present=join_distributor_term_present,
         join_sku_assumption_present=join_sku_assumption_present,
+        sku_value_sources=sku_value_sources,
     )
     if line.override_vat_rate_pct is None and sku_vat_rate_pct is None:
         provenance["vat_rate_pct"] = (

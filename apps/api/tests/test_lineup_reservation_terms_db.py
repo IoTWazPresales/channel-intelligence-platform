@@ -88,6 +88,7 @@ class World:
                 CommercialSkuAssumption(
                     product_id=row.id,
                     controlled_cost_amount=300,
+                    controlled_cost_currency_code="USD",
                     vat_rate_pct=0.15,
                     fx_plan_currency_per_cost_currency=20,
                     reserve_total_pct=0.10,

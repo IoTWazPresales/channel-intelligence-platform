@@ -46,9 +46,9 @@ def compute_profit_with_reservation(
     net_requirement_units: float,
     target_srp_local: float,
     promo_srp_local: float | None,
-    controlled_cost_amount: float,
+    controlled_cost_amount: float | None,
     reserve_total_pct: float,
-    promo_reserve_split_pct: float,
+    promo_reserve_split_pct: float | None,
     customer_margin_pct: float,
     customer_rebate_pct: float,
     distributor_margin_pct: float,
@@ -64,6 +64,9 @@ def compute_profit_with_reservation(
     never added together (Warren 2026-12-26). The margins are the customer's and distributor's own
     terms; see ``reservation_terms``. When the chain cannot be calculated every amount is ``None``
     and ``flags`` says why. A zero is never returned in place of an unknown.
+
+    The reservation does not need the cost: without one only the gross profit is ``None``. Without a
+    promotion share the total is known and its two parts are ``None``.
     """
     from app.services import commercial_tenant_profile as tenant_profile
 
@@ -81,7 +84,7 @@ def compute_profit_with_reservation(
             distributor_margin_pct=float(distributor_margin_pct),
             import_tax_pct=float(import_tax_pct),
             roe_local_per_cost_currency=float(fx_plan_currency_per_cost_currency),
-            controlled_cost_amount=float(controlled_cost_amount),
+            controlled_cost_amount=controlled_cost_amount,
             quantity_units=units,
         )
     )
@@ -90,8 +93,9 @@ def compute_profit_with_reservation(
     if sell_in is not None:
         revenue = sell_in * units
         total = max(float(reserve_total_pct), 0.0) * revenue
-        campaign = total * min(max(float(promo_reserve_split_pct), 0.0), 1.0)
-        non_campaign = total - campaign
+        if promo_reserve_split_pct is not None:
+            campaign = total * min(max(float(promo_reserve_split_pct), 0.0), 1.0)
+            non_campaign = total - campaign
         if pricing.calc_profit_per_unit is not None:
             gross_profit = round(pricing.calc_profit_per_unit * units - total, 4)
         support_pct = total / revenue if revenue > 0 else None
@@ -107,7 +111,7 @@ def compute_profit_with_reservation(
             "normal_price_share": share,
             "note": "Volume split; nominal 50/50 — actual follows profit expectation",
         },
-        "pm_bottom": float(controlled_cost_amount),
+        "pm_bottom": None if controlled_cost_amount is None else float(controlled_cost_amount),
         "planned_srp_local": float(target_srp_local),
         "promo_srp_local": float(promo_srp_local) if promo_srp_local is not None else None,
         "oem_sell_in_per_unit": sell_in,

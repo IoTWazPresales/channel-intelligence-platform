@@ -85,7 +85,7 @@ describe('CaseMarginPanel (N-0080)', () => {
     renderPanel();
     const row = await screen.findByTestId('case-margin-line-2');
     expect(within(row).getByText('Not recorded')).toBeInTheDocument();
-    expect(row).toHaveTextContent('No SKU economics; No PM controlled cost');
+    expect(row).toHaveTextContent('No cost for this quarter; No PM controlled cost');
     expect(row).not.toHaveTextContent('landed_cost_not_recorded');
     expect(row).toHaveTextContent('result');
     const first = screen.getByTestId('case-margin-line-1');

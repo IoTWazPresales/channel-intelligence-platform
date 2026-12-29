@@ -1,6 +1,7 @@
 """CPOR case margin under the one profit definition (N-0080, spec §9 item 3).
 
-Margin is measured against PM controlled cost (``commercial_sku_assumption``), the same
+Margin is measured against PM controlled cost (``quarter_values``: the line's own customer, in the
+quarter the promotion starts), the same
 definition lineup profitability reads (``app.services.profit_definition``):
 
     DAP / unit   = lineup backwards chain from the line's SRP, VAT and dealer margin, with the
@@ -22,12 +23,12 @@ from sqlalchemy.orm import Session
 from app.models.commercial_planner import (
     CommercialCustomerTerm,
     CommercialDistributorTerm,
-    CommercialSkuAssumption,
 )
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimProduct
 from app.services.commercial_planner.lineup_pricing import LineupPricingInputs, compute_lineup_pricing
-from app.services.cpor.case_customers import case_customer_ids, line_customer_id
+from app.services.commercial_planner.quarter_values import ProductValues, load_values
+from app.services.cpor.case_customers import case_customer_ids, line_customer_id, promotion_quarter
 from app.services.cpor.line_file_values import line_margin, line_rate, line_srp, not_in_file_flags
 from app.services.cpor.pivot import is_voided_line
 from app.services.profit_definition import FIGURE_LABELS, HEADLINE_COST_BASIS, compute_profit, profit_payload
@@ -48,7 +49,7 @@ def _line_margin(
     line: CporCaseLine,
     *,
     roe: float | None,
-    sku: CommercialSkuAssumption | None,
+    sku: ProductValues | None,
     rebate_pct: float | None,
     distributor_margin_pct: float | None,
 ) -> dict[str, Any]:
@@ -121,12 +122,7 @@ def build_case_margin(session: Session, case: CporCase) -> dict[str, Any]:
     ]
     product_ids = sorted({int(ln.product_id) for ln in lines})
     dist_ids = sorted({int(ln.distributor_id) for ln in lines if ln.distributor_id is not None})
-    skus = {
-        int(s.product_id): s
-        for s in session.scalars(
-            select(CommercialSkuAssumption).where(CommercialSkuAssumption.product_id.in_(product_ids))
-        )
-    } if product_ids else {}
+    book = load_values(session, product_ids, customer_ids=case_customer_ids(case, lines))
     products = {
         int(p.id): p for p in session.scalars(select(DimProduct).where(DimProduct.id.in_(product_ids)))
     } if product_ids else {}
@@ -155,12 +151,13 @@ def build_case_margin(session: Session, case: CporCase) -> dict[str, Any]:
             ln,
             # A case whose rows gave different rates has none; each line then uses its own.
             roe=_f(line_rate(ln, case.roe_snapshot)),
-            sku=skus.get(int(ln.product_id)),
+            sku=book.get(ln.product_id, promotion_quarter(ln, case), line_customer_id(ln, case)),
             rebate_pct=rebates.get(line_customer_id(ln, case) or 0),
             distributor_margin_pct=_f(dt.distributor_margin_pct) if dt is not None else None,
         )
         prod = products.get(int(ln.product_id))
         row["customer_id"] = line_customer_id(ln, case)
+        row["values_quarter"] = promotion_quarter(ln, case)
         row["product_sku"] = prod.sku if prod else None
         row["product_name"] = prod.name if prod else None
         if row["margin_total"] is not None:

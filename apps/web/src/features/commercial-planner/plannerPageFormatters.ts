@@ -7,6 +7,8 @@ const BLOCKING_ECONOMICS_FLAGS = new Set([
   'missing_sku_assumption',
   'missing_or_invalid_landed_cost',
   'missing_or_invalid_controlled_cost',
+  'missing_exchange_rate',
+  'vat_rate_not_configured',
   'invalid_fx_rate_to_usd',
   'invalid_fx_plan_currency_per_cost_currency',
   'impossible_economics',
@@ -45,10 +47,13 @@ export function fmtMoneyWithCcy(v: number | null | undefined, currencyCode: stri
 /** Translate a calc_flag / readiness code to a user-facing message (full text, tooltips). */
 export function fmtFlag(flag: string): string {
   const labels: Record<string, string> = {
-    missing_sku_assumption:
-      'Controlled cost missing — add SKU assumptions in Planner defaults (not populated from DAP). Lineup DAP / local DAP / disti-reported evidence does not substitute for controlled cost.',
-    missing_or_invalid_landed_cost: 'Controlled cost unavailable — verify SKU assumption or line override',
-    missing_or_invalid_controlled_cost: 'Controlled cost unavailable — verify SKU assumption or line override',
+    missing_sku_assumption: 'No costs or reserves for this quarter. Add them on the Costs page',
+    missing_or_invalid_landed_cost: 'No PM cost for this quarter. Add it on the Costs page or on the line',
+    missing_or_invalid_controlled_cost: 'No PM cost for this quarter. Add it on the Costs page or on the line',
+    missing_exchange_rate: 'No exchange rate for this quarter. Add it on the Costs page or on the line',
+    vat_rate_not_configured: 'No VAT for this quarter. Add it on the Costs page or on the line',
+    missing_reserve: 'No reserve for this quarter, so no reservation. Add it on the Costs page',
+    missing_promotion_share: 'No promotion share for this quarter: the reserve is not divided. Add it on the Costs page',
     missing_distributor_term:
       'Missing distributor terms — configure on the Distributor admin page or bulk edit in Planner defaults',
     missing_customer_term:
@@ -75,9 +80,13 @@ export function fmtFlag(flag: string): string {
 /** Short label for Issues column chips (no raw snake_case in the cell). */
 export function fmtIssueChipLabel(flag: string): string {
   const short: Record<string, string> = {
-    missing_sku_assumption: 'Controlled cost missing',
-    missing_or_invalid_landed_cost: 'Controlled cost unavailable',
-    missing_or_invalid_controlled_cost: 'Controlled cost unavailable',
+    missing_sku_assumption: 'No costs or reserves',
+    missing_or_invalid_landed_cost: 'No PM cost',
+    missing_or_invalid_controlled_cost: 'No PM cost',
+    missing_exchange_rate: 'No exchange rate',
+    vat_rate_not_configured: 'No VAT',
+    missing_reserve: 'No reserve',
+    missing_promotion_share: 'No promotion share',
     missing_distributor_term: 'Missing distributor terms',
     missing_customer_term: 'Missing customer terms',
     non_positive_target_units: 'Invalid units',

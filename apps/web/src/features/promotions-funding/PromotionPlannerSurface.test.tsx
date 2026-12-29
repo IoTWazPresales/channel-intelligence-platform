@@ -221,7 +221,7 @@ describe('PromotionPlannerSurface', () => {
     expect(gap).toHaveTextContent(/partial, so a gap would be false/);
   });
 
-  it('links the missing SKU assumptions to the Costs page for that quarter', async () => {
+  it('links the missing values to the Costs page for that quarter', async () => {
     budgetOverride = () => ({
       reservation_status: 'not_configured',
       reservation_coverage: coverage(0, { skipped: [{ reason: 'missing_sku_assumption', items: 139, units: 5 }] }),

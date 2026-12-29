@@ -164,7 +164,7 @@ async def world(monkeypatch):
                     planned_volume_units=9999,
                 )
             )
-            db.add(CommercialSkuAssumption(vat_rate_pct=0.15, product_id=candidate.id, controlled_cost_amount=9999))
+            db.add(CommercialSkuAssumption(vat_rate_pct=0.15, product_id=candidate.id, controlled_cost_amount=9999, controlled_cost_currency_code="USD"))
             db.add(
                 CporCaseLine(
                     case_id=earlier.id,

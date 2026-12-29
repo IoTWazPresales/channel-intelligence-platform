@@ -1,6 +1,6 @@
-from datetime import date
+from datetime import date, datetime
 
-from sqlalchemy import Date, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import Date, DateTime, ForeignKey, Integer, Numeric, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -41,18 +41,32 @@ class CommercialDistributorTerm(Base, TimestampMixin):
 
 
 class CommercialSkuAssumption(Base, TimestampMixin):
+    """Cost and reserve values of a product in a quarter, optionally for one customer.
+
+    Read them only through ``services/commercial_planner/quarter_values.py``. An empty value is
+    unknown: there are no defaults. A saved version is never changed; a newer one supersedes it.
+    """
+
     __tablename__ = "commercial_sku_assumption"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    product_id: Mapped[int] = mapped_column(ForeignKey("dim_product.id"), nullable=False, unique=True)
-    controlled_cost_amount: Mapped[float] = mapped_column(Numeric(18, 4), nullable=False)
-    controlled_cost_currency_code: Mapped[str] = mapped_column(String(8), nullable=False, default="USD")
-    # N-0080: shown beside PM controlled cost, never in the margin. Same currency; null = not recorded.
+    product_id: Mapped[int] = mapped_column(ForeignKey("dim_product.id"), nullable=False)
+    # ``2026Q3``. Null: a row saved before values had a quarter ("no quarter").
+    period_label: Mapped[str | None] = mapped_column(String(6), nullable=True, index=True)
+    # Null: the whole quarter.
+    customer_id: Mapped[int | None] = mapped_column(ForeignKey("dim_customer.id"), nullable=True)
+    controlled_cost_amount: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
+    controlled_cost_currency_code: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    # N-0080: shown beside PM controlled cost, never in the margin. Same currency.
     landed_cost_amount: Mapped[float | None] = mapped_column(Numeric(18, 4), nullable=True)
-    vat_rate_pct: Mapped[float] = mapped_column(Numeric(8, 4), nullable=False)
-    fx_plan_currency_per_cost_currency: Mapped[float] = mapped_column(Numeric(18, 6), nullable=False, default=1.0)
-    reserve_total_pct: Mapped[float] = mapped_column(Numeric(8, 4), nullable=False, default=0.10)
-    promo_reserve_split_pct: Mapped[float] = mapped_column(Numeric(8, 4), nullable=False, default=0.50)
+    vat_rate_pct: Mapped[float | None] = mapped_column(Numeric(8, 4), nullable=True)
+    fx_plan_currency_per_cost_currency: Mapped[float | None] = mapped_column(Numeric(18, 6), nullable=True)
+    reserve_total_pct: Mapped[float | None] = mapped_column(Numeric(8, 4), nullable=True)
+    promo_reserve_split_pct: Mapped[float | None] = mapped_column(Numeric(8, 4), nullable=True)
+    saved_by: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    source_file: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    superseded_by: Mapped[str | None] = mapped_column(String(256), nullable=True)
 
 
 class CommercialPlanLine(Base, TimestampMixin):

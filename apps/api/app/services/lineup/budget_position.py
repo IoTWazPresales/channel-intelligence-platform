@@ -23,7 +23,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.models.commercial_lineup import CommercialLineupCase, CommercialLineupLine
-from app.models.commercial_planner import CommercialSkuAssumption
 from app.models.cpor import CporCaseLine
 from app.models.lineup import FactLineupPlanItem
 from app.services import commercial_tenant_profile as tenant_profile
@@ -31,6 +30,12 @@ from app.services.commercial_planner.lineup_period_canonical import (
     normalize_period_label,
     period_label_sql_variants,
     period_labels_equivalent,
+)
+from app.services.commercial_planner.quarter_values import (
+    RESERVATION_FIELDS,
+    missing_fields,
+    products_with_values,
+    quarter_of,
 )
 from app.services.customer_reporting import reporting_customer_ids_select
 from app.services.lineup import reservation_terms as terms
@@ -53,6 +58,7 @@ class _Item:
     units: float
     period_label: str | None
     source_id: int
+    quarter: str | None = None
 
 
 def _period_labels(session: Session, column: Any, period_label: str | None) -> list[str] | None:
@@ -87,6 +93,7 @@ def lineup_items(
                 float(i.planned_volume_units or 0),
                 i.period_label,
                 int(i.id),
+                quarter_of(i.period_label, i.period_start),
             )
             for i in rows[:limit]
         ], len(rows) > limit
@@ -96,7 +103,14 @@ def lineup_items(
     if labels == []:
         return [], False
     line_stmt = (
-        select(line.product_id, line.customer_id, line.quantity_units, case.period_label, line.id)
+        select(
+            line.product_id,
+            line.customer_id,
+            line.quantity_units,
+            case.period_label,
+            line.id,
+            case.inferred_period_start,
+        )
         .join(case, case.id == line.case_id)
         .where(
             case.superseded_by_case_id.is_(None),
@@ -108,8 +122,8 @@ def lineup_items(
         line_stmt = line_stmt.where(case.period_label.in_(labels))
     found = session.execute(line_stmt.order_by(line.id).limit(limit + 1)).all()
     return [
-        _Item(int(pid), int(cid), float(qty or 0), label, int(lid))
-        for pid, cid, qty, label, lid in found[:limit]
+        _Item(int(pid), int(cid), float(qty or 0), label, int(lid), quarter_of(label, start))
+        for pid, cid, qty, label, lid, start in found[:limit]
     ], len(found) > limit
 
 
@@ -134,6 +148,8 @@ def derive_planned_reservations_sync(
     no_distributor_terms: Counter[int] = Counter()
     margins_differ: Counter[tuple[int, ...]] = Counter()
     sources: Counter[str] = Counter()
+    no_values: Counter[str] = Counter()
+    no_values_products: dict[str, set[int]] = {}
     for item in items:
         source = inputs.distributor_source.get((item.customer_id, item.product_id))
         if source is not None:
@@ -146,12 +162,20 @@ def derive_planned_reservations_sync(
         if distributor.differing_ids:
             margins_differ[distributor.differing_ids] += 1
         economics, reason = terms.reserve_item(
-            inputs, customer_id=item.customer_id, product_id=item.product_id, units=item.units
+            inputs,
+            customer_id=item.customer_id,
+            product_id=item.product_id,
+            units=item.units,
+            quarter=item.quarter,
         )
         if economics is None:
             entry = skipped.setdefault(str(reason), {"reason": reason, "items": 0, "units": 0.0})
             entry["items"] += 1
             entry["units"] = round(entry["units"] + item.units, 4)
+            if reason == terms.MISSING_SKU:
+                values = inputs.values.get(item.product_id, item.quarter, item.customer_id)
+                no_values.update(missing_fields(values, RESERVATION_FIELDS))
+                no_values_products.setdefault(item.quarter or "", set()).add(item.product_id)
             continue
         planned.append(
             {
@@ -189,6 +213,12 @@ def derive_planned_reservations_sync(
         "units_used": round(sum(p["units"] for p in planned), 4),
         "limit_reached": limit_reached,
         "skipped": sorted(skipped.values(), key=lambda r: -r["items"]),
+        # Which values are missing (items per value) and in which quarter (products per quarter).
+        "missing_values": dict(no_values),
+        "missing_values_quarters": [
+            {"period_label": quarter or None, "products": len(ids)}
+            for quarter, ids in sorted(no_values_products.items(), reverse=True)
+        ],
         "missing_customer_terms": _named(no_customer_terms, inputs.customer_names),
         "missing_distributor_terms": _named(no_distributor_terms, inputs.distributor_names),
         # Every item with a distributor, used or not: where that distributor came from.
@@ -290,10 +320,7 @@ async def build_budget_position(
     money_util = (drawn_usd_f / reserved_money) if comparable and reserved_money > 0 else None
 
     try:
-        sku_n = int(
-            (await db.execute(select(func.count()).select_from(CommercialSkuAssumption))).scalar()
-            or 0
-        )
+        sku_n = await products_with_values(db)
     except Exception:
         sku_n = 0
 

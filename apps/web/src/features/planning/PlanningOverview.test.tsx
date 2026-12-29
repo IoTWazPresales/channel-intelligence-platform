@@ -106,7 +106,7 @@ describe('PlanningOverview', () => {
     expect(screen.getByText('400 lineup lines on active cases.')).toBeInTheDocument();
     expect(screen.getByTestId('paired-bars')).toBeInTheDocument();
     expect(screen.getAllByTestId('proportion-bar').length).toBeGreaterThanOrEqual(4);
-    expect(screen.getByText('40 Lineup lines missing SKU assumptions, terms or cost basis')).toBeInTheDocument();
+    expect(screen.getByText('40 line-up lines missing costs, reserves or terms')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Lineup cases/ })).toHaveAttribute('href', '/lineup/cases');
     expect(screen.getByRole('link', { name: /Plans & line economics/ })).toHaveAttribute('href', '/commercial-planner');
     expect(screen.getByText(/Product roadmap \(data only\)/)).toBeInTheDocument();

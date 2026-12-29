@@ -826,9 +826,11 @@ def load_historical_settled(session: Session, *, actor: str = "historical_import
 def _reserve_parts(session: Session, item: Any) -> tuple[float | None, float | None]:
     """Campaign and non-campaign reserve of one line-up item, by the budget position's own rule.
 
-    ``(None, None)`` when an input is missing: the customer's or distributor's terms, the SRP or
-    the SKU assumption. The caller then writes no reserve entry.
+    ``(None, None)`` when an input is missing: the customer's or distributor's terms, the SRP, or the
+    product's reserve, VAT, exchange rate or promotion share in the item's quarter. The caller then
+    writes no reserve entry.
     """
+    from app.services.commercial_planner.quarter_values import quarter_of
     from app.services.lineup.reservation_terms import load_reservation_inputs, reserve_item
 
     customer_id, product_id = int(item.customer_id), int(item.product_id)
@@ -837,6 +839,7 @@ def _reserve_parts(session: Session, item: Any) -> tuple[float | None, float | N
         customer_id=customer_id,
         product_id=product_id,
         units=float(item.planned_volume_units or 0),
+        quarter=quarter_of(item.period_label, getattr(item, "period_start", None)),
     )
     if economics is None:
         return None, None

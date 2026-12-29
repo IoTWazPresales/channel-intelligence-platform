@@ -18,7 +18,6 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.commercial_lineup import CommercialLineupCase, CommercialLineupCasePo, CommercialLineupLine
-from app.models.commercial_planner import CommercialSkuAssumption
 from app.models.dimensions import DimProduct
 from app.models.facts import FactInboundShipment
 from app.services.shipment_live_line import live_line
@@ -27,6 +26,7 @@ from app.services.commercial_planner.lineup_period_canonical import (
     case_coverage_key,
     quarter_key_from_period_start,
 )
+from app.services.commercial_planner.quarter_values import ValueBook, load_values_async, quarter_of
 from app.services.commercial_planner.lineup_po_reconciliation import UNITS_FLAGS, reconcile_cases
 
 logger = logging.getLogger(__name__)
@@ -155,6 +155,7 @@ async def _observed_groups(db: AsyncSession) -> dict[tuple[int, int, str], dict[
         ),
         else_=0,
     )
+    customer = func.coalesce(FactInboundShipment.resolved_customer_id, FactInboundShipment.customer_id)
     rows = (
         await db.execute(
             select(
@@ -163,6 +164,8 @@ async def _observed_groups(db: AsyncSession) -> dict[tuple[int, int, str], dict[
                 func.coalesce(func.sum(shipped_qty), 0),
                 func.coalesce(func.sum(shipped_value), 0),
                 func.max(rep_date),
+                func.min(customer),
+                func.max(customer),
             )
             .where(
                 FactInboundShipment.purchase_order_id.isnot(None),
@@ -173,9 +176,9 @@ async def _observed_groups(db: AsyncSession) -> dict[tuple[int, int, str], dict[
         )
     ).all()
 
-    product_ids = sorted({int(p) for _po, p, _u, _v, _r in rows if p is not None})
+    product_ids = sorted({int(r[1]) for r in rows if r[1] is not None})
     pline_by_product: dict[int, str] = {}
-    fx_by_product: dict[int, float] = {}
+    book = ValueBook()
     if product_ids:
         for pid, pline, bu in (
             await db.execute(
@@ -184,17 +187,10 @@ async def _observed_groups(db: AsyncSession) -> dict[tuple[int, int, str], dict[
             )
         ).all():
             pline_by_product[int(pid)] = (pline or bu or "Unclassified")
-        for pid, fx in (
-            await db.execute(
-                select(CommercialSkuAssumption.product_id, CommercialSkuAssumption.fx_plan_currency_per_cost_currency)
-                .where(CommercialSkuAssumption.product_id.in_(product_ids))
-            )
-        ).all():
-            if fx is not None:
-                fx_by_product[int(pid)] = float(fx)
+        book = await load_values_async(db, product_ids, customer_ids={r[5] for r in rows if r[5] == r[6]})
 
     groups: dict[tuple[int, int, str], dict[str, Any]] = {}
-    for po, pid, units, value_cost, rep in rows:
+    for po, pid, units, value_cost, rep, first_customer, last_customer in rows:
         if po is None:
             continue
         pid_int = int(pid) if pid is not None else None
@@ -222,7 +218,11 @@ async def _observed_groups(db: AsyncSession) -> dict[tuple[int, int, str], dict[
         g["po_ids"].add(int(po))
         g["shipped_units"] += float(units)
         g["shipped_value_cost"] += float(value_cost)
-        fx = fx_by_product.get(pid_int) if pid_int is not None else None
+        # The quarter shown for the group. A product bought for several customers has no single one.
+        values = book.get(
+            pid_int, quarter_of(start=rep), first_customer if first_customer == last_customer else None
+        )
+        fx = values.fx_plan_currency_per_cost_currency if values is not None else None
         if fx is None:
             g["fx_complete"] = False
         else:

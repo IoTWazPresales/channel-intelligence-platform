@@ -1,468 +1,331 @@
-"""CSV bulk import for commercial_sku_assumption (controlled cost / PM bottom inputs).
+"""Upload of the cost and reserve file: preview first, then save exactly what was previewed.
 
-Deterministic product matching, preview/apply split, no DAP/evidence columns.
+The file belongs to one quarter, for everyone or for one customer, and is refused for another. An
+empty cell keeps what is stored. A save writes new versions; the older ones stay. Uploading the same
+file again finds nothing to save.
+
+For one customer only the values that differ from what already applies are stored, so the customer
+keeps following the quarter for everything else.
 """
 
 from __future__ import annotations
 
-import csv
-import io
+import hashlib
+import json
 import re
 from collections import defaultdict
-from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import String, any_, func, literal, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import Session
 
-from app.models.commercial_planner import CommercialSkuAssumption
-from app.models.dimensions import DimProduct
-
-# Template columns (exact header row order for download).
-TEMPLATE_HEADERS: list[str] = [
-    "sku",
-    "part_number",
-    "sales_model",
-    "model_name",
-    "controlled_cost_amount",
-    "controlled_cost_currency_code",
-    "fx_plan_currency_per_cost_currency",
-    "vat_rate_pct",
-    "reserve_total_pct",
-    "campaign_support_reserve_split_pct",
-]
-
-# What a person fills in on a downloaded file. With all of these empty the row is not filled in yet.
-_FILL_IN_COLUMNS = (
-    "controlled_cost_amount",
-    "reserve_total_pct",
-    "campaign_support_reserve_split_pct",
+from app.core.product_line_scope import request_editable_product_lines
+from app.models.dimensions import DimCustomer, DimProduct
+from app.services.commercial_planner.quarter_values import (
+    COST_FIELDS,
+    CURRENCY,
+    RATE_FIELDS,
+    VALUE_FIELDS,
+    ValueBook,
+    load_values,
+    quarter_of,
+    save_versions,
 )
+from app.services.commercial_planner.quarter_values_file import (
+    ALL_CUSTOMERS,
+    parse_number,
+    parse_share,
+    read_file,
+)
+from app.services.commercial_planner.sku_assumption_gaps import FIELD_NAMES
 
-# Optional CSV columns (ignored for persistence; no DB fields required).
-_IGNORED_OPTIONAL_HEADERS = frozenset({"notes", "source_reference", "valid_from", "valid_to"})
-
-
-def _forbidden_import_column(h: str) -> str | None:
-    """Reject evidence / DAP-style columns that must not feed controlled cost."""
-    hl = (h or "").strip().lower()
-    if hl in _IGNORED_OPTIONAL_HEADERS:
-        return None
-    needles = (
-        "dap_local",
-        "local_dap",
-        "rand_landed",
-        "disti_cost",
-        "landed_cost",
-        "sell_in_price",
-        "oem_buy",
-        "import_evidence",
-        "evidence_currency",
-    )
-    for n in needles:
-        if n in hl:
-            return n
-    if hl == "dap" or hl.startswith("dap_") or hl.endswith("_dap"):
-        return "dap"
-    return None
+NEW, CHANGED, UNCHANGED, EMPTY, REJECTED = "new", "changed", "unchanged", "empty", "rejected"
+STATUSES = (NEW, CHANGED, UNCHANGED, EMPTY, REJECTED)
+# With all of these empty nothing was filled in: VAT and the exchange rate come with the download.
+_ENTERED = ("controlled_cost_amount", "landed_cost_amount", "reserve_total_pct", "promo_reserve_split_pct")
+# As stored, so the same file compares equal.
+_DECIMALS = {**dict.fromkeys(VALUE_FIELDS, 4), "fx_plan_currency_per_cost_currency": 6}
 
 
-def build_template_csv() -> str:
-    buf = io.StringIO()
-    w = csv.writer(buf, lineterminator="\n")
-    w.writerow(TEMPLATE_HEADERS)
-    w.writerow(
-        [
-            "EXAMPLE-SKU",
-            "EX-PN-001",
-            "Example sales model",
-            "Example model",
-            "100.00",
-            "USD",
-            "18.5",
-            "0.15",
-            "0.10",
-            "0.50",
-        ]
-    )
-    return buf.getvalue()
-
-
-def _norm_header(s: str) -> str:
-    return re.sub(r"[\s\-]+", "_", (s or "").strip().lower())
-
-
-def _clean_cell(v: Any) -> str:
-    if v is None:
-        return ""
-    t = str(v).strip()
-    if t.lower() in ("", "nan", "none", "null"):
-        return ""
-    return t
-
-
-def _parse_money(s: str) -> float | None:
-    t = _clean_cell(s).replace(",", "")
-    if not t:
-        return None
-    try:
-        return float(Decimal(t))
-    except (InvalidOperation, ValueError):
-        return None
-
-
-def _normalize_rate_field(name: str, raw: str) -> tuple[float | None, str | None]:
-    """Interpret 0–1 decimal or plain percent (1–100) for VAT / reserve fields."""
-    t = _clean_cell(raw)
-    if not t:
-        return None, f"{name} is required"
-    try:
-        v = float(Decimal(t.replace(",", "")))
-    except (InvalidOperation, ValueError):
-        return None, f"{name} is not a valid number"
-    if v < 0:
-        return None, f"{name} must be non-negative"
-    # Convention: values > 1 and <= 100 are treated as percent points (15 -> 0.15).
-    if v > 1.0:
-        if v > 100.0:
-            return None, f"{name} must be between 0 and 1 (decimal) or 1–100 (percent points)"
-        v = v / 100.0
-    if v > 1.0:
-        return None, f"{name} must be <= 1 after normalization"
-    return v, None
-
-
-def _validate_currency(code: str) -> tuple[str | None, str | None]:
-    c = (code or "").strip().upper()
-    if len(c) < 3 or len(c) > 8:
-        return None, "controlled_cost_currency_code must be 3–8 letters (ISO-style)"
-    if not re.fullmatch(r"[A-Z]{3,8}", c):
-        return None, "controlled_cost_currency_code must be letters only (A–Z)"
-    return c, None
-
-
-def decode_csv_rows(content: bytes) -> tuple[list[dict[str, str]], list[str]]:
-    """Return list of row dicts (canonical keys) and fatal parse errors."""
-    errs: list[str] = []
-    if not content or not content.strip():
-        return [], ["File is empty"]
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return [], ["File must be UTF-8 encoded"]
-
-    reader = csv.DictReader(io.StringIO(text))
-    if reader.fieldnames is None:
-        return [], ["CSV has no header row"]
-
-    for orig in reader.fieldnames:
-        if orig is None:
-            continue
-        h = _norm_header(orig)
-        bad = _forbidden_import_column(h)
-        if bad:
-            errs.append(
-                f"Column '{orig.strip()}' is not allowed on SKU economics import "
-                f"(DAP / evidence must not be mapped to controlled cost; remove {bad!r}-style columns)."
-            )
-    if errs:
-        return [], errs
-
-    # Map each file header to canonical template header when obvious.
-    alias = {
-        "promo_reserve_split_pct": "campaign_support_reserve_split_pct",
-        "sales_model_name": "sales_model",
-    }
-    header_map: dict[str, str] = {}
-    for orig in reader.fieldnames:
-        if orig is None:
-            continue
-        k = _norm_header(orig)
-        k = alias.get(k, k)
-        header_map[orig] = k
-
-    rows_out: list[dict[str, str]] = []
-    for i, row in enumerate(reader, start=2):  # 1-based header; first data row is line 2
-        canon: dict[str, str] = {}
-        for ok, ov in row.items():
-            if ok is None:
-                continue
-            ck = header_map.get(ok, _norm_header(ok))
-            if ck in _IGNORED_OPTIONAL_HEADERS:
-                continue
-            canon[ck] = _clean_cell(ov)
-        rows_out.append(canon)
-    return rows_out, []
+class PreviewOutdated(ValueError):
+    """What would be saved now is not what was previewed."""
 
 
 @dataclass
 class ProductIndex:
-    by_sku_lower: dict[str, int]
-    by_part_lower: dict[str, int]
-    pair_to_ids: dict[tuple[str, str], list[int]]
+    by_sku_lower: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
+    by_part_lower: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
+    by_model_pair: dict[tuple[str, str], set[int]] = field(default_factory=lambda: defaultdict(set))
 
 
-def build_product_index(products: list[DimProduct]) -> ProductIndex:
-    by_sku: dict[str, int] = {}
-    by_part: dict[str, int] = {}
-    pair_map: dict[tuple[str, str], list[int]] = defaultdict(list)
+def _key(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
+def build_product_index(products: Iterable[Any]) -> ProductIndex:
+    idx = ProductIndex()
     for p in products:
-        if p.sku and str(p.sku).strip():
-            by_sku[str(p.sku).strip().lower()] = p.id
-        if p.part_number and str(p.part_number).strip():
-            by_part[str(p.part_number).strip().lower()] = p.id
-        if p.sales_model_name and str(p.sales_model_name).strip() and p.model_name and str(p.model_name).strip():
-            key = (str(p.sales_model_name).strip().lower(), str(p.model_name).strip().lower())
-            pair_map[key].append(p.id)
-    return ProductIndex(by_sku_lower=by_sku, by_part_lower=by_part, pair_to_ids={k: v for k, v in pair_map.items()})
+        if _key(p.sku):
+            idx.by_sku_lower[_key(p.sku)].add(p.id)
+        if _key(p.part_number):
+            idx.by_part_lower[_key(p.part_number)].add(p.id)
+        if _key(p.sales_model_name) and _key(p.model_name):
+            idx.by_model_pair[(_key(p.sales_model_name), _key(p.model_name))].add(p.id)
+    return idx
 
 
-def resolve_product_id(row: dict[str, str], idx: ProductIndex) -> tuple[int | None, str | None, str | None]:
-    """Return (product_id, match_method, error_message)."""
-    sku = row.get("sku", "").strip().lower()
-    pn = row.get("part_number", "").strip().lower()
-    sm = row.get("sales_model", "").strip().lower()
-    mn = row.get("model_name", "").strip().lower()
-
+def resolve_product_id(row: dict[str, str], idx: ProductIndex) -> tuple[int | None, str | None]:
+    """(product id, None) or (None, why not). By SKU, else part number, else both model names."""
+    sku, part = _key(row.get("sku")), _key(row.get("part_number"))
+    pair = (_key(row.get("sales_model")), _key(row.get("model_name")))
     if sku:
-        pid = idx.by_sku_lower.get(sku)
-        if pid is None:
-            return None, None, f"No product with sku={row.get('sku', '').strip()!r}"
-        return pid, "sku", None
-
-    if pn:
-        pid = idx.by_part_lower.get(pn)
-        if pid is None:
-            return None, None, f"No product with part_number={row.get('part_number', '').strip()!r}"
-        return pid, "part_number", None
-
-    if sm and mn:
-        ids = idx.pair_to_ids.get((sm, mn), [])
-        if len(ids) == 0:
-            return None, None, "No product matched sales_model + model_name"
-        if len(ids) > 1:
-            return None, None, "Multiple products match sales_model + model_name — disambiguate with sku or part_number"
-        return ids[0], "sales_model_model_name", None
-
-    return None, None, "Provide sku, or part_number, or both sales_model and model_name"
+        found, by = idx.by_sku_lower.get(sku, set()), f"SKU {row['sku'].strip()}"
+    elif part:
+        found, by = idx.by_part_lower.get(part, set()), f"part number {row['part_number'].strip()}"
+    elif all(pair):
+        found, by = idx.by_model_pair.get(pair, set()), "this sales model and model"
+    else:
+        return None, "The row has no SKU, part number, or sales model with model."
+    if not found:
+        return None, f"No product with {by}."
+    if len(found) > 1:
+        return None, f"More than one product with {by}. Use the {'part number' if sku else 'SKU'}."
+    return next(iter(found)), None
 
 
-async def preview_sku_economics_import(db: AsyncSession, content: bytes) -> dict[str, Any]:
-    rows_raw, parse_errs = decode_csv_rows(content)
-    if parse_errs:
-        return {"parse_errors": parse_errs, "rows": [], "summary": _empty_summary(), "can_apply": False}
+def _products_in_file(session: Session, rows: list[tuple[int, dict[str, str]]]) -> list[DimProduct]:
+    """Only the products the file names, not the whole catalogue."""
 
-    products = (await db.execute(select(DimProduct))).scalars().all()
-    idx = build_product_index(list(products))
-    assumptions = (await db.execute(select(CommercialSkuAssumption))).scalars().all()
-    by_product: dict[int, CommercialSkuAssumption] = {a.product_id: a for a in assumptions}
+    def listed(name: str) -> Any:
+        return any_(literal(sorted({_key(r.get(name)) for _n, r in rows} - {""}), ARRAY(String)))
 
-    preview_rows: list[dict[str, Any]] = []
-    seen_product: dict[int, int] = {}
-    summary = _empty_summary()
-
-    for i, row in enumerate(rows_raw, start=2):
-        msgs: list[str] = []
-        blocking = False
-
-        pid, method, err = resolve_product_id(row, idx)
-        if err:
-            blocking = True
-            msgs.append(err)
-            preview_rows.append(_row_shell(i, row, None, None, "error", msgs, blocking, None, None))
-            summary["errors"] += 1
-            summary["blocking_errors"] += 1
-            continue
-
-        assert pid is not None
-        if pid in seen_product:
-            blocking = True
-            msgs.append(f"Duplicate row for same product (also on CSV row {seen_product[pid]})")
-            preview_rows.append(_row_shell(i, row, pid, method, "error", msgs, blocking, None, None))
-            summary["errors"] += 1
-            summary["blocking_errors"] += 1
-            continue
-        seen_product[pid] = i
-
-        if not any(row.get(column) for column in _FILL_IN_COLUMNS):
-            msgs.append("Not filled in yet: nothing is saved for this row")
-            preview_rows.append(_row_shell(i, row, pid, method, "skip", msgs, False, None, None))
-            summary["skipped"] += 1
-            continue
-
-        amt = _parse_money(row.get("controlled_cost_amount", ""))
-        if amt is None or amt <= 0:
-            blocking = True
-            msgs.append("controlled_cost_amount must be a number > 0")
-
-        ccy, ccy_err = _validate_currency(row.get("controlled_cost_currency_code", ""))
-        if ccy_err:
-            blocking = True
-            msgs.append(ccy_err)
-
-        fx = _parse_money(row.get("fx_plan_currency_per_cost_currency", ""))
-        if fx is None or fx <= 0:
-            blocking = True
-            msgs.append("fx_plan_currency_per_cost_currency must be a number > 0")
-
-        vat, vat_e = _normalize_rate_field("vat_rate_pct", row.get("vat_rate_pct", ""))
-        if vat_e:
-            blocking = True
-            msgs.append(vat_e)
-
-        rt, rt_e = _normalize_rate_field("reserve_total_pct", row.get("reserve_total_pct", ""))
-        if rt_e:
-            blocking = True
-            msgs.append(rt_e)
-
-        ps, ps_e = _normalize_rate_field(
-            "campaign_support_reserve_split_pct", row.get("campaign_support_reserve_split_pct", "")
-        )
-        if ps_e:
-            blocking = True
-            msgs.append(ps_e)
-
-        current = None
-        if pid in by_product:
-            a = by_product[pid]
-            current = {
-                "assumption_id": a.id,
-                "controlled_cost_amount": float(a.controlled_cost_amount),
-                "controlled_cost_currency_code": str(a.controlled_cost_currency_code or "").strip(),
-                "fx_plan_currency_per_cost_currency": float(a.fx_plan_currency_per_cost_currency),
-                "vat_rate_pct": float(a.vat_rate_pct),
-                "reserve_total_pct": float(a.reserve_total_pct),
-                "promo_reserve_split_pct": float(a.promo_reserve_split_pct),
-            }
-
-        proposed = None
-        if not blocking and amt is not None and ccy and fx is not None and vat is not None and rt is not None and ps is not None:
-            proposed = {
-                "controlled_cost_amount": amt,
-                "controlled_cost_currency_code": ccy,
-                "fx_plan_currency_per_cost_currency": fx,
-                "vat_rate_pct": vat,
-                "reserve_total_pct": rt,
-                "promo_reserve_split_pct": ps,
-            }
-
-        action = "error" if blocking else ("update" if current else "create")
-        if blocking:
-            summary["errors"] += 1
-            summary["blocking_errors"] += 1
-        elif action == "update":
-            summary["updates"] += 1
-        else:
-            summary["creates"] += 1
-
-        prod = next((p for p in products if p.id == pid), None)
-        preview_rows.append(
-            _row_shell(
-                i,
-                row,
-                pid,
-                method,
-                action,
-                msgs,
-                blocking,
-                current,
-                proposed,
-                prod.sku if prod else None,
-                prod.name if prod else None,
-            )
-        )
-
-    can_apply = summary["blocking_errors"] == 0 and (summary["creates"] + summary["updates"]) > 0
-    return {"parse_errors": [], "rows": preview_rows, "summary": summary, "can_apply": can_apply}
-
-
-def _empty_summary() -> dict[str, int]:
-    return {"creates": 0, "updates": 0, "skipped": 0, "errors": 0, "blocking_errors": 0}
-
-
-def _row_shell(
-    source_row: int,
-    row: dict[str, str],
-    product_id: int | None,
-    match_method: str | None,
-    action: str,
-    messages: list[str],
-    blocking: bool,
-    current: dict | None,
-    proposed: dict | None,
-    product_sku: str | None = None,
-    product_name: str | None = None,
-) -> dict[str, Any]:
-    return {
-        "source_row": source_row,
-        "sku": row.get("sku"),
-        "part_number": row.get("part_number"),
-        "sales_model": row.get("sales_model"),
-        "model_name": row.get("model_name"),
-        "product_id": product_id,
-        "product_sku": product_sku,
-        "product_name": product_name,
-        "match_method": match_method,
-        "action": action,
-        "messages": messages,
-        "blocking": blocking,
-        "current": current,
-        "proposed": proposed,
-    }
-
-
-async def apply_sku_economics_import(db: AsyncSession, content: bytes) -> dict[str, Any]:
-    """Re-parse and persist creates/updates. Caller must enforce confirm gate."""
-    preview = await preview_sku_economics_import(db, content)
-    if preview.get("parse_errors"):
-        raise ValueError("; ".join(preview["parse_errors"]))
-    if not preview.get("can_apply"):
-        raise ValueError("Cannot apply: fix blocking errors or add at least one valid row")
-
-    applied_creates = 0
-    applied_updates = 0
-    try:
-        for pr in preview["rows"]:
-            if pr["blocking"] or pr["action"] == "error" or not pr.get("proposed"):
-                continue
-            pid = pr["product_id"]
-            assert pid is not None
-            p = pr["proposed"]
-            existing_id = pr["current"]["assumption_id"] if pr["current"] else None
-
-            if existing_id is None:
-                row = CommercialSkuAssumption(
-                    product_id=pid,
-                    controlled_cost_amount=p["controlled_cost_amount"],
-                    controlled_cost_currency_code=p["controlled_cost_currency_code"],
-                    vat_rate_pct=p["vat_rate_pct"],
-                    fx_plan_currency_per_cost_currency=p["fx_plan_currency_per_cost_currency"],
-                    reserve_total_pct=p["reserve_total_pct"],
-                    promo_reserve_split_pct=p["promo_reserve_split_pct"],
+    return list(
+        session.scalars(
+            select(DimProduct).where(
+                or_(
+                    func.lower(func.trim(DimProduct.sku)) == listed("sku"),
+                    func.lower(func.trim(DimProduct.part_number)) == listed("part_number"),
+                    func.lower(func.trim(DimProduct.sales_model_name)) == listed("sales_model"),
                 )
-                db.add(row)
-                applied_creates += 1
+            )
+        ).all()
+    )
+
+
+def _wrong_file(
+    rows: list[tuple[int, dict[str, str]]], quarter: str, customer: DimCustomer | None
+) -> str | None:
+    """Why this file is not for the chosen quarter and customer, or None."""
+    chosen = customer.name if customer else ALL_CUSTOMERS
+    quarters, customers = set(), set()
+    for _n, row in rows:
+        if row.get("quarter"):
+            quarters.add(quarter_of(row["quarter"]) or row["quarter"])
+        code, name = row.get("customer_code", ""), row.get("customer", "")
+        if code or name:
+            if customer is None:
+                same = not code and _key(name) == _key(ALL_CUSTOMERS)
             else:
-                row = await db.get(CommercialSkuAssumption, existing_id)
-                if not row:
-                    raise RuntimeError(f"Missing assumption id={existing_id} during apply")
-                row.controlled_cost_amount = p["controlled_cost_amount"]
-                row.controlled_cost_currency_code = p["controlled_cost_currency_code"]
-                row.vat_rate_pct = p["vat_rate_pct"]
-                row.fx_plan_currency_per_cost_currency = p["fx_plan_currency_per_cost_currency"]
-                row.reserve_total_pct = p["reserve_total_pct"]
-                row.promo_reserve_split_pct = p["promo_reserve_split_pct"]
-                applied_updates += 1
+                same = _key(code) == _key(customer.code) if code else _key(name) == _key(customer.name)
+            customers.add(chosen if same else name or code)
+    if not quarters:
+        return "The file does not say which quarter it is for. Download the file for the quarter and fill that in."
+    if quarters != {quarter}:
+        found = ", ".join(sorted(quarters - {quarter}))
+        return f"This file is for {found}. You chose {quarter}."
+    if not customers:
+        return "The file does not say which customer it is for. Download the file again and fill that in."
+    if customers != {chosen}:
+        return f"This file is for {', '.join(sorted(customers - {chosen}))}. You chose {chosen}."
+    return None
 
-        await db.commit()
-    except IntegrityError:
-        await db.rollback()
-        raise
 
-    return {
-        "applied_creates": applied_creates,
-        "applied_updates": applied_updates,
-        "summary": preview["summary"],
+def _read_values(row: dict[str, str]) -> tuple[dict[str, Any], list[str]]:
+    """(values filled in, problems). An empty cell is left out."""
+    values: dict[str, Any] = {}
+    problems: list[str] = []
+    for name in VALUE_FIELDS:
+        text = row.get(name, "")
+        if not text:
+            continue
+        label = FIELD_NAMES[name]
+        label = label[0].upper() + label[1:]
+        number: Decimal | None
+        if name in RATE_FIELDS:
+            number, problem = parse_share(text)
+            if problem:
+                problems.append(f"{label} {problem}.")
+                continue
+        else:
+            number = parse_number(text)
+            if number is None or number <= 0:
+                problems.append(f"{label} must be a number above 0.")
+                continue
+        assert number is not None
+        rounded = float(round(number, _DECIMALS[name]))
+        if name in COST_FIELDS and rounded <= 0:
+            problems.append(f"{label} is too small.")
+            continue
+        values[name] = rounded
+    currency = row.get(CURRENCY, "").upper()
+    if currency:
+        if re.fullmatch(r"[A-Z]{3}", currency):
+            values[CURRENCY] = currency
+        else:
+            problems.append("Currency must be a three-letter code such as USD.")
+    return values, problems
+
+
+def _new_version(
+    given: dict[str, Any], book: ValueBook, product_id: int, quarter: str, customer_id: int | None
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[str]]:
+    """(row to save or None, what changes, problems)."""
+    stored = book.stored(product_id, quarter, customer_id)
+    applies = book.get(product_id, quarter, customer_id)
+    if customer_id is None:
+        # The quarter's own row. A value with no quarter is not this quarter's yet, so it is saved.
+        before = {n: getattr(stored, n) if stored else None for n in (*VALUE_FIELDS, CURRENCY)}
+    else:
+        before = {n: getattr(applies, n) if applies else None for n in (*VALUE_FIELDS, CURRENCY)}
+
+    changed = {n for n in VALUE_FIELDS if n in given and given[n] != before[n]}
+    has_cost = any(n in given for n in COST_FIELDS)
+    currency = given.get(CURRENCY) or before[CURRENCY] or (applies and getattr(applies, CURRENCY))
+    if has_cost and not currency:
+        return None, [], ["Give the currency of the cost and exchange rate."]
+    if has_cost and before[CURRENCY] and currency != before[CURRENCY]:
+        kept = [n for n in COST_FIELDS if n not in given and stored and getattr(stored, n) is not None]
+        if kept:
+            names = " and ".join(FIELD_NAMES[n] for n in kept)
+            return None, [], [f"The currency changes to {currency}. Give the {names} in {currency} too."]
+        changed |= {n for n in COST_FIELDS if n in given}
+    if not changed:
+        return None, [], []
+
+    values = {n: getattr(stored, n) if stored else None for n in (*VALUE_FIELDS, CURRENCY)}
+    values.update({n: given[n] for n in changed})
+    if any(values[n] is not None for n in COST_FIELDS):
+        values[CURRENCY] = currency
+    changes = [
+        {
+            "field": n,
+            "name": FIELD_NAMES[n],
+            "old": getattr(applies, n) if applies else None,
+            "old_from": applies.sources.get(n) if applies else None,
+            "new": given[n],
+            "currency": currency if n.endswith("_cost_amount") else None,
+            "old_currency": getattr(applies, CURRENCY) if applies and n.endswith("_cost_amount") else None,
+        }
+        for n in VALUE_FIELDS
+        if n in changed
+    ]
+    row = {
+        "product_id": product_id,
+        "period_label": quarter,
+        "customer_id": customer_id,
+        "replaces": stored.id if stored else None,
+        **values,
     }
+    return row, changes, []
+
+
+def _may_edit(product: Any) -> bool:
+    editable = request_editable_product_lines.get()
+    return editable is None or "*" in editable or (product.product_line or "").strip() in editable
+
+
+def preview_upload(
+    session: Session, content: bytes, *, quarter: str, customer_id: int | None = None
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """(what the screen shows, the rows a save would write). Writes nothing."""
+    customer = session.get(DimCustomer, customer_id) if customer_id is not None else None
+    head = {
+        "period_label": quarter,
+        "customer_id": customer_id,
+        "customer_name": customer.name if customer else None,
+    }
+
+    def refused(why: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        empty = {**dict.fromkeys(STATUSES, 0), "to_save": 0}
+        return {**head, "error": why, "rows": [], "summary": empty, "fingerprint": None}, []
+
+    if customer_id is not None and customer is None:
+        return refused("This customer does not exist.")
+    rows, problem = read_file(content)
+    problem = problem or (None if rows else "The file has no product rows.")
+    problem = problem or _wrong_file(rows, quarter, customer)
+    if problem:
+        return refused(problem)
+
+    products = _products_in_file(session, rows)
+    by_id = {p.id: p for p in products}
+    index = build_product_index(products)
+    found = {n: resolve_product_id(row, index) for n, row in rows}
+    book = load_values(session, {pid for pid, _why in found.values() if pid}, customer_ids=[customer_id])
+
+    shown: list[dict[str, Any]] = []
+    to_save: list[dict[str, Any]] = []
+    first_row: dict[int, int] = {}
+    for n, row in rows:
+        pid, why = found[n]
+        status, changes, messages = REJECTED, [], []
+        if why or pid is None:
+            messages = [why or "No product found."]
+        elif pid in first_row:
+            messages = [f"The same product is also on row {first_row[pid]}."]
+        else:
+            first_row[pid] = n
+            given, messages = _read_values(row)
+            if messages:
+                pass
+            elif not any(name in given for name in _ENTERED):
+                status = EMPTY
+            elif not _may_edit(by_id[pid]):
+                messages = [f"You cannot edit product line {by_id[pid].product_line or 'none'}."]
+            else:
+                version, changes, messages = _new_version(given, book, pid, quarter, customer_id)
+                if version is not None:
+                    status = CHANGED if version["replaces"] is not None else NEW
+                    to_save.append(version)
+                elif not messages:
+                    status = UNCHANGED
+        product = by_id.get(pid) if pid else None
+        shown.append(
+            {
+                "row": n,
+                "status": status,
+                "product_id": pid,
+                "sku": product.sku if product else row.get("sku") or row.get("part_number"),
+                "product_name": (product.name or product.sales_model_name) if product else row.get("sales_model"),
+                "changes": changes,
+                "messages": messages,
+            }
+        )
+    summary = {s: sum(1 for r in shown if r["status"] == s) for s in STATUSES}
+    summary["to_save"] = len(to_save)
+    digest = hashlib.sha256(json.dumps([quarter, customer_id, to_save], sort_keys=True).encode()).hexdigest()
+    return {**head, "error": None, "rows": shown, "summary": summary, "fingerprint": digest}, to_save
+
+
+def save_upload(
+    session: Session,
+    content: bytes,
+    *,
+    quarter: str,
+    customer_id: int | None = None,
+    fingerprint: str,
+    saved_by: str,
+    file_name: str | None,
+) -> dict[str, Any]:
+    """Save what the preview with this fingerprint showed. The caller commits."""
+    preview, to_save = preview_upload(session, content, quarter=quarter, customer_id=customer_id)
+    if preview["error"]:
+        raise ValueError(preview["error"])
+    if preview["fingerprint"] != fingerprint:
+        raise PreviewOutdated("The values changed after this preview. Check the new preview and save again.")
+    save_versions(session, to_save, saved_by=saved_by, source_file=(file_name or "")[:512] or None)
+    return {**{k: preview[k] for k in ("period_label", "customer_id", "customer_name", "summary")}, "saved": len(to_save)}

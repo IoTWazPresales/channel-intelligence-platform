@@ -10,54 +10,28 @@ from app.models.commercial_planner import (
     CommercialDistributorTerm,
     CommercialPlan,
     CommercialPlanLine,
-    CommercialSkuAssumption,
 )
 from app.services.commercial_planner.open_channel_customer import get_open_channel_customer_id
+from app.services.commercial_planner.quarter_values import (
+    REQUIRED_FIELDS,
+    ProductValues,
+    load_values_async,
+    missing_fields,
+    quarter_of,
+)
+from app.services.commercial_tenant_profile import vat_rate_for_data
 from app.services.commercial_planner.unassigned_distributor import get_unassigned_distributor_id
 
 
-def _coerce_float(v) -> float | None:
-    if v is None:
-        return None
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return None
-
-
-def _sku_assumption_invalid_controlled_cost(sku: CommercialSkuAssumption | None) -> bool:
-    if sku is None:
-        return False
-    v = _coerce_float(sku.controlled_cost_amount)
-    return v is None or v <= 0
-
-
-def _sku_assumption_invalid_fx(sku: CommercialSkuAssumption | None) -> bool:
-    if sku is None:
-        return False
-    v = _coerce_float(sku.fx_plan_currency_per_cost_currency)
-    return v is None or v <= 0
-
-
-def _sku_assumption_invalid_vat(sku: CommercialSkuAssumption | None) -> bool:
-    if sku is None:
-        return False
-    v = _coerce_float(sku.vat_rate_pct)
-    if v is None:
+def _outside(value: float | None, low: float, high: float | None = None) -> bool:
+    """True for a missing value too. ``low`` itself is allowed only when ``high`` is given."""
+    if value is None:
         return True
-    return v < 0 or v > 1.0
+    return value <= low if high is None else not low <= value <= high
 
 
-def _sku_assumption_invalid_reserve(sku: CommercialSkuAssumption | None) -> bool:
-    if sku is None:
-        return False
-    rt = _coerce_float(sku.reserve_total_pct)
-    ps = _coerce_float(sku.promo_reserve_split_pct)
-    if rt is None or ps is None:
-        return True
-    if rt < 0 or rt > 1.0 or ps < 0 or ps > 1.0:
-        return True
-    return False
+def _invalid_reserve(values: ProductValues) -> bool:
+    return _outside(values.reserve_total_pct, 0.0, 1.0) or _outside(values.promo_reserve_split_pct, 0.0, 1.0)
 
 
 async def compute_plan_readiness_payload(db: AsyncSession, plan_id: int) -> dict | None:
@@ -120,28 +94,25 @@ async def compute_plan_readiness_payload(db: AsyncSession, plan_id: int) -> dict
             )
         )).scalars().all()
     )
-    sku_rows = (
-        await db.execute(select(CommercialSkuAssumption).where(CommercialSkuAssumption.product_id.in_(product_ids)))
-    ).scalars().all()
-    sku_by_product: dict[int, CommercialSkuAssumption] = {s.product_id: s for s in sku_rows}
+    quarter = quarter_of(start=plan.period_start)
+    book = await load_values_async(db, product_ids, customer_ids=customer_ids)
+    values_of = [book.get(r.product_id, quarter, r.customer_id) for r in rows]
+    # The plan country's (or tenant's) VAT stands in on a line whose product has none.
+    has_vat = vat_rate_for_data("default", plan.country_code) is not None
 
     missing_ct = sum(1 for r in rows if r.customer_id not in existing_cterms)
     missing_dt = sum(1 for r in rows if r.distributor_id not in existing_dterms)
-    missing_sku = sum(1 for r in rows if r.product_id not in sku_by_product)
+    missing_sku = sum(1 for v in values_of if v is None)
+    needed = [f for f in REQUIRED_FIELDS if not (f == "vat_rate_pct" and has_vat)]
+    incomplete = sum(1 for v in values_of if missing_fields(v, needed))
 
-    invalid_cc = invalid_fx = invalid_vat = invalid_res = 0
-    for r in rows:
-        sku = sku_by_product.get(r.product_id)
-        if sku is None:
-            continue
-        if _sku_assumption_invalid_controlled_cost(sku):
-            invalid_cc += 1
-        if _sku_assumption_invalid_fx(sku):
-            invalid_fx += 1
-        if _sku_assumption_invalid_vat(sku):
-            invalid_vat += 1
-        if _sku_assumption_invalid_reserve(sku):
-            invalid_res += 1
+    known = [v for v in values_of if v is not None]
+    invalid_cc = sum(1 for v in known if _outside(v.controlled_cost_amount, 0.0))
+    invalid_fx = sum(1 for v in known if _outside(v.fx_plan_currency_per_cost_currency, 0.0))
+    invalid_vat = sum(
+        1 for v in known if _outside(v.vat_rate_pct, 0.0, 1.0) and not (v.vat_rate_pct is None and has_vat)
+    )
+    invalid_res = sum(1 for v in known if _invalid_reserve(v))
 
     using_una = (
         sum(1 for r in rows if unassigned_distributor_id is not None and r.distributor_id == unassigned_distributor_id)
@@ -160,15 +131,15 @@ async def compute_plan_readiness_payload(db: AsyncSession, plan_id: int) -> dict
     if missing_dt:
         parts.append(f"{missing_dt} line(s) missing distributor terms")
     if missing_sku:
-        parts.append(f"{missing_sku} line(s) missing SKU assumptions")
+        parts.append(f"{missing_sku} line(s) have no costs or reserves for {quarter}")
     if invalid_cc:
-        parts.append(f"{invalid_cc} line(s) have invalid controlled cost")
+        parts.append(f"{invalid_cc} line(s) have no valid PM cost")
     if invalid_fx:
-        parts.append(f"{invalid_fx} line(s) have invalid FX")
+        parts.append(f"{invalid_fx} line(s) have no valid exchange rate")
     if invalid_vat:
-        parts.append(f"{invalid_vat} line(s) have invalid VAT %")
+        parts.append(f"{invalid_vat} line(s) have no valid VAT %")
     if invalid_res:
-        parts.append(f"{invalid_res} line(s) have invalid reserve %")
+        parts.append(f"{invalid_res} line(s) have no valid reserve or promotion share")
     if using_una:
         parts.append(f"{using_una} line(s) use UNASSIGNED distributor")
     if lines_with_flags:
@@ -188,6 +159,8 @@ async def compute_plan_readiness_payload(db: AsyncSession, plan_id: int) -> dict
 
     return {
         "plan_id": plan_id,
+        "values_quarter": quarter,
+        "lines_missing_values": incomplete,
         "line_count": len(rows),
         "missing_customer_term": missing_ct,
         "missing_distributor_term": missing_dt,

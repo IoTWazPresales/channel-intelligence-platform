@@ -205,7 +205,7 @@ export const navGroups: NavGroup[] = [
         label: 'Costs',
         href: '/costs',
         roles: PLANNER_PLUS,
-        what: 'Upload controlled cost / PM bottom, VAT, FX and reserve assumptions for existing products; preview and confirm before applying.',
+        what: 'Costs, exchange rate, VAT and reserves per quarter: download the products that miss them, fill in one file, check it and save.',
       },
     ],
   },
@@ -253,7 +253,7 @@ export const navGroups: NavGroup[] = [
         label: 'Terms & assumptions',
         href: '/admin/customer-commercial-terms',
         roles: PLANNER_PLUS,
-        what: 'Customer margin / rebate defaults and SKU assumptions feeding the waterfall.',
+        what: 'Customer margin and rebate defaults for the planner.',
       },
       {
         label: 'Budget ledger',

@@ -1,3 +1,4 @@
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -7,6 +8,7 @@ from fastapi.testclient import TestClient
 from app.api.deps import get_db
 from app.core.security import get_optional_current_user
 from app.main import app
+from tests.value_rows import value_row
 
 client = TestClient(app)
 
@@ -38,6 +40,21 @@ def _mock_lineup_preview_for_parse_upload(monkeypatch):
         "app.services.commercial_planner.lineup_parse_api.preview_current_lineup_file",
         _fake_preview,
     )
+
+
+@pytest.fixture
+def saved_values(monkeypatch):
+    """The saved cost and reserve rows the planner finds, instead of a database."""
+    from app.services.commercial_planner import plan_readiness, quarter_values
+
+    rows: list[tuple] = []
+
+    async def load(_db, _products, *, customer_ids=()):
+        return quarter_values.ValueBook(map(quarter_values._stored, rows))
+
+    for module in ("app.api.v1.endpoints.commercial_planner", plan_readiness.__name__):
+        monkeypatch.setattr(f"{module}.load_values_async", load)
+    return rows
 
 
 def test_create_commercial_plan_contract():
@@ -77,7 +94,7 @@ def test_patch_plan_rejects_invalid_status():
     assert r.status_code == 400
 
 
-def test_apply_suggestion_updates_line_units():
+def test_apply_suggestion_updates_line_units(saved_values):
     line = SimpleNamespace(
         id=11,
         commercial_plan_id=1,
@@ -134,13 +151,18 @@ def test_apply_suggestion_updates_line_units():
             0.12,
             0.03,
             0.08,
-            0.15,
-            18.5,
-            0.10,
-            0.50,
-            420.0,
-            "USD",
-            None,  # landed_cost_amount (N-0080)
+            date(2026, 4, 1),  # the plan's quarter
+        )
+    )
+    saved_values.append(
+        value_row(
+            1,
+            quarter="2026Q2",
+            controlled_cost_amount=420.0,
+            vat_rate_pct=0.15,
+            fx_plan_currency_per_cost_currency=18.5,
+            reserve_total_pct=0.10,
+            promo_reserve_split_pct=0.50,
         )
     )
 
@@ -449,7 +471,7 @@ def test_lineup_coverage_includes_extended_commercial_fields():
     assert ln["month_split_json"] == {"Apr": 2.0, "May": 3.0, "Jun": 3.0}
 
 
-def test_lineup_product_gaps_returns_per_product_gap_status():
+def test_lineup_product_gaps_returns_per_product_gap_status(saved_values):
     """GET /commercial-planner/lineup-product-gaps aggregates evidence and surfaces gaps."""
     from decimal import Decimal
     from types import SimpleNamespace
@@ -470,7 +492,6 @@ def test_lineup_product_gaps_returns_per_product_gap_status():
     fake_row.msrp_local = Decimal("999.0")
     fake_row.promo_price_local = Decimal("899.0")
     fake_row.period_label = "2026-Q2"
-    fake_row.sku_assumption_id = None  # no assumption exists
 
     fake_result = MagicMock()
     fake_result.all = MagicMock(return_value=[fake_row])
@@ -589,9 +610,9 @@ def test_lineup_evidence_endpoint_returns_null_evidence_when_no_lineup_data():
     assert "DAP" in body["cost_semantics_note"]
 
 
-def test_plan_readiness_reports_missing_defaults():
+def test_plan_readiness_reports_missing_defaults(saved_values):
     """GET /commercial-planner/plans/{plan_id}/readiness counts lines with missing terms and SKU assumptions."""
-    fake_plan = SimpleNamespace(id=1)
+    fake_plan = SimpleNamespace(id=1, period_start=date(2026, 4, 1), country_code=None)
     fake_line = SimpleNamespace(
         id=11,
         commercial_plan_id=1,
@@ -649,11 +670,14 @@ def test_plan_readiness_reports_missing_defaults():
     assert body.get("invalid_controlled_cost", 0) == 0
     assert body["ready"] is False
     assert "missing" in body["readiness_summary"].lower()
+    # The message names the quarter whose values are missing.
+    assert "1 line(s) have no costs or reserves for 2026Q2" in body["readiness_summary"]
+    assert body["values_quarter"] == "2026Q2"
 
 
-def test_plan_readiness_flags_invalid_controlled_cost_when_sku_row_zero():
+def test_plan_readiness_flags_invalid_controlled_cost_when_sku_row_zero(saved_values):
     """SKU assumption present but controlled_cost_amount <= 0 counts as invalid_controlled_cost (not missing_sku_assumption)."""
-    fake_plan = SimpleNamespace(id=1)
+    fake_plan = SimpleNamespace(id=1, period_start=date(2026, 4, 1), country_code=None)
     fake_line = SimpleNamespace(
         id=11,
         commercial_plan_id=1,
@@ -662,13 +686,15 @@ def test_plan_readiness_flags_invalid_controlled_cost_when_sku_row_zero():
         product_id=9,
         calc_flags=[],
     )
-    bad_sku = SimpleNamespace(
-        product_id=9,
-        controlled_cost_amount=0.0,
-        fx_plan_currency_per_cost_currency=1.0,
-        vat_rate_pct=0.15,
-        reserve_total_pct=0.1,
-        promo_reserve_split_pct=0.5,
+    saved_values.append(
+        value_row(
+            9,
+            controlled_cost_amount=0.0,
+            fx_plan_currency_per_cost_currency=1.0,
+            vat_rate_pct=0.15,
+            reserve_total_pct=0.1,
+            promo_reserve_split_pct=0.5,
+        )
     )
 
     call_count = 0
@@ -690,8 +716,6 @@ def test_plan_readiness_flags_invalid_controlled_cost_when_sku_row_zero():
                 result.scalars.return_value.all.return_value = [7]
             elif call_count == 3:
                 result.scalars.return_value.all.return_value = [8]
-            elif call_count == 4:
-                result.scalars.return_value.all.return_value = [bad_sku]
             else:
                 result.scalars.return_value.all.return_value = []
             return result
@@ -718,41 +742,6 @@ def test_plan_readiness_flags_invalid_controlled_cost_when_sku_row_zero():
     assert body["missing_sku_assumption"] == 0
     assert body["invalid_controlled_cost"] == 1
     assert body["ready"] is False
-
-
-def test_list_sku_assumptions_filters_by_product_id():
-    """GET sku-assumptions?product_id= returns rows from mocked join (API applies product_id filter)."""
-    prod_row = SimpleNamespace(id=5, sku="SKU-A", name="Alpha")
-    assumption = SimpleNamespace(
-        id=10,
-        product_id=5,
-        controlled_cost_amount=120.0,
-        controlled_cost_currency_code="USD",
-        landed_cost_amount=None,
-        vat_rate_pct=0.15,
-        fx_plan_currency_per_cost_currency=18.0,
-        reserve_total_pct=0.1,
-        promo_reserve_split_pct=0.5,
-    )
-
-    async def fake_db():
-        sess = MagicMock()
-
-        async def execute_side(stmt):
-            result = MagicMock()
-            result.all.return_value = [(assumption, prod_row.sku, prod_row.name)]
-            return result
-
-        sess.execute = AsyncMock(side_effect=execute_side)
-        yield sess
-
-    app.dependency_overrides[get_db] = fake_db
-    r = client.get("/api/v1/commercial-planner/sku-assumptions?product_id=5")
-    assert r.status_code == 200
-    data = r.json()
-    assert len(data) == 1
-    assert data[0]["product_id"] == 5
-    assert data[0]["controlled_cost_amount"] == 120.0
 
 
 def test_suggestions_batched_endpoint_returns_meta_structure():
@@ -2801,7 +2790,7 @@ def test_list_lineup_lines_sync_eligibility_requires_plan():
     assert "commercial_plan_id" in r.json()["detail"].lower()
 
 
-def test_list_lineup_lines_includes_sync_eligibility_when_plan_linked():
+def test_list_lineup_lines_includes_sync_eligibility_when_plan_linked(saved_values):
     case = _make_case(id=57, commercial_plan_id=5, commercial_status="validated")
     ln = _make_lineup_line(
         id=20,
@@ -2833,9 +2822,6 @@ def test_list_lineup_lines_includes_sync_eligibility_when_plan_linked():
         "Cust",
         "D1",
         "Dist",
-        None,  # sku_controlled_cost (N-0080)
-        None,  # sku_cost_currency
-        None,  # sku_landed_cost
     )
 
     exec_n = {"n": 0}
@@ -2876,7 +2862,7 @@ def test_list_lineup_lines_include_line_uploaded():
         distributor_id=None,
         raw_row_payload={"uploaded": {"Dealer buy": "99"}},
     )
-    row_tuple = (ln, None, None, None, None, None, {},) + (None,) * 9 + (None, None, None, None) + (None, None, None)
+    row_tuple = (ln, None, None, None, None, None, {},) + (None,) * 9 + (None, None, None, None)
 
     async def _execute(stmt):
         res = MagicMock()
@@ -3032,7 +3018,7 @@ def test_sync_preview_open_channel_eligible_when_controlled_account_present():
 
 # ── product_specs_flat on lineup lines ────────────────────────────────────────
 
-def test_list_lineup_lines_product_specs_flat_populated():
+def test_list_lineup_lines_product_specs_flat_populated(saved_values):
     """product_specs_flat must appear on line payloads when include_product_specs=true."""
     case = _make_case(id=70, commercial_plan_id=None, commercial_status="draft_imported")
     ln = _make_lineup_line(id=1, case_id=70, product_id=10, customer_id=7, distributor_id=3)
@@ -3049,7 +3035,6 @@ def test_list_lineup_lines_product_specs_flat_populated():
         None, None, None, None, None, None, None, None,
         "CUST-01", "Cust One",
         "DIST-01", "Dist One",
-        None, None, None,  # SKU cost, currency, landed (N-0080)
     )
 
     async def _execute(stmt):
@@ -3086,7 +3071,7 @@ def test_list_lineup_lines_product_specs_flat_empty_when_no_specs():
     """product_specs_flat must be an empty dict when product has no specs_json."""
     case = _make_case(id=71, commercial_plan_id=None, commercial_status="draft_imported")
     ln = _make_lineup_line(id=2, case_id=71, product_id=None, customer_id=None, distributor_id=None)
-    row_tuple = (ln, None, None, None, None, None, None,) + (None,) * 9 + (None, None, None, None) + (None, None, None)
+    row_tuple = (ln, None, None, None, None, None, None,) + (None,) * 9 + (None, None, None, None)
 
     async def _execute(stmt):
         res = MagicMock()

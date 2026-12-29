@@ -9,6 +9,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from lxml import etree
+from lxml import html as lxml_html
+
 from app.services.listing_capture.marketplace_vocab import PARSER_VERSION
 
 # D-0063 (Warren, 2026-10-07): fetch every site with an ordinary desktop browser
@@ -72,7 +75,7 @@ def parse_snapshot_text(
     parser_version: str = PARSER_VERSION,
     preferred_sku: str | None = None,
 ) -> ParseResult:
-    """JSON envelope, JSON-LD, then HTML price regex. FLAG on failure.
+    """JSON envelope, JSON-LD, then the price a visitor sees. FLAG on failure.
 
     The generic page parser (``html_page`` reader). Readers with their own document shape
     parse in their adapter module.
@@ -139,41 +142,60 @@ def parse_snapshot_text(
         except ValueError:
             pass
 
-    # Prefer explicit ZAR "R 12,999" style amounts over first bare digit.
-    zar_m = re.search(r"R\s*(\d{1,3}(?:[\s,]\d{3})+(?:\.\d{2})?|\d{4,}(?:\.\d{2})?)", text)
-    if zar_m:
-        raw_num = zar_m.group(1).replace(" ", "").replace(",", "")
-        try:
-            return ParseResult(
-                parse_status="ok",
-                price=float(raw_num),
-                availability="unknown",
-                flags={**flags, "method": "html_zar"},
-            )
-        except ValueError:
-            pass
-
-    m = re.search(r"(?:R\s*)?(\d[\d\s]*[.,]\d{2}|\d+)", text)
-    if m:
-        raw_num = m.group(1).replace(" ", "").replace(",", "")
-        try:
-            price_val = float(raw_num)
-            # Bare first-digit matches on single-page-app shells are noise.
-            if price_val < 50:
-                return ParseResult(
-                    parse_status="parse_failed",
-                    flags={**flags, "reason": "price_noise_or_shell", "noise_price": price_val},
-                )
-            return ParseResult(
-                parse_status="ok",
-                price=price_val,
-                availability="unknown",
-                flags={**flags, "method": "html_regex"},
-            )
-        except ValueError:
-            pass
+    price_val, method = _visible_price(text)
+    if price_val is not None:
+        return ParseResult(
+            parse_status="ok", price=price_val, availability="unknown", flags={**flags, "method": method}
+        )
 
     return ParseResult(parse_status="parse_failed", flags={**flags, "reason": "no_price_found"})
+
+
+# "R 12,999", "R12 999.00", "R599". Not "R5-7520U", "/under-r4000" or "_SR165,165_".
+_RAND_AMOUNT = re.compile(
+    r"(?<![A-Za-z0-9_\-/+%.=])R\s*(\d{1,3}(?:[\s,]\d{3})+(?:\.\d{2})?|\d+(?:\.\d{2})?)(?![\w%\-])"
+)
+_BARE_AMOUNT = re.compile(r"(?<![\w.,\-/])(\d{1,3}(?:[\s,]\d{3})+[.,]\d{2}|\d+[.,]\d{2})(?![\w.%])")
+_NOT_SHOWN = "//script|//style|//noscript|//template|//comment()|//head"
+_PRICE_BLOCKS = "//*[contains(translate(@id, 'PRICE', 'price'), 'price')]"
+# Smaller amounts are parts of names and codes, or instalments.
+LOWEST_PRICE = 50
+
+
+def _amounts(text: str, pattern: re.Pattern[str]) -> list[float]:
+    found = (re.sub(r"[\s,](?=\d{3}(?:\D|$))", "", m) for m in pattern.findall(" ".join(text.split())))
+    return [a for a in (float(f.replace(",", ".")) for f in found) if a >= LOWEST_PRICE]
+
+
+def _first(amounts: list[float]) -> float | None:
+    """The first amount, with its cents when the page shows them apart ("R1 696" and "R1 696.75")."""
+    if not amounts:
+        return None
+    return next((a for a in amounts if int(a) == amounts[0] and a != amounts[0]), amounts[0])
+
+
+def _visible_price(page: str) -> tuple[float | None, str | None]:
+    """(price, method) of the first amount a visitor sees as this page's own price.
+
+    Only shown text counts: addresses, scripts and attributes are full of digits after an "R". Text in
+    a link is about another page. A page that marks its own price blocks (an ``id`` with "price") has its
+    price there; when they are empty the product has no price, whatever other amounts the page shows.
+    """
+    try:
+        tree = lxml_html.fromstring(page.encode("utf-8"), parser=lxml_html.HTMLParser(encoding="utf-8"))
+    except (etree.LxmlError, ValueError):
+        return None, None
+    for node in tree.xpath(f"{_NOT_SHOWN}|//a"):
+        if node.getparent() is not None:
+            node.drop_tree()
+    blocks = tree.xpath(_PRICE_BLOCKS)
+    if blocks:
+        return _first([a for b in blocks for a in _amounts(b.text_content(), _RAND_AMOUNT)]), "html_zar"
+    shown = " ".join(tree.itertext())
+    price = _first(_amounts(shown, _RAND_AMOUNT))
+    if price is not None:
+        return price, "html_zar"
+    return _first(_amounts(shown, _BARE_AMOUNT)), "html_regex"
 
 
 _SCHEMA_AVAILABILITY = {"instock": "in_stock", "outofstock": "out_of_stock"}

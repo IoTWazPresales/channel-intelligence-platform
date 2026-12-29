@@ -7,12 +7,8 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  FormControl,
-  InputLabel,
   Link,
-  MenuItem,
   Paper,
-  Select,
   Stack,
   Table,
   TableBody,
@@ -24,17 +20,13 @@ import {
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import NextLink from 'next/link';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 
 import { typedRate } from '@/features/commercial-planner/commercialTerms';
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
-import {
-  COMMON_SKU_COST_ISO_CODES,
-  SKU_COST_CURRENCY_OTHER,
-  resolveCostCurrencyFromSelect,
-  splitCostCurrencyForSelect,
-  validateSkuEconomicsInputs,
-} from '@/features/commercial-planner/skuEconomicsCurrencyUi';
+import { SkuValuesDialog } from '@/features/commercial-planner/SkuValuesDialog';
+import { SkuValuesTable } from '@/features/commercial-planner/SkuValuesTable';
+import { VALUES, refreshAfterSave, type SkuValues } from '@/features/commercial-planner/quarterValues';
 import { apiDelete, apiGet, apiPatch, apiPost } from '@/lib/api';
 
 type CustomerTerm = {
@@ -54,27 +46,11 @@ type DistributorTerm = {
   distributor_margin_pct: number;
 };
 
-type SkuAssumption = {
-  id: number;
-  product_id: number;
-  product_sku: string;
-  product_name: string;
-  controlled_cost_amount: number;
-  controlled_cost_currency_code: string;
-  vat_rate_pct: number;
-  fx_plan_currency_per_cost_currency: number;
-  reserve_total_pct: number;
-  promo_reserve_split_pct: number;
-};
-
 type CustomerPick = { id: number; customer_code: string; customer_name: string };
 type DistributorPick = { id: number; distributor_code: string; distributor_name: string };
-type ProductPick = { id: number; sku: string; name: string };
-type PlanRow = { id: number; currency_code: string };
 
 type CustomerListResponse = { items: CustomerPick[] };
 type DistributorListResponse = { items: DistributorPick[] };
-type ProductListResponse = { items: ProductPick[] };
 
 async function fetchCustomers(q: string, signal: AbortSignal): Promise<CustomerPick[]> {
   const res = await apiGet<CustomerListResponse>(
@@ -87,14 +63,6 @@ async function fetchCustomers(q: string, signal: AbortSignal): Promise<CustomerP
 async function fetchDistributors(q: string, signal: AbortSignal): Promise<DistributorPick[]> {
   const res = await apiGet<DistributorListResponse>(
     `/api/v1/distributors?page=1&page_size=25&q=${encodeURIComponent(q)}`,
-    { signal }
-  );
-  return res.items;
-}
-
-async function fetchProducts(q: string, signal: AbortSignal): Promise<ProductPick[]> {
-  const res = await apiGet<ProductListResponse>(
-    `/api/v1/products?page=1&page_size=25&q=${encodeURIComponent(q)}`,
     { signal }
   );
   return res.items;
@@ -118,15 +86,9 @@ export function PlannerDefaultsMaintenance() {
         signal,
       }),
   });
-  const { data: skuAssumptions, isError: se } = useQuery({
-    queryKey: ['commercial-planner', 'sku-assumptions', skuQ],
-    queryFn: ({ signal }) =>
-      apiGet<SkuAssumption[]>(`/api/v1/commercial-planner/sku-assumptions?q=${encodeURIComponent(skuQ)}`, { signal }),
-  });
-
-  const { data: plansForCcy } = useQuery({
-    queryKey: ['commercial-planner', 'plans'],
-    queryFn: ({ signal }) => apiGet<PlanRow[]>('/api/v1/commercial-planner/plans', { signal }),
+  const { data: skuValues, isError: se } = useQuery({
+    queryKey: ['sku-values', 'list', skuQ],
+    queryFn: ({ signal }) => apiGet<SkuValues[]>(`${VALUES}?limit=200&q=${encodeURIComponent(skuQ)}`, { signal }),
   });
 
   const [custDlg, setCustDlg] = useState<'add' | 'edit' | null>(null);
@@ -140,41 +102,7 @@ export function PlannerDefaultsMaintenance() {
   const [distMargin, setDistMargin] = useState('');
   const [editDistId, setEditDistId] = useState<number | null>(null);
 
-  const [skuDlg, setSkuDlg] = useState<'add' | 'edit' | null>(null);
-  const [skuPick, setSkuPick] = useState<ProductPick | null>(null);
-  const [controlledCost, setControlledCost] = useState('100');
-  const [skuCcySelect, setSkuCcySelect] = useState('USD');
-  const [skuCcyOther, setSkuCcyOther] = useState('');
-  const [vat, setVat] = useState('0.15');
-  const [fx, setFx] = useState('1');
-  const [resTot, setResTot] = useState('0.10');
-  const [resSplit, setResSplit] = useState('0.5');
-  const [editSkuId, setEditSkuId] = useState<number | null>(null);
-
-  const planCurrencyHint = useMemo(() => {
-    const raw = (plansForCcy?.[0]?.currency_code ?? '').trim();
-    return raw || null;
-  }, [plansForCcy]);
-
-  const resolvedSkuCcy = useMemo(
-    () => resolveCostCurrencyFromSelect(skuCcySelect, skuCcyOther),
-    [skuCcySelect, skuCcyOther],
-  );
-  const skuFxLabel = planCurrencyHint
-    ? `FX: ${planCurrencyHint} per 1 ${resolvedSkuCcy}`
-    : 'FX: plan/local currency units per 1 controlled-cost currency';
-  const skuValidationErrors = useMemo(
-    () =>
-      validateSkuEconomicsInputs({
-        controlled_cost_amount: Number(controlledCost),
-        controlled_cost_currency_code: resolvedSkuCcy,
-        fx_plan_currency_per_cost_currency: Number(fx),
-        vat_rate_pct: Number(vat),
-        reserve_total_pct: Number(resTot),
-        promo_reserve_split_pct: Number(resSplit),
-      }),
-    [controlledCost, resolvedSkuCcy, fx, vat, resTot, resSplit],
-  );
+  const [editingValues, setEditingValues] = useState<SkuValues | null>(null);
 
   const invalidateAll = () => {
     void qc.invalidateQueries({ queryKey: ['commercial-planner'] });
@@ -230,32 +158,6 @@ export function PlannerDefaultsMaintenance() {
     },
   });
 
-  const saveSku = useMutation({
-    mutationFn: async () => {
-      const payload = {
-        controlled_cost_amount: Number(controlledCost),
-        controlled_cost_currency_code: resolvedSkuCcy,
-        vat_rate_pct: Number(vat),
-        fx_plan_currency_per_cost_currency: Number(fx),
-        reserve_total_pct: Number(resTot),
-        promo_reserve_split_pct: Number(resSplit),
-      };
-      if (editSkuId != null) {
-        return apiPatch<SkuAssumption>(`/api/v1/commercial-planner/sku-assumptions/${editSkuId}`, payload);
-      }
-      return apiPost<SkuAssumption>('/api/v1/commercial-planner/sku-assumptions', {
-        product_id: skuPick!.id,
-        ...payload,
-      });
-    },
-    onSuccess: () => {
-      setSkuDlg(null);
-      setSkuPick(null);
-      setEditSkuId(null);
-      invalidateAll();
-    },
-  });
-
   const delCust = useMutation({
     mutationFn: (id: number) => apiDelete(`/api/v1/commercial-planner/customer-terms/${id}`),
     onSuccess: invalidateAll,
@@ -265,8 +167,8 @@ export function PlannerDefaultsMaintenance() {
     onSuccess: invalidateAll,
   });
   const delSku = useMutation({
-    mutationFn: (id: number) => apiDelete(`/api/v1/commercial-planner/sku-assumptions/${id}`),
-    onSuccess: invalidateAll,
+    mutationFn: (id: number) => apiDelete(`${VALUES}/${id}`),
+    onSuccess: () => refreshAfterSave(qc),
   });
 
   const openEditCustomer = (row: CustomerTerm) => {
@@ -286,20 +188,6 @@ export function PlannerDefaultsMaintenance() {
     });
     setDistMargin(String(row.distributor_margin_pct));
     setDistDlg('edit');
-  };
-
-  const openEditSku = (row: SkuAssumption) => {
-    setEditSkuId(row.id);
-    setSkuPick({ id: row.product_id, sku: row.product_sku, name: row.product_name });
-    setControlledCost(String(row.controlled_cost_amount));
-    const sp = splitCostCurrencyForSelect(row.controlled_cost_currency_code);
-    setSkuCcySelect(sp.selectValue);
-    setSkuCcyOther(sp.otherIso);
-    setVat(String(row.vat_rate_pct));
-    setFx(String(row.fx_plan_currency_per_cost_currency));
-    setResTot(String(row.reserve_total_pct));
-    setResSplit(String(row.promo_reserve_split_pct));
-    setSkuDlg('edit');
   };
 
   return (
@@ -419,92 +307,24 @@ export function PlannerDefaultsMaintenance() {
 
       <Paper sx={{ p: 2 }}>
         <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 0.5 }}>
-          <Typography variant="subtitle1">SKU assumptions (controlled cost, VAT, FX, reserves)</Typography>
-          <Button
-            size="small"
-            variant="contained"
-            onClick={() => {
-              setSkuDlg('add');
-              setEditSkuId(null);
-              setSkuPick(null);
-              setControlledCost('100');
-              setSkuCcySelect('USD');
-              setSkuCcyOther('');
-              setVat('0.15');
-              setFx('1');
-              setResTot('0.10');
-              setResSplit('0.5');
-            }}
-          >
-            Add
+          <Typography variant="subtitle1">Costs and reserves</Typography>
+          <Button component={NextLink} href="/costs" size="small" variant="contained">
+            Add for a quarter
           </Button>
         </Stack>
-        <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
-          One row per product: <strong>controlled cost / PM bottom</strong> (amount +{' '}
-          <code>controlled_cost_currency_code</code>), <strong>VAT rate</strong> (0-1),{' '}
-          <strong>FX: plan currency units per 1 controlled-cost currency</strong>, total <strong>reserve %</strong>, and{' '}
-          <strong>campaign/support reserve split</strong> (share of the reserve bucket). These inputs feed Plans & line economics.{' '}
-          <strong>DAP evidence is not used as controlled cost.</strong> Margin is measured against controlled cost.
-          Landed cost (logistics, duties, freight) is an optional separate figure per product (Admin → Products → SKU
-          economics). It is shown beside the margin and never subtracted.
-        </Typography>
-        <Alert severity="info" sx={{ mb: 1, py: 0.5 }} data-testid="planner-defaults-sku-economics-disclaimers">
-          <Typography variant="caption" component="div">
-            DAP / sell-in evidence stays on the lineup and workbench - it does not populate SKU economics inputs. Landed
-            cost (logistics, duties) is separate from PM bottom and is not part of the margin.
-          </Typography>
-        </Alert>
-        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-          Costs are uploaded on the <Link component={NextLink} href="/costs">Costs page</Link>.
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }} data-testid="planner-defaults-sku-economics-disclaimers">
+          Each quarter has its own values; upload them on the <Link component={NextLink} href="/costs">Costs page</Link>. A DAP is
+          never used as PM cost. Landed cost, with logistics and duties, is shown beside the margin and never subtracted.
         </Typography>
         <TextField size="small" label="Filter" value={skuQ} onChange={(e) => setSkuQ(e.target.value)} sx={{ mb: 1, minWidth: 240 }} />
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell>Product</TableCell>
-              <TableCell>PM bottom / controlled cost (amount + ccy)</TableCell>
-              <TableCell>VAT (0-1)</TableCell>
-              <TableCell>FX (plan per 1 cost ccy)</TableCell>
-              <TableCell>Reserve total (0-1)</TableCell>
-              <TableCell>Campaign / support split (0-1)</TableCell>
-              <TableCell align="right">Actions</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {(skuAssumptions ?? []).length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={7}>
-                  <Typography variant="body2" color="text.secondary">
-                    No SKU assumptions yet. Click <strong>Add</strong>, search for a product, then enter controlled cost and rate fields.
-                  </Typography>
-                </TableCell>
-              </TableRow>
-            ) : (
-              (skuAssumptions ?? []).map((r) => (
-                <TableRow key={r.id}>
-                  <TableCell>
-                    {r.product_sku} - {r.product_name}
-                  </TableCell>
-                  <TableCell>
-                    {r.controlled_cost_amount} {(r.controlled_cost_currency_code || 'USD').trim()}
-                  </TableCell>
-                  <TableCell>{r.vat_rate_pct}</TableCell>
-                  <TableCell>{r.fx_plan_currency_per_cost_currency}</TableCell>
-                  <TableCell>{r.reserve_total_pct}</TableCell>
-                  <TableCell>{r.promo_reserve_split_pct}</TableCell>
-                  <TableCell align="right">
-                    <Button size="small" onClick={() => openEditSku(r)}>
-                      Edit
-                    </Button>
-                    <Button size="small" color="error" onClick={() => void delSku.mutate(r.id)}>
-                      Delete
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))
-            )}
-          </TableBody>
-        </Table>
+        {skuValues?.length ? (
+          <SkuValuesTable rows={skuValues} showProduct onEdit={setEditingValues} onRemove={(r) => delSku.mutate(r.id)} />
+        ) : skuValues ? (
+          <Typography variant="body2" color="text.secondary">
+            {skuQ ? 'No product matches this filter.' : 'No costs or reserves are saved yet.'}
+          </Typography>
+        ) : null}
+        {delSku.isError ? <Alert severity="error">Not removed. Try again.</Alert> : null}
       </Paper>
 
       <Dialog open={custDlg != null} onClose={() => !saveCustomerTerm.isPending && setCustDlg(null)} fullWidth maxWidth="sm">
@@ -587,100 +407,13 @@ export function PlannerDefaultsMaintenance() {
         </DialogActions>
       </Dialog>
 
-      <Dialog open={skuDlg != null} onClose={() => !saveSku.isPending && setSkuDlg(null)} fullWidth maxWidth="sm">
-        <DialogTitle>{skuDlg === 'edit' ? 'Edit SKU assumption' : 'Add SKU assumption'}</DialogTitle>
-        <DialogContent>
-          <Stack spacing={2} sx={{ mt: 1 }}>
-            {skuDlg === 'add' ? (
-              <EntitySearchAutocomplete<ProductPick>
-                label="Product"
-                value={skuPick}
-                onChange={setSkuPick}
-                fetchOptions={fetchProducts}
-                getOptionLabel={(o) => `${o.sku || '-'} - ${o.name || ''}`}
-                disabled={saveSku.isPending}
-                helperText="Search products; one SKU assumption row per product."
-              />
-            ) : (
-              <Typography variant="body2" color="text.secondary">
-                Product: {skuPick ? `${skuPick.sku} - ${skuPick.name}` : ''}
-              </Typography>
-            )}
-            <Typography variant="body2" color="text.secondary">
-              <strong>Controlled cost / PM bottom</strong> is the internal SKU cost basis for economics - not from DAP
-              or lineup, and not logistics-inclusive landed cost.
-            </Typography>
-            <TextField
-              label="Controlled cost amount (>0)"
-              value={controlledCost}
-              onChange={(e) => setControlledCost(e.target.value)}
-            />
-            <FormControl fullWidth data-testid="planner-defaults-sku-ccy-select">
-              <InputLabel id="planner-sku-ccy-label">Controlled cost currency</InputLabel>
-              <Select
-                labelId="planner-sku-ccy-label"
-                label="Controlled cost currency"
-                value={skuCcySelect}
-                onChange={(e) => setSkuCcySelect(String(e.target.value))}
-              >
-                {COMMON_SKU_COST_ISO_CODES.map((c) => (
-                  <MenuItem key={c} value={c}>
-                    {c}
-                  </MenuItem>
-                ))}
-                <MenuItem value={SKU_COST_CURRENCY_OTHER}>Other (enter ISO code)</MenuItem>
-              </Select>
-            </FormControl>
-            {skuCcySelect === SKU_COST_CURRENCY_OTHER ? (
-              <TextField
-                label="Other ISO currency code"
-                value={skuCcyOther}
-                onChange={(e) => setSkuCcyOther(e.target.value.toUpperCase())}
-                inputProps={{ maxLength: 8 }}
-              />
-            ) : null}
-            <TextField label="VAT rate (0-1)" value={vat} onChange={(e) => setVat(e.target.value)} />
-            <TextField label={skuFxLabel} value={fx} onChange={(e) => setFx(e.target.value)} />
-            <Typography variant="caption" color="text.secondary" display="block">
-              {planCurrencyHint
-                ? `Example: if plan currency is ${planCurrencyHint} and controlled cost is ${resolvedSkuCcy}, enter ${planCurrencyHint} per 1 ${resolvedSkuCcy}.`
-                : 'Plan currency hint uses the first commercial plan in this workspace when available.'}
-            </Typography>
-            <Alert severity="info" sx={{ py: 0.5 }} data-testid="planner-defaults-fx-manual-notice">
-              <Typography variant="caption" component="div">
-                FX is manually entered and locked on this assumption until you change it. Latest-rate automation will
-                require an FX provider and an explicit accept/lock step - not silent refresh on every visit.
-              </Typography>
-            </Alert>
-            <TextField label="Reserve total (0-1)" value={resTot} onChange={(e) => setResTot(e.target.value)} />
-            <TextField
-              label="Campaign / support reserve split (0-1)"
-              value={resSplit}
-              onChange={(e) => setResSplit(e.target.value)}
-            />
-            {skuValidationErrors.length ? (
-              <Alert severity="warning" data-testid="planner-defaults-sku-validation">
-                {skuValidationErrors.map((e) => (
-                  <Typography key={e} variant="caption" display="block">
-                    {e}
-                  </Typography>
-                ))}
-              </Alert>
-            ) : null}
-            {saveSku.isError ? <Alert severity="error">Save failed. Check values and duplicates.</Alert> : null}
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setSkuDlg(null)}>Cancel</Button>
-          <Button
-            variant="contained"
-            disabled={!skuPick || saveSku.isPending || skuValidationErrors.length > 0}
-            onClick={() => void saveSku.mutateAsync().catch(() => undefined)}
-          >
-            Save
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {editingValues ? (
+        <SkuValuesDialog
+          product={{ id: editingValues.product_id, sku: editingValues.product_sku }}
+          row={editingValues}
+          onClose={() => setEditingValues(null)}
+        />
+      ) : null}
     </Stack>
   );
 }

@@ -1,7 +1,7 @@
 """One profit definition for lineup profitability and CPOR margin (N-0080, spec §9 item 3).
 
 Warren 2026-10-12 (D-0052, accepted): the headline margin is measured against **PM controlled
-cost** (``commercial_sku_assumption.controlled_cost_amount``, the PM bottom). DAP and landed cost
+cost** (``controlled_cost_amount`` of the quarter, from ``quarter_values``; the PM bottom). DAP and landed cost
 are shown beside it as their own figures and are never folded into that margin.
 
     margin / unit = DAP / unit - PM controlled cost / unit - support / unit   (support: CPOR only)

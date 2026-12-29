@@ -5236,11 +5236,17 @@ Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery f
 
 ## BACKLOG-342 — Misread Amazon shelf prices are stored as real ones (open, 27 Dec 2026)
 
-**Status** — **Open.** Found while learning price endings. Amazon listings hold readings that cannot be prices: 19 on all 51 listings (9 Aug 2026), 3,520,911,266,375 on 45 listings (3,416 readings, 13 to 19 Oct) and 165,165 on 17 listings (1,340 readings, 7 Oct to 4 Nov). They are marked `ok`.
+**Status** — **Reader fixed, marking waits for Warren's go on `cip`** (29 Dec 2026). Found while learning price endings. Amazon listings hold readings that cannot be prices: 19 on all 51 listings (9 Aug 2026), 3,520,911,266,375 on 45 listings (3,416 readings, 13 to 19 Oct) and 165,165 on 17 listings (1,340 readings, 7 Oct to 4 Nov). They are marked `ok`.
 
 **Effect** — Price endings are not affected: each different price counts once. The planner's "lower shelf price" and any listing price history can still read them for Amazon.
 
-**Next** — Check that the reader no longer makes them, then mark the old readings as failed. That is a write to `cip`, so it needs Warren's go.
+**Cause** — The text fallback took the first digits after an "R" anywhere in the page source: picture addresses (`SR116,116`), tokens, and other products. It still did so. On all 125 saved pages that show the product's own price, the stored price was another number.
+
+**Fixed** — `observation.py` (`lc-v0.4`) reads only shown text, not links, scripts or addresses. A page that marks its own price blocks has its price there; when they are empty there is no price, also when a "newer model" shows one. Tests from two real saved pages: `test_misread_listing_prices.py`. On 1,155 saved pages it reads 123 own prices correctly and none on the other 1,032.
+
+**Marking** — `scripts/ops/mark_misread_listing_prices.py`: reads each saved page again and marks a stored price that the page does not show. Nothing is deleted and `--undo` puts it back. Preview on `cip`: 14,783 of 14,783 Amazon readings from the fallback, 0 right, 0 that cannot be checked. Prices from structured data are never looked at.
+
+**Open** — The same mistake gave 3,048 Evetech readings of exactly 4,000 (a menu link "Under R4000"). Not marked: Warren's approval covers Amazon only. The script works for it with `--site`. **TRIGGER** — Warren's go.
 
 **TRIGGER** — Before Amazon shelf prices are used for a price decision.
 
@@ -5260,3 +5266,22 @@ Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery f
 **Regression traps** — A cache in front of a sell-through read needs the request scope in its key (`request_scope_key()`). A new measure on the shared stock route must be added to `covers()` and `_value()`; `test_dashboard_load_db.py` compares it with the general route. Anything that remounts the page must keep requests in flight.
 
 **Open** — (a) With a heavy import running, all tiles take about 8 s instead of 6. (b) "Stock, cover and sell-through" by product, or with "stores reporting", still uses the general route: 5 to 12 s for a single request with others beside it, and the 10 s limit applies. (c) After an API restart the attention counts are the last tile: 8 to 11 s the first time (11.0 s live). (d) `test_saved_query_execution_fidelity.py::test_import_trigger_bypasses_cache_after_sorted_governed_report_routes_to_v2` fails on `3545d59d` too: it moves a case to another customer, and since `79ab3389` a line has its own. **TRIGGER** — (a) to (c) someone finds these slow; (d) the next change to CPOR support figures or report delivery.
+
+---
+
+## BACKLOG-344 — Costs and reserves are kept per quarter (built, 29 Dec 2026)
+
+**Status** — **Built and proved on `cip_test`; `cip` waits for Warren's backup and go.** Migration `20261229_0073`.
+
+**What was wrong** — `commercial_sku_assumption` held one row per product. A new quarter's file replaced the values of every earlier quarter: on a copy of the live data, uploading 2026Q3 moved the 2026Q2 reservation from 133,699 to 233,973 USD. The missing-products file also left out a product that had a row from any quarter, and an empty reserve or split became 10% and 50%.
+
+**Now**
+- Values per product and quarter, optionally for one customer. Each may be empty; empty is unknown.
+- One function, `services/commercial_planner/quarter_values.py`: that customer in that quarter, then the quarter, then an undated row ("no quarter"). Never another quarter; that is only named as "last known". One query per page.
+- Every reader uses it with its own quarter: the line-up's, the plan's, or the promotion's start date. A promotion line uses its own customer.
+- A save writes a new version. The older one stays with who, when and which file.
+- Costs page and the "Costs and reserves" button on the line-up: download, fill in, upload, check, save. A file for another quarter or customer is refused. The same file twice changes nothing.
+
+**Regression traps** — `test_only_the_shared_function_reads_the_table` fails when other code reads the table. `services/product_usage.py` only counts references. The downgrade refuses once a quarter's row, an older version or an empty value exists.
+
+**Changed on purpose** — Without saved values a plan line no longer gets exchange rate 1, 15% VAT, 10% reserve and 50% split: its sell-in, distributor net and reserves are empty. If only the promotion share is unknown the reservation total is known, but the budget ledger writes no entry.

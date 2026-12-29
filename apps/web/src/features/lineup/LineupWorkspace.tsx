@@ -54,7 +54,7 @@ export function LineupWorkspace() {
           productId={productId}
         />
       </ModuleDataSection>
-      <LineupPlanActionBar />
+      <LineupPlanActionBar slice={slice} newestShown={sliced.map((r) => r.period_start).sort().at(-1)} />
     </Box>
   );
 }

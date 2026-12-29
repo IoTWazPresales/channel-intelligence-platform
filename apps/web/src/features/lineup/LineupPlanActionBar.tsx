@@ -5,16 +5,25 @@ import { alpha, useTheme } from '@mui/material/styles';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 
+import { LineupValuesDialog } from '@/features/lineup/LineupValuesDialog';
 import { nextLineupQuarter } from '@/features/lineup/lineupQuarter';
 import { formatUnits, type ApplyNetRequirementResponse } from '@/features/lineup/lineupTypes';
+import type { LineupSlice } from '@/features/lineup/lineupViews';
 import { useLineupNetRequirement } from '@/features/lineup/useLineupNetRequirement';
 import { apiDownloadBlob, apiPost } from '@/lib/api';
 
-export function LineupPlanActionBar() {
+type Props = {
+  slice?: LineupSlice | null;
+  /** Start date of the newest quarter in the list. */
+  newestShown?: string;
+};
+
+export function LineupPlanActionBar({ slice = null, newestShown }: Props) {
   const theme = useTheme();
   const qc = useQueryClient();
   const [applyMsg, setApplyMsg] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [valuesOpen, setValuesOpen] = useState(false);
   const { periodStart: applyPeriodStart, periodLabel: applyPeriodLabel } = nextLineupQuarter();
   const applyBias = true;
 
@@ -70,6 +79,15 @@ export function LineupPlanActionBar() {
         <Typography sx={{ fontSize: '11px', color: alpha(theme.palette.text.primary, 0.6) }}>{applyMsg}</Typography>
       ) : null}
       <Stack direction="row" spacing={1} sx={{ ml: 'auto' }} flexWrap="wrap" useFlexGap>
+        <Button
+          size="small"
+          data-testid="lineup-values"
+          onClick={() => setValuesOpen(true)}
+          sx={{ textTransform: 'none', borderColor: 'divider', color: 'text.secondary' }}
+          variant="outlined"
+        >
+          Costs and reserves
+        </Button>
         <Button
           size="small"
           data-testid="lineup-net-calc"
@@ -140,6 +158,13 @@ export function LineupPlanActionBar() {
           {applyNetReq.isPending ? 'Applying…' : 'Apply'}
         </Button>
       </Stack>
+      {valuesOpen ? (
+        <LineupValuesDialog
+          periodStart={slice?.periodStart ?? newestShown}
+          customerId={slice?.customerId}
+          onClose={() => setValuesOpen(false)}
+        />
+      ) : null}
     </Box>
   );
 }

@@ -841,12 +841,13 @@ def test_po_reconciliation_pipeline_counts_remainder(db: Session, monkeypatch) -
     from datetime import datetime, timezone
 
     from app.models.commercial_lineup import CommercialLineupCase, CommercialLineupCasePo, CommercialLineupLine
+    from app.models.commercial_planner import CommercialSkuAssumption
     from app.models.dimensions import DimCustomer, DimProduct
     from app.services.commercial_planner import lineup_po_reconciliation as rec
 
     ev = rec.EV
     _create(db, DimProduct, DimCustomer, CommercialLineupCase, CommercialLineupCasePo, CommercialLineupLine,
-            rec.PurchaseOrder, rec.CommercialSkuAssumption, ev)
+            rec.PurchaseOrder, CommercialSkuAssumption, ev)
     db.add(DimProduct(id=3, sku="SKU-3", name="Product Three"))
     db.add(rec.PurchaseOrder(id=7, po_number_raw="PO-7", po_number_norm="PO-7"))
     case = CommercialLineupCase(id=1, commercial_status="po_issued", currency_code="ZAR", product_line="PC")

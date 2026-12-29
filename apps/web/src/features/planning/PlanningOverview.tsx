@@ -30,7 +30,7 @@ export function PlanningOverview() {
   const attentionCount = (missing > 0 ? 1 : 0) + (flagged > 0 ? 1 : 0);
   const rd = data?.readiness;
   const readinessRows: { label: string; ratio: number | null }[] = [
-    { label: 'SKU assumptions present', ratio: rd?.sku_assumptions_ratio ?? null },
+    { label: 'Costs or reserves present', ratio: rd?.sku_assumptions_ratio ?? null },
     { label: 'Customer terms resolved', ratio: rd?.customer_terms_ratio ?? null },
     { label: 'Distributor attribution', ratio: rd?.distributor_attribution_ratio ?? null },
     { label: 'Cost basis (controlled cost)', ratio: rd?.cost_basis_ratio ?? null },
@@ -128,7 +128,7 @@ export function PlanningOverview() {
               </Panel>
               <Panel
                 title="Readiness"
-                subtitle="Before a case can be committed: SKU assumptions, customer terms, distributor attribution, cost basis"
+                subtitle="Before a case can be committed: costs and reserves, customer terms, distributor attribution, cost basis"
               >
                 <Stack spacing={1.25}>
                   {readinessRows.map((row) => (
@@ -166,7 +166,7 @@ export function PlanningOverview() {
                 {missing ? (
                   <PanelRow
                     severity="warning"
-                    primary={`${fmtInt(missing)} Lineup lines missing SKU assumptions, terms or cost basis`}
+                    primary={`${fmtInt(missing)} line-up lines missing costs, reserves or terms`}
                     secondary={data?.captions.readiness_missing}
                     href="/commercial-planner"
                   />

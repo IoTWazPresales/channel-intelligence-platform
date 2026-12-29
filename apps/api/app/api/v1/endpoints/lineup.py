@@ -15,7 +15,6 @@ from app.core.security import get_current_user
 from app.models.dimensions import DimChannel, DimCustomer, DimProduct
 from app.models.lineup import FactLineupPlanItem, LineupPlanItemEvent
 from app.services.lineup.audit import record_lineup_approval_event
-from app.models.commercial_planner import CommercialSkuAssumption
 from app.services.lineup.bias_correction import volume_bias_by_bu
 from app.services.lineup.budget_position import build_budget_position
 from app.services.lineup.bulk import bulk_upsert_lineup_items
@@ -29,6 +28,12 @@ from app.services.lineup.net_requirement import (
     build_net_requirement_rows,
 )
 from app.services.lineup.profit_reservation import compute_profit_with_reservation
+from app.services.commercial_planner.quarter_values import (
+    RESERVATION_FIELDS,
+    load_values_async,
+    missing_fields,
+    quarter_of,
+)
 from app.services.lineup.reservation_terms import load_reservation_inputs
 from app.services.lineup.reporting_gate import (
     customer_is_reporting,
@@ -63,6 +68,8 @@ class BuilderEconomicsBody(BaseModel):
     target_srp_local: float | None = None
     promo_srp_local: float | None = None
     normal_price_share: float = Field(default=0.5, ge=0, le=1)
+    # The line-up's quarter. Without it only values saved with no quarter apply.
+    period_label: str | None = None
 
 
 class ApplyNetRequirementBody(BaseModel):
@@ -514,17 +521,15 @@ async def post_lineup_builder_economics(
 
     Q-002 interim: reservation derived from SKU ``reserve_total_pct`` (not explicit column).
     """
-    sku = (
-        await db.execute(
-            select(CommercialSkuAssumption).where(
-                CommercialSkuAssumption.product_id == int(body.product_id)
-            )
-        )
-    ).scalar_one_or_none()
-    if sku is None:
+    quarter = quarter_of(body.period_label)
+    if body.period_label and quarter is None:
+        raise HTTPException(status_code=400, detail="period_label must be a quarter such as 2026Q2")
+    book = await load_values_async(db, [body.product_id], customer_ids=[body.customer_id])
+    values = book.get(int(body.product_id), quarter, body.customer_id)
+    if values is None or missing_fields(values, RESERVATION_FIELDS):
+        when = f" for {quarter}" if quarter else ""
         raise HTTPException(
-            status_code=404,
-            detail="No commercial_sku_assumption for product - set PM bottom / reserve first",
+            status_code=404, detail=f"No reserve, VAT or exchange rate is saved for this product{when}."
         )
     srp = body.target_srp_local
     if srp is None or srp <= 0:
@@ -553,14 +558,14 @@ async def post_lineup_builder_economics(
         net_requirement_units=body.net_requirement_units,
         target_srp_local=float(srp),
         promo_srp_local=body.promo_srp_local,
-        controlled_cost_amount=float(sku.controlled_cost_amount),
-        reserve_total_pct=float(sku.reserve_total_pct),
-        promo_reserve_split_pct=float(sku.promo_reserve_split_pct),
+        controlled_cost_amount=values.controlled_cost_amount,
+        reserve_total_pct=values.reserve_total_pct,
+        promo_reserve_split_pct=values.promo_reserve_split_pct,
         customer_margin_pct=terms[0],
         customer_rebate_pct=terms[1],
         distributor_margin_pct=distributor_margin,
-        vat_rate_pct=float(sku.vat_rate_pct),
-        fx_plan_currency_per_cost_currency=float(sku.fx_plan_currency_per_cost_currency),
+        vat_rate_pct=values.vat_rate_pct,
+        fx_plan_currency_per_cost_currency=values.fx_plan_currency_per_cost_currency,
         normal_price_share=body.normal_price_share,
     )
 

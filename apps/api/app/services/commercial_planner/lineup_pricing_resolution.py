@@ -1,14 +1,14 @@
 """Resolve a lineup line's pricing chain from file evidence + trade-term fallbacks.
 
 Deterministic, DB-free. The parser supplies already-loaded fallback scalars (PM bottom,
-VAT, ROE, margins, rebate) from ``commercial_sku_assumption`` / ``commercial_customer_term`` /
+VAT, ROE, margins, rebate) from ``quarter_values`` / ``commercial_customer_term`` /
 ``commercial_distributor_term``; this module decides — per input — whether the file column
 value or the trade-term default is used, runs ``compute_lineup_pricing`` (backwards SRP -> DAP),
 and returns the calculator result plus a ``pricing_chain_json`` audit dict recording inputs,
 their provenance, evidence columns, outputs, flags, and the human explanation.
 
 Hard constraints:
-- PM bottom (``controlled_cost``) is read from ``commercial_sku_assumption`` only — never from
+- PM bottom (``controlled_cost``) comes from ``quarter_values`` only — never from
   the file, never written back to it.
 - File evidence (Actual DAP, Net price, etc.) is preserved for audit but never used as cost.
 """
@@ -23,6 +23,7 @@ from typing import Any
 # (e.g. 74_347 on a 94_999 SRP row) must be dropped before persistence.
 _MAX_WHOLE_NUMBER_PCT_EVIDENCE = 100.0
 
+from app.services.commercial_planner.quarter_values import NO_QUARTER, ProductValues
 from app.services.commercial_planner.lineup_pricing import (
     LineupPricingInputs,
     LineupPricingResult,
@@ -37,9 +38,9 @@ class LineupTradeTermDefaults:
     dealer_margin_pct: float | None = None  # commercial_customer_term.customer_margin_pct
     rebate_pct: float | None = None  # commercial_customer_term.customer_rebate_pct
     distributor_margin_pct: float | None = None  # commercial_distributor_term.distributor_margin_pct
-    vat_rate_pct: float | None = None  # commercial_sku_assumption.vat_rate_pct
-    roe_local_per_cost_currency: float | None = None  # commercial_sku_assumption.fx_plan_currency_per_cost_currency
-    controlled_cost_amount: float | None = None  # commercial_sku_assumption.controlled_cost_amount
+    vat_rate_pct: float | None = None  # quarter_values: vat_rate_pct
+    roe_local_per_cost_currency: float | None = None  # quarter_values: fx_plan_currency_per_cost_currency
+    controlled_cost_amount: float | None = None  # quarter_values: controlled_cost_amount
 
 
 @dataclass(frozen=True)
@@ -144,8 +145,13 @@ def resolve_lineup_pricing(
         controlled_cost_amount=defaults.controlled_cost_amount,
         quantity_units=quantity_units,
     )
-    result = compute_lineup_pricing(inputs)
+    return _resolution(inputs, sources, {k: v for k, v in (evidence or {}).items() if v is not None})
 
+
+def _resolution(
+    inputs: LineupPricingInputs, sources: dict[str, str], evidence: dict[str, Any]
+) -> LineupPricingResolution:
+    result = compute_lineup_pricing(inputs)
     pricing_chain: dict[str, Any] = {
         "inputs": {
             "srp_inc_vat_local": inputs.srp_inc_vat_local,
@@ -169,9 +175,43 @@ def resolve_lineup_pricing(
             "calc_profit_per_unit": result.calc_profit_per_unit,
             "calc_profit_total": result.calc_profit_total,
         },
-        "evidence": {k: v for k, v in (evidence or {}).items() if v is not None},
+        "evidence": evidence,
         "flags": result.flags,
         "explanation": result.explanation,
     }
 
     return LineupPricingResolution(result=result, pricing_chain=pricing_chain, flags=result.flags)
+
+
+# chain input -> the value that may replace it
+_FROM_QUARTER_VALUES = {
+    "vat_rate_pct": "vat_rate_pct",
+    "roe_local_per_cost_currency": "fx_plan_currency_per_cost_currency",
+    "controlled_cost_amount": "controlled_cost_amount",
+}
+
+
+def reprice_with_quarter_values(
+    chain: dict[str, Any] | None, values: ProductValues | None
+) -> LineupPricingResolution | None:
+    """A stored line priced again with the values saved for its own quarter.
+
+    None when the quarter has no cost, VAT or exchange rate of its own: the stored result stands.
+    An input that came from the line-up file is kept.
+    """
+    stored = chain.get("inputs") if isinstance(chain, dict) else None
+    if values is None or not isinstance(stored, dict):
+        return None
+    sources = dict(chain.get("sources") or {})
+    inputs = {name: stored.get(name) for name in LineupPricingInputs.__dataclass_fields__}
+    changed = False
+    for name, value_name in _FROM_QUARTER_VALUES.items():
+        source = values.sources.get(value_name)
+        if source in (None, NO_QUARTER) or sources.get(name) == "file":
+            continue
+        inputs[name] = getattr(values, value_name)
+        sources[name] = "quarter_values"
+        changed = True
+    if not changed:
+        return None
+    return _resolution(LineupPricingInputs(**inputs), sources, dict(chain.get("evidence") or {}))

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { budgetUse, reservationText, skuGapsHref, type ReservationCoverage } from './reservation';
+import { budgetUse, reservationText, type ReservationCoverage } from './reservation';
 
 const coverage = (over: Partial<ReservationCoverage> = {}): ReservationCoverage => ({
   status: 'partial',
@@ -40,10 +40,9 @@ describe('planned reservation wording', () => {
     expect(text).toContain('Different margins for 47: One 7%, Two 5.5%.');
   });
 
-  it('counts the items that only need a SKU assumption', () => {
+  it('counts the items that miss a reserve, VAT or exchange rate', () => {
     const data = { reservation_status: 'partial' as const, reservation_coverage: coverage({ skipped: [{ reason: 'missing_sku_assumption', items: 139, units: 1 }] }) };
     expect(budgetUse(data, '2026Q2').missingSku).toBe(139);
     expect(budgetUse(undefined, '2026Q2').missingSku).toBe(0);
-    expect(skuGapsHref('2026Q2')).toBe('/costs?quarter=2026Q2');
   });
 });

@@ -110,7 +110,7 @@ function CustomerTermsEditor() {
     <FundingChrome>
       <Alert severity="info" sx={{ mt: 2, mb: 2 }} data-testid="customer-terms-steward-guide">
         The planner&apos;s budget reservation uses each customer&apos;s and distributor&apos;s own terms. There is no
-        company-wide default: an item without terms is left out and named. SKU assumptions are on Commercial planner.
+        company-wide default: an item without terms is left out and named. Costs and reserves are on the Costs page.
       </Alert>
       <Box sx={{ mb: 3 }}>
         <TermProposalsPanel />
@@ -132,11 +132,11 @@ function CustomerTermsEditor() {
         />
         <Button
           component={NextLink}
-          href="/commercial-planner"
+          href="/costs"
           variant="outlined"
           data-testid="customer-terms-sku-assumptions"
         >
-          Open SKU assumptions
+          Open costs and reserves
         </Button>
         <Button variant="contained" onClick={openAdd} data-testid="customer-terms-steward-add">
           Add terms

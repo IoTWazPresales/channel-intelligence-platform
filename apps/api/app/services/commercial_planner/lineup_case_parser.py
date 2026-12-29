@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from collections.abc import Callable
 from typing import Any
 
 import pandas as pd
@@ -23,7 +24,6 @@ from app.models.commercial_lineup import CommercialLineupCase, CommercialLineupL
 from app.models.commercial_planner import (
     CommercialCustomerTerm,
     CommercialDistributorTerm,
-    CommercialSkuAssumption,
 )
 from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
 from app.models.ingestion import ImportJob, ImportTemplate, SourceDefinition
@@ -43,6 +43,11 @@ from app.services.commercial_planner.lineup_pricing_resolution import (
     LineupTradeTermDefaults,
     resolve_lineup_pricing,
     sanitize_pct_evidence,
+)
+from app.services.commercial_planner.quarter_values import (
+    ProductValues,
+    load_values_async,
+    quarter_of,
 )
 from app.services.commercial_planner.lineup_case_supersession import (
     decide_replacement_supersession,
@@ -186,13 +191,14 @@ def _build_distributor_map(distributors: list[DimDistributor]) -> dict[str, DimD
 def _resolve_pricing_for_row_dict(
     rd: dict[str, Any],
     *,
-    sku_assumptions: dict[int, CommercialSkuAssumption],
+    sku_values: Callable[[int | None, int | None], ProductValues | None],
     customer_terms: dict[int, CommercialCustomerTerm],
     distributor_terms: dict[int, CommercialDistributorTerm],
     fallback_vat_rate_pct: float | None = None,
 ) -> tuple[float | None, float | None, dict[str, Any] | None, list[str]]:
     """Run the backwards SRP -> DAP calculator for one parsed row.
 
+    ``sku_values(product_id, customer_id)``: the product's values for the line-up's quarter.
     Uses file evidence first, then trade-term / sku-assumption fallbacks. VAT with neither a file
     nor a SKU rate takes ``fallback_vat_rate_pct`` (the case country's rate, or the tenant rate
     when the case names no country); with none of these the row is not priced. Returns
@@ -207,7 +213,7 @@ def _resolve_pricing_for_row_dict(
     customer_id = rd.get("customer_id")
     distributor_id = rd.get("distributor_id")
 
-    assumption = sku_assumptions.get(product_id) if product_id is not None else None
+    values = sku_values(product_id, customer_id)
     cust_term = customer_terms.get(customer_id) if customer_id is not None else None
     dist_term = distributor_terms.get(distributor_id) if distributor_id is not None else None
 
@@ -216,14 +222,12 @@ def _resolve_pricing_for_row_dict(
         rebate_pct=float(cust_term.customer_rebate_pct) if cust_term else None,
         distributor_margin_pct=float(dist_term.distributor_margin_pct) if dist_term else None,
         vat_rate_pct=(
-            float(assumption.vat_rate_pct)
-            if assumption is not None and assumption.vat_rate_pct is not None
+            values.vat_rate_pct
+            if values is not None and values.vat_rate_pct is not None
             else fallback_vat_rate_pct
         ),
-        roe_local_per_cost_currency=(
-            float(assumption.fx_plan_currency_per_cost_currency) if assumption else None
-        ),
-        controlled_cost_amount=float(assumption.controlled_cost_amount) if assumption else None,
+        roe_local_per_cost_currency=values.fx_plan_currency_per_cost_currency if values else None,
+        controlled_cost_amount=values.controlled_cost_amount if values else None,
     )
 
     resolution = resolve_lineup_pricing(
@@ -677,10 +681,15 @@ async def parse_current_lineup_file(
             )
             await db.flush()
 
-        # Trade-term / sku-assumption fallback maps for backwards pricing (one query each).
-        sku_assumptions = {
-            a.product_id: a for a in (await db.execute(select(CommercialSkuAssumption))).scalars().all()
-        }
+        # Reporting period (label x month columns); also says which quarter's values apply.
+        inferred_start, period_flags = infer_period_start(case.period_label, header_cols)
+        quarter = quarter_of(case.period_label, case.inferred_period_start or inferred_start)
+        # Trade-term / cost and reserve fallbacks for backwards pricing (one query each).
+        book = await load_values_async(
+            db,
+            {rd.get("product_id") for rd in row_dicts},
+            customer_ids={rd.get("customer_id") for rd in row_dicts},
+        )
         customer_terms = {
             t.customer_id: t for t in (await db.execute(select(CommercialCustomerTerm))).scalars().all()
         }
@@ -695,7 +704,7 @@ async def parse_current_lineup_file(
             diag = list(rd.get("diagnostic_codes") or [])
             calc_dap, calc_profit, pricing_chain, pricing_flags = _resolve_pricing_for_row_dict(
                 rd,
-                sku_assumptions=sku_assumptions,
+                sku_values=lambda product_id, customer_id: book.get(product_id, quarter, customer_id),
                 customer_terms=customer_terms,
                 distributor_terms=distributor_terms,
                 fallback_vat_rate_pct=case_vat_rate_pct,
@@ -747,9 +756,8 @@ async def parse_current_lineup_file(
 
         await db.flush()
 
-        # Infer reporting period (label x month columns) and product line (catalogue majority,
-        # filename fallback); never overwrite a value a steward already set on the case.
-        inferred_start, period_flags = infer_period_start(case.period_label, header_cols)
+        # Reporting period and product line (catalogue majority, filename fallback); never
+        # overwrite a value a steward already set on the case.
         if inferred_start is not None and case.inferred_period_start is None:
             case.inferred_period_start = inferred_start
         if period_flags:

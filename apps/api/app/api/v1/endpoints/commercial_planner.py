@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import asdict
 from datetime import date, datetime, timezone
 
 from typing import Any, Literal
@@ -29,7 +30,6 @@ from app.models.commercial_planner import (
     CommercialDistributorTerm,
     CommercialPlan,
     CommercialPlanLine,
-    CommercialSkuAssumption,
 )
 from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
 from app.models.fact_demand_forecast import FactDemandForecast
@@ -40,6 +40,21 @@ from app.models.purchase_order import PurchaseOrder
 from app.services.commercial_planner.calculator import CommercialCalcInputs, compute_line_economics
 from app.services.profit_definition import compute_profit, profit_payload
 from app.services.commercial_tenant_profile import vat_rate_for_data
+from app.services.commercial_planner.lineup_pricing_resolution import reprice_with_quarter_values
+from app.services.commercial_planner.quarter_values import (
+    COST_FIELDS,
+    VALUE_FIELDS,
+    ProductValues,
+    ValuesChanged,
+    current_row,
+    current_row_for,
+    list_rows,
+    list_uploads,
+    load_values_async,
+    quarter_of,
+    save_versions,
+    supersede,
+)
 from app.services.commercial_planner.economics_trust import (
     classify_line_economics_trust,
     plan_trust_from_line_tiers,
@@ -159,15 +174,11 @@ from app.services.commercial_planner.read_model import (
     product_specs_from_json,
     specs_json_flat_string_map,
 )
-from app.services.commercial_planner.lineup_period_canonical import normalize_period_label
-from app.services.commercial_planner.sku_assumption_gaps import (
-    lineup_quarters,
-    missing_products_csv,
-)
+from app.services.commercial_planner.sku_assumption_gaps import lineup_quarters, quarter_file
 from app.services.commercial_planner.sku_economics_import import (
-    apply_sku_economics_import,
-    build_template_csv,
-    preview_sku_economics_import,
+    PreviewOutdated,
+    preview_upload,
+    save_upload,
 )
 from app.services.commercial_planner.term_proposals import build_term_proposals
 from app.services.commercial_planner.suggestions import (
@@ -187,51 +198,6 @@ async def _require_commercial_planner_enabled() -> None:
 router = APIRouter(dependencies=[Depends(_require_commercial_planner_enabled)])
 
 ALLOWED_PLAN_STATUSES = {"draft", "review", "approved", "published"}
-
-
-def _coerce_float(v) -> float | None:
-    if v is None:
-        return None
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return None
-
-
-def _sku_assumption_invalid_controlled_cost(sku: CommercialSkuAssumption | None) -> bool:
-    if sku is None:
-        return False
-    v = _coerce_float(sku.controlled_cost_amount)
-    return v is None or v <= 0
-
-
-def _sku_assumption_invalid_fx(sku: CommercialSkuAssumption | None) -> bool:
-    if sku is None:
-        return False
-    v = _coerce_float(sku.fx_plan_currency_per_cost_currency)
-    return v is None or v <= 0
-
-
-def _sku_assumption_invalid_vat(sku: CommercialSkuAssumption | None) -> bool:
-    """VAT stored as decimal fraction (e.g. 0.15); values outside [0, 1] are treated as invalid for readiness."""
-    if sku is None:
-        return False
-    v = _coerce_float(sku.vat_rate_pct)
-    if v is None:
-        return True
-    return v < 0 or v > 1.0
-
-
-def _sku_assumption_invalid_reserve(sku: CommercialSkuAssumption | None) -> bool:
-    if sku is None:
-        return False
-    rt = _coerce_float(sku.reserve_total_pct)
-    ps = _coerce_float(sku.promo_reserve_split_pct)
-    if rt is None or ps is None:
-        return True
-    if rt < 0 or rt > 1.0 or ps < 0 or ps > 1.0:
-        return True
-    return False
 
 
 from app.services.commercial_planner.plan_readiness import (
@@ -406,6 +372,21 @@ def _line_payload(
     return out
 
 
+def _sku_value_args(values: ProductValues | None) -> dict[str, Any]:
+    v = values or ProductValues(product_id=0)
+    return {
+        "sku_vat_rate_pct": v.vat_rate_pct,
+        "sku_fx_plan_currency_per_cost_currency": v.fx_plan_currency_per_cost_currency,
+        "sku_reserve_total_pct": v.reserve_total_pct,
+        "sku_promo_reserve_split_pct": v.promo_reserve_split_pct,
+        "sku_controlled_cost_amount": v.controlled_cost_amount,
+        "sku_controlled_cost_currency_code": v.controlled_cost_currency_code,
+        "sku_landed_cost_amount": v.landed_cost_amount,
+        "join_sku_assumption_present": values is not None,
+        "sku_value_sources": v.sources,
+    }
+
+
 async def _line_payload_for_row(db: AsyncSession, line: CommercialPlanLine) -> dict:
     r = (
         await db.execute(
@@ -429,13 +410,7 @@ async def _line_payload_for_row(db: AsyncSession, line: CommercialPlanLine) -> d
                 CommercialCustomerTerm.customer_margin_pct,
                 CommercialCustomerTerm.customer_rebate_pct,
                 CommercialDistributorTerm.distributor_margin_pct,
-                CommercialSkuAssumption.vat_rate_pct,
-                CommercialSkuAssumption.fx_plan_currency_per_cost_currency,
-                CommercialSkuAssumption.reserve_total_pct,
-                CommercialSkuAssumption.promo_reserve_split_pct,
-                CommercialSkuAssumption.controlled_cost_amount,
-                CommercialSkuAssumption.controlled_cost_currency_code,
-                CommercialSkuAssumption.landed_cost_amount,
+                CommercialPlan.period_start,
             )
             .select_from(CommercialPlanLine)
             .join(DimCustomer, DimCustomer.id == CommercialPlanLine.customer_id)
@@ -443,7 +418,7 @@ async def _line_payload_for_row(db: AsyncSession, line: CommercialPlanLine) -> d
             .join(DimProduct, DimProduct.id == CommercialPlanLine.product_id)
             .outerjoin(CommercialCustomerTerm, CommercialCustomerTerm.customer_id == CommercialPlanLine.customer_id)
             .outerjoin(CommercialDistributorTerm, CommercialDistributorTerm.distributor_id == CommercialPlanLine.distributor_id)
-            .outerjoin(CommercialSkuAssumption, CommercialSkuAssumption.product_id == CommercialPlanLine.product_id)
+            .join(CommercialPlan, CommercialPlan.id == CommercialPlanLine.commercial_plan_id)
             .where(CommercialPlanLine.id == line.id)
         )
     ).one_or_none()
@@ -469,37 +444,28 @@ async def _line_payload_for_row(db: AsyncSession, line: CommercialPlanLine) -> d
         ct_margin,
         ct_rebate,
         dt_margin,
-        sa_vat,
-        sa_fx,
-        sa_reserve,
-        sa_pr,
-        sa_cc,
-        sa_ccy,
-        sa_landed,
+        plan_start,
     ) = r
+    quarter = quarter_of(start=plan_start)
+    book = await load_values_async(db, [line.product_id], customer_ids=[line.customer_id])
+    values = book.get(line.product_id, quarter, line.customer_id)
     read_ext = plan_line_read_model_extensions(
         line,
         specs_json if isinstance(specs_json, dict) else None,
         customer_margin_pct=float(ct_margin) if ct_margin is not None else None,
         customer_rebate_pct=float(ct_rebate) if ct_rebate is not None else None,
         distributor_margin_pct=float(dt_margin) if dt_margin is not None else None,
-        sku_vat_rate_pct=float(sa_vat) if sa_vat is not None else None,
-        sku_fx_plan_currency_per_cost_currency=float(sa_fx) if sa_fx is not None else None,
-        sku_reserve_total_pct=float(sa_reserve) if sa_reserve is not None else None,
-        sku_promo_reserve_split_pct=float(sa_pr) if sa_pr is not None else None,
-        sku_controlled_cost_amount=float(sa_cc) if sa_cc is not None else None,
-        sku_controlled_cost_currency_code=str(sa_ccy).strip() if sa_ccy is not None else None,
-        sku_landed_cost_amount=float(sa_landed) if sa_landed is not None else None,
+        **_sku_value_args(values),
         join_customer_term_present=ct_margin is not None,
         join_distributor_term_present=dt_margin is not None,
-        join_sku_assumption_present=sa_cc is not None,
         distributor_code=dc,
         fallback_vat_rate_pct=(
             await _plan_vat_fallback(db, line.commercial_plan_id)
-            if line.override_vat_rate_pct is None and sa_vat is None
+            if line.override_vat_rate_pct is None and (values is None or values.vat_rate_pct is None)
             else None
         ),
     )
+    read_ext["sku_values"] = book.describe(line.product_id, quarter, line.customer_id)
     return _line_payload(
         line,
         customer_code=cc,
@@ -534,9 +500,14 @@ async def _resolve_terms_and_calc(
     db: AsyncSession,
     line: CommercialPlanLine,
     *,
+    sku: ProductValues | None,
     unassigned_distributor_id: int | None = None,
     fallback_vat_rate_pct: float | None = None,
 ) -> tuple[dict, list[str]]:
+    """Calculate one line. ``sku``: the values of its product for the plan's quarter and its customer.
+
+    A value that is not known stays empty, and so does every amount that needs it.
+    """
     missing: list[str] = []
     cterm = (
         await db.execute(select(CommercialCustomerTerm).where(CommercialCustomerTerm.customer_id == line.customer_id))
@@ -546,9 +517,6 @@ async def _resolve_terms_and_calc(
             select(CommercialDistributorTerm).where(CommercialDistributorTerm.distributor_id == line.distributor_id)
         )
     ).scalars().first()
-    sku = (
-        await db.execute(select(CommercialSkuAssumption).where(CommercialSkuAssumption.product_id == line.product_id))
-    ).scalars().first()
     if cterm is None:
         missing.append("missing_customer_term")
     if dterm is None:
@@ -557,18 +525,12 @@ async def _resolve_terms_and_calc(
         missing.append("missing_sku_assumption")
     if unassigned_distributor_id is not None and line.distributor_id == unassigned_distributor_id:
         missing.append("unassigned_distributor_placeholder")
-    if sku is None and line.override_fx_plan_currency_per_cost_currency is None:
-        missing.append("economics_placeholder_fx_without_sku")
     if line.override_vat_rate_pct is not None:
         vat_rate_pct: float | None = float(line.override_vat_rate_pct)
     elif sku is not None and sku.vat_rate_pct is not None:
-        vat_rate_pct = float(sku.vat_rate_pct)
+        vat_rate_pct = sku.vat_rate_pct
     else:
         vat_rate_pct = fallback_vat_rate_pct
-    if sku is None and (
-        line.override_reserve_total_pct is None or line.override_promo_reserve_split_pct is None
-    ):
-        missing.append("economics_placeholder_reserves_without_sku")
     if vat_rate_pct is None:
         missing.append("vat_rate_not_configured")
         not_priced = {
@@ -590,26 +552,28 @@ async def _resolve_terms_and_calc(
         }
         return payload, payload["calc_flags"]
 
+    def value(override: Any, name: str) -> float | None:
+        if override is not None:
+            return float(override)
+        return getattr(sku, name) if sku is not None else None
+
     inp = CommercialCalcInputs(
         target_units=float(line.target_units),
         target_srp_local=float(line.target_srp_local),
         promo_srp_local=float(line.promo_srp_local) if line.promo_srp_local is not None else None,
         promo_mix_pct=float(line.promo_mix_pct),
-        fx_plan_currency_per_cost_currency=float(
-            line.override_fx_plan_currency_per_cost_currency
-            or (sku.fx_plan_currency_per_cost_currency if sku else 1.0)
+        fx_plan_currency_per_cost_currency=value(
+            line.override_fx_plan_currency_per_cost_currency, "fx_plan_currency_per_cost_currency"
         ),
         vat_rate_pct=vat_rate_pct,
-        controlled_cost_amount=float(line.override_controlled_cost_amount or (sku.controlled_cost_amount if sku else 0.0)),
+        controlled_cost_amount=value(line.override_controlled_cost_amount, "controlled_cost_amount"),
         customer_margin_pct=float(line.override_customer_margin_pct or (cterm.customer_margin_pct if cterm else 0.0)),
         customer_rebate_pct=float(line.override_customer_rebate_pct or (cterm.customer_rebate_pct if cterm else 0.0)),
         distributor_margin_pct=float(
             line.override_distributor_margin_pct or (dterm.distributor_margin_pct if dterm else 0.0)
         ),
-        reserve_total_pct=float(line.override_reserve_total_pct or (sku.reserve_total_pct if sku else 0.10)),
-        promo_reserve_split_pct=float(
-            line.override_promo_reserve_split_pct or (sku.promo_reserve_split_pct if sku else 0.50)
-        ),
+        reserve_total_pct=value(line.override_reserve_total_pct, "reserve_total_pct"),
+        promo_reserve_split_pct=value(line.override_promo_reserve_split_pct, "promo_reserve_split_pct"),
     )
     calc = compute_line_economics(inp)
     if line.override_controlled_cost_amount is not None:
@@ -782,25 +746,22 @@ async def list_plan_lines(plan_id: int, db: AsyncSession = Depends(get_db)):
                 CommercialCustomerTerm.customer_margin_pct.label("row_ct_margin"),
                 CommercialCustomerTerm.customer_rebate_pct.label("row_ct_rebate"),
                 CommercialDistributorTerm.distributor_margin_pct.label("row_dt_margin"),
-                CommercialSkuAssumption.vat_rate_pct.label("row_sa_vat"),
-                CommercialSkuAssumption.fx_plan_currency_per_cost_currency.label("row_sa_fx"),
-                CommercialSkuAssumption.reserve_total_pct.label("row_sa_reserve"),
-                CommercialSkuAssumption.promo_reserve_split_pct.label("row_sa_pr"),
-                CommercialSkuAssumption.controlled_cost_amount.label("row_sa_cc"),
-                CommercialSkuAssumption.controlled_cost_currency_code.label("row_sa_ccy"),
-                CommercialSkuAssumption.landed_cost_amount.label("row_sa_landed"),
             )
             .join(DimCustomer, DimCustomer.id == CommercialPlanLine.customer_id)
             .join(DimDistributor, DimDistributor.id == CommercialPlanLine.distributor_id)
             .join(DimProduct, DimProduct.id == CommercialPlanLine.product_id)
             .outerjoin(CommercialCustomerTerm, CommercialCustomerTerm.customer_id == CommercialPlanLine.customer_id)
             .outerjoin(CommercialDistributorTerm, CommercialDistributorTerm.distributor_id == CommercialPlanLine.distributor_id)
-            .outerjoin(CommercialSkuAssumption, CommercialSkuAssumption.product_id == CommercialPlanLine.product_id)
             .where(CommercialPlanLine.commercial_plan_id == plan_id)
             .order_by(CommercialPlanLine.id)
         )
     ).all()
     plan_vat = await _plan_vat_fallback(db, plan_id)
+    plan = await db.get(CommercialPlan, plan_id)
+    quarter = quarter_of(start=plan.period_start) if plan is not None else None
+    book = await load_values_async(
+        db, {r[0].product_id for r in rows}, customer_ids={r[0].customer_id for r in rows}
+    )
     out = []
     for (
         line,
@@ -823,13 +784,6 @@ async def list_plan_lines(plan_id: int, db: AsyncSession = Depends(get_db)):
         ct_margin,
         ct_rebate,
         dt_margin,
-        sa_vat,
-        sa_fx,
-        sa_reserve,
-        sa_pr,
-        sa_cc,
-        sa_ccy,
-        sa_landed,
     ) in rows:
         read_ext = plan_line_read_model_extensions(
             line,
@@ -837,19 +791,13 @@ async def list_plan_lines(plan_id: int, db: AsyncSession = Depends(get_db)):
             customer_margin_pct=float(ct_margin) if ct_margin is not None else None,
             customer_rebate_pct=float(ct_rebate) if ct_rebate is not None else None,
             distributor_margin_pct=float(dt_margin) if dt_margin is not None else None,
-            sku_vat_rate_pct=float(sa_vat) if sa_vat is not None else None,
-            sku_fx_plan_currency_per_cost_currency=float(sa_fx) if sa_fx is not None else None,
-            sku_reserve_total_pct=float(sa_reserve) if sa_reserve is not None else None,
-            sku_promo_reserve_split_pct=float(sa_pr) if sa_pr is not None else None,
-            sku_controlled_cost_amount=float(sa_cc) if sa_cc is not None else None,
-            sku_controlled_cost_currency_code=str(sa_ccy).strip() if sa_ccy is not None else None,
-            sku_landed_cost_amount=float(sa_landed) if sa_landed is not None else None,
+            **_sku_value_args(book.get(line.product_id, quarter, line.customer_id)),
             join_customer_term_present=ct_margin is not None,
             join_distributor_term_present=dt_margin is not None,
-            join_sku_assumption_present=sa_cc is not None,
             distributor_code=dc,
             fallback_vat_rate_pct=plan_vat,
         )
+        read_ext["sku_values"] = book.describe(line.product_id, quarter, line.customer_id)
         out.append(
             _line_payload(
                 line,
@@ -950,9 +898,18 @@ async def recalculate_plan(plan_id: int, db: AsyncSession = Depends(get_db)):
     unassigned_id = await get_unassigned_distributor_id(db)
     plan_vat = await _plan_vat_fallback(db, plan_id)
     line_trust_rows: list[tuple[int, list[str], str]] = []
+    plan = await db.get(CommercialPlan, plan_id)
+    quarter = quarter_of(start=plan.period_start) if plan is not None else None
+    book = await load_values_async(
+        db, {r.product_id for r in rows}, customer_ids={r.customer_id for r in rows}
+    )
     for row in rows:
         payload, flags = await _resolve_terms_and_calc(
-            db, row, unassigned_distributor_id=unassigned_id, fallback_vat_rate_pct=plan_vat
+            db,
+            row,
+            sku=book.get(row.product_id, quarter, row.customer_id),
+            unassigned_distributor_id=unassigned_id,
+            fallback_vat_rate_pct=plan_vat,
         )
         for k, v in payload.items():
             setattr(row, k, v)
@@ -1478,26 +1435,30 @@ class DistributorTermPatch(BaseModel):
     distributor_margin_pct: float | None = Field(default=None, ge=0.0, le=0.92)
 
 
-class SkuAssumptionCreate(BaseModel):
-    product_id: int
-    controlled_cost_amount: float = Field(gt=0)
-    controlled_cost_currency_code: str = Field(default="USD", min_length=3, max_length=8)
-    landed_cost_amount: float | None = Field(default=None, gt=0)
-    vat_rate_pct: float = Field(ge=0.0, le=1.0)
-    fx_plan_currency_per_cost_currency: float = Field(gt=0)
-    reserve_total_pct: float = Field(ge=0.0, le=1.0)
-    promo_reserve_split_pct: float = Field(ge=0.0, le=1.0)
+_MAX_VALUES_FILE = 10 * 1024 * 1024
 
 
-class SkuAssumptionPatch(BaseModel):
+class SkuValues(BaseModel):
+    """Cost and reserve values. An empty one is unknown."""
+
     controlled_cost_amount: float | None = Field(default=None, gt=0)
-    controlled_cost_currency_code: str | None = Field(default=None, min_length=3, max_length=8)
-    # Null clears it (not recorded). Never folded into the margin.
+    controlled_cost_currency_code: str | None = Field(default=None, pattern=r"^[A-Za-z]{3}$")
+    # Never folded into the margin.
     landed_cost_amount: float | None = Field(default=None, gt=0)
     vat_rate_pct: float | None = Field(default=None, ge=0.0, le=1.0)
     fx_plan_currency_per_cost_currency: float | None = Field(default=None, gt=0)
     reserve_total_pct: float | None = Field(default=None, ge=0.0, le=1.0)
     promo_reserve_split_pct: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class SkuAssumptionCreate(SkuValues):
+    product_id: int
+    period_label: str
+    customer_id: int | None = None
+
+
+class SkuAssumptionPatch(SkuValues):
+    """Fields left out keep their value. A null empties one."""
 
 
 def _customer_term_json(row: CommercialCustomerTerm, customer_code: str, customer_name: str) -> dict:
@@ -1523,20 +1484,34 @@ def _distributor_term_json(row: CommercialDistributorTerm, distributor_code: str
     }
 
 
-def _sku_assumption_json(row: CommercialSkuAssumption, sku: str, product_name: str) -> dict:
-    return {
-        "id": row.id,
-        "product_id": row.product_id,
-        "product_sku": sku,
-        "product_name": product_name,
-        "controlled_cost_amount": float(row.controlled_cost_amount),
-        "controlled_cost_currency_code": str(row.controlled_cost_currency_code or "USD").strip(),
-        "landed_cost_amount": float(row.landed_cost_amount) if row.landed_cost_amount is not None else None,
-        "vat_rate_pct": float(row.vat_rate_pct),
-        "fx_plan_currency_per_cost_currency": float(row.fx_plan_currency_per_cost_currency),
-        "reserve_total_pct": float(row.reserve_total_pct),
-        "promo_reserve_split_pct": float(row.promo_reserve_split_pct),
-    }
+def _quarter_or_400(period_label: str) -> str:
+    quarter = quarter_of(period_label)
+    if quarter is None:
+        raise HTTPException(status_code=400, detail="period_label must be a quarter such as 2026Q2")
+    return quarter
+
+
+def _saved_by(user: dict) -> str:
+    return str(user.get("email") or user.get("display_name") or user.get("id") or "").strip() or "unknown"
+
+
+async def _save_sku_values(db: AsyncSession, row: dict[str, Any], user: dict) -> dict:
+    """Save one new version and return it as stored."""
+    currency = (row.get("controlled_cost_currency_code") or "").strip().upper() or None
+    row["controlled_cost_currency_code"] = currency
+    if currency is None and any(row.get(f) is not None for f in COST_FIELDS):
+        raise HTTPException(status_code=400, detail="Give the currency of the cost and exchange rate.")
+    if all(row.get(f) is None for f in VALUE_FIELDS):
+        raise HTTPException(status_code=400, detail="Give at least one value.")
+    try:
+        ids = await db.run_sync(lambda sync: save_versions(sync, [row], saved_by=_saved_by(user)))
+        await db.commit()
+    except (ValuesChanged, IntegrityError):
+        await db.rollback()
+        raise HTTPException(
+            status_code=409, detail="These values were changed by someone else. Load them again."
+        ) from None
+    return (await db.run_sync(lambda sync: list_rows(sync, row_id=ids[0])))[0]
 
 
 @router.get("/term-proposals")
@@ -1706,149 +1681,202 @@ async def delete_distributor_term(term_id: int, db: AsyncSession = Depends(get_d
     return Response(status_code=204)
 
 
-@router.get("/sku-assumptions/import-template")
-async def sku_economics_import_template():
-    return Response(
-        content=build_template_csv().encode("utf-8"),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="sku_economics_template.csv"'},
-    )
-
-
-@router.get("/sku-assumptions/lineup-gaps")
-async def sku_assumption_lineup_gaps(db: AsyncSession = Depends(get_db)):
-    """Quarters with a line-up, and how many of their products have no SKU assumption."""
+@router.get("/sku-assumptions/quarters")
+async def sku_values_quarters(db: AsyncSession = Depends(get_db)):
+    """Quarters with a line-up, their customers, and how many products still miss a value."""
     return {"quarters": await db.run_sync(lineup_quarters)}
 
 
-@router.get("/sku-assumptions/lineup-gaps.csv")
-async def sku_assumption_lineup_gaps_csv(
+@router.get("/sku-assumptions/uploads")
+async def sku_values_uploads(
     period_label: str = Query(min_length=1, max_length=32),
+    customer_id: int | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Who saved values for the quarter, when and from which file."""
+    quarter = _quarter_or_400(period_label)
+    return {
+        "uploads": await db.run_sync(
+            lambda sync: list_uploads(sync, quarter=quarter, customer_id=customer_id)
+        )
+    }
+
+
+@router.get("/sku-assumptions/quarter-file")
+async def sku_values_quarter_file(
+    period_label: str = Query(min_length=1, max_length=32),
+    customer_id: int | None = Query(default=None),
+    products: Literal["missing", "all"] = Query(default="missing"),
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(get_current_user),
 ):
-    """Those products in the import's own columns, to fill in and upload."""
-    quarter = normalize_period_label(period_label)
-    if quarter is None or not re.fullmatch(r"\d{4}Q[1-4]", quarter):
-        raise HTTPException(status_code=400, detail="period_label must be a quarter such as 2026Q2")
+    """The quarter's line-up products as an Excel file to fill in and upload."""
+    quarter = _quarter_or_400(period_label)
+    if customer_id is not None and await db.get(DimCustomer, customer_id) is None:
+        raise HTTPException(status_code=404, detail="Customer not found")
     tenant_id = tenant_id_from_user(user)
-    text_out = await db.run_sync(
-        lambda sync: missing_products_csv(sync, period_label=quarter, tenant_id=tenant_id)
+    content = await db.run_sync(
+        lambda sync: quarter_file(
+            sync,
+            quarter=quarter,
+            tenant_id=tenant_id,
+            customer_id=customer_id,
+            only_missing=products == "missing",
+        )
     )
+    whose = f"_customer_{customer_id}" if customer_id is not None else ""
     return Response(
-        content=text_out.encode("utf-8"),
-        media_type="text/csv; charset=utf-8",
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
-            "Content-Disposition": f'attachment; filename="sku_assumptions_missing_{quarter}.csv"'
+            "Content-Disposition": f'attachment; filename="costs_and_reserves_{quarter}{whose}_{products}.xlsx"'
         },
     )
 
 
+async def _upload_content(file: UploadFile) -> bytes:
+    content = await file.read(_MAX_VALUES_FILE + 1)
+    if len(content) > _MAX_VALUES_FILE:
+        raise HTTPException(status_code=413, detail="The file is larger than 10 MB.")
+    return content
+
+
 @router.post("/sku-assumptions/import-preview")
-async def sku_economics_import_preview(file: UploadFile = File(...), db: AsyncSession = Depends(get_db)):
-    content = await file.read()
-    if not content or not content.strip():
-        raise HTTPException(status_code=400, detail="Empty file")
-    return await preview_sku_economics_import(db, content)
-
-
-@router.post("/sku-assumptions/import-apply")
-async def sku_economics_import_apply(
-    confirm: bool = Form(False),
+async def sku_values_import_preview(
+    period_label: str = Form(...),
+    customer_id: int | None = Form(default=None),
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
 ):
-    if not confirm:
-        raise HTTPException(status_code=400, detail="confirm must be true to apply import changes")
-    content = await file.read()
-    if not content or not content.strip():
-        raise HTTPException(status_code=400, detail="Empty file")
+    """What saving this file would change. Nothing is saved."""
+    quarter = _quarter_or_400(period_label)
+    content = await _upload_content(file)
+    shown, _rows = await db.run_sync(
+        lambda sync: preview_upload(sync, content, quarter=quarter, customer_id=customer_id)
+    )
+    return shown
+
+
+@router.post("/sku-assumptions/import-apply")
+async def sku_values_import_apply(
+    period_label: str = Form(...),
+    fingerprint: str = Form(..., description="From the preview: saves exactly what it showed"),
+    customer_id: int | None = Form(default=None),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    quarter = _quarter_or_400(period_label)
+    content = await _upload_content(file)
     try:
-        return await apply_sku_economics_import(db, content)
+        saved = await db.run_sync(
+            lambda sync: save_upload(
+                sync,
+                content,
+                quarter=quarter,
+                customer_id=customer_id,
+                fingerprint=fingerprint,
+                saved_by=_saved_by(user),
+                file_name=file.filename,
+            )
+        )
+        await db.commit()
+    except (PreviewOutdated, ValuesChanged, IntegrityError) as e:
+        await db.rollback()
+        text = "The values were changed by someone else. Check the preview again."
+        raise HTTPException(status_code=409, detail=text if isinstance(e, IntegrityError) else str(e)) from None
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    except IntegrityError:
-        raise HTTPException(
-            status_code=409,
-            detail="Apply conflicted with existing rows (e.g. duplicate product); refresh and retry.",
-        ) from None
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(e)) from None
+    return saved
 
 
 @router.get("/sku-assumptions")
 async def list_sku_assumptions(
     db: AsyncSession = Depends(get_db),
     q: str | None = Query(default=None),
-    product_id: int | None = Query(default=None, description="Exact DimProduct.id filter (non-breaking; optional)"),
+    product_id: int | None = Query(default=None, description="Exact DimProduct.id filter"),
+    period_label: str | None = Query(default=None, max_length=32),
+    customer_id: int | None = Query(default=None),
+    include_old: bool = Query(default=False, description="Also the versions that were replaced"),
+    limit: int = Query(default=500, ge=1, le=2000),
 ):
-    stmt = (
-        select(CommercialSkuAssumption, DimProduct.sku, DimProduct.name)
-        .join(DimProduct, DimProduct.id == CommercialSkuAssumption.product_id)
-        .order_by(DimProduct.sku)
+    """Saved values, one row per product, quarter and customer. ``period_label`` null: no quarter."""
+    quarter = _quarter_or_400(period_label) if period_label else None
+    return await db.run_sync(
+        lambda sync: list_rows(
+            sync,
+            q=q,
+            product_id=product_id,
+            quarter=quarter,
+            customer_id=customer_id,
+            include_old=include_old,
+            limit=limit,
+        )
     )
-    if product_id is not None:
-        stmt = stmt.where(CommercialSkuAssumption.product_id == product_id)
-    if q and q.strip():
-        needle = f"%{q.strip()}%"
-        stmt = stmt.where(or_(DimProduct.sku.ilike(needle), DimProduct.name.ilike(needle)))
-    rows = (await db.execute(stmt)).all()
-    return [_sku_assumption_json(t, sku, name) for t, sku, name in rows]
 
 
 @router.post("/sku-assumptions", status_code=201)
-async def create_sku_assumption(body: SkuAssumptionCreate, db: AsyncSession = Depends(get_db)):
+async def create_sku_assumption(
+    body: SkuAssumptionCreate,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    """The first values of one product for a quarter (and customer)."""
+    quarter = _quarter_or_400(body.period_label)
     if not await db.get(DimProduct, body.product_id):
         raise HTTPException(status_code=400, detail=f"Unknown product_id={body.product_id}")
-    dup = (
-        await db.execute(select(CommercialSkuAssumption).where(CommercialSkuAssumption.product_id == body.product_id))
-    ).scalars().first()
-    if dup:
-        raise HTTPException(status_code=409, detail="A SKU assumption already exists for this product")
-    row = CommercialSkuAssumption(
-        product_id=body.product_id,
-        controlled_cost_amount=body.controlled_cost_amount,
-        controlled_cost_currency_code=(body.controlled_cost_currency_code or "USD").strip(),
-        landed_cost_amount=body.landed_cost_amount,
-        vat_rate_pct=body.vat_rate_pct,
-        fx_plan_currency_per_cost_currency=body.fx_plan_currency_per_cost_currency,
-        reserve_total_pct=body.reserve_total_pct,
-        promo_reserve_split_pct=body.promo_reserve_split_pct,
+    if body.customer_id is not None and not await db.get(DimCustomer, body.customer_id):
+        raise HTTPException(status_code=400, detail=f"Unknown customer_id={body.customer_id}")
+    have = await db.run_sync(
+        lambda sync: current_row_for(sync, body.product_id, quarter, body.customer_id)
     )
-    db.add(row)
-    try:
-        await db.commit()
-    except IntegrityError:
-        await db.rollback()
-        raise HTTPException(status_code=409, detail="Could not create SKU assumption (duplicate or constraint violation)")
-    await db.refresh(row)
-    prod = await db.get(DimProduct, row.product_id)
-    assert prod
-    return _sku_assumption_json(row, prod.sku or "", prod.name or "")
+    if have is not None:
+        raise HTTPException(
+            status_code=409, detail=f"This product already has values for {quarter}."
+        )
+    return await _save_sku_values(db, {**body.model_dump(), "period_label": quarter}, user)
 
 
 @router.patch("/sku-assumptions/{assumption_id}")
-async def patch_sku_assumption(assumption_id: int, body: SkuAssumptionPatch, db: AsyncSession = Depends(get_db)):
-    row = await db.get(CommercialSkuAssumption, assumption_id)
-    if not row:
-        raise HTTPException(status_code=404, detail="SKU assumption not found")
+async def patch_sku_assumption(
+    assumption_id: int,
+    body: SkuAssumptionPatch,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    """Save a new version of one row. The old one stays, so the answer has a new id."""
     data = body.model_dump(exclude_unset=True)
     if not data:
         raise HTTPException(status_code=400, detail="No fields to update")
-    for k, v in data.items():
-        setattr(row, k, v)
-    await db.commit()
-    await db.refresh(row)
-    prod = await db.get(DimProduct, row.product_id)
-    assert prod
-    return _sku_assumption_json(row, prod.sku or "", prod.name or "")
+    have = await db.run_sync(lambda sync: current_row(sync, assumption_id))
+    if have is None:
+        raise HTTPException(status_code=404, detail="These values no longer exist. Load them again.")
+    if have.period_label is None:
+        raise HTTPException(
+            status_code=409,
+            detail="These values have no quarter and past quarters use them. Save new values for a quarter.",
+        )
+    row = {**asdict(have), **data, "replaces": have.id}
+    return await _save_sku_values(db, row, user)
 
 
 @router.delete("/sku-assumptions/{assumption_id}", status_code=204)
-async def delete_sku_assumption(assumption_id: int, db: AsyncSession = Depends(get_db)):
-    row = await db.get(CommercialSkuAssumption, assumption_id)
-    if not row:
+async def delete_sku_assumption(
+    assumption_id: int,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    """Take a row out of use. It stays in the history."""
+    have = await db.run_sync(lambda sync: current_row(sync, assumption_id))
+    if have is None:
         raise HTTPException(status_code=404, detail="SKU assumption not found")
-    await db.delete(row)
-    await db.commit()
+    try:
+        await db.run_sync(lambda sync: supersede(sync, [assumption_id], by=_saved_by(user)))
+        await db.commit()
+    except ValuesChanged as e:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=str(e)) from None
     return Response(status_code=204)
 
 
@@ -2083,11 +2111,9 @@ async def get_lineup_product_gaps(
             func.max(HistoricalLineupImportLine.msrp_local).label("msrp_local"),
             func.max(HistoricalLineupImportLine.promo_price_local).label("promo_price_local"),
             func.max(HistoricalLineupImportHeader.period_label).label("period_label"),
-            func.max(CommercialSkuAssumption.id).label("sku_assumption_id"),
         )
         .join(HistoricalLineupImportHeader, HistoricalLineupImportHeader.id == HistoricalLineupImportLine.header_id)
         .join(DimProduct, DimProduct.id == HistoricalLineupImportLine.product_id)
-        .outerjoin(CommercialSkuAssumption, CommercialSkuAssumption.product_id == HistoricalLineupImportLine.product_id)
         .where(
             HistoricalLineupImportHeader.import_job_id == job_id,
             HistoricalLineupImportLine.product_id.isnot(None),
@@ -2101,11 +2127,13 @@ async def get_lineup_product_gaps(
         .order_by(DimProduct.sku)
     )
     rows = (await db.execute(stmt)).all()
+    book = await load_values_async(db, [r.product_id for r in rows])
 
     result: list[dict] = []
     for r in rows:
         gaps: list[str] = []
-        if r.sku_assumption_id is None:
+        has_values = book.get(r.product_id, quarter_of(r.period_label)) is not None
+        if not has_values:
             gaps.append("missing_sku_assumption")
         if r.dap_local is None and r.actual_dap_local is None and r.disti_cost_local is None:
             gaps.append("no_cost_evidence_in_lineup")
@@ -2120,7 +2148,7 @@ async def get_lineup_product_gaps(
                 "product_sku": r.product_sku,
                 "product_sales_model_name": r.product_sales_model_name,
                 "product_name": r.product_name,
-                "has_sku_assumption": r.sku_assumption_id is not None,
+                "has_sku_assumption": has_values,
                 "lineup_evidence": {
                     "dap_local": float(r.dap_local) if r.dap_local is not None else None,
                     "actual_dap_local": float(r.actual_dap_local) if r.actual_dap_local is not None else None,
@@ -2546,28 +2574,47 @@ async def _validate_entity_resolution_items(db: AsyncSession, resolutions: list[
                 raise HTTPException(status_code=400, detail=f"Unknown distributor_id={item.dim_id}")
 
 
+def _lineup_line_calc(ln: CommercialLineupLine, values: ProductValues | None) -> dict[str, Any]:
+    """The line's price chain, DAP and profit.
+
+    As stored at import, unless its quarter has its own saved cost, VAT or exchange rate: then the
+    stored inputs are calculated again with those. Nothing is written.
+    """
+    chain = ln.pricing_chain_json if isinstance(ln.pricing_chain_json, dict) else None
+    again = reprice_with_quarter_values(chain, values)
+    if again is not None:
+        return {
+            "pricing_chain_json": again.pricing_chain,
+            "calc_dap_cost_currency": again.result.calc_dap_cost_currency,
+            "calc_profit_total": again.result.calc_profit_total,
+        }
+    return {
+        "pricing_chain_json": chain,
+        "calc_dap_cost_currency": float(ln.calc_dap_cost_currency)
+        if ln.calc_dap_cost_currency is not None
+        else None,
+        "calc_profit_total": float(ln.calc_profit_total) if ln.calc_profit_total is not None else None,
+    }
+
+
 def _lineup_line_profit(
-    ln: CommercialLineupLine,
-    sku_controlled_cost: Any,
-    sku_cost_currency: Any,
-    sku_landed_cost: Any,
+    ln: CommercialLineupLine, calc: dict[str, Any], values: ProductValues | None
 ) -> dict[str, Any]:
     """N-0080: the lineup profit figure under the one profit definition.
 
-    PM controlled cost is the one the stored calc used (pricing chain input), else the current SKU
-    value. DAP is the calculated DAP. Landed cost is the SKU value, shown and never subtracted.
+    PM controlled cost is the one the calculation used (pricing chain input), else the SKU value for
+    the line-up's quarter. DAP is the calculated DAP. Landed cost is shown and never subtracted.
     """
-    chain = ln.pricing_chain_json if isinstance(ln.pricing_chain_json, dict) else {}
-    chain_inputs = chain.get("inputs") if isinstance(chain.get("inputs"), dict) else {}
-    pm_cost = chain_inputs.get("controlled_cost_amount")
-    if pm_cost is None and sku_controlled_cost is not None:
-        pm_cost = float(sku_controlled_cost)
+    chain_inputs = (calc["pricing_chain_json"] or {}).get("inputs")
+    pm_cost = chain_inputs.get("controlled_cost_amount") if isinstance(chain_inputs, dict) else None
+    if pm_cost is None and values is not None:
+        pm_cost = values.controlled_cost_amount
     fig = compute_profit(
-        dap_per_unit=float(ln.calc_dap_cost_currency) if ln.calc_dap_cost_currency is not None else None,
+        dap_per_unit=calc["calc_dap_cost_currency"],
         pm_controlled_cost=pm_cost,
-        landed_cost=float(sku_landed_cost) if sku_landed_cost is not None else None,
+        landed_cost=values.landed_cost_amount if values is not None else None,
         units=float(ln.quantity_units) if ln.quantity_units is not None else None,
-        currency=(str(sku_cost_currency).strip() or None) if sku_cost_currency is not None else None,
+        currency=values.controlled_cost_currency_code if values is not None else None,
     )
     return profit_payload(fig)
 
@@ -3509,18 +3556,18 @@ async def list_lineup_case_lines(
             DimCustomer.name.label("customer_name"),
             DimDistributor.code.label("distributor_code"),
             DimDistributor.name.label("distributor_name"),
-            CommercialSkuAssumption.controlled_cost_amount.label("sku_controlled_cost"),
-            CommercialSkuAssumption.controlled_cost_currency_code.label("sku_cost_currency"),
-            CommercialSkuAssumption.landed_cost_amount.label("sku_landed_cost"),
         )
         .outerjoin(DimProduct, DimProduct.id == CommercialLineupLine.product_id)
         .outerjoin(DimCustomer, DimCustomer.id == CommercialLineupLine.customer_id)
         .outerjoin(DimDistributor, DimDistributor.id == CommercialLineupLine.distributor_id)
-        .outerjoin(CommercialSkuAssumption, CommercialSkuAssumption.product_id == CommercialLineupLine.product_id)
         .where(CommercialLineupLine.case_id == case_id)
         .order_by(CommercialLineupLine.source_row_number, CommercialLineupLine.id)
     )
     rows = (await db.execute(stmt)).all()
+    quarter = quarter_of(case.period_label, case.inferred_period_start)
+    book = await load_values_async(
+        db, {r[0].product_id for r in rows}, customer_ids={r[0].customer_id for r in rows}
+    )
     rows_payload: list[tuple[CommercialLineupLine, dict]] = []
     for (
         ln,
@@ -3543,10 +3590,9 @@ async def list_lineup_case_lines(
         customer_name,
         distributor_code,
         distributor_name,
-        sku_controlled_cost,
-        sku_cost_currency,
-        sku_landed_cost,
     ) in rows:
+        values = book.get(ln.product_id, quarter, ln.customer_id)
+        calc = _lineup_line_calc(ln, values)
         raw_payload = ln.raw_row_payload if isinstance(ln.raw_row_payload, dict) else {}
         distributor_token_raw = raw_payload.get("distributor_token")
         if distributor_token_raw is not None:
@@ -3588,12 +3634,9 @@ async def list_lineup_case_lines(
             "row_status": ln.row_status,
             "mapping_confidence": float(ln.mapping_confidence) if ln.mapping_confidence is not None else None,
             "dap_semantics_note": _LINEUP_DAP_SEMANTICS_NOTE,
-            "pricing_chain_json": ln.pricing_chain_json if isinstance(ln.pricing_chain_json, dict) else None,
-            "calc_dap_cost_currency": float(ln.calc_dap_cost_currency)
-            if ln.calc_dap_cost_currency is not None
-            else None,
-            "calc_profit_total": float(ln.calc_profit_total) if ln.calc_profit_total is not None else None,
-            "profit": _lineup_line_profit(ln, sku_controlled_cost, sku_cost_currency, sku_landed_cost),
+            **calc,
+            "profit": _lineup_line_profit(ln, calc, values),
+            "sku_values": book.describe(ln.product_id, quarter, ln.customer_id),
             "staging_open_channel": raw_payload.get(STAGING_OPEN_CHANNEL_KEY) is True,
             "channel_route_uploaded_cell": raw_payload.get(CHANNEL_ROUTE_UPLOADED_CELL_KEY)
             if isinstance(raw_payload.get(CHANNEL_ROUTE_UPLOADED_CELL_KEY), str)

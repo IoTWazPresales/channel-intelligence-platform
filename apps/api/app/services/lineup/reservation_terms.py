@@ -16,6 +16,8 @@ profit endpoint, so they always show the same reservation (Warren 2026-12-26):
 * **SRP**: ``msrp_local`` of the customer's newest current line for the product, else the newest
   current line for the product. ``dap_evidence_local`` is the *result* of the price chain in the
   cost currency, so it is never read as a shelf price.
+* **Reserve, VAT and exchange rate**: the product's values for the line-up's quarter
+  (``quarter_values``). The cost is not needed.
 * **Import tax**: the SRP line's own rate when the file gave one, else 0 (the chain's default).
 
 There is no company-wide margin. A missing input is a reason to skip the item, with the customer
@@ -37,10 +39,16 @@ from app.models.commercial_lineup import CommercialLineupCase, CommercialLineupL
 from app.models.commercial_planner import (
     CommercialCustomerTerm,
     CommercialDistributorTerm,
-    CommercialSkuAssumption,
 )
 from app.models.dimensions import DimCustomer, DimDistributor
 from app.models.facts import FactInboundShipment
+from app.services.commercial_planner.quarter_values import (
+    RESERVATION_FIELDS,
+    ProductValues,
+    ValueBook,
+    load_values,
+    missing_fields,
+)
 from app.services.lineup.profit_reservation import compute_profit_with_reservation
 
 ZERO_QTY = "zero_quantity"
@@ -70,7 +78,7 @@ class DistributorMargin:
 
 @dataclass
 class ReservationInputs:
-    skus: dict[int, Any] = field(default_factory=dict)
+    values: ValueBook = field(default_factory=ValueBook)
     customer_terms: dict[int, tuple[float, float]] = field(default_factory=dict)
     distributor_terms: dict[int, float] = field(default_factory=dict)
     distributors_by_pair: dict[tuple[int, int], set[int]] = field(default_factory=dict)
@@ -163,10 +171,7 @@ def load_reservation_inputs(
     out = ReservationInputs()
     if not products:
         return out
-    for sku in session.scalars(
-        select(CommercialSkuAssumption).where(CommercialSkuAssumption.product_id.in_(products))
-    ).all():
-        out.skus[int(sku.product_id)] = sku
+    out.values = load_values(session, products, customer_ids=customers)
 
     by_pair: dict[tuple[int, int], set[int]] = defaultdict(set)
     line = CommercialLineupLine
@@ -240,13 +245,18 @@ def load_reservation_inputs(
 
 
 def reserve_item(
-    inputs: ReservationInputs, *, customer_id: int | None, product_id: int, units: float
+    inputs: ReservationInputs,
+    *,
+    customer_id: int | None,
+    product_id: int,
+    units: float,
+    quarter: str | None,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """(economics, None) for one line-up item, or (None, reason)."""
+    """(economics, None) for one line-up item of ``quarter``, or (None, reason)."""
     if units <= 0:
         return None, ZERO_QTY
-    sku = inputs.skus.get(product_id)
-    if sku is None:
+    values: ProductValues | None = inputs.values.get(product_id, quarter, customer_id)
+    if values is None or missing_fields(values, RESERVATION_FIELDS):
         return None, MISSING_SKU
     priced = inputs.srp(customer_id, product_id)
     if priced is None:
@@ -263,15 +273,15 @@ def reserve_item(
         net_requirement_units=units,
         target_srp_local=priced[0],
         promo_srp_local=None,
-        controlled_cost_amount=float(sku.controlled_cost_amount),
-        reserve_total_pct=float(sku.reserve_total_pct),
-        promo_reserve_split_pct=float(sku.promo_reserve_split_pct),
+        controlled_cost_amount=values.controlled_cost_amount,
+        reserve_total_pct=values.reserve_total_pct,
+        promo_reserve_split_pct=values.promo_reserve_split_pct,
         customer_margin_pct=terms[0],
         customer_rebate_pct=terms[1],
         distributor_margin_pct=distributor.margin_pct,
         import_tax_pct=priced[1],
-        vat_rate_pct=float(sku.vat_rate_pct),
-        fx_plan_currency_per_cost_currency=float(sku.fx_plan_currency_per_cost_currency),
+        vat_rate_pct=values.vat_rate_pct,
+        fx_plan_currency_per_cost_currency=values.fx_plan_currency_per_cost_currency,
     )
     if economics["reservation"]["total"] is None:
         return None, NOT_CALCULABLE

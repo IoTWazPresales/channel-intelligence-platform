@@ -4,6 +4,7 @@ import datetime as dt
 from unittest.mock import AsyncMock, MagicMock
 
 from app.services.commercial_planner import po_management as mod
+from tests.value_rows import value_row
 
 
 class _Scalars:
@@ -37,9 +38,9 @@ def test_shipment_quantity_source_is_fact_layer():
 
 def test_coverage_first_run_groups_by_quarter_and_product_line():
     results = [
-        _R([(500, 10, 100.0, 1000.0, dt.date(2026, 2, 15))]),  # observed shipment aggregate
+        _R([(500, 10, 100.0, 1000.0, dt.date(2026, 2, 15), None, None)]),  # observed shipment aggregate
         _R([(10, "Laptops", "PC")]),                            # product line
-        _R([(10, 18.5)]),                                       # fx
+        _R([value_row(10, fx_plan_currency_per_cost_currency=18.5)]),                                       # fx
         _R([]),                                                 # linked po ids -> none (first run)
     ]
     out = asyncio.run(mod.coverage(_db(results)))
@@ -57,7 +58,7 @@ def test_coverage_first_run_groups_by_quarter_and_product_line():
 
 def test_coverage_fx_partial_when_assumption_missing():
     results = [
-        _R([(500, 10, 100.0, 1000.0, dt.date(2026, 2, 15))]),
+        _R([(500, 10, 100.0, 1000.0, dt.date(2026, 2, 15), None, None)]),
         _R([(10, "Laptops", "PC")]),
         _R([]),  # no fx assumption
         _R([]),  # linked
@@ -68,9 +69,9 @@ def test_coverage_fx_partial_when_assumption_missing():
 
 def test_backlog_unlinked_group_has_upload_prompt():
     results = [
-        _R([(500, 10, 100.0, 1000.0, dt.date(2026, 2, 15))]),  # observed
+        _R([(500, 10, 100.0, 1000.0, dt.date(2026, 2, 15), None, None)]),  # observed
         _R([(10, "Laptops", "PC")]),                            # product line
-        _R([(10, 18.5)]),                                       # fx
+        _R([value_row(10, fx_plan_currency_per_cost_currency=18.5)]),                                       # fx
         _R([]),                                                 # linked po ids
         _R([]),                                                 # active lineup coverage keys
         _R([]),                                                 # case links
@@ -84,9 +85,9 @@ def test_backlog_unlinked_group_has_upload_prompt():
 
 def test_backlog_suppresses_upload_prompt_when_active_lineup_exists(monkeypatch):
     results = [
-        _R([(500, 10, 100.0, 1000.0, dt.date(2026, 4, 20))]),
+        _R([(500, 10, 100.0, 1000.0, dt.date(2026, 4, 20), None, None)]),
         _R([(10, "Laptops", "PC")]),
-        _R([(10, 18.5)]),
+        _R([value_row(10, fx_plan_currency_per_cost_currency=18.5)]),
         _R([]),
         _R([]),
         _R([]),
@@ -106,9 +107,9 @@ def test_backlog_suppresses_upload_prompt_when_active_lineup_exists(monkeypatch)
 
 def test_backlog_parse_incomplete_not_upload_prompt(monkeypatch):
     results = [
-        _R([(500, 10, 100.0, 1000.0, dt.date(2026, 4, 20))]),
+        _R([(500, 10, 100.0, 1000.0, dt.date(2026, 4, 20), None, None)]),
         _R([(10, "Laptops", "PC")]),
-        _R([(10, 18.5)]),
+        _R([value_row(10, fx_plan_currency_per_cost_currency=18.5)]),
         _R([]),
         _R([]),
         _R([]),
@@ -215,11 +216,11 @@ _RECON_TWO_LINES = {
 def test_backlog_linked_group_projects_by_product_line(monkeypatch):
     results = [
         _R([
-            (500, 10, 100.0, 1000.0, dt.date(2026, 4, 20)),
-            (500, 11, 50.0, 500.0, dt.date(2026, 4, 20)),
+            (500, 10, 100.0, 1000.0, dt.date(2026, 4, 20), None, None),
+            (500, 11, 50.0, 500.0, dt.date(2026, 4, 20), None, None),
         ]),
         _R([(10, "NV", "NV"), (11, "NR", "NR")]),
-        _R([(10, 18.5), (11, 18.5)]),
+        _R([value_row(p, fx_plan_currency_per_cost_currency=18.5) for p in (10, 11)]),
         _R([]),  # lineup coverage
         _R([(500, 42)]),  # case links (linked PO ids are derived from these)
     ]
@@ -244,12 +245,12 @@ def test_backlog_reconciles_every_linked_case_once_in_one_batch(monkeypatch):
     """Cases shared by several groups are reconciled once, in a single batched call."""
     results = [
         _R([
-            (500, 10, 100.0, 1000.0, dt.date(2026, 4, 20)),
-            (501, 11, 50.0, 500.0, dt.date(2026, 4, 20)),
-            (502, 10, 5.0, 50.0, dt.date(2026, 7, 20)),
+            (500, 10, 100.0, 1000.0, dt.date(2026, 4, 20), None, None),
+            (501, 11, 50.0, 500.0, dt.date(2026, 4, 20), None, None),
+            (502, 10, 5.0, 50.0, dt.date(2026, 7, 20), None, None),
         ]),
         _R([(10, "NV", "NV"), (11, "NR", "NR")]),
-        _R([(10, 18.5), (11, 18.5)]),
+        _R([value_row(p, fx_plan_currency_per_cost_currency=18.5) for p in (10, 11)]),
         _R([]),  # lineup coverage
         _R([(500, 42), (501, 42), (501, 43), (502, 43)]),  # case links
     ]
@@ -267,9 +268,9 @@ def test_backlog_reconciles_every_linked_case_once_in_one_batch(monkeypatch):
 
 def test_backlog_skips_cases_the_batch_did_not_return(monkeypatch):
     results = [
-        _R([(500, 10, 100.0, 1000.0, dt.date(2026, 4, 20))]),
+        _R([(500, 10, 100.0, 1000.0, dt.date(2026, 4, 20), None, None)]),
         _R([(10, "NV", "NV")]),
-        _R([(10, 18.5)]),
+        _R([value_row(10, fx_plan_currency_per_cost_currency=18.5)]),
         _R([]),
         _R([(500, 42)]),
     ]

@@ -41,7 +41,7 @@ export type CaseMarginRead = {
 const FLAG_TEXT: Record<string, string> = {
   missing_dap: 'DAP not computable',
   missing_pm_controlled_cost: 'No PM controlled cost',
-  no_sku_economics: 'No SKU economics',
+  no_sku_economics: 'No cost for this quarter',
   cost_currency_not_usd: 'Cost not in USD',
   no_case_roe: 'No case exchange rate',
   no_customer_rebate_term: 'No customer rebate term (0 used)',
@@ -97,7 +97,7 @@ export function CaseMarginPanel({ caseId }: { caseId: number }) {
               <HeadlineFigure
                 label="Cost basis"
                 value="PM controlled cost"
-                caption="SKU economics (PM bottom)"
+                caption="For the quarter the promotion starts in"
                 testId="case-margin-basis"
               />
               <HeadlineFigure

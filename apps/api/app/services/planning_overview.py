@@ -14,6 +14,7 @@ from app.services.commercial_planner.lineup_period_canonical import (
     active_lineup_case_filters,
     active_lineup_line_filters,
 )
+from app.services.commercial_planner.quarter_values import load_values_async, quarter_of
 from app.services.customer_reporting import reporting_customer_ids_select
 
 logger = logging.getLogger(__name__)
@@ -161,46 +162,34 @@ async def planning_overview(db: AsyncSession, user: dict | None) -> dict[str, An
         ).scalars().all()
         period_labels = sorted({str(p) for p in period_rows if p})
 
-        line_row = (
+        line_rows = (
             await db.execute(
                 text(
                     f"""
                     SELECT
+                      c.period_label, c.inferred_period_start, l.product_id, l.customer_id,
+                      ct.customer_id IS NOT NULL AS has_terms,
+                      l.distributor_id IS NOT NULL AS has_distributor,
                       count(*)::int AS lines,
-                      coalesce(sum(l.quantity_units), 0) AS plan_units,
-                      count(*) FILTER (
-                        WHERE l.product_id IS NOT NULL AND sa.product_id IS NOT NULL
-                      )::int AS sku_ok,
-                      count(*) FILTER (
-                        WHERE l.customer_id IS NOT NULL AND ct.customer_id IS NOT NULL
-                      )::int AS terms_ok,
-                      count(*) FILTER (
-                        WHERE l.distributor_id IS NOT NULL
-                      )::int AS dist_ok,
-                      count(*) FILTER (
-                        WHERE sa.controlled_cost_amount IS NOT NULL
-                          AND sa.controlled_cost_amount > 0
-                      )::int AS cost_ok,
-                      count(*) FILTER (
-                        WHERE l.product_id IS NULL OR sa.product_id IS NULL
-                          OR l.customer_id IS NULL OR ct.customer_id IS NULL
-                          OR l.distributor_id IS NULL
-                          OR sa.controlled_cost_amount IS NULL
-                          OR sa.controlled_cost_amount <= 0
-                      )::int AS not_ready
+                      coalesce(sum(l.quantity_units), 0) AS plan_units
                     FROM commercial_lineup_line l
                     JOIN commercial_lineup_case c ON c.id = l.case_id
-                    LEFT JOIN commercial_sku_assumption sa ON sa.product_id = l.product_id
                     LEFT JOIN commercial_customer_term ct ON ct.customer_id = l.customer_id
                     WHERE c.superseded_by_case_id IS NULL
                       AND c.commercial_status NOT IN {_ACTIVE_STATUS_SQL}
                       AND l.row_status IS DISTINCT FROM 'superseded'
                       AND l.customer_id = ANY(:reporting_ids)
+                    GROUP BY 1, 2, 3, 4, 5, 6
                     """
                 ),
                 {"reporting_ids": reporting_ids},
             )
-        ).mappings().one()
+        ).mappings().all()
+        book = await load_values_async(
+            db,
+            {r["product_id"] for r in line_rows},
+            customer_ids={r["customer_id"] for r in line_rows},
+        )
 
         econ_row = (
             await db.execute(
@@ -222,13 +211,22 @@ async def planning_overview(db: AsyncSession, user: dict | None) -> dict[str, An
         logger.exception("planning_overview lineup/economics query failed")
         return _empty(dbname, tenant)
 
-    lines = int(line_row["lines"] or 0)
-    plan_units = float(line_row["plan_units"] or 0)
-    sku_ok = int(line_row["sku_ok"] or 0)
-    terms_ok = int(line_row["terms_ok"] or 0)
-    dist_ok = int(line_row["dist_ok"] or 0)
-    cost_ok = int(line_row["cost_ok"] or 0)
-    not_ready = int(line_row["not_ready"] or 0)
+    lines = sku_ok = terms_ok = dist_ok = cost_ok = not_ready = 0
+    plan_units = 0.0
+    for r in line_rows:
+        n = int(r["lines"])
+        lines += n
+        plan_units += float(r["plan_units"] or 0)
+        # Each line counts with the values of its own quarter and customer.
+        values = book.get(
+            r["product_id"], quarter_of(r["period_label"], r["inferred_period_start"]), r["customer_id"]
+        )
+        has_cost = values is not None and (values.controlled_cost_amount or 0) > 0
+        sku_ok += n if values is not None else 0
+        terms_ok += n if r["has_terms"] else 0
+        dist_ok += n if r["has_distributor"] else 0
+        cost_ok += n if has_cost else 0
+        not_ready += 0 if has_cost and r["has_terms"] and r["has_distributor"] else n
 
     readiness_ok = max(lines - not_ready, 0)
     plan_lines = int(econ_row["plan_lines"] or 0)

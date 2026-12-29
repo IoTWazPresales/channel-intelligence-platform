@@ -148,8 +148,7 @@ export function LineEconomicsWaterfall({
 
       {costMissing ? (
         <Typography variant="caption" color="warning.main" display="block" data-testid="line-detail-cost-missing">
-          Controlled cost unavailable — add SKU economics in Planner defaults or a line override. DAP / local DAP /
-          disti-reported evidence is not PM bottom and does not substitute for controlled cost.
+          No PM cost for this line&apos;s quarter. Add it on the Costs page or on the line. A DAP is never used as PM cost.
         </Typography>
       ) : null}
 
@@ -228,7 +227,7 @@ export function LineEconomicsWaterfall({
         </Stack>
         {line.override_controlled_cost_amount != null ? (
           <Typography variant="caption" color="text.secondary">
-            Line override controlled cost is set — overrides SKU assumption for this line.
+            Line override controlled cost is set — used instead of the cost of the quarter.
           </Typography>
         ) : null}
         <Typography variant="body2" data-testid="waterfall-landed-cost">

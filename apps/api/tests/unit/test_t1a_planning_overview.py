@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.services import planning_overview as mod
 
+from tests.value_rows import value_row
+
 
 class _Result:
     def __init__(self, *, scalar=None, scalars=None, mapping=None):
@@ -24,7 +26,30 @@ class _Result:
     def mappings(self):
         m = MagicMock()
         m.one.return_value = self._mapping
+        m.all.return_value = self._mapping
         return m
+
+
+def _lines(n, *, product=1, quarter="26Q1", terms=True, distributor=True):
+    return {
+        "period_label": quarter,
+        "inferred_period_start": None,
+        "product_id": product,
+        "customer_id": 1,
+        "has_terms": terms,
+        "has_distributor": distributor,
+        "lines": n,
+        "plan_units": n * 50,
+    }
+
+
+LINE_ROWS = [
+    _lines(65),
+    _lines(10, product=2),  # a reserve but no cost
+    _lines(5, quarter="26Q2"),  # the quarter has no values: Q1 values are not used
+    _lines(12, terms=False),
+    _lines(8, distributor=False),
+]
 
 
 def _db():
@@ -33,16 +58,14 @@ def _db():
         _Result(scalars=[1, 2]),  # reporting customer ids (the shared definition)
         _Result(scalar=3),  # active case count (reporting customers only)
         _Result(scalars=["26Q1", "26Q2"]),  # period labels
-        _Result(
-            mapping={
-                "lines": 100,
-                "plan_units": 5000,
-                "sku_ok": 90,
-                "terms_ok": 80,
-                "dist_ok": 70,
-                "cost_ok": 60,
-                "not_ready": 35,
-            }
+        _Result(mapping=LINE_ROWS),
+        MagicMock(
+            all=MagicMock(
+                return_value=[
+                    value_row(1, quarter="2026Q1", controlled_cost_amount=100),
+                    value_row(2, quarter="2026Q1", reserve_total_pct=0.1),
+                ]
+            )
         ),
         _Result(mapping={"plan_lines": 10, "flagged": 2}),
     ]
@@ -63,9 +86,10 @@ def test_not_ready_comes_from_the_single_line_scan():
     with patch.object(mod, "_shipped_vs_plan", AsyncMock(return_value=execution)):
         out = asyncio.run(mod.planning_overview(db, None))
     assert out["data_unavailable"] is False
+    # One more read for the saved costs and reserves.
     # was 6 before T1a (a second full scan of the lines for "not ready"); +1 for the one
     # reporting-customer-ids read the reporting-only rule needs.
-    assert db.execute.await_count == 6
+    assert db.execute.await_count == 7
     assert out["readiness_missing"] == 35
     assert out["readiness_ok"] == 65
     assert out["lines"] == 100

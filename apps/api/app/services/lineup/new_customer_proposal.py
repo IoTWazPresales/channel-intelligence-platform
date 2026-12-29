@@ -5,8 +5,8 @@ Generic platform capability: nothing here names a customer, retailer, distributo
 Two seed sources (the user picks one, Warren 2026-11-18):
 
 ``pm_bottom_cost``
-    Active master-catalogue items that have a PM bottom cost, i.e. a ``commercial_sku_assumption``
-    row with a non-null ``controlled_cost_amount`` (the same PM cost the margin chain and the
+    Active master-catalogue items that have a PM bottom cost for the quarter in
+    ``quarter_values`` (``controlled_cost_amount``, the same PM cost the margin chain and the
     ``missing_pm_bottom`` flag use).
 
 ``previous_lineups``
@@ -43,7 +43,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.models.commercial_lineup import CommercialLineupCase, CommercialLineupLine
-from app.models.commercial_planner import CommercialSkuAssumption
 from app.models.customer_report_config import CustomerReportConfig
 from app.models.dimensions import DimCustomer, DimProduct
 from app.models.lineup import FactLineupPlanItem
@@ -53,6 +52,7 @@ from app.services.commercial_planner.lineup_period_canonical import (
     display_period_label_from_period_start,
     quarter_bounds_from_period_start,
 )
+from app.services.commercial_planner.quarter_values import load_quarter, quarter_of
 from app.services.customer_reporting import (
     WHERE_THE_FLAG_IS_SET,
     reporting_customer_clauses,
@@ -355,20 +355,25 @@ def build_proposal(
     n = PREVIOUS_PERIOD_COUNT
 
     if source == SOURCE_PM_BOTTOM_COST:
-        rows = db.execute(
-            select(
-                DimProduct,
-                CommercialSkuAssumption.controlled_cost_amount,
-                CommercialSkuAssumption.controlled_cost_currency_code,
-            )
-            .join(CommercialSkuAssumption, CommercialSkuAssumption.product_id == DimProduct.id)
-            .where(
-                CommercialSkuAssumption.controlled_cost_amount.is_not(None),
-                DimProduct.is_active.is_(True),
-                DimProduct.tenant_id == tenant_id,
-            )
-        ).all()
-        lines = pm_bottom_cost_lines((p, cost, cur) for p, cost, cur in rows)
+        quarter = quarter_of(start=period_start)
+        book = load_quarter(db, quarter, customer_id)
+        costs = {pid: book.get(pid, quarter, customer_id) for pid in book.product_ids()}
+        costs = {pid: v for pid, v in costs.items() if v and v.controlled_cost_amount is not None}
+        found = (
+            db.scalars(
+                select(DimProduct).where(
+                    DimProduct.id.in_(sorted(costs)),
+                    DimProduct.is_active.is_(True),
+                    DimProduct.tenant_id == tenant_id,
+                )
+            ).all()
+            if costs
+            else []
+        )
+        lines = pm_bottom_cost_lines(
+            (p, costs[p.id].controlled_cost_amount, costs[p.id].controlled_cost_currency_code)
+            for p in found
+        )
         basis = BASIS_TEXT[SOURCE_PM_BOTTOM_COST]
     else:
         # Strictly before the requested quarter: its own rows (and any later ones) never count.

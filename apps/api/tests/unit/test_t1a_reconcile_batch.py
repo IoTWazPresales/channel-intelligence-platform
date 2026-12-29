@@ -135,6 +135,8 @@ def _case(case_id=1, product_line="Laptops"):
         commercial_status="po_issued",
         currency_code="ZAR",
         product_line=product_line,
+        period_label="2026Q3",
+        inferred_period_start=None,
     )
 
 
@@ -187,7 +189,8 @@ def _batch_results(
         union_rows += [("po", case_id, po_id, None, None, None, None) for case_id, po_id in po_shipped]
         out += [_R(union_rows), _R(pipeline)]
     if lines or shipped:
-        out += [_R(meta), _R(fx), _R(names)]
+        rates = [(pid, pid, "2026Q3", None, "USD", None, None, rate, None, None, None) for pid, rate in fx]
+        out += [_R(meta), _R(rates), _R(names)]
     return out
 
 

@@ -289,38 +289,28 @@ describe('AdminProductsPage pass1 behaviors', () => {
     expect(await screen.findByText(/SKU:/)).toBeInTheDocument();
   });
 
-  it('shows SKU economics panel in product drawer with empty state and create action', async () => {
+  it('shows costs and reserves in the product drawer, with an empty state and an add action', async () => {
     renderPage();
     await screen.findByText('SKU-1');
     fireEvent.click(await screen.findByTestId('admin-products-row-open'));
     const panel = await screen.findByTestId('product-sku-economics-panel');
     expect(await screen.findByTestId('product-sku-economics-empty')).toBeInTheDocument();
     expect(await screen.findByTestId('product-sku-economics-create')).toBeInTheDocument();
-    expect(panel).toHaveTextContent(/not.*populated.*DAP/i);
+    expect(panel).toHaveTextContent('No costs or reserves are saved for this product.');
   });
 
-  it('SKU economics create dialog uses controlled cost currency select and FX helper text', async () => {
+  it('adds one quarter with nothing filled in, and refuses a value that is not above 0', async () => {
     renderPage();
     await screen.findByText('SKU-1');
     fireEvent.click(await screen.findByTestId('admin-products-row-open'));
     fireEvent.click(await screen.findByTestId('product-sku-economics-create'));
-    expect(await screen.findByTestId('product-sku-economics-ccy-select')).toBeInTheDocument();
-    expect(await screen.findByText(/Example: if plan currency is ZAR and controlled cost is USD/i)).toBeInTheDocument();
-    expect(await screen.findByTestId('product-sku-economics-fx-manual-notice')).toBeInTheDocument();
-  });
-
-  it('SKU economics dialog takes an optional landed cost and refuses a non-positive one (N-0080)', async () => {
-    renderPage();
-    await screen.findByText('SKU-1');
-    fireEvent.click(await screen.findByTestId('admin-products-row-open'));
-    fireEvent.click(await screen.findByTestId('product-sku-economics-create'));
-    const landed = await screen.findByTestId('product-sku-economics-landed-input');
-    expect(screen.getByText(/Shown beside the margin, never subtracted/i)).toBeInTheDocument();
-    expect(screen.queryByTestId('product-sku-economics-validation')).not.toBeInTheDocument();
+    for (const label of ['PM cost', 'Exchange rate', 'VAT %', 'Reserve %', 'Promotion share of the reserve %']) {
+      expect(screen.getByLabelText(label)).toHaveValue('');
+    }
+    const landed = screen.getByLabelText('Landed cost (shown, not in the margin)');
     fireEvent.change(landed, { target: { value: '0' } });
-    expect(await screen.findByTestId('product-sku-economics-validation')).toHaveTextContent(
-      /Landed cost must be greater than 0/i,
-    );
+    expect(landed).toBeInvalid();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   });
 
   it('exports current filtered/sorted view through grid api', async () => {

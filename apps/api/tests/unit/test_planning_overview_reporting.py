@@ -23,6 +23,8 @@ from app.services import planning_overview as overview
 from app.services.commercial_planner import plan_vs_executed as pve
 from sqlalchemy.dialects import postgresql
 
+from tests.value_rows import value_row
+
 FLAG = "reports_expected is true"
 NOT_MERGED = "merged_into_customer_id is null"
 
@@ -48,25 +50,30 @@ class _Result:
     def mappings(self):
         m = MagicMock()
         m.one.return_value = self._mapping
+        m.all.return_value = self._mapping
         return m
 
 
 def _overview_db(reporting_ids: list[int]) -> MagicMock:
-    line_row = {
-        "lines": 4,
-        "plan_units": 40,
-        "sku_ok": 4,
-        "terms_ok": 4,
-        "dist_ok": 4,
-        "cost_ok": 4,
-        "not_ready": 0,
-    }
+    line_rows = [
+        {
+            "period_label": "26Q1",
+            "inferred_period_start": date(2026, 1, 1),
+            "product_id": 1,
+            "customer_id": 7,
+            "has_terms": True,
+            "has_distributor": True,
+            "lines": 4,
+            "plan_units": 40,
+        }
+    ]
     results = [
         _Result(scalar="cip_test"),  # current_database()
         _Result(scalars=reporting_ids),  # reporting customer ids
         _Result(scalar=2),  # case count
         _Result(scalars=["26Q1"]),  # period labels
-        _Result(mapping=line_row),  # line scan
+        _Result(mapping=line_rows),  # line scan
+        MagicMock(all=MagicMock(return_value=[value_row(1, controlled_cost_amount=100)])),
         _Result(mapping={"plan_lines": 0, "flagged": 0}),
     ]
     db = MagicMock()

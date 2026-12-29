@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.commercial_planner import lineup_po_reconciliation as mod
+from tests.value_rows import value_row
 
 
 class _Scalars:
@@ -58,6 +59,8 @@ def _case(**kw):
         commercial_status=kw.get("status", "po_issued"),
         currency_code=kw.get("currency", "ZAR"),
         product_line=kw.get("product_line", "Laptops"),
+        period_label="2026 Q1",
+        inferred_period_start=None,
     )
 
 
@@ -115,7 +118,7 @@ def _with_product_results(
         # pipeline_rows (case_id, resolved_customer_id, product_id, units) — line_state='open_order'
         _R([(1, *r) for r in (pipeline or [])]),
         _R(meta),  # product meta
-        _R([(10, fx)] if fx is not None else []),  # fx
+        _R([value_row(10, fx_plan_currency_per_cost_currency=fx)] if fx is not None else []),  # fx
         _R(customers),  # customer names
     ]
 

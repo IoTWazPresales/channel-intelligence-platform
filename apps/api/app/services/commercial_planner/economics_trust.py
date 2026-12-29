@@ -21,6 +21,7 @@ BLOCKING_TRUST_FLAGS: frozenset[str] = frozenset(
         "non_positive_target_units",
         "non_positive_target_srp",
         "vat_rate_not_configured",
+        "missing_exchange_rate",
     }
 )
 
@@ -32,6 +33,9 @@ WARNING_TRUST_FLAGS: frozenset[str] = frozenset(
         "impossible_margin_stack",
         "margin_floor_breach",
         "reserve_breach",
+        "missing_reserve",
+        "missing_promotion_share",
+        # Stored on lines calculated before 29 Dec 2026, when a missing value got a stand-in.
         "economics_placeholder_fx_without_sku",
         "economics_placeholder_vat_without_sku",
         "economics_placeholder_reserves_without_sku",

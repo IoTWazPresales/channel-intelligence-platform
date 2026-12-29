@@ -48,6 +48,7 @@ import { CurrentLineupSection } from '@/features/commercial-planner/CurrentLineu
 import { EntitySearchAutocomplete } from '@/features/commercial-planner/EntitySearchAutocomplete';
 import { LineEconomicsWaterfall } from '@/features/commercial-planner/LineEconomicsWaterfall';
 import { PlannerDefaultsMaintenance } from '@/features/commercial-planner/PlannerDefaultsMaintenance';
+import { costsHref } from '@/features/commercial-planner/quarterValues';
 import {
   filterPlanLinesBySlice,
   planCoveringPeriod,
@@ -321,6 +322,8 @@ type PlanReadiness = {
   line_count: number;
   missing_customer_term: number;
   missing_distributor_term: number;
+  /** The plan's quarter, whose costs and reserves the lines use. */
+  values_quarter?: string | null;
   missing_sku_assumption: number;
   invalid_controlled_cost?: number;
   invalid_fx?: number;
@@ -331,6 +334,18 @@ type PlanReadiness = {
   ready: boolean;
   readiness_summary: string;
 };
+
+/** Which costs and reserves the plan's lines miss, in words. */
+function missingValueTexts(r: PlanReadiness | undefined): string[] {
+  const gaps: [number | undefined, string][] = [
+    [r?.missing_sku_assumption, 'none at all'],
+    [r?.invalid_controlled_cost, 'no PM cost'],
+    [r?.invalid_fx, 'no exchange rate'],
+    [r?.invalid_vat, 'no VAT'],
+    [r?.invalid_reserve, 'no reserve or promotion share'],
+  ];
+  return gaps.filter(([n]) => n).map(([n, what]) => `${n} line${n === 1 ? ' has' : 's have'} ${what}`);
+}
 
 function coverageLineupProductLabel(row: LineupCoverageLine): string {
   return (
@@ -929,6 +944,7 @@ function CommercialPlannerPageInner() {
       apiGet<PlanReadiness>(`/api/v1/commercial-planner/plans/${activePlanId}/readiness`, { signal }),
     enabled: tab === 0 && activePlanId != null,
   });
+  const missingValues = missingValueTexts(planReadiness);
 
   useEffect(() => {
     setRecalcFeedback(null);
@@ -2294,20 +2310,21 @@ function CommercialPlannerPageInner() {
                 DAP / local DAP / disti-reported lineup values are evidence only — never controlled cost.
               </Typography>
             </Alert>
-            {planReadiness.missing_sku_assumption > 0 && (
-              <Alert severity="warning" sx={{ mb: 0.5, py: 0.5 }}>
-                <Typography variant="body2" component="div" sx={{ mb: 0.5 }}>
-                  <strong>SKU assumption missing</strong> ({planReadiness.missing_sku_assumption} line
-                  {planReadiness.missing_sku_assumption !== 1 ? 's' : ''}) — add controlled cost / VAT / FX / reserves
-                  before economics can calculate.
-                </Typography>
-                <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>
-                  Add SKU controlled cost assumptions in Planner defaults. These assumptions feed Plans & line economics
-                  and are not populated from DAP.
-                </Typography>
-                <Button size="small" variant="outlined" onClick={() => setTab(1)} data-testid="readiness-open-planner-defaults-sku">
-                  Open Planner defaults (SKU assumptions)
-                </Button>
+            {missingValues.length > 0 && (
+              <Alert
+                severity="warning"
+                sx={{ mb: 0.5, py: 0.5 }}
+                data-testid="readiness-missing-values"
+                action={
+                  planReadiness.values_quarter ? (
+                    <Button component={Link} href={costsHref(planReadiness.values_quarter)} size="small" color="inherit">
+                      Add for {planReadiness.values_quarter}
+                    </Button>
+                  ) : undefined
+                }
+              >
+                <strong>Costs or reserves missing{planReadiness.values_quarter ? ` for ${planReadiness.values_quarter}` : ''}</strong>:{' '}
+                {missingValues.join(', ')}.
               </Alert>
             )}
             {planReadiness.missing_customer_term > 0 && (
@@ -2346,54 +2363,6 @@ function CommercialPlannerPageInner() {
                     Planner defaults (distributor terms)
                   </Button>
                 </Stack>
-              </Alert>
-            )}
-            {(planReadiness.invalid_controlled_cost ?? 0) > 0 && (
-              <Alert severity="warning" sx={{ mb: 0.5, py: 0.5 }} data-testid="readiness-invalid-controlled-cost">
-                <Typography variant="body2" component="div" sx={{ mb: 0.5 }}>
-                  <strong>Invalid controlled cost</strong> ({planReadiness.invalid_controlled_cost} line
-                  {(planReadiness.invalid_controlled_cost ?? 0) !== 1 ? 's' : ''}) — SKU assumption exists but PM bottom /
-                  controlled cost is missing, zero, or negative. Fix in Planner defaults or Product admin.
-                </Typography>
-                <Button size="small" variant="outlined" onClick={() => setTab(1)} data-testid="readiness-open-planner-defaults-sku-invalid">
-                  Open Planner defaults (SKU economics)
-                </Button>
-              </Alert>
-            )}
-            {(planReadiness.invalid_fx ?? 0) > 0 && (
-              <Alert severity="warning" sx={{ mb: 0.5, py: 0.5 }} data-testid="readiness-invalid-fx">
-                <Typography variant="body2" component="div" sx={{ mb: 0.5 }}>
-                  <strong>Invalid FX on SKU assumption</strong> ({planReadiness.invalid_fx} line
-                  {(planReadiness.invalid_fx ?? 0) !== 1 ? 's' : ''}) — FX must be{' '}
-                  <strong>plan / customer-facing currency units per 1 controlled-cost currency</strong>, positive. Without a
-                  valid bridge, list/campaign prices cannot be converted reliably to economics outputs.
-                </Typography>
-                <Button size="small" variant="outlined" onClick={() => setTab(1)} data-testid="readiness-open-planner-defaults-sku-invalid-fx">
-                  Open Planner defaults (SKU economics)
-                </Button>
-              </Alert>
-            )}
-            {(planReadiness.invalid_vat ?? 0) > 0 && (
-              <Alert severity="warning" sx={{ mb: 0.5, py: 0.5 }} data-testid="readiness-invalid-vat">
-                <Typography variant="body2" component="div" sx={{ mb: 0.5 }}>
-                  <strong>Invalid VAT on SKU assumption</strong> ({planReadiness.invalid_vat} line
-                  {(planReadiness.invalid_vat ?? 0) !== 1 ? 's' : ''}) — use decimal fraction 0–1 (e.g. 0.15 for 15%).
-                </Typography>
-                <Button size="small" variant="outlined" onClick={() => setTab(1)} data-testid="readiness-open-planner-defaults-sku-invalid-vat">
-                  Open Planner defaults (SKU economics)
-                </Button>
-              </Alert>
-            )}
-            {(planReadiness.invalid_reserve ?? 0) > 0 && (
-              <Alert severity="warning" sx={{ mb: 0.5, py: 0.5 }} data-testid="readiness-invalid-reserve">
-                <Typography variant="body2" component="div" sx={{ mb: 0.5 }}>
-                  <strong>Invalid reserves on SKU assumption</strong> ({planReadiness.invalid_reserve} line
-                  {(planReadiness.invalid_reserve ?? 0) !== 1 ? 's' : ''}) — reserve total and campaign/support split must
-                  be valid decimals in 0–1.
-                </Typography>
-                <Button size="small" variant="outlined" onClick={() => setTab(1)} data-testid="readiness-open-planner-defaults-sku-invalid-reserve">
-                  Open Planner defaults (SKU economics)
-                </Button>
               </Alert>
             )}
             {(planReadiness.using_unassigned_distributor ?? 0) > 0 && (
@@ -3477,7 +3446,7 @@ function CommercialPlannerPageInner() {
                           <TableCell key={h}>{h}</TableCell>
                         ))}
                         <TableCell>Product</TableCell>
-                        <TableCell>SKU assumption</TableCell>
+                        <TableCell>Cost and reserve</TableCell>
                         <TableCell align="right">DAP evidence (src/local)</TableCell>
                         <TableCell align="right">Disti margin</TableCell>
                         <TableCell align="right">VAT evidence</TableCell>

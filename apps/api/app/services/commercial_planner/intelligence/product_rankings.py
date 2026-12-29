@@ -12,8 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.commercial_lineup import CommercialLineupCase, CommercialLineupLine
 from app.models.commercial_planner import (
     CommercialCustomerTerm,
+    CommercialPlan,
     CommercialPlanLine,
-    CommercialSkuAssumption,
 )
 from app.models.dimensions import DimProduct
 from app.models.fact_demand_forecast import FactDemandForecast
@@ -28,6 +28,7 @@ from app.models.historical_lineup import HistoricalLineupImportHeader, Historica
 from app.models.ingestion import ImportJob
 from app.services.commercial_planner.calculator import CommercialCalcInputs, compute_line_economics
 from app.services.commercial_planner.economics_trust import classify_line_economics_trust
+from app.services.commercial_planner.quarter_values import load_values_async, quarter_of
 
 
 async def _sellout_avg_by_product(
@@ -572,10 +573,9 @@ async def rank_products_for_customer(
     cterm = (
         await db.execute(select(CommercialCustomerTerm).where(CommercialCustomerTerm.customer_id == customer_id))
     ).scalars().first()
-    sku_rows = (
-        await db.execute(select(CommercialSkuAssumption).where(CommercialSkuAssumption.product_id.in_(product_ids)))
-    ).scalars().all()
-    sku_by_product = {s.product_id: s for s in sku_rows}
+    plan = await db.get(CommercialPlan, plan_id)
+    quarter = quarter_of(start=plan.period_start) if plan is not None else None
+    book = await load_values_async(db, product_ids, customer_ids=[customer_id])
 
     from app.models.commercial_planner import CommercialDistributorTerm
 
@@ -587,7 +587,7 @@ async def rank_products_for_customer(
 
     ranked: list[dict[str, Any]] = []
     for p in products:
-        sku = sku_by_product.get(p.id)
+        sku = book.get(p.id, quarter, customer_id)
         sellout_avg = sellout_map.get(p.id, 0.0)
         # Skip products with zero signals unless in plan or lineup
         if (
@@ -610,14 +610,14 @@ async def rank_products_for_customer(
                 target_srp_local=target_srp,
                 promo_srp_local=None,
                 promo_mix_pct=0.5,
-                fx_plan_currency_per_cost_currency=float(sku.fx_plan_currency_per_cost_currency),
-                vat_rate_pct=float(sku.vat_rate_pct),
-                controlled_cost_amount=float(sku.controlled_cost_amount),
+                fx_plan_currency_per_cost_currency=sku.fx_plan_currency_per_cost_currency,
+                vat_rate_pct=sku.vat_rate_pct,
+                controlled_cost_amount=sku.controlled_cost_amount,
                 customer_margin_pct=float(cterm.customer_margin_pct),
                 customer_rebate_pct=float(cterm.customer_rebate_pct),
                 distributor_margin_pct=float(dterm.distributor_margin_pct),
-                reserve_total_pct=float(sku.reserve_total_pct),
-                promo_reserve_split_pct=float(sku.promo_reserve_split_pct),
+                reserve_total_pct=sku.reserve_total_pct,
+                promo_reserve_split_pct=sku.promo_reserve_split_pct,
             )
             calc = compute_line_economics(inp)
             gp_per_unit = calc.calc_internal_gp_amount

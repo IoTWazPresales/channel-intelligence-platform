@@ -397,10 +397,9 @@ describe('CommercialPlannerPage', () => {
     fireEvent.click(await screen.findByRole('tab', { name: /Planner defaults/i }));
     expect(await screen.findByText('Customer commercial terms')).toBeInTheDocument();
     expect(await screen.findByTestId('planner-defaults-guide')).toBeInTheDocument();
-    expect(screen.getByText(/SKU assumptions \(controlled cost, VAT, FX, reserves\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/plan currency units per 1 controlled-cost currency/i)).toBeInTheDocument();
+    expect(screen.getByText('Costs and reserves')).toBeInTheDocument();
     expect(await screen.findByTestId('planner-defaults-sku-economics-disclaimers')).toHaveTextContent(
-      /DAP.*sell-in evidence/i
+      /DAP is never used as PM cost/i
     );
     expect(screen.getByTestId('planner-defaults-sku-economics-disclaimers')).toHaveTextContent(/logistics/i);
     await waitFor(() => {
@@ -1178,7 +1177,7 @@ describe('Plan readiness chips', () => {
     mockState.lineupEvidence = null;
   });
 
-  it('shows missing SKU assumption chip when readiness reports gaps', async () => {
+  it('names the quarter whose costs are missing and links to its download', async () => {
     mockState.planReadiness = {
       plan_id: 1,
       line_count: 1,
@@ -1187,13 +1186,15 @@ describe('Plan readiness chips', () => {
       missing_sku_assumption: 1,
       lines_with_calc_flags: 0,
       ready: false,
-      readiness_summary: '1 line(s) missing SKU assumptions',
+      values_quarter: '2026Q3',
+      readiness_summary: '1 line(s) have no costs or reserves for 2026Q3',
     };
     renderPage();
     await screen.findByText(/Q3 Plan \(draft\)/i);
 
     const panel = await screen.findByTestId('plan-readiness-panel');
-    expect(panel).toHaveTextContent('SKU assumption missing');
+    expect(panel).toHaveTextContent('Costs or reserves missing for 2026Q3: 1 line has none at all.');
+    expect(screen.getByRole('link', { name: 'Add for 2026Q3' })).toHaveAttribute('href', '/costs?quarter=2026Q3');
   });
 
   it('shows all-defaults-present message when plan is ready', async () => {
@@ -1252,25 +1253,7 @@ describe('Plan readiness chips', () => {
     expect(await screen.findByTestId('readiness-open-planner-defaults-distributor')).toBeInTheDocument();
   });
 
-  it('readiness missing SKU assumption shows Planner defaults action for SKU assumptions', async () => {
-    mockState.planReadiness = {
-      plan_id: 1,
-      line_count: 1,
-      missing_customer_term: 0,
-      missing_distributor_term: 0,
-      missing_sku_assumption: 2,
-      lines_with_calc_flags: 0,
-      ready: false,
-      readiness_summary: 'missing sku',
-    };
-    renderPage();
-    await screen.findByText(/Q3 Plan \(draft\)/i);
-    const panel = await screen.findByTestId('plan-readiness-panel');
-    expect(panel).toHaveTextContent('Add SKU controlled cost assumptions in Planner defaults');
-    expect(await screen.findByTestId('readiness-open-planner-defaults-sku')).toBeInTheDocument();
-  });
-
-  it('readiness invalid controlled cost shows warning and link to planner defaults', async () => {
+  it('says which values are missing, in one message', async () => {
     mockState.planReadiness = {
       plan_id: 1,
       line_count: 2,
@@ -1280,7 +1263,7 @@ describe('Plan readiness chips', () => {
       invalid_controlled_cost: 1,
       invalid_fx: 0,
       invalid_vat: 0,
-      invalid_reserve: 0,
+      invalid_reserve: 2,
       using_unassigned_distributor: 0,
       lines_with_calc_flags: 0,
       ready: false,
@@ -1288,8 +1271,9 @@ describe('Plan readiness chips', () => {
     };
     renderPage();
     await screen.findByText(/Q3 Plan \(draft\)/i);
-    expect(await screen.findByTestId('readiness-invalid-controlled-cost')).toHaveTextContent(/Invalid controlled cost/i);
-    expect(await screen.findByTestId('readiness-open-planner-defaults-sku-invalid')).toBeInTheDocument();
+    expect(await screen.findByTestId('readiness-missing-values')).toHaveTextContent(
+      '1 line has no PM cost, 2 lines have no reserve or promotion share.',
+    );
   });
 
   it('readiness UNASSIGNED distributor shows informational alert', async () => {
@@ -1532,7 +1516,7 @@ describe('CommercialPlannerPage — Workspace V1', () => {
     await user.click(await screen.findByTestId('grid-row-11'));
 
     const detailPanel = await screen.findByTestId('line-detail-panel');
-    expect(detailPanel).toHaveTextContent('Controlled cost unavailable');
+    expect(detailPanel).toHaveTextContent('No PM cost for this');
     expect(screen.getByTestId('line-detail-cost-missing')).toBeInTheDocument();
   });
 
@@ -1617,8 +1601,8 @@ describe('CommercialPlannerPage — Workspace V1', () => {
 
 describe('fmtFlag', () => {
   it('translates known flag codes to human-readable messages', () => {
-    expect(fmtFlag('missing_or_invalid_landed_cost')).toContain('Controlled cost unavailable');
-    expect(fmtFlag('missing_sku_assumption')).toContain('Controlled cost missing');
+    expect(fmtFlag('missing_or_invalid_landed_cost')).toContain('No PM cost');
+    expect(fmtFlag('missing_sku_assumption')).toContain('No costs or reserves');
     expect(fmtFlag('margin_floor_breach')).toContain('Margin below floor');
     expect(fmtFlag('impossible_margin_stack')).toContain('unsustainable');
   });
@@ -1642,10 +1626,10 @@ describe('sugTypeLabel', () => {
 
 describe('fmtIssueChipLabel', () => {
   it('maps readiness-style flags to short chip labels without raw snake_case', () => {
-    expect(fmtIssueChipLabel('missing_sku_assumption')).toBe('Controlled cost missing');
+    expect(fmtIssueChipLabel('missing_sku_assumption')).toBe('No costs or reserves');
     expect(fmtIssueChipLabel('missing_distributor_term')).toBe('Missing distributor terms');
     expect(fmtIssueChipLabel('missing_customer_term')).toBe('Missing customer terms');
-    expect(fmtIssueChipLabel('missing_or_invalid_landed_cost')).toBe('Controlled cost unavailable');
+    expect(fmtIssueChipLabel('missing_or_invalid_landed_cost')).toBe('No PM cost');
     expect(fmtIssueChipLabel('non_positive_target_srp')).toBe('Invalid list price');
     expect(fmtIssueChipLabel('margin_floor_breach')).toBe('Margin below floor');
   });
@@ -1674,7 +1658,7 @@ describe('economicsBlockingTooltip', () => {
     const t = economicsBlockingTooltip({
       calc_flags: ['missing_sku_assumption', 'margin_floor_breach'],
     } as any);
-    expect(t).toContain('Controlled cost missing');
+    expect(t).toContain('No costs or reserves');
   });
 });
 

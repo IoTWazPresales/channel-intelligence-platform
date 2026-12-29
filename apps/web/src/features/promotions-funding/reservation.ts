@@ -41,7 +41,7 @@ export type BudgetPosition = {
 
 const REASON: Record<string, string> = {
   zero_quantity: 'have no planned units',
-  missing_sku_assumption: 'have no SKU assumption',
+  missing_sku_assumption: 'have no reserve, VAT or exchange rate for the quarter',
   missing_srp: 'have no line-up SRP',
   no_customer: 'have no customer',
   missing_customer_terms: 'need customer terms',
@@ -80,14 +80,9 @@ export function distributorSourceText(coverage: ReservationCoverage | null | und
   return parts.length ? `Distributor taken from ${parts.join(', ')}.` : '';
 }
 
-/** Items skipped because their product has no SKU assumption. */
+/** Items skipped because their product has no reserve, VAT or exchange rate for the quarter. */
 export function missingSkuItems(coverage: ReservationCoverage | null | undefined): number {
   return coverage?.skipped.find((row) => row.reason === 'missing_sku_assumption')?.items ?? 0;
-}
-
-/** The Costs page, ready to download that quarter's products without a SKU assumption. */
-export function skuGapsHref(period: string): string {
-  return `/costs?quarter=${encodeURIComponent(period)}`;
 }
 
 /** Why items were left out, most items first. */
@@ -147,7 +142,7 @@ export type BudgetUse = {
   /** Percent of a full reservation drawn; `null` when no fair comparison exists. */
   pct: number | null;
   text: string;
-  /** Items that only need a SKU assumption first. */
+  /** Items that need a reserve, VAT or exchange rate first. */
   missingSku: number;
 };
 
