@@ -7,13 +7,13 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, select, update
 from sqlalchemy.orm import Session
 
 from app.models.cpor_historical import ImportCporHistoricalStagingLine
 from app.models.ingestion import ImportJob
 from app.models.steward_audit import StewardAuditEvent
-from app.services.cpor.historical_import.ignored_names import NAME_FIELDS, ignored_entities
+from app.services.cpor.historical_import.ignored_names import HISTORICAL, NAME_FIELDS, NameStore, ignored_entities
 from app.services.cpor.historical_import.product_evidence import add_history_support
 from app.services.cpor.historical_import.product_versions import add_version_groups, undone_target
 from app.services.cpor.historical_import.token_surrogate import (
@@ -721,29 +721,24 @@ def map_staging_tokens(
     expected_counts: dict[str, int] | None = None,
     previous_product_id: int | None = None,
     line_ids: list[int] | None = None,
+    store: NameStore = HISTORICAL,
 ) -> int:
     """One set-based write to a common master or individually reviewed party targets.
 
     ``line_ids`` receives the rows written, for the audit: that is how a match is taken back later."""
-    line = ImportCporHistoricalStagingLine
-    fields = {
-        "product": (line.sales_model_token, line.resolved_product_id),
-        "customer": (line.customer_token, line.resolved_customer_id),
-        "distributor": (line.distributor_token, line.resolved_distributor_id),
-    }
-    selected = fields.get(entity.strip().lower())
-    if selected is None:
+    line, entity = store.line, entity.strip().lower()
+    if entity not in store.fields:
         raise ValueError(f"unsupported entity: {entity}")
-    token_col, target = selected
+    target = store.target(entity)
     wanted = {t.strip() for t in tokens if t and t.strip()}
     if not wanted:
         return 0
     # Same trimmed, case-sensitive identity as the surrogate. A concurrent assignment wins.
-    key = func.trim(token_col, " \t\n\r\f\v")
+    key = store.name(entity)
     stmt = update(line).where(
         line.import_job_id == job_id,
         line.skip_apply.is_(False),
-        target.is_(None) if previous_product_id is None else target == previous_product_id,
+        store.is_open(entity) if previous_product_id is None else target == previous_product_id,
         key.in_(wanted),
     ).execution_options(synchronize_session="fetch")
     if previous_product_id is not None:
@@ -758,7 +753,7 @@ def map_staging_tokens(
                 line_ids += written
             return len(written)
     if isinstance(dim_id, dict):
-        if entity not in {"customer", "distributor"} or set(dim_id) != wanted or not expected_counts:
+        if entity == "product" or set(dim_id) != wanted or not expected_counts:
             raise ValueError("Invalid reviewed party selection")
         # Roll back the whole set if another steward resolved any of these rows.
         with db.begin_nested() as savepoint:

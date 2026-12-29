@@ -2,20 +2,25 @@ import type { QueryClient } from '@tanstack/react-query';
 
 import type { ImportStewardListCopy } from '@/features/import-steward/importStewardCandidateWorkspace.types';
 
-export type CporEntityTabId = 'product' | 'customer' | 'distributor';
+/** ``case``: the case a payment belongs to. Only payment files have that tab. */
+export type CporEntityTabId = 'product' | 'customer' | 'distributor' | 'case';
 
-export const CPOR_ENTITY_TAB_DEFS: ReadonlyArray<{
-  id: CporEntityTabId;
-  label: string;
-  testId: string;
-}> = [
+export type CporEntityTabDef = { id: CporEntityTabId; label: string; testId: string };
+
+export const CPOR_PAYMENT_TAB_DEFS: ReadonlyArray<CporEntityTabDef> = [
+  { id: 'customer', label: 'Customers', testId: 'cpor-payment-tab-customer' },
+  { id: 'distributor', label: 'Distributors', testId: 'cpor-payment-tab-distributor' },
+  { id: 'case', label: 'Cases', testId: 'cpor-payment-tab-case' },
+];
+
+export const CPOR_ENTITY_TAB_DEFS: ReadonlyArray<CporEntityTabDef> = [
   { id: 'product', label: 'Products', testId: 'cpor-historical-tab-product' },
   { id: 'customer', label: 'Customers', testId: 'cpor-historical-tab-customer' },
   { id: 'distributor', label: 'Distributors', testId: 'cpor-historical-tab-distributor' },
 ] as const;
 
 export function formatCporEntityTabLabel(
-  tab: Pick<(typeof CPOR_ENTITY_TAB_DEFS)[number], 'label'>,
+  tab: Pick<CporEntityTabDef, 'label'>,
   total: number | null,
   needsWork: number | null
 ): string {
@@ -34,12 +39,13 @@ const listShellCopy = {
   loadingMessage: 'Loading unresolved tokens for this import job…',
 } satisfies ImportStewardListCopy;
 
-export const CPOR_HISTORICAL_STEWARD_CONFIG = {
-  listDomainId: 'cpor_historical_cases',
-  listShellCopy,
-  summaryQueryKey: (importJobId: number) => ['cpor', 'historical', 'summary', importJobId] as const,
+/** Query keys of one importer. Each keeps its own data, also for the same job number. */
+const stewardConfig = <T extends 'historical' | 'payment'>(name: T, listDomainId: string, copy: ImportStewardListCopy) => ({
+  listDomainId,
+  listShellCopy: copy,
+  summaryQueryKey: (importJobId: number) => ['cpor', name, 'summary', importJobId] as const,
   candidatesRootQueryKey: (importJobId: number) =>
-    ['cpor', 'historical', 'candidates', importJobId] as const,
+    ['cpor', name, 'candidates', importJobId] as const,
   /** Server-paginated candidates page (Unit C, S12) — plan_class filters server-side (S9 collision fix). */
   candidatesPageQueryKey: (
     importJobId: number,
@@ -52,7 +58,7 @@ export const CPOR_HISTORICAL_STEWARD_CONFIG = {
   ) =>
     [
       'cpor',
-      'historical',
+      name,
       'candidates',
       importJobId,
       'page',
@@ -63,12 +69,27 @@ export const CPOR_HISTORICAL_STEWARD_CONFIG = {
       listReadAt ?? 0,
     ] as const,
   resolutionSuggestionsQueryKeyPrefix: (importJobId: number) =>
-    ['cpor', 'historical', 'resolution-suggestions', importJobId] as const,
+    ['cpor', name, 'resolution-suggestions', importJobId] as const,
   resolutionSuggestionsQueryKey: (importJobId: number, candidateIdsKey: string) =>
-    ['cpor', 'historical', 'resolution-suggestions', importJobId, candidateIdsKey] as const,
+    ['cpor', name, 'resolution-suggestions', importJobId, candidateIdsKey] as const,
   progressQueryKey: (importJobId: number) =>
-    ['import-job-pipeline-progress', 'cpor_historical_import', importJobId] as const,
-} as const;
+    ['import-job-pipeline-progress', `cpor_${name}_import`, importJobId] as const,
+});
+
+export const CPOR_HISTORICAL_STEWARD_CONFIG = stewardConfig('historical', 'cpor_historical_cases', listShellCopy);
+
+export const CPOR_PAYMENT_STEWARD_CONFIG = stewardConfig('payment', 'cpor_payment_evidence', {
+  ...listShellCopy,
+  title: 'Payment names and cases to match',
+  description:
+    'Each name or case code covers all its open payments. Similar names need confirmation. Use Review suggestions on ' +
+    'Customers or Distributors to confirm several matches together. A payment without a case still loads, and can be ' +
+    'linked later.',
+  emptyOpenListMessage: 'Everything on this tab is matched.',
+  loadingMessage: 'Loading the open names of this payment file…',
+});
+
+export type CporStewardConfig = typeof CPOR_HISTORICAL_STEWARD_CONFIG | typeof CPOR_PAYMENT_STEWARD_CONFIG;
 
 export type CporPlanClass =
   | 'ready_to_map'
@@ -223,7 +244,12 @@ export type CporIgnoredName = {
   by: string | null;
   at: string | null;
   notes: string | null;
+  /** Of payments, per currency. */
+  amounts?: CporAmounts;
 };
+
+/** Amounts per currency. Currencies are never added together. */
+export type CporAmounts = Record<string, number>;
 
 /** Cases that ignored names leave out whole, and the rows missing from cases that load. */
 export type CporIgnoredCases = { cases_left_out: string[]; cases_partly: Record<string, number> };
@@ -264,12 +290,14 @@ export type CporHistoricalSummary = {
   loaded_checks?: CporCaseCheckGroup[];
   ready_checks?: CporCaseCheckGroup[];
   previous_products?: PreviousProduct[];
+  /** Payments: the channels a new case can have. */
+  case_channels?: string[];
   id: number;
   stage: string;
   status: string;
   file_name: string | null;
   staging_count: number;
-  candidate_snapshot?: Record<CporEntityTabId, CporHistoricalCandidate[]> | null;
+  candidate_snapshot?: Partial<Record<CporEntityTabId, CporHistoricalCandidate[]>> | null;
   unresolved_counts: Partial<Record<CporEntityTabId, number>>;
   plan_class_counts?: Partial<
     Record<CporEntityTabId, Partial<Record<CporPlanClass, number>>>
@@ -326,6 +354,13 @@ export type CporHistoricalCandidate = {
   case_codes?: string[];
   total_units?: number | null;
   total_reported_value?: number | null;
+  /** Of payments, per currency. */
+  amounts?: CporAmounts;
+  /** Of a case code in a payment file: who paid, for when and for what. */
+  payment_customers?: string[];
+  window_start?: string | null;
+  window_end?: string | null;
+  promotion_type_raw?: string | null;
 };
 
 export type CporCandidatesPageResponse = {

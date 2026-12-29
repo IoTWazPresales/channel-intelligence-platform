@@ -6,18 +6,24 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { STEWARD_CANDIDATE_PAGE_SIZE_OPTIONS, type StewardCandidatePageSize } from '@/features/import-steward/stewardCandidatesQuery';
 
 import { fetchCporHistoricalCandidates } from './cporHistoricalImportApi';
-import {
-  CPOR_HISTORICAL_STEWARD_CONFIG,
-  type CporCandidatesPageResponse,
-  type CporHistoricalSummary,
-  type CporEntityTabId,
-  type CporPlanClass,
+import type {
+  CporCandidatesPageResponse,
+  CporHistoricalCandidate,
+  CporHistoricalSummary,
+  CporEntityTabId,
+  CporPlanClass,
 } from './cporHistoricalSteward.config';
+import { useCporImporter } from './cporImporter';
 
 export { STEWARD_CANDIDATE_PAGE_SIZE_OPTIONS };
 
+/** As the server searches a long list. ``needle`` is lower case. */
+export const candidateHas = (c: CporHistoricalCandidate, needle: string) =>
+  [c.token, ...(c.case_codes ?? []), ...(c.payment_customers ?? []), ...(c.suggestions ?? []).map((s) => s.label)]
+    .some((v) => v.toLowerCase().includes(needle));
+
 /**
- * Server-paginated CPOR historical candidates for one entity tab (Unit C, S12).
+ * Server-paginated candidates of a CPOR job for one entity tab (Unit C, S12).
  *
  * Simpler than {@link import('@/features/import-steward/useDsiCandidatesPage').useDsiCandidatesPage}:
  * the queue/plan_class chip filters server-side (S9 collision fix — no truncated-page client
@@ -27,28 +33,35 @@ export function useCporCandidatesPage(
   importJobId: number,
   entity: CporEntityTabId,
   planClass: CporPlanClass | null,
-  options?: { enabled?: boolean; summary?: CporHistoricalSummary; summaryReadAt?: number; waiting?: boolean }
+  options?: { enabled?: boolean; summary?: CporHistoricalSummary; summaryReadAt?: number; waiting?: boolean; search?: string }
 ) {
+  const { id: importer, steward } = useCporImporter();
   const queryEnabled = options?.enabled !== false && importJobId > 0;
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState<StewardCandidatePageSize>(100);
   const skip = page * pageSize;
+  // Payment files can have thousands of case codes, so the search covers the whole tab.
+  const search = importer === 'payments' ? options?.search?.trim().toLowerCase() ?? '' : '';
 
   useEffect(() => {
     setPage(0);
-  }, [importJobId, entity, planClass]);
+  }, [importJobId, entity, planClass, search]);
 
   const queryKey = useMemo(
-    () =>
-      CPOR_HISTORICAL_STEWARD_CONFIG.candidatesPageQueryKey(importJobId, entity, skip, pageSize, planClass, options?.summaryReadAt),
-    [importJobId, entity, skip, pageSize, planClass, options?.summaryReadAt]
+    () => [
+      ...steward.candidatesPageQueryKey(importJobId, entity, skip, pageSize, planClass, options?.summaryReadAt),
+      ...(search ? [search] : []),
+    ],
+    [steward, importJobId, entity, skip, pageSize, planClass, options?.summaryReadAt, search]
   );
 
   // Only use complete, job-scoped data. Never filter a partial server page locally.
   const snapshot = options?.summary?.id === importJobId ? options.summary.candidate_snapshot?.[entity] : undefined;
   const local = useMemo(
-    () => planClass ? snapshot?.filter((row) => row.plan_class === planClass) : snapshot,
-    [snapshot, planClass]
+    () => planClass || search
+      ? snapshot?.filter((row) => (!planClass || row.plan_class === planClass) && (!search || candidateHas(row, search)))
+      : snapshot,
+    [snapshot, planClass, search]
   );
   const query = useQuery<CporCandidatesPageResponse>({
     queryKey,
@@ -65,8 +78,8 @@ export function useCporCandidatesPage(
     },
     queryFn: ({ signal }) =>
       fetchCporHistoricalCandidates(importJobId, entity, {
-        skip, limit: pageSize, planClass, revision: options?.summary?.revision,
-      }, signal),
+        skip, limit: pageSize, planClass, revision: options?.summary?.revision, search: search || undefined,
+      }, signal, importer),
   });
 
   const total = local?.length ?? query.data?.total ?? 0;

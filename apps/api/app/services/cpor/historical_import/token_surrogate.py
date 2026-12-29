@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.models.cpor_historical import ImportCporHistoricalTokenSurrogate
 
-_VALID_ENTITIES = ("product", "customer", "distributor")
+_VALID_ENTITIES = ("product", "customer", "distributor", "case")
 
 
 def _normalize(entity: str, token: str) -> tuple[str, str]:

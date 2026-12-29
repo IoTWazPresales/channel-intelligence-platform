@@ -37,6 +37,7 @@ BATCH_TASK_NAMES: frozenset[str] = frozenset(
         "imports.product_master_validate",
         "imports.dsi_apply",
         "imports.cpor_historical_apply",
+        "imports.cpor_payment_apply",
         "imports.shipment_apply",
         "imports.cst_apply",
         "imports.dsi_soh_reconciliation",

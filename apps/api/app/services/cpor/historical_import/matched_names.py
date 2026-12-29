@@ -19,15 +19,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
-from sqlalchemy import func, literal, select
+from sqlalchemy import func, literal, not_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase
-from app.models.cpor_historical import (
-    ImportCporHistoricalStagingLine,
-    ImportCporHistoricalTokenSurrogate,
-)
+from app.models.cpor_historical import ImportCporHistoricalTokenSurrogate
+from app.models.cpor_payment import CporPaymentEvidence
 from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
 from app.models.import_distributor_si import CustomerSourceTokenAlias, DistributorSourceTokenAlias
 from app.models.ingestion import ImportJob
@@ -62,15 +60,24 @@ _HOW = {
     APPLY_READY: "apply_ready",
     "create_provisional_customer": "created",
     "create_provisional_distributor": "created",
+    #: A case code of a payment: one new case for it when the payments are applied.
+    "create_case": "created",
 }
-_Line = ImportCporHistoricalStagingLine
-_COLUMNS = (
-    _Line.id, _Line.case_code, _Line.flags_json, _Line.skip_apply,
-    *(getattr(_Line, c) for pair in names.NAME_FIELDS.values() for c in pair),
-)
+
+
+def _columns(store: names.NameStore) -> tuple[Any, ...]:
+    line = store.line
+    more = (line.source_key, line.create_shell_case) if store.payments else ()
+    return (
+        line.id, getattr(line, store.code).label("case_code"), line.flags_json, line.skip_apply, *more,
+        *(getattr(line, c) for pair in store.fields.values() for c in pair),
+    )
+
+
 GONE = "It was already set back to open, or matched again, in the meantime."
 CHANGED = "Its rows changed since this was shown, so nothing was done. Look at it again."
 LOADED = "All its rows are in cases that are already loaded in CIP, so they stay."
+APPLIED = "All its payments are already applied in CIP, so they stay as they are."
 MAX_MATCHES = 500
 
 
@@ -110,7 +117,7 @@ def match_events(db: Session, job: ImportJob) -> list[StewardAuditEvent]:
             .where(
                 event.import_job_id.in_(jobs_with_choices(job)),
                 event.tenant_id == job.tenant_id,
-                event.importer == "cpor",
+                event.importer == names.store_of(job).importer,
                 event.action.in_((*_HOW, UNDO_MATCH)),
                 # Versions saved for some rows are read from the rows.
                 func.coalesce(event.payload_json["scope"].astext, "") != SCOPE_ROWS,
@@ -133,7 +140,8 @@ def _targets(event: StewardAuditEvent) -> dict[str, int]:
 
 
 def find_matches(
-    rows: Iterable[Any], events: Iterable[StewardAuditEvent], ids: Mapping[tuple[str, str], int]
+    rows: Iterable[Any], events: Iterable[StewardAuditEvent], ids: Mapping[tuple[str, str], int],
+    store: names.NameStore = names.HISTORICAL,
 ) -> list[Match]:
     """The matches that still stand, with the rows they hold now. ``ids``: surrogate ids by name.
 
@@ -156,8 +164,8 @@ def find_matches(
 
     found: dict[str, Match] = {}
     for row in rows:
-        for entity, (token_name, target_name) in names.NAME_FIELDS.items():
-            target = getattr(row, target_name)
+        for entity, (token_name, _) in store.fields.items():
+            target = store.target_of(row, entity)
             token = (getattr(row, token_name) or "").strip()
             candidate = ids.get((entity, token[:256])) if target is not None else None
             if candidate is None:
@@ -200,13 +208,21 @@ def _labels(db: Session, matches: list[Match]) -> dict[tuple[str, int], str]:
         for rid, name, *codes in db.execute(select(model.id, model.name, *code).where(model.id.in_(wanted))):
             first = next((c for c in codes if c), None)
             out[entity, int(rid)] = f"{first} · {name}" if first and first != name else str(name)
+    if cases := {m.target_id for m in matches if m.entity == "case"}:
+        out["case", names.NEW_CASE] = "New case on apply"
+        for rid, code, name in db.execute(
+            select(CporCase.id, CporCase.case_code, CporCase.case_name).where(CporCase.id.in_(cases))
+        ):
+            out["case", int(rid)] = f"{code} · {name}" if name and name != code else str(code)
     return out
 
 
 def matched_names(db: Session, job: ImportJob) -> list[dict[str, Any]]:
     """The list for the screen, newest first."""
-    rows = db.execute(select(*_COLUMNS).where(_Line.import_job_id == job.id).order_by(_Line.id)).all()
-    matches = find_matches(rows, match_events(db, job), load_token_surrogate_ids(db, job_id=int(job.id)))
+    store = names.store_of(job)
+    line = store.line
+    rows = db.execute(select(*_columns(store)).where(line.import_job_id == job.id).order_by(line.id)).all()
+    matches = find_matches(rows, match_events(db, job), load_token_surrogate_ids(db, job_id=int(job.id)), store)
     labels = _labels(db, matches)
     return [
         {
@@ -231,7 +247,7 @@ def matched_names(db: Session, job: ImportJob) -> list[dict[str, Any]]:
 
 def _remembered(db: Session, job: ImportJob, matches: list[Match]) -> dict[str, Any]:
     """match key -> the approved name behind it, when later imports from this source use it."""
-    parties = [m for m in matches if m.entity != "product"]
+    parties = [m for m in matches if m.entity in ("customer", "distributor")]
     if not parties:
         return {}
     source = _historical_source(db, job)
@@ -289,8 +305,46 @@ class _Picked:
     others: int  # rows of the name that a match not asked for here made
 
 
+def _in_cip(db: Session, store: names.NameStore, picked: list[Match]) -> set[tuple[str, int]]:
+    """``(match key, row id)`` of what is loaded already, which a match taken back does not change.
+
+    A historical row is loaded with its case. A payment is, when CIP has it with this very match."""
+    if not store.payments:
+        codes = sorted({(r.case_code or "").strip() for m in picked for r in m.rows} - {""})
+        loaded: set[str] = set()
+        for i in range(0, len(codes), 1000):
+            loaded.update(
+                db.scalars(
+                    select(CporCase.case_code).where(
+                        CporCase.case_code.in_(codes[i : i + 1000]), CporCase.origin == "historical_import"
+                    )
+                )
+            )
+        return {(m.key, int(r.id)) for m in picked for r in m.rows if (r.case_code or "").strip() in loaded}
+    paid = CporPaymentEvidence
+    keys = sorted({r.source_key for m in picked for r in m.rows})
+    applied: dict[str, Any] = {}
+    for i in range(0, len(keys), 1000):
+        for found in db.execute(
+            select(paid.source_key, paid.customer_id, paid.distributor_id, paid.case_id).where(
+                paid.source_key.in_(keys[i : i + 1000])
+            )
+        ):
+            applied[found.source_key] = found
+    out = set()
+    for m in picked:
+        for r in m.rows:
+            found = applied.get(r.source_key)
+            now = None if found is None else getattr(found, f"{m.entity}_id")
+            if now is not None and now == getattr(r, store.fields[m.entity][1]):
+                out.add((m.key, int(r.id)))
+    return out
+
+
 def _pick(db: Session, job: ImportJob, keys: Iterable[str], *, lock: bool = False) -> list[_Picked]:
     """The matches behind the keys as they are now, in the order asked for."""
+    store = names.store_of(job)
+    line = store.line
     keys = list(dict.fromkeys(keys))
     surrogate = ImportCporHistoricalTokenSurrogate
     wanted = {int(head) for k in keys if (head := k.split(":", 1)[0]).isdecimal() and len(head) < 19}
@@ -304,27 +358,18 @@ def _pick(db: Session, job: ImportJob, keys: Iterable[str], *, lock: bool = Fals
     }
     rows: dict[int, Any] = {}
     for entity in sorted({e for e, _ in ids}):
-        stmt = select(*_COLUMNS).where(
-            _Line.import_job_id == job.id,
-            names.name_column(entity).in_({t for e, t in ids if e == entity}),
-            names.target_column(entity).is_not(None),
-        ).order_by(_Line.id)
+        stmt = select(*_columns(store)).where(
+            line.import_job_id == job.id,
+            store.name(entity).in_({t for e, t in ids if e == entity}),
+            not_(store.is_open(entity)),
+        ).order_by(line.id)
         rows.update({int(r.id): r for r in db.execute(stmt.with_for_update() if lock else stmt)})
-    matches = {m.key: m for m in find_matches(rows.values(), match_events(db, job), ids)}
+    matches = {m.key: m for m in find_matches(rows.values(), match_events(db, job), ids, store)}
     picked = [matches[k] for k in keys if k in matches]
-    codes = sorted({(r.case_code or "").strip() for m in picked for r in m.rows} - {""})
-    in_cip: set[str] = set()
-    for i in range(0, len(codes), 1000):
-        in_cip.update(
-            db.scalars(
-                select(CporCase.case_code).where(
-                    CporCase.case_code.in_(codes[i : i + 1000]), CporCase.origin == "historical_import"
-                )
-            )
-        )
+    loaded = _in_cip(db, store, picked)
     matched = Counter(
-        (e, (getattr(r, names.NAME_FIELDS[e][0]) or "").strip())
-        for r in rows.values() for e in names.NAME_FIELDS if getattr(r, names.NAME_FIELDS[e][1]) is not None
+        (e, (getattr(r, store.fields[e][0]) or "").strip())
+        for r in rows.values() for e in store.fields if store.target_of(r, e) is not None
     )
     asked = Counter({(m.entity, m.token): 0 for m in picked})
     for m in picked:
@@ -332,7 +377,7 @@ def _pick(db: Session, job: ImportJob, keys: Iterable[str], *, lock: bool = Fals
     out = []
     for key in keys:
         m = matches.get(key)
-        free = [r for r in m.rows if (r.case_code or "").strip() not in in_cip] if m else []
+        free = [r for r in m.rows if (key, int(r.id)) not in loaded] if m else []
         out.append(
             _Picked(
                 key, m, free, len(m.rows) - len(free) if m else 0,
@@ -374,11 +419,11 @@ def _totals(results: list[dict[str, Any]]) -> dict[str, int]:
     }
 
 
-def _refusal(p: _Picked, expected: Mapping[str, int] | None = None) -> str | None:
+def _refusal(p: _Picked, store: names.NameStore, expected: Mapping[str, int] | None = None) -> str | None:
     if p.match is None:
         return GONE
     if not p.free:
-        return LOADED
+        return APPLIED if store.payments else LOADED
     if expected and expected.get(p.key, len(p.free)) != len(p.free):
         return CHANGED
     return None
@@ -391,24 +436,27 @@ def preview_undo(db: Session, job: ImportJob, keys: Iterable[str]) -> dict[str, 
     labels, remembered = _labels(db, matches), _remembered(db, job, matches)
     results = []
     for p in picked:
-        why = _refusal(p)
+        why = _refusal(p, names.store_of(job))
         label = labels.get((p.match.entity, p.match.target_id)) if p.match else None
         results.append(_answer(p, label, remembered=p.key in remembered, ok=why is None, detail=why))
     return {"results": results, "totals": _totals(results)}
 
 
-def _reopen(db: Session, m: Match, rows: list[Any], who: str | None) -> None:
-    line_ids = [int(r.id) for r in rows]
+def _reopen(db: Session, store: names.NameStore, m: Match, rows: list[Any], who: str | None) -> None:
+    line_ids, row_flags = [int(r.id) for r in rows], store.flags()
     if m.entity == "product":
         mark = {UNDONE_KEY: {"batch": m.batch, "product_id": m.target_id}}
-        flags = names.row_flags.op("-", return_type=JSONB)(CHOICE_KEY).op("||", return_type=JSONB)(literal(mark, JSONB))
+        flags = row_flags.op("-", return_type=JSONB)(CHOICE_KEY).op("||", return_type=JSONB)(literal(mark, JSONB))
     else:
         info = {m.entity: {"target_id": m.target_id, "by": who, "at": datetime.now(UTC).isoformat(timespec="seconds")}}
-        kept = func.coalesce(names.row_flags.op("->", return_type=JSONB)(UNMATCHED_KEY), literal({}, JSONB))
-        flags = names.row_flags.op("||", return_type=JSONB)(
+        kept = func.coalesce(row_flags.op("->", return_type=JSONB)(UNMATCHED_KEY), literal({}, JSONB))
+        flags = row_flags.op("||", return_type=JSONB)(
             func.jsonb_build_object(UNMATCHED_KEY, kept.op("||", return_type=JSONB)(literal(info, JSONB)))
         )
-    names.write_rows(db, line_ids, {names.target_column(m.entity): None, _Line.flags_json: flags})
+    values = {store.target(m.entity): None, store.line.flags_json: flags}
+    if m.entity == "case":
+        values[store.line.create_shell_case] = False
+    names.write_rows(db, line_ids, values, store)
 
 
 def undo_matches(
@@ -419,24 +467,25 @@ def undo_matches(
     if body.forget and not may_forget:
         raise StewardOpError("Only a steward or admin can have a name forgotten.", status_code=403)
     who = str(user.get("display_name") or user.get("email") or user.get("id") or "") or None
+    store = names.store_of(job)
     picked = _pick(db, job, body.keys, lock=True)
     matches = [p.match for p in picked if p.match]
     labels, remembered = _labels(db, matches), _remembered(db, job, matches)
     forget, results = set(body.forget), []
     for p in picked:
-        m, why = p.match, _refusal(p, body.expected_rows)
+        m, why = p.match, _refusal(p, store, body.expected_rows)
         label = labels.get((m.entity, m.target_id)) if m else None
         if m is None or why is not None:
             results.append(_answer(p, label, remembered=p.key in remembered, ok=False, detail=why))
             continue
-        _reopen(db, m, p.free, who)
+        _reopen(db, store, m, p.free, who)
         alias = remembered.get(p.key)
         forgotten = _forget(alias, who) if alias is not None and p.key in forget else None
         record_steward_audit_sync(
             {**user, "tenant_id": job.tenant_id},
             db=db,
             action=UNDO_MATCH,
-            importer="cpor",
+            importer=store.importer,
             entity_type=m.entity,
             entity_token=m.token,
             import_job_id=int(job.id),

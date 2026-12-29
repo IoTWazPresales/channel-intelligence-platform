@@ -156,6 +156,36 @@ def read_payment_headers(
     return out
 
 
+def _leave_out(left_out: dict[str, Any], why: str, amount: Any, currency: Any) -> None:
+    group = left_out.setdefault(why, {"rows": 0, "amounts": {}})
+    group["rows"] += 1
+    value, ccy = _as_decimal(amount), (_cell_str(currency) or "").upper()
+    group["amounts"][ccy] = round(group["amounts"].get(ccy, 0.0) + float(value or 0), 4)
+
+
+_ROW_ONLY = ("source_key", "source_row_number", "raw_source_row")
+
+
+def _keys_for_repeated(rows: list[dict[str, Any]], left_out: dict[str, Any]) -> list[dict[str, Any]]:
+    """One case and credit note can be on several rows. A row that says exactly the same is the same
+    payment and is kept once. A row with other values is a payment of its own and gets its own key,
+    so no amount of the file is lost."""
+    seen: dict[str, list[tuple[Any, ...]]] = {}
+    out = []
+    for row in rows:
+        # The file's own row numbers do not make two rows different.
+        same = tuple(str(v) for k, v in sorted(row.items()) if k not in _ROW_ONLY)
+        before = seen.setdefault(row["source_key"], [])
+        if same in before:
+            _leave_out(left_out, "repeated", row["amount"], row["currency_code"])
+            continue
+        before.append(same)
+        if len(before) > 1:
+            row = {**row, "source_key": f"{row['source_key'][:500]}#{len(before)}"}
+        out.append(row)
+    return out
+
+
 def parse_payment_workbook(data: bytes, profile: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return {ok, rows, sheet_summaries, profile_code, blocking_errors}."""
     prof = profile or asus_pending_report_profile_dict()
@@ -178,6 +208,7 @@ def parse_payment_workbook(data: bytes, profile: dict[str, Any] | None = None) -
         _excel_mod.apply_stylesheet = original_apply
 
     rows_out: list[dict[str, Any]] = []
+    left_out: dict[str, Any] = {}
     sheet_summaries: list[dict[str, Any]] = []
     blocking_errors: list[dict[str, str]] = []
 
@@ -232,6 +263,8 @@ def parse_payment_workbook(data: bytes, profile: dict[str, Any] | None = None) -
 
             case_code = _cell_str(get("external_case_code"))
             if not case_code:
+                # Not a payment of a case, but part of the file: the account of the file names it.
+                _leave_out(left_out, "no_case_id", get("amount"), get("currency_code"))
                 continue
 
             credit_note_id = _cell_str(get("credit_note_id"))
@@ -319,8 +352,10 @@ def parse_payment_workbook(data: bytes, profile: dict[str, Any] | None = None) -
             }
         )
 
+    rows_out = _keys_for_repeated(rows_out, left_out)
     return {
         "ok": not blocking_errors,
+        "left_out": left_out,
         "rows": rows_out,
         "sheet_summaries": sheet_summaries,
         "profile_code": prof.get("profile_code"),

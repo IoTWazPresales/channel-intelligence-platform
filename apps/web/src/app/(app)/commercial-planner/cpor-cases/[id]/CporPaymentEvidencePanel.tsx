@@ -1,6 +1,6 @@
 'use client';
 
-import { Alert, Chip, Stack, Typography } from '@mui/material';
+import { Alert, Box, Chip, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
 import type { ColDef } from 'ag-grid-community';
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
@@ -18,8 +18,23 @@ type PayRow = {
   amount: number | null;
   currency_code: string;
   customer_token: string | null;
+  customer_name: string | null;
+  /** False: the case has no line of this customer. The payment still counts here. */
+  customer_on_case: boolean;
   distributor_token: string | null;
   description: string | null;
+};
+
+/** What one customer of the case is owed and was paid. The rows add up to the case. */
+type CustomerRecon = {
+  customer_id: number | null;
+  customer_name: string | null;
+  owed_amount: number | null;
+  paid_amount: number | null;
+  outstanding_amount: number | null;
+  paid_other_currency: Record<string, number>;
+  payment_count: number;
+  on_case: boolean;
 };
 
 type ReconExplanation = { field: string; source: string; rule: string };
@@ -42,11 +57,56 @@ type PaymentRecon = {
   paid_row_count: number;
   pending_row_count: number;
   payment_evidence_count: number;
+  customers?: CustomerRecon[];
+  /** To know, not to act on: a payment never changes the status of a case. */
+  information?: Array<{ code: string; message: string }>;
 };
 
 function money(v: number | null | undefined): string {
   if (v == null) return '—';
   return Number(v).toFixed(2);
+}
+
+const NOT_ON_CASE = 'Customer not on this case';
+
+function CustomersTable({ recon }: { recon: PaymentRecon }) {
+  const rows = recon.customers ?? [];
+  if (rows.length < 2 && rows.every((r) => r.on_case)) return null;
+  return (
+    <Box sx={{ overflowX: 'auto' }}>
+      <Table size="small" data-testid="cpor-recon-customers">
+        <TableHead>
+          <TableRow>
+            <TableCell>Customer</TableCell>
+            {['Owed', 'Paid', 'Outstanding'].map((h) => (
+              <TableCell key={h} align="right">{h} {recon.currency_code}</TableCell>
+            ))}
+            <TableCell align="right">Paid in another currency</TableCell>
+            <TableCell align="right">Payments</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {rows.map((r) => (
+            <TableRow key={r.customer_id ?? 'none'}>
+              <TableCell sx={{ minWidth: 140 }}>
+                {r.customer_name ?? 'Customer not matched'}
+                {r.on_case || r.customer_id == null ? null : (
+                  <Chip size="small" color="warning" variant="outlined" label={NOT_ON_CASE} sx={{ ml: 1 }} />
+                )}
+              </TableCell>
+              <TableCell align="right">{money(r.owed_amount)}</TableCell>
+              <TableCell align="right">{money(r.paid_amount)}</TableCell>
+              <TableCell align="right">{money(r.outstanding_amount)}</TableCell>
+              <TableCell align="right">
+                {Object.entries(r.paid_other_currency).map(([ccy, n]) => `${ccy} ${money(n)}`).join(' and ') || '—'}
+              </TableCell>
+              <TableCell align="right">{r.payment_count}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Box>
+  );
 }
 
 export function CporPaymentEvidencePanel({ caseId }: { caseId: number }) {
@@ -85,7 +145,21 @@ export function CporPaymentEvidencePanel({ caseId }: { caseId: number }) {
       },
       { field: 'currency_code', headerName: 'CCY', width: 70 },
       { field: 'case_status_raw', headerName: 'File case status', width: 130 },
-      { field: 'customer_token', headerName: 'Customer token', flex: 1, minWidth: 140 },
+      {
+        field: 'customer_name',
+        headerName: 'Customer',
+        flex: 1,
+        minWidth: 160,
+        valueGetter: (p) => p.data?.customer_name ?? p.data?.customer_token ?? '',
+        cellRenderer: (p: { value?: string; data?: PayRow }) => (
+          <>
+            {p.value}
+            {p.data?.customer_on_case === false ? (
+              <Chip size="small" color="warning" variant="outlined" label={NOT_ON_CASE} sx={{ ml: 1 }} />
+            ) : null}
+          </>
+        ),
+      },
       { field: 'distributor_token', headerName: 'Distributor token', width: 140 },
       { field: 'description', headerName: 'Description', flex: 1, minWidth: 160 },
     ],
@@ -153,6 +227,10 @@ export function CporPaymentEvidencePanel({ caseId }: { caseId: number }) {
               <Chip key={f} size="small" color="warning" variant="outlined" label={f} />
             ))}
           </Stack>
+          {(recon.information ?? []).map((i) => (
+            <Alert key={i.code} severity="info" data-testid={`cpor-recon-info-${i.code}`}>{i.message}</Alert>
+          ))}
+          <CustomersTable recon={recon} />
           <Typography variant="caption" color="text.secondary" data-testid="cpor-recon-explain">
             {(recon.explanations || []).map((e) => `${e.field}: ${e.rule}`).join(' · ')}
           </Typography>

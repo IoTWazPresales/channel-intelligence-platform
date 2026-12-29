@@ -8,6 +8,7 @@ import { fmtCompact, fmtInt, fmtPct } from '@/features/promotions-funding/format
 import { evidenceBasisLabel } from '@/features/promotions-funding/evidenceBasis';
 import { HeadlineFigure, HeadlineStrip } from '@/features/workbench-ui/HeadlineFigure';
 import { Panel, PanelRow } from '@/features/workbench-ui/Panel';
+import { CporPaymentLinks } from '@/app/(app)/admin/imports/cpor/CporPaymentLinks';
 import { apiGet } from '@/lib/api';
 
 import { cporPaymentImportHref } from './cporImportLinks';
@@ -79,12 +80,13 @@ export function PaymentEvidenceOverlayPanel() {
       {isError ? (
         <Alert severity="error">{error instanceof Error ? error.message : 'Overlay failed'}</Alert>
       ) : null}
+      <CporPaymentLinks />
       <HeadlineStrip columns={4}>
         <HeadlineFigure
           label="CIP cases in this file"
           value={data ? `${fmtInt(data.matched_cip_case_count)} / ${fmtInt(data.cip_case_count)}` : '—'}
           compact
-          caption={data ? `Exact Case ID match ${fmtPct(data.match_rate)} — no fuzzy` : 'Exact Case ID'}
+          caption={data ? `Same Case ID, or part of a combined one: ${fmtPct(data.match_rate)}` : 'Exact Case ID'}
         />
         <HeadlineFigure
           label="Unmatched CIP cases"

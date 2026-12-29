@@ -28,16 +28,12 @@ import { StewardPendingButton } from '@/features/import-steward/StewardPendingBu
 import { safeDisplayError } from '@/lib/api';
 
 import { fetchCporMatchedNames, previewCporUndo, undoCporMatches } from './cporHistoricalImportApi';
-import {
-  CPOR_HISTORICAL_STEWARD_CONFIG,
-  type CporEntityTabId,
-  type CporMatchedName,
-  type CporUndoAnswer,
-} from './cporHistoricalSteward.config';
+import type { CporEntityTabId, CporMatchedName, CporUndoAnswer } from './cporHistoricalSteward.config';
+import { useCporImporter } from './cporImporter';
 import { count } from './CporProductVersions';
 import type { CporSaveTarget } from './useCporSaves';
 
-const KIND: Record<CporEntityTabId, string> = { product: 'Product', customer: 'Customer', distributor: 'Distributor' };
+const KIND: Record<CporEntityTabId, string> = { product: 'Product', customer: 'Customer', distributor: 'Distributor', case: 'Case' };
 const HOW: Record<CporMatchedName['how'], string> = {
   whole_name: 'Whole name',
   apply_ready: 'Apply all ready',
@@ -55,12 +51,17 @@ const when = (iso: string | null) => (iso
   ? new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
   : 'date not recorded');
 
-export function undoneText(answer: CporUndoAnswer): string {
+/** Rows that an undo does not touch, because apply has written them already. */
+const loadedAlready = (payments: boolean) => (payments
+  ? 'these payments are already in CIP and stay as they are'
+  : 'their cases are already loaded in CIP');
+
+export function undoneText(answer: CporUndoAnswer, payments = false): string {
   const { totals, results } = answer;
   const forgotten = results.filter((r) => r.forgotten).length;
   return [
     `${matches(totals.ok_count)} set back to open: ${count(totals.rows, 'row')}.`,
-    totals.stay_loaded ? `${count(totals.stay_loaded, 'row')} stayed, because their cases are already loaded in CIP.` : null,
+    totals.stay_loaded ? `${count(totals.stay_loaded, 'row')} stayed, because ${loadedAlready(payments)}.` : null,
     totals.stay_other ? `${count(totals.stay_other, 'row')} stayed, because another match made them.` : null,
     forgotten ? `${count(forgotten, 'name')} forgotten for future imports.` : null,
     ...results.filter((r) => !r.ok).map((r) => `Not done${r.token ? `: ${r.token}` : ''}. ${r.detail ?? ''}`),
@@ -87,6 +88,7 @@ export function CporMatchedNames({
   onSave: (targets: CporSaveTarget[], send: () => Promise<unknown>) => void;
 }) {
   const qc = useQueryClient();
+  const { id: importer, payments, steward, tabs } = useCporImporter();
   const [open, setOpen] = useState(false);
   const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set());
   const [search, setSearch] = useState('');
@@ -94,11 +96,11 @@ export function CporMatchedNames({
   const [checking, setChecking] = useState(false);
   const [asking, setAsking] = useState<CporUndoAnswer | null>(null);
   const [message, setMessage] = useState<{ severity: 'success' | 'warning' | 'error'; text: string } | null>(null);
-  const root = [...CPOR_HISTORICAL_STEWARD_CONFIG.candidatesRootQueryKey(importJobId), 'matched'];
+  const root = [...steward.candidatesRootQueryKey(importJobId), 'matched'];
   const query = useQuery({
     queryKey: [...root, listReadAt],
     enabled: open,
-    queryFn: ({ signal }) => fetchCporMatchedNames(importJobId, signal),
+    queryFn: ({ signal }) => fetchCporMatchedNames(importJobId, signal, importer),
     refetchOnWindowFocus: false,
     placeholderData: keepPreviousData,
   });
@@ -116,7 +118,7 @@ export function CporMatchedNames({
     setChecking(true);
     setMessage(null);
     try {
-      setAsking(await previewCporUndo(importJobId, which.map((n) => n.key)));
+      setAsking(await previewCporUndo(importJobId, which.map((n) => n.key), importer));
     } catch (e) {
       setMessage({ severity: 'error', text: safeDisplayError(e) });
     } finally {
@@ -131,7 +133,7 @@ export function CporMatchedNames({
     onSave(going.map((r) => ({ key: matchedKey(r.key), label: r.token ?? r.key, partial: true })), async () => {
       try {
         const answer = await undoCporMatches({
-          jobId: importJobId, keys: going.map((r) => r.key), forget,
+          jobId: importJobId, importer, keys: going.map((r) => r.key), forget,
           expectedRows: Object.fromEntries(going.map((r) => [r.key, r.row_count])),
         });
         const done = new Map(answer.results.filter((r) => r.ok).map((r) => [r.key, r.stay_loaded]));
@@ -139,7 +141,7 @@ export function CporMatchedNames({
         qc.setQueriesData<{ names: CporMatchedName[] }>({ queryKey: root }, (old) => old && {
           names: old.names.flatMap((n) => (!done.has(n.key) ? [n] : done.get(n.key) ? [{ ...n, row_count: done.get(n.key)! }] : [])),
         });
-        setMessage({ severity: answer.totals.not_ok_count ? 'warning' : 'success', text: undoneText(answer) });
+        setMessage({ severity: answer.totals.not_ok_count ? 'warning' : 'success', text: undoneText(answer, payments) });
       } catch (e) {
         setMessage({ severity: 'error', text: safeDisplayError(e) });
         throw e;
@@ -190,7 +192,7 @@ export function CporMatchedNames({
                   onChange={(e) => setKind(e.target.value as CporEntityTabId | 'all')}
                   SelectProps={{ SelectDisplayProps: { 'data-testid': 'cpor-matched-kind' } as object }}>
                   <MenuItem value="all">All</MenuItem>
-                  {Object.entries(KIND).map(([id, label]) => <MenuItem key={id} value={id}>{label}</MenuItem>)}
+                  {tabs.map(({ id }) => <MenuItem key={id} value={id}>{KIND[id]}</MenuItem>)}
                 </TextField>
               </Stack>
               {fitting.length ? (
@@ -279,6 +281,7 @@ function UndoDialog({
   onClose: () => void;
   onConfirm: (forget: string[]) => void;
 }) {
+  const { payments } = useCporImporter();
   const [forget, setForget] = useState<ReadonlySet<string>>(() => new Set());
   const { results, totals } = preview;
   const remembered = results.filter((r) => r.ok && r.remembered);
@@ -313,7 +316,7 @@ function UndoDialog({
             )}
             {r.ok && r.stay_loaded ? (
               <Typography variant="body2" color="warning.main">
-                {count(r.stay_loaded, 'row')} stay: their cases are already loaded in CIP.
+                {count(r.stay_loaded, 'row')} stay: {loadedAlready(payments)}.
               </Typography>
             ) : null}
             {r.stay_other ? (

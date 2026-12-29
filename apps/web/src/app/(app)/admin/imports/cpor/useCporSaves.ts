@@ -5,7 +5,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { safeDisplayError } from '@/lib/api';
 
-import { CPOR_HISTORICAL_STEWARD_CONFIG, type CporEntityTabId } from './cporHistoricalSteward.config';
+import type { CporEntityTabId } from './cporHistoricalSteward.config';
+import { useCporImporter } from './cporImporter';
 
 /** Quick actions one after another lead to one refresh, this long after the last. */
 export const CPOR_REFRESH_DELAY_MS = 600;
@@ -38,6 +39,7 @@ function without<T>(from: ReadonlyMap<string, T>, keys: string[]): ReadonlyMap<s
  */
 export function useCporSaves(importJobId: number | null, listReadAt: number) {
   const qc = useQueryClient();
+  const { steward } = useCporImporter();
   const [rows, setRows] = useState<ReadonlyMap<string, RowState>>(() => new Map());
   const [failures, setFailures] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [refreshDue, setRefreshDue] = useState(false);
@@ -46,7 +48,7 @@ export function useCporSaves(importJobId: number | null, listReadAt: number) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
 
-  const summaryKey = CPOR_HISTORICAL_STEWARD_CONFIG.summaryQueryKey(importJobId ?? 0);
+  const summaryKey = steward.summaryQueryKey(importJobId ?? 0);
   const keyRef = useRef(summaryKey);
   keyRef.current = summaryKey;
 

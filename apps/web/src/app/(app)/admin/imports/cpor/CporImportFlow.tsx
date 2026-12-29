@@ -46,13 +46,21 @@ import {
 } from './cporHistoricalImportApi';
 import {
   CPOR_HISTORICAL_STEWARD_CONFIG,
+  CPOR_PAYMENT_STEWARD_CONFIG,
   describeApply,
   invalidateCporHistoricalStewardQueries,
   type CporFileAccountData,
   type CporIgnoredCases,
 } from './cporHistoricalSteward.config';
 import { fetchCporMappingState, saveCporFieldMapping, type CporImportSlug } from './cporImportMappingApi';
-import { applyCporPaymentJob, cporPaymentQueryKeys, fetchCporPaymentSummary } from './cporPaymentImportApi';
+import { CporPaymentAccount, CporPaymentApplied, describePaymentApply, paymentsToLoad } from './CporPaymentAccount';
+import {
+  applyCporPaymentJob,
+  cporPaymentQueryKeys,
+  fetchCporPaymentSummary,
+  type CporPaymentApplyResult,
+} from './cporPaymentImportApi';
+import { CporPaymentLinks } from './CporPaymentLinks';
 
 export const CPOR_IMPORT_SLUGS: ReadonlySet<string> = new Set(['cpor_historical_cases', 'cpor_payment_evidence']);
 
@@ -112,6 +120,12 @@ const PAYMENT_PHASES = [
   { id: 'complete', label: 'Complete' },
 ] as const;
 
+const PAYMENT_APPLY_PHASES = [
+  { id: 'queued', label: 'Queued' },
+  { id: 'applying_cases', label: 'Write payments' },
+  { id: 'complete', label: 'Complete' },
+] as const;
+
 const COPY: Record<CporImportSlug, { what: string; noun: string }> = {
   cpor_historical_cases: {
     noun: 'historical cases',
@@ -126,10 +140,10 @@ const COPY: Record<CporImportSlug, { what: string; noun: string }> = {
     noun: 'payment evidence',
     what:
       'Upload a payment or credit-note report. Check which column feeds each field, then validate: rows are matched ' +
-      'to cases by exact case ID and to customers and distributors by name. Resolve the names that did not match, ' +
-      'then apply. Rows are written as payment evidence; a case status in the file is kept as evidence only and ' +
-      'never changes a case. A shell case is created only where you choose one. Applying the same file again ' +
-      'updates those rows.',
+      'to cases by the same case ID, or an exact part of a combined one, and to customers and distributors by name. ' +
+      'Resolve the names that did not match, then apply. A payment without a case still loads and can be linked when ' +
+      'its case is in CIP. A case status in the file is kept as evidence only and never changes a case. A new case is ' +
+      'made only where you choose one. Applying the same file again changes nothing.',
   },
 };
 
@@ -164,12 +178,14 @@ function blockingErrorsFromJob(job: CporJob | undefined, slug: CporImportSlug): 
 export function jobFingerprint(job: CporJob): string {
   const meta = (job.staged_metadata ?? {}) as Record<string, unknown>;
   const hist = (meta.cpor_historical ?? {}) as Record<string, unknown>;
+  const paid = (meta.cpor_payment_evidence ?? {}) as Record<string, unknown>;
   return JSON.stringify([
     job.status ?? null,
     job.stage ?? null,
     job.completed_at ?? null,
     job.updated_at ?? null,
     hist.apply ?? null,
+    paid.apply ?? null,
   ]);
 }
 
@@ -195,9 +211,6 @@ export function CporImportFlow({
   const [mapDraft, setMapDraft] = useState<Record<string, string>>({});
   const [mapDraftJobId, setMapDraftJobId] = useState<number | null>(null);
   const [applyConfirmOpen, setApplyConfirmOpen] = useState(false);
-  const [paymentApplyResult, setPaymentApplyResult] = useState<{ upserted?: number; shell_cases_created?: number } | null>(
-    null,
-  );
   /** Job fingerprint when an async step was sent; null when nothing is awaited. */
   const [awaiting, setAwaiting] = useState<string | null>(null);
   const awaitingRef = useRef<string | null>(null);
@@ -239,7 +252,7 @@ export function CporImportFlow({
 
   const { data: progress } = useImportJobProgressQuery(jobId, {
     enabled: jobRunning,
-    kind: historical ? 'cpor_historical_import' : undefined,
+    kind: historical ? 'cpor_historical_import' : 'cpor_payment_import',
   });
 
   // Refresh steward + case data once a sent step settles: the job is not running and differs from
@@ -252,10 +265,14 @@ export function CporImportFlow({
     if (historical) {
       invalidateCporHistoricalStewardQueries(qc, jobId);
     } else {
-      void qc.invalidateQueries({ queryKey: cporPaymentQueryKeys.root(jobId) });
+      void qc.invalidateQueries({ queryKey: CPOR_PAYMENT_STEWARD_CONFIG.summaryQueryKey(jobId) });
     }
     void qc.invalidateQueries({ queryKey: ['import-jobs'] });
-    if (jobStage === 'loaded') void invalidateAfterCaseWrite(qc);
+    if (jobStage === 'loaded') {
+      void invalidateAfterCaseWrite(qc);
+      // New cases can fit payments that are in CIP, and new payments can wait for a case.
+      void qc.invalidateQueries({ queryKey: cporPaymentQueryKeys.links });
+    }
   }, [awaiting, job, jobRunning, jobId, historical, qc, jobStage]);
 
   const mappingQuery = useQuery({
@@ -296,7 +313,7 @@ export function CporImportFlow({
     queryFn: ({ signal }) => fetchCporHistoricalSummary(jobId!, signal),
   });
   const paymentSummary = useQuery({
-    queryKey: cporPaymentQueryKeys.summary(jobId ?? 0),
+    queryKey: CPOR_PAYMENT_STEWARD_CONFIG.summaryQueryKey(jobId ?? 0),
     enabled: !historical && jobId != null && jobValidated,
     queryFn: ({ signal }) => fetchCporPaymentSummary(jobId!, signal),
   });
@@ -314,7 +331,6 @@ export function CporImportFlow({
     onSuccess: (res) => {
       setJobId(res.id);
       setMapDraftJobId(null);
-      setPaymentApplyResult(null);
       setUploadZoneExpanded(false);
       void qc.invalidateQueries({ queryKey: ['import-jobs'] });
       setActiveStep(3);
@@ -336,7 +352,7 @@ export function CporImportFlow({
         registerClientBackgroundTask({
           taskId: res.task_id,
           importJobId: jobId,
-          kind: historical ? 'cpor_historical_import' : 'dsi_pipeline',
+          kind: historical ? 'cpor_historical_import' : 'cpor_payment_import',
           label: `CPOR ${COPY[slug].noun} validate #${jobId}`,
         });
       }
@@ -349,32 +365,30 @@ export function CporImportFlow({
   const apply = useMutation({
     mutationFn: async () => {
       if (jobId == null) throw new Error('No import job');
-      if (historical) return { historical: await applyCporHistoricalJob(jobId, historicalSummary.data?.revision) };
-      return { payment: await applyCporPaymentJob(jobId) };
+      return historical
+        ? applyCporHistoricalJob(jobId, historicalSummary.data?.revision)
+        : applyCporPaymentJob(jobId, paymentSummary.data?.revision);
     },
     onError: () => {
       // Refused because the list is old, or already running: show the numbers as they are now.
-      if (historical && jobId != null) invalidateCporHistoricalStewardQueries(qc, jobId);
+      if (jobId == null) return;
+      if (historical) invalidateCporHistoricalStewardQueries(qc, jobId);
+      else void qc.invalidateQueries({ queryKey: CPOR_PAYMENT_STEWARD_CONFIG.summaryQueryKey(jobId) });
     },
     onMutate: () => ({ baseline: job }),
     onSuccess: (res, _vars, ctx) => {
       setApplyConfirmOpen(false);
-      if ('historical' in res && res.historical?.async) startAwaiting(ctx?.baseline);
-      if ('historical' in res && res.historical?.task_id && jobId != null) {
+      if (res.async) startAwaiting(ctx?.baseline);
+      if (res.task_id && jobId != null) {
         registerClientBackgroundTask({
-          taskId: res.historical.task_id,
+          taskId: res.task_id,
           importJobId: jobId,
-          kind: 'cpor_historical_import',
-          label: `CPOR historical cases apply #${jobId}`,
+          kind: historical ? 'cpor_historical_import' : 'cpor_payment_import',
+          label: `CPOR ${COPY[slug].noun} apply #${jobId}`,
         });
-      }
-      if ('payment' in res && res.payment) {
-        setPaymentApplyResult(res.payment);
-        void invalidateAfterCaseWrite(qc);
       }
       void qc.invalidateQueries({ queryKey: ['import-job', jobId, 'cpor'] });
       void qc.invalidateQueries({ queryKey: ['import-jobs'] });
-      if (jobId != null && !historical) void qc.invalidateQueries({ queryKey: cporPaymentQueryKeys.root(jobId) });
     },
   });
 
@@ -393,12 +407,22 @@ export function CporImportFlow({
         file_account?: CporFileAccountData;
       }
     | null;
-  const paymentApplied =
-    paymentApplyResult ??
-    (((job?.staged_metadata?.cpor_payment_evidence as Record<string, unknown> | undefined)?.apply ?? null) as {
-      upserted?: number;
-      shell_cases_created?: number;
-    } | null);
+  const paymentApplied = ((job?.staged_metadata?.cpor_payment_evidence as Record<string, unknown> | undefined)?.apply ??
+    null) as CporPaymentApplyResult | null;
+  const paymentAccount = paymentSummary.data?.file_account;
+  const toLoad = paymentsToLoad(paymentAccount);
+  const jobStarted = ({ importJobId, taskId }: { importJobId: number; taskId?: string | null }) => {
+    if (taskId) {
+      registerClientBackgroundTask({
+        taskId,
+        importJobId,
+        kind: historical ? 'cpor_historical_import' : 'cpor_payment_import',
+        label: `CPOR ${COPY[slug].noun} #${importJobId}`,
+      });
+    }
+    startAwaiting(job);
+    void qc.invalidateQueries({ queryKey: ['import-job', jobId, 'cpor'] });
+  };
 
   const fileTypes = workbookTypes(template.accepted_file_types);
   const accept = fileTypes.join(',');
@@ -557,24 +581,15 @@ export function CporImportFlow({
               <CporHistoricalImportJobResolutionSection
                 importJobId={jobId}
                 pipelineRunning={jobRunning}
-                onAsyncPipelineStarted={({ importJobId, taskId }) => {
-                  if (taskId) {
-                    registerClientBackgroundTask({
-                      taskId,
-                      importJobId,
-                      kind: 'cpor_historical_import',
-                      label: `CPOR historical cases #${importJobId}`,
-                    });
-                  }
-                  startAwaiting(job);
-                  void qc.invalidateQueries({ queryKey: ['import-job', jobId, 'cpor'] });
-                }}
+                onAsyncPipelineStarted={jobStarted}
               />
             ) : (
               <CporPaymentImportJobResolutionSection
                 key={jobId}
                 importJobId={jobId}
                 focusCode={focusCode}
+                pipelineRunning={jobRunning}
+                onAsyncPipelineStarted={jobStarted}
               />
             )
           ) : null}
@@ -621,13 +636,17 @@ export function CporImportFlow({
               <Typography variant="body2" role="status">Counting the cases in this file…</Typography>
             )
           ) : null}
-          {!historical && paymentSummary.data ? (
+          {!historical && paymentAccount ? (
             <Alert severity="info" data-testid="cpor-import-apply-summary">
-              {paymentSummary.data.summary.row_count} rows will be written as payment evidence ·{' '}
-              {paymentSummary.data.summary.linked_case_count} linked to a case ·{' '}
-              {paymentSummary.data.summary.unlinked_case_count} unlinked · {paymentSummary.data.summary.shell_marked_count}{' '}
-              marked for a shell case.
+              <CporPaymentAccount account={paymentAccount} />
             </Alert>
+          ) : null}
+          {!historical && !paymentAccount ? (
+            paymentSummary.isError ? (
+              <Alert severity="error">{safeDisplayError(paymentSummary.error)}</Alert>
+            ) : (
+              <Typography variant="body2" role="status">Counting the payments in this file…</Typography>
+            )
           ) : null}
 
           {jobRunning ? (
@@ -635,10 +654,10 @@ export function CporImportFlow({
               progress={progress}
               isRunning
               title={`Applying ${COPY[slug].noun}`}
-              phases={HISTORICAL_PHASES}
+              phases={historical ? HISTORICAL_PHASES : PAYMENT_APPLY_PHASES}
               phaseDescriptions={{
                 queued: 'Waiting for the worker to pick up the apply.',
-                applying_cases: 'Writing ready cases and their lines.',
+                applying_cases: historical ? 'Writing ready cases and their lines.' : 'Writing the payments and their cases.',
                 complete: 'Apply finished.',
               }}
             />
@@ -661,12 +680,8 @@ export function CporImportFlow({
               <CporFileAccount account={histApply.file_account} applied />
             </Alert>
           ) : null}
-          {!historical && paymentApplied && !jobRunning ? (
-            <Alert severity="success" data-testid="cpor-import-apply-result">
-              Wrote {paymentApplied.upserted ?? 0} payment evidence row(s); created{' '}
-              {paymentApplied.shell_cases_created ?? 0} shell case(s) you marked. No case status was changed.
-            </Alert>
-          ) : null}
+          {!historical && paymentApplied && !jobRunning ? <CporPaymentApplied result={paymentApplied} /> : null}
+          {!jobRunning && jobStage === 'loaded' ? <CporPaymentLinks onlyWhenFound={historical} /> : null}
           {apply.isError ? <Alert severity="error">{safeDisplayError(apply.error)}</Alert> : null}
 
           <Stack direction="row" spacing={1}>
@@ -682,7 +697,8 @@ export function CporImportFlow({
                 !jobValidated ||
                 (historical && (historicalSummary.isFetching ||
                     !historicalSummary.data ||
-                    describeApply(historicalSummary.data).count < 1))
+                    describeApply(historicalSummary.data).count < 1)) ||
+                (!historical && (paymentSummary.isFetching || !toLoad))
               }
               onClick={() => setApplyConfirmOpen(true)}
               data-testid="cpor-import-apply"
@@ -691,7 +707,7 @@ export function CporImportFlow({
                 ? !historicalSummary.data
                   ? 'Apply'
                   : describeApply(historicalSummary.data).button
-                : 'Apply payment evidence'}
+                : toLoad ? `Apply ${toLoad.toLocaleString('en-US')} payment(s)` : 'Nothing to apply'}
             </Button>
           </Stack>
 
@@ -701,7 +717,7 @@ export function CporImportFlow({
               <Typography variant="body2">
                 {historical
                   ? `${historicalSummary.data ? describeApply(historicalSummary.data).text : ''} Held cases stay held. A case created in CIP is never overwritten.${ignoredText}`
-                  : `${paymentSummary.data?.summary.row_count ?? 0} row(s) are written as payment evidence. Case status in the file is kept as evidence only.`}
+                  : `${paymentAccount ? describePaymentApply(paymentAccount) : ''} Payments that are in CIP already and did not change stay as they are. No case status changes.`}
               </Typography>
             </DialogContent>
             <DialogActions>

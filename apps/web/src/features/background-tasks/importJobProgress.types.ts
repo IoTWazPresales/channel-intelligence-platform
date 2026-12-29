@@ -44,6 +44,7 @@ export type BackgroundTaskKind =
   | 'commercial_planner_lineup_parse'
   | 'commercial_planner_bulk_lineup_apply'
   | 'cpor_historical_import'
+  | 'cpor_payment_import'
   | 'cpor_resolution_plan'
   | 'cst_resolution_plan'
   | 'cst_bulk';

@@ -6,24 +6,32 @@ import hashlib
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.db.session_sync import SessionLocal
 from app.models.cpor_payment import CporPaymentMappingProfile
 from app.models.ingestion import ImportJob
 from app.services.cpor.import_column_choice import job_column_choice, profile_with_column_choice
 from app.services.imports.import_job_background_metadata import persist_clear_background_task_metadata
-from app.services.cpor.payment_evidence.apply_sync import run_cpor_payment_apply_sync
+from app.services.cpor.payment_evidence.apply_sync import ProgressFn, run_cpor_payment_apply_sync
 from app.services.cpor.payment_evidence.parser import parse_payment_workbook
 from app.services.cpor.payment_evidence.profile_defaults import asus_pending_report_profile_dict
 from app.services.cpor.payment_evidence.resolve import payment_job_summary, resolve_payment_staging
-from app.services.cpor.payment_evidence.staging import upsert_payment_staging_lines
+from app.services.cpor.payment_evidence.staging import (
+    carry_person_choices,
+    drop_other_lines,
+    upsert_payment_staging_lines,
+)
+from app.services.steward_audit import record_steward_audit_sync
 from app.utils.json_safe import to_jsonable
 
 STAGE_VALIDATED = "validated"
 STAGE_FAILED = "failed"
 STAGE_LOADED = "loaded"
 TEMPLATE_SLUG = "cpor_payment_evidence"
+#: Advisory lock namespace for "one apply per job", next to the one of historical cases.
+_APPLY_LOCK = 1_307_002
 
 
 def _ensure_template_and_source(db: Session) -> None:
@@ -177,7 +185,11 @@ def process_cpor_payment_evidence_import(db: Session, job: ImportJob, data: byte
         db.flush()
         return meta["cpor_payment_evidence"]
 
-    n = upsert_payment_staging_lines(db, import_job_id=job.id, rows=list(result.get("rows") or []))
+    rows = list(result.get("rows") or [])
+    carried = carry_person_choices(db, job, rows)
+    # A row that is not in the file any more must not be applied from an earlier validate.
+    drop_other_lines(db, job.id, [r["source_key"] for r in rows])
+    n = upsert_payment_staging_lines(db, import_job_id=job.id, rows=rows)
     resolve_stats = resolve_payment_staging(db, job.id)
     summary = payment_job_summary(db, job.id)
 
@@ -190,6 +202,10 @@ def process_cpor_payment_evidence_import(db: Session, job: ImportJob, data: byte
         "profile_code": profile.get("profile_code"),
         "sheet_summaries": to_jsonable(result.get("sheet_summaries") or []),
         "staged_rows": n,
+        "row_count": n,
+        "carried": carried,
+        # Rows of the file that are no payment of their own: without a case ID, or said twice.
+        "left_out": to_jsonable(result.get("left_out") or {}),
         "resolve": resolve_stats,
         "summary": summary,
     }
@@ -200,18 +216,52 @@ def process_cpor_payment_evidence_import(db: Session, job: ImportJob, data: byte
 
 
 def apply_cpor_payment_evidence_job(
-    db: Session, job: ImportJob, *, actor: str | None = None, tenant_id: str = "default"
+    db: Session, job: ImportJob, *, actor: str | None = None, tenant_id: str | None = None,
+    on_progress: ProgressFn | None = None,
 ) -> dict[str, Any]:
     out = run_cpor_payment_apply_sync(
-        db, import_job_id=job.id, tenant_id=tenant_id, actor=actor
+        db, import_job_id=job.id, tenant_id=tenant_id or job.tenant_id or "default", actor=actor,
+        on_progress=on_progress,
     )
     job.stage = STAGE_LOADED
     job.status = "completed"
     job.completed_at = datetime.now(timezone.utc)
     meta = dict(job.staged_metadata or {})
     pe = dict(meta.get("cpor_payment_evidence") or {})
-    pe["apply"] = out
+    pe["apply"] = {**out, "completed_at": datetime.now(timezone.utc).isoformat()}
     meta["cpor_payment_evidence"] = pe
-    job.staged_metadata = meta
+    job.staged_metadata = to_jsonable(meta)
+    persist_clear_background_task_metadata(db, job)
     db.flush()
     return out
+
+
+ALREADY_RUNNING = "This job is already being applied. Wait for it to finish. The second request did not start anything."
+
+
+def run_cpor_payment_apply_job(job_id: int, *, on_progress: ProgressFn | None = None) -> dict[str, Any]:
+    """The background task. A task delivered twice, or two at once, applies once."""
+
+    def _emit(phase: str, label: str, current: int, total: int) -> None:
+        if on_progress is not None:
+            try:
+                on_progress(phase, label, current, total)
+            except Exception:  # noqa: BLE001 - progress is information only
+                pass
+
+    with SessionLocal() as db:
+        job = db.get(ImportJob, job_id)
+        if job is None or (job.template_slug or "") != TEMPLATE_SLUG:
+            return {"id": job_id, "outcome": "not_found"}
+        if not db.scalar(select(func.pg_try_advisory_xact_lock(_APPLY_LOCK, int(job_id)))):
+            return {"id": job_id, "outcome": "already_running", "message": ALREADY_RUNNING}
+        meta = (job.staged_metadata or {}).get("cpor_payment_evidence") or {}
+        out = apply_cpor_payment_evidence_job(db, job, actor=meta.get("apply_actor"), on_progress=_emit)
+        record_steward_audit_sync(
+            {"tenant_id": job.tenant_id, "email": meta.get("apply_actor")}, db=db,
+            action="cpor_payment_apply", importer="cpor_payment", entity_type="import_job", import_job_id=job_id,
+            payload=to_jsonable({k: out[k] for k in ("outcomes", "shell_cases_created", "file_account")}),
+        )
+        db.commit()
+        _emit("loaded", "Payments applied", 1, 1)
+        return {"id": job_id, "outcome": "applied", **out}

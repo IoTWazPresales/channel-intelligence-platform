@@ -15,12 +15,13 @@ import {
 } from '@mui/material';
 import { useState } from 'react';
 
-import { CporBulkActions, formatCporNumber, type CporBulkRun } from './CporBulkActions';
+import { CporBulkActions, formatCporAmounts, formatCporNumber, type CporBulkRun } from './CporBulkActions';
 import type { CporIgnoredName } from './cporHistoricalSteward.config';
+import { useCporImporter } from './cporImporter';
 
 export const ignoredKey = (n: { entity: string; token: string }) => `ignored:${n.entity}:${n.token.trim()}`;
 
-const KIND: Record<string, string> = { product: 'Product', customer: 'Customer', distributor: 'Distributor' };
+const KIND: Record<string, string> = { product: 'Product', customer: 'Customer', distributor: 'Distributor', case: 'Case' };
 
 /** The names a person left out of this import, to bring one or several back. */
 export function CporIgnoredNames({
@@ -38,6 +39,7 @@ export function CporIgnoredNames({
   lockLabel: (key: string) => string | null;
   onRun: (run: CporBulkRun) => void;
 }) {
+  const { payments } = useCporImporter();
   const [open, setOpen] = useState(false);
   const [ticked, setTicked] = useState<number[]>([]);
   const [asking, setAsking] = useState<CporIgnoredName[] | null>(null);
@@ -87,8 +89,7 @@ export function CporIgnoredNames({
                 <TableCell>Type</TableCell>
                 <TableCell align="right">Rows</TableCell>
                 <TableCell align="right">Cases</TableCell>
-                <TableCell align="right">Units</TableCell>
-                <TableCell align="right">Support</TableCell>
+                {(payments ? ['Amount'] : ['Units', 'Support']).map((h) => <TableCell key={h} align="right">{h}</TableCell>)}
                 <TableCell>Ignored by</TableCell>
                 <TableCell>Notes</TableCell>
               </TableRow>
@@ -123,8 +124,10 @@ export function CporIgnoredNames({
                     <TableCell>{KIND[n.entity] ?? n.entity}</TableCell>
                     <TableCell align="right">{formatCporNumber(n.row_count)}</TableCell>
                     <TableCell align="right">{formatCporNumber(n.case_count)}</TableCell>
-                    <TableCell align="right">{formatCporNumber(n.total_units)}</TableCell>
-                    <TableCell align="right">{formatCporNumber(n.total_support)}</TableCell>
+                    {(payments
+                      ? [formatCporAmounts(n.amounts)]
+                      : [formatCporNumber(n.total_units), formatCporNumber(n.total_support)]
+                    ).map((v, i) => <TableCell key={i} align="right">{v}</TableCell>)}
                     <TableCell>{[n.by, n.at?.slice(0, 10)].filter(Boolean).join(', ') || 'Not recorded'}</TableCell>
                     <TableCell sx={{ overflowWrap: 'anywhere' }}>{n.notes ?? ''}</TableCell>
                   </TableRow>

@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any, Iterable
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, exists, func, or_, select, true
 from sqlalchemy.orm import Session
 
 from app.core.my_accounts import account_view, request_account_view_ids, request_my_account_ids
@@ -151,6 +151,42 @@ def case_visible(session: Session, case: CporCase) -> bool:
 def line_visible(line: Any) -> bool:
     ids = request_my_account_ids.get() or request_account_view_ids.get()
     return not ids or getattr(line, "customer_id", None) in ids
+
+
+def payment_visible(payment: Any, *, shared_case: bool) -> bool:
+    """A payment of another customer is never shown. One that names no customer is held back on a
+    case that also has lines of customers this person does not see."""
+    ids = request_my_account_ids.get() or request_account_view_ids.get()
+    if not ids:
+        return True
+    customer = getattr(payment, "customer_id", None)
+    return customer in ids if customer is not None else not shared_case
+
+
+def payments_shown() -> Any:
+    """The same rule as SQL, for lists of payments. A payment without a customer and without a case
+    of this person's customers is not shown."""
+    from app.models.cpor_payment import CporPaymentEvidence as Paid
+
+    ids = request_my_account_ids.get() or request_account_view_ids.get()
+    if not ids:
+        return true()
+    mine = sorted(ids)
+    case, line = CporCase.__table__, CporCaseLine.__table__  # tables: no other filter is added
+    live = and_(line.c.case_id == case.c.id, line.c.voided_at.is_(None))
+    own_case = (
+        exists()
+        .where(
+            or_(case.c.id == Paid.case_id, and_(Paid.case_id.is_(None), case.c.case_code == Paid.external_case_code)),
+            or_(
+                exists().where(live, line.c.customer_id.in_(mine)).correlate(case),
+                and_(~exists().where(live).correlate(case), case.c.customer_id.in_(mine)),
+            ),
+            ~exists().where(live, line.c.customer_id.not_in(mine)).correlate(case),
+        )
+        .correlate(Paid)
+    )
+    return or_(Paid.customer_id.in_(mine), and_(Paid.customer_id.is_(None), own_case))
 
 
 def cases_with_hidden_lines(session: Session, case_ids: Iterable[int]) -> set[int]:

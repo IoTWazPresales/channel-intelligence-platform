@@ -18,60 +18,61 @@ import type {
 } from '@/features/import-steward/stewardEngine.types';
 
 import { pollCporResolutionPlanTask } from './cporResolutionPlanTaskPoll';
+import { cporJobPath, type CporImporterId } from './cporHistoricalImportApi';
 import {
   CPOR_HISTORICAL_STEWARD_CONFIG,
-  invalidateCporHistoricalStewardQueries,
+  CPOR_PAYMENT_STEWARD_CONFIG,
+  type CporStewardConfig,
 } from './cporHistoricalSteward.config';
 
 async function cporWaitForBulkIdle(_importJobId: number): Promise<void> {
   /* CPOR bulk actions hold no background slot — nothing to wait on. */
 }
 
-function cporNotifyAsyncPipelineStarted(
-  qc: QueryClient,
-  importJobId: number,
-  _args: { taskId?: string | null }
-) {
-  void qc.invalidateQueries({ queryKey: ['background-tasks-active'] });
-  void qc.invalidateQueries({ queryKey: CPOR_HISTORICAL_STEWARD_CONFIG.summaryQueryKey(importJobId) });
-}
+/** The summary holds the plan, and the pages of a long list follow it: one read refreshes all. */
+const invalidateOf = (steward: CporStewardConfig) => (qc: QueryClient, importJobId: number) => {
+  void qc.invalidateQueries({ queryKey: steward.summaryQueryKey(importJobId) });
+};
 
 function cporNoopCache(_qc: QueryClient, _importJobId: number, _ids: number[]) {
   /* CPOR invalidates queries wholesale after apply (each row targets a different dim). */
 }
 
-/** Plan engine binding for the CPOR historical steward resolution section. */
-export const CPOR_HISTORICAL_ENGINE_CONFIG: StewardPlanEngineConfig = {
+/** Plan engine binding of one CPOR importer: historical cases or payments. */
+const planEngine = (importer: CporImporterId, steward: CporStewardConfig, what: string): StewardPlanEngineConfig => ({
   resolutionSuggestionsQueryKey: (importJobId, candidateIdsKey) =>
-    CPOR_HISTORICAL_STEWARD_CONFIG.resolutionSuggestionsQueryKey(importJobId, candidateIdsKey),
+    steward.resolutionSuggestionsQueryKey(importJobId, candidateIdsKey),
   resolutionSuggestionsQueryKeyPrefix: (importJobId) =>
-    CPOR_HISTORICAL_STEWARD_CONFIG.resolutionSuggestionsQueryKeyPrefix(importJobId),
-  candidatesQueryKey: (importJobId) => CPOR_HISTORICAL_STEWARD_CONFIG.candidatesRootQueryKey(importJobId),
+    steward.resolutionSuggestionsQueryKeyPrefix(importJobId),
+  candidatesQueryKey: (importJobId) => steward.candidatesRootQueryKey(importJobId),
 
   computePlanAsyncPath: (importJobId) =>
-    `/api/v1/cpor/historical-import/jobs/${importJobId}/resolution-plan/compute-async`,
+    `${cporJobPath(importer, importJobId)}/resolution-plan/compute-async`,
   applyPlanAsyncPath: (importJobId) =>
-    `/api/v1/cpor/historical-import/jobs/${importJobId}/resolution-plan/apply-async`,
-  revalidatePath: (importJobId) => `/api/v1/cpor/historical-import/jobs/${importJobId}/validate`,
+    `${cporJobPath(importer, importJobId)}/resolution-plan/apply-async`,
+  revalidatePath: (importJobId) => `${cporJobPath(importer, importJobId)}/validate`,
 
   // Single kind for both compute + apply (shipment `shipment_bulk` pattern), matching the
   // backend's own KIND_CPOR_RESOLUTION_PLAN constant (import_background_slots.py).
   computeBackgroundKind: 'cpor_resolution_plan',
   applyBackgroundKind: 'cpor_resolution_plan',
-  computeBackgroundLabel: (importJobId) => `Computing CPOR resolution plan (job ${importJobId})`,
-  applyBackgroundLabel: (importJobId) => `Applying CPOR resolution plan (job ${importJobId})`,
+  computeBackgroundLabel: (importJobId) => `Computing ${what} resolution plan (job ${importJobId})`,
+  applyBackgroundLabel: (importJobId) => `Applying ${what} resolution plan (job ${importJobId})`,
 
   pollComputeTask: async (importJobId, taskId) =>
-    pollCporResolutionPlanTask<Record<string, unknown>>(importJobId, taskId),
+    pollCporResolutionPlanTask<Record<string, unknown>>(importJobId, taskId, { importer }),
   pollApplyTask: async (importJobId, taskId) =>
-    pollCporResolutionPlanTask<Record<string, unknown>>(importJobId, taskId),
+    pollCporResolutionPlanTask<Record<string, unknown>>(importJobId, taskId, { importer }),
   fetchApplyResultIfTerminal: async () => null,
 
   waitForBulkIdle: cporWaitForBulkIdle,
-  notifyAsyncPipelineStarted: cporNotifyAsyncPipelineStarted,
+  notifyAsyncPipelineStarted: (qc, importJobId) => {
+    void qc.invalidateQueries({ queryKey: ['background-tasks-active'] });
+    invalidateOf(steward)(qc, importJobId);
+  },
 
-  invalidateStewardQueries: (qc, importJobId) => invalidateCporHistoricalStewardQueries(qc, importJobId),
-  invalidateTabCounts: (qc, importJobId) => invalidateCporHistoricalStewardQueries(qc, importJobId),
+  invalidateStewardQueries: invalidateOf(steward),
+  invalidateTabCounts: invalidateOf(steward),
   removeCandidatesFromCache: cporNoopCache,
   evictCandidatesFromPlanCache: cporNoopCache,
 
@@ -107,30 +108,30 @@ export const CPOR_HISTORICAL_ENGINE_CONFIG: StewardPlanEngineConfig = {
     computingMessage: 'Computing the resolution plan across all tabs and pages…',
     refreshingMessage: 'Updating mappings across all tabs and pages…',
   },
-};
+});
 
-const bulkPath = (importJobId: number, step: 'preview' | 'apply') =>
-  `/api/v1/cpor/historical-import/jobs/${importJobId}/steward-bulk-${step}`;
+export const CPOR_HISTORICAL_ENGINE_CONFIG = planEngine('historical', CPOR_HISTORICAL_STEWARD_CONFIG, 'CPOR');
+export const CPOR_PAYMENT_ENGINE_CONFIG = planEngine('payments', CPOR_PAYMENT_STEWARD_CONFIG, 'CPOR payment');
 
 /** Align with ``MAX_CREATE`` and ``MAX_NAMES`` in ``bulk_steward.py``. An ignore is never split: its preview
  *  says which cases would not load at all, and that is only right for all names together. */
 const CPOR_BULK_MAX_CREATE = 200;
 const CPOR_BULK_MAX_NAMES = 5000;
 
-/** Bulk binding for the CPOR historical steward. */
-export const CPOR_BULK_CONFIG: StewardBulkEngineConfig = {
-  candidatesQueryKey: CPOR_HISTORICAL_ENGINE_CONFIG.candidatesQueryKey,
-  invalidateStewardQueries: CPOR_HISTORICAL_ENGINE_CONFIG.invalidateStewardQueries,
-  bulkPreviewPath: (importJobId) => bulkPath(importJobId, 'preview'),
-  bulkApplyPath: (importJobId) => bulkPath(importJobId, 'apply'),
+/** Bulk binding of one CPOR importer. */
+const bulkEngine = (importer: CporImporterId, plan: StewardPlanEngineConfig): StewardBulkEngineConfig => ({
+  candidatesQueryKey: plan.candidatesQueryKey,
+  invalidateStewardQueries: plan.invalidateStewardQueries,
+  bulkPreviewPath: (importJobId) => `${cporJobPath(importer, importJobId)}/steward-bulk-preview`,
+  bulkApplyPath: (importJobId) => `${cporJobPath(importer, importJobId)}/steward-bulk-apply`,
   bulkAppliesAtOnce: true,
-  bulkIgnoreAsyncPath: (importJobId) => bulkPath(importJobId, 'apply'),
+  bulkIgnoreAsyncPath: (importJobId) => `${cporJobPath(importer, importJobId)}/steward-bulk-apply`,
   bulkIgnoreBackgroundKind: 'cpor_resolution_plan',
   bulkIgnoreBackgroundLabel: (importJobId) => `CPOR matching (job ${importJobId})`,
   pollBulkProvisionalTask: async () => {
     throw new Error('CPOR matching actions do not run in the background.');
   },
-  bulkChunkSize: (action) => (action.startsWith('create_') ? CPOR_BULK_MAX_CREATE : CPOR_BULK_MAX_NAMES),
+  bulkChunkSize: (action) => (action.startsWith('create_provisional') ? CPOR_BULK_MAX_CREATE : CPOR_BULK_MAX_NAMES),
   chunkBulkCandidateIds: (ids, size) => chunkDsiBulkCandidateIds(ids, size),
   mergeBulkPreviewResponses: (importJobId, action, parts) =>
     parts.length === 1 ? parts[0]! : mergeDsiBulkPreviewResponses(importJobId, action as never, parts as never),
@@ -161,4 +162,7 @@ export const CPOR_BULK_CONFIG: StewardBulkEngineConfig = {
     customerSearch: 'cpor-bulk-customer-search',
     customerSelect: 'cpor-bulk-customer-select',
   },
-};
+});
+
+export const CPOR_BULK_CONFIG = bulkEngine('historical', CPOR_HISTORICAL_ENGINE_CONFIG);
+export const CPOR_PAYMENT_BULK_CONFIG = bulkEngine('payments', CPOR_PAYMENT_ENGINE_CONFIG);

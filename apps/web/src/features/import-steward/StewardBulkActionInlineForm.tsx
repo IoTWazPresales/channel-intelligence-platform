@@ -29,6 +29,7 @@ const ACTION_GROUPS: Array<{ title: string; items: Array<{ value: string; label:
       { value: 'map_customer', label: 'Map to existing customer' },
       { value: 'map_distributor', label: 'Map to existing distributor' },
       { value: 'resolve_product', label: 'Resolve product (ProductAlias)' },
+      { value: 'map_case', label: 'Map to existing case', onlyWhenNamed: true },
     ],
   },
   {
@@ -48,6 +49,7 @@ const ACTION_GROUPS: Array<{ title: string; items: Array<{ value: string; label:
   {
     title: 'Other',
     items: [
+      { value: 'create_case', label: 'New case when the payments are applied', onlyWhenNamed: true },
       { value: 'ignore', label: 'Ignore candidate' },
       { value: 'restore', label: 'Bring back', onlyWhenNamed: true },
     ],

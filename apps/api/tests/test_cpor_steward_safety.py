@@ -182,7 +182,8 @@ def test_worker_keeps_restricted_scope_and_resets_it_on_failure(monkeypatch, ope
 def test_payment_suggestions_are_review_only_and_mapping_preserves_existing_targets(cpor_job):
     from app.models.cpor_payment import ImportCporPaymentStagingLine as Payment
     from app.services.cpor.historical_import.resolve import add_party_suggestions_for_review
-    from app.services.cpor.payment_evidence.resolve import map_payment_token
+    from app.services.cpor.historical_import.ignored_names import PAYMENTS
+    from app.services.cpor.historical_import.resolve import map_staging_tokens
 
     db, historical, name, _ = cpor_job
     source = db.scalar(
@@ -227,10 +228,11 @@ def test_payment_suggestions_are_review_only_and_mapping_preserves_existing_targ
     assert items[0]["suggestions"][0]["dim_id"] == first.id
     assert not items[0].get("ready")
     assert rows[0].resolved_customer_id is None
-    out = map_payment_token(
-        db, import_job_id=job.id, entity="customer", token=name, entity_id=first.id
+    updated = map_staging_tokens(
+        db, job_id=job.id, entity="customer", tokens=[name], dim_id=first.id, store=PAYMENTS
     )
-    assert out["matched_rows"] == 1
+    assert updated == 1
+    db.expire_all()
     assert rows[0].resolved_customer_id == first.id
     assert rows[1].resolved_customer_id == other.id
     assert not any(row.create_shell_case for row in rows)

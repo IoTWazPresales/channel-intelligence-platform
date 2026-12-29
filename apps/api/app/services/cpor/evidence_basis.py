@@ -12,11 +12,12 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporClaimEvidenceLine
 from app.models.cpor_payment import CporPaymentEvidence
+from app.services.cpor.case_customers import payments_shown
 
 CLAIM_EVIDENCED = "claim_evidenced"
 SOURCE_ATTESTED = "source_attested"
@@ -54,9 +55,17 @@ def load_source_attested_case_codes(session: Session, among: set[str] | None = N
         .where(CporPaymentEvidence.payment_status.in_(tuple(SOURCE_ATTESTED_PAYMENT_STATUSES)))
         .distinct()
     )
+    # A payment can be linked to a case by a part of a combined code: then the case's own code counts.
+    linked = (
+        select(CporCase.case_code)
+        .join(CporPaymentEvidence, CporPaymentEvidence.case_id == CporCase.id)
+        .where(CporPaymentEvidence.payment_status.in_(tuple(SOURCE_ATTESTED_PAYMENT_STATUSES)))
+        .distinct()
+    )
     if among is not None:
         stmt = stmt.where(func.btrim(CporPaymentEvidence.external_case_code, " \t\r\n").in_(among))
-    codes = session.scalars(stmt).all()
+        linked = linked.where(func.btrim(CporCase.case_code, " \t\r\n").in_(among))
+    codes = [*session.scalars(stmt), *session.scalars(linked)]
     return {str(c).strip() for c in codes if c and str(c).strip()}
 
 
@@ -101,11 +110,13 @@ def summarize_unmatched_file(
     *,
     limit: int = 200,
 ) -> dict[str, Any]:
-    """One row per unmatched Case ID. Prefer closed/paid when several rows share a code."""
+    """One row per unmatched Case ID. Prefer closed/paid when several rows share a code.
+
+    A payment that is linked to a case is matched, whatever its code says."""
     best: dict[str, CporPaymentEvidence] = {}
     for row in rows:
         code = (row.external_case_code or "").strip()
-        if not code or code in cip_codes:
+        if not code or code in cip_codes or row.case_id is not None:
             continue
         prev = best.get(code)
         attested = (row.payment_status or "").strip().lower() in SOURCE_ATTESTED_PAYMENT_STATUSES
@@ -158,6 +169,27 @@ def summarize_unmatched_file(
 
 def unmatched_file_evidence_rows(session: Session, *, limit: int = 500) -> list[dict[str, Any]]:
     """Persisted payment evidence whose Case ID is not a cpor_case.case_code. Queryable."""
-    cip_codes = {str(c).strip() for c in session.scalars(select(CporCase.case_code)).all() if c}
-    rows = list(session.scalars(select(CporPaymentEvidence)).all())
-    return summarize_unmatched_file(rows, cip_codes, limit=limit)["unmatched_file_rows"]
+    return summarize_unmatched_file(load_unmatched_payments(session), set(), limit=limit)["unmatched_file_rows"]
+
+
+def load_unmatched_payments(session: Session) -> list[Any]:
+    """Payments with a code that no case has and that are linked to none. Without the raw rows."""
+    paid = CporPaymentEvidence
+    return list(
+        session.execute(
+            select(
+                paid.id, paid.external_case_code, paid.case_id, paid.payment_status, paid.amount,
+                paid.currency_code, paid.customer_token, paid.evidence_json,
+                (func.coalesce(func.jsonb_typeof(paid.raw_source_row), "null") != "null").label("raw_source_row"),
+            )
+            .where(
+                paid.case_id.is_(None),
+                payments_shown(),
+                # Every case counts here, also one the person does not see: the table has no filter.
+                ~exists().where(
+                    func.btrim(CporCase.__table__.c.case_code) == func.btrim(paid.external_case_code)
+                ).correlate(paid),
+            )
+            .order_by(paid.id)
+        )
+    )

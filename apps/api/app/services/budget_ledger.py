@@ -8,6 +8,7 @@ open commitment. Caps flag and never block.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
@@ -935,34 +936,89 @@ def apply_lineup_approval(session: Session, item: Any, old_status: str | None, n
     return 0
 
 
+#: Payment statuses that put a paid row in the ledger.
+LEDGER_PAID_STATUSES = frozenset({"paid", "closed"})
+
+
+def sync_paid_evidence(session: Session, evidence_ids: Iterable[int], *, actor: str | None) -> int:
+    """Make the ledger say what these payments say now: one standing paid row per paid payment of a
+    case, none for the others. Returns how many payments were written. Nothing is written twice.
+
+    The ledger is append-only. When a payment moved to another case, or its amount changed, the
+    standing row is reversed by a row with the opposite amount, and a new row is added.
+    A local amount stays local unless the currency is USD.
+    """
+    from app.models.cpor_payment import CporPaymentEvidence as Paid
+
+    ids = sorted({int(i) for i in evidence_ids})
+    changed = 0
+    for i in range(0, len(ids), 5000):
+        part = ids[i : i + 5000]
+        payments = session.execute(
+            select(
+                Paid.id, Paid.tenant_id, Paid.payment_status, Paid.case_id, Paid.customer_id, Paid.amount,
+                Paid.currency_code, CporCase.customer_id.label("case_customer_id"),
+            )
+            .outerjoin(CporCase, CporCase.id == Paid.case_id)
+            .where(Paid.id.in_(part))
+        ).all()
+        # Read for every product line: a paid row has none, and a row that is not seen would be added again.
+        rows = _select_across_product_lines(
+            session,
+            select(
+                BudgetLedgerEntry.id, BudgetLedgerEntry.payment_evidence_id, BudgetLedgerEntry.reverses_entry_id,
+                BudgetLedgerEntry.case_id, BudgetLedgerEntry.customer_id, BudgetLedgerEntry.amount_usd,
+                BudgetLedgerEntry.amount_local, BudgetLedgerEntry.tenant_id,
+            ).where(BudgetLedgerEntry.entry_type == "paid", BudgetLedgerEntry.payment_evidence_id.in_(part)),
+        )
+        if rows is None:
+            return changed
+        reversed_ids = {int(r.reverses_entry_id) for r in rows if r.reverses_entry_id is not None}
+        standing: dict[int, list[Any]] = {}
+        for r in rows:
+            if r.reverses_entry_id is None and int(r.id) not in reversed_ids:
+                standing.setdefault(int(r.payment_evidence_id), []).append(r)
+        new: list[BudgetLedgerEntry] = []
+        for p in payments:
+            wanted = None
+            if (p.payment_status or "").lower() in LEDGER_PAID_STATUSES and p.case_id is not None:
+                amount = _money(p.amount or 0)
+                usd = (p.currency_code or "").upper() == "USD"
+                wanted = (
+                    int(p.case_id), p.customer_id or p.case_customer_id,
+                    amount if usd else None, None if usd else amount,
+                )
+            now = standing.get(int(p.id), [])
+            if len(now) == (wanted is not None) and all(
+                (r.case_id, r.customer_id, r.amount_usd, r.amount_local) == wanted for r in now
+            ):
+                continue
+            changed += 1
+            common = {
+                "entry_type": "paid", "product_line": "", "landed_quarter": "", "payment_evidence_id": int(p.id),
+                "source_event_id": f"payment:{p.id}", "actor": actor,
+            }
+            for r in now:
+                new.append(BudgetLedgerEntry(
+                    **common, tenant_id=r.tenant_id, case_id=r.case_id, customer_id=r.customer_id,
+                    amount_usd=None if r.amount_usd is None else -r.amount_usd,
+                    amount_local=None if r.amount_local is None else -r.amount_local,
+                    reverses_entry_id=int(r.id),
+                ))
+            if wanted is not None:
+                case_id, customer_id, usd_amount, local = wanted
+                new.append(BudgetLedgerEntry(
+                    **common, tenant_id=p.tenant_id or "default", case_id=case_id, customer_id=customer_id,
+                    amount_usd=usd_amount, amount_local=local,
+                ))
+        session.add_all(new)
+        session.flush()
+    return changed
+
+
 def record_paid_evidence(session: Session, evidence: Any, *, actor: str | None) -> bool:
-    """One paid row per payment evidence id. Local amount stays local unless the currency is USD."""
-    status = str(getattr(evidence, "payment_status", "") or "").lower()
-    if status not in {"paid", "closed"} or getattr(evidence, "case_id", None) is None:
-        return False
-    already = session.scalar(
-        select(BudgetLedgerEntry.id).where(BudgetLedgerEntry.payment_evidence_id == int(evidence.id))
-    )
-    if already is not None:
-        return False
-    case = session.get(CporCase, int(evidence.case_id))
-    currency = str(getattr(evidence, "currency_code", "") or "").upper()
-    amount = float(evidence.amount or 0)
-    add_entry(
-        session,
-        entry_type="paid",
-        tenant_id=getattr(evidence, "tenant_id", None) or "default",
-        product_line="",
-        customer_id=getattr(evidence, "customer_id", None) or (case.customer_id if case is not None else None),
-        landed_quarter="",
-        amount_usd=amount if currency == "USD" else None,
-        amount_local=None if currency == "USD" else amount,
-        case_id=evidence.case_id,
-        payment_evidence_id=evidence.id,
-        actor=actor,
-        source_event_id=f"payment:{evidence.id}",
-    )
-    return True
+    """One standing paid row for this payment. False when the ledger already says it."""
+    return sync_paid_evidence(session, [int(evidence.id)], actor=actor) > 0
 
 
 def case_ledger_from_rows(rows: list[tuple[str, float | None]]) -> dict[str, float | int]:
@@ -991,9 +1047,10 @@ def case_ledger_from_rows(rows: list[tuple[str, float | None]]) -> dict[str, flo
 def case_ledger_amounts(session: Session, case_id: int) -> dict[str, float | int] | None:
     """Ledger commit, consume, and paid for one case. None if the table is missing. Does not write."""
     stmt = apply_account_predicate(
-        select(BudgetLedgerEntry.entry_type, BudgetLedgerEntry.amount_usd).where(
-            BudgetLedgerEntry.case_id == int(case_id)
-        ),
+        select(
+            BudgetLedgerEntry.entry_type, BudgetLedgerEntry.amount_usd, BudgetLedgerEntry.id,
+            BudgetLedgerEntry.reverses_entry_id,
+        ).where(BudgetLedgerEntry.case_id == int(case_id)),
         BudgetLedgerEntry.customer_id,
     )
     nested = session.begin_nested()
@@ -1003,8 +1060,14 @@ def case_ledger_amounts(session: Session, case_id: int) -> dict[str, float | int
     except ProgrammingError:
         nested.rollback()
         return None
+    taken_back = {int(r.reverses_entry_id) for r in rows if r.entry_type == "paid" and r.reverses_entry_id is not None}
     return case_ledger_from_rows(
-        [(str(entry_type), None if amount is None else float(amount)) for entry_type, amount in rows]
+        [
+            (str(r.entry_type), None if r.amount_usd is None else float(r.amount_usd))
+            for r in rows
+            # A payment that moved away: its row and the row that took it back cancel out.
+            if r.entry_type != "paid" or (r.reverses_entry_id is None and int(r.id) not in taken_back)
+        ]
     )
 
 
@@ -1037,7 +1100,10 @@ def payment_link_coverage(session: Session) -> dict[str, Any] | None:
         func.count().filter(paid_status),
         func.count().filter(and_(paid_status, CporPaymentEvidence.case_id.is_not(None))),
     ).select_from(CporPaymentEvidence)
-    ledger_stmt = select(func.count()).select_from(BudgetLedgerEntry).where(BudgetLedgerEntry.entry_type == "paid")
+    # A row that was taken back and the row that did it are no payment.
+    ledger_stmt = select(func.count() - 2 * func.count(BudgetLedgerEntry.reverses_entry_id)).where(
+        BudgetLedgerEntry.entry_type == "paid"
+    )
     nested = session.begin_nested()
     try:
         evidence_rows, linked_rows, paid_rows, paid_linked = session.execute(evidence_stmt).one()

@@ -278,7 +278,7 @@ def create_party(
 ) -> tuple[int, int]:
     """The new record and the approved name for it: ``(record id, alias id)``. Both or neither."""
     with db.begin_nested():
-        made = f"CPOR historical import job {job.id}"
+        made = f"{'CPOR payment' if job.template_slug == 'cpor_payment_evidence' else 'CPOR historical'} import job {job.id}"
         if entity == "customer":
             row: Any = insert_provisional_customer(
                 db,

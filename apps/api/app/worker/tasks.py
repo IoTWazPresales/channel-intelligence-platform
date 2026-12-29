@@ -446,6 +446,34 @@ def cpor_historical_apply_task(self, job_id: int) -> dict:
         raise
 
 
+@celery_app.task(name="imports.cpor_payment_apply", bind=True, ack_late=True)
+def cpor_payment_apply_task(self, job_id: int) -> dict:
+    """Background apply for ``cpor_payment_evidence`` (staged payments → payments in CIP)."""
+    from app.services.cpor.payment_evidence.pipeline import run_cpor_payment_apply_job
+
+    def _on_progress(phase: str, phase_label: str, current_row: int, total_rows: int) -> None:
+        try:
+            self.update_state(
+                state="PROGRESS",
+                meta=_celery_progress_meta(
+                    phase=phase,
+                    phase_label=phase_label,
+                    current_row=current_row,
+                    total_rows=total_rows,
+                    pct=round(current_row / total_rows * 100) if total_rows else 0,
+                ),
+            )
+        except Exception:
+            pass
+
+    try:
+        return run_cpor_payment_apply_job(job_id, on_progress=_on_progress)
+    except Exception:
+        logger.exception("cpor_payment_apply_task failed job_id=%s", job_id)
+        _write_task_level_failure(job_id)
+        raise
+
+
 @celery_app.task(name="imports.dsi_apply", bind=True, ack_late=True)
 def dsi_apply_task(self, job_id: int) -> dict:
     """Background apply for a ``distributor_inventory`` job (pipeline apply → complete-to-loaded)."""

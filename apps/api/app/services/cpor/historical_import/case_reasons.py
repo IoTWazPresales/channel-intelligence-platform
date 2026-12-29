@@ -52,6 +52,7 @@ REASONS: dict[str, Reason] = {
     "rows_not_loaded": Reason("Some rows are under discussion or have no status. They are not loaded"),
     "rows_ignored": Reason("Some rows are left out because a person ignored a name"),
     "voided_line_in_file": Reason("Lines voided in CIP stay out, although the file has them"),
+    "fills_payment_case": Reason("The case was made earlier to hold its payments. The file fills it"),
 }
 
 

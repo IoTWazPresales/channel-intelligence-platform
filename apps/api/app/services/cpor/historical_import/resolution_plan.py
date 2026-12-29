@@ -31,6 +31,7 @@ _ACTION_BY_ENTITY: dict[str, str] = {
     "product": "map_product",
     "customer": "map_customer",
     "distributor": "map_distributor",
+    "case": "map_case",
 }
 
 

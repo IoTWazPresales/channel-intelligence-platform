@@ -95,16 +95,14 @@ def test_settle_and_cancel_from_ended_are_covered():
 
 def test_payment_evidence_shell_case_writes_the_projection(monkeypatch):
     # Warren 27 Nov: the channel is a tenant setting. The shell case writes the saved one.
-    from app.services.cpor.payment_evidence.apply_sync import _ensure_shell_case
+    from app.services.cpor.payment_evidence.apply_sync import _new_case
 
     monkeypatch.setattr(
         "app.services.cpor.promotion_type_vocab.channels",
         lambda tenant_id="default": ("counter",),
     )
     line = SimpleNamespace(
-        linked_case_id=None,
-        create_shell_case=True,
-        resolved_customer_id=7,
+        flags_json={},
         external_case_code="C1",
         window_start=date(2026, 1, 1),
         window_end=date(2026, 1, 31),
@@ -116,10 +114,9 @@ def test_payment_evidence_shell_case_writes_the_projection(monkeypatch):
         credit_note_id="CN1",
     )
     db = MagicMock()
-    db.scalar = MagicMock(return_value=None)
     added: list = []
     db.add = MagicMock(side_effect=added.append)
-    _ensure_shell_case(db, line=line, tenant_id="default", actor="t", currency_code=line.currency_code)
+    _new_case(db, [line], customer_id=7, tenant_id="default", actor="t", currency_code=line.currency_code)
     case = added[0]
     assert case.channel == "counter"
     assert case.status == "draft"

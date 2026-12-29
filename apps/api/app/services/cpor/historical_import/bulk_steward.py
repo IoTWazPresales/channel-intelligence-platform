@@ -1,4 +1,4 @@
-"""One set of matching actions for one or many names of a historical CPOR job.
+"""One set of matching actions for one or many names of a CPOR job: historical cases or payments.
 
 Map to existing, create provisional customers or distributors, ignore, and bring back. The body and
 the answers have the same shape as for DSI and shipments, so the shared bulk screen works with them.
@@ -13,15 +13,17 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase
-from app.models.cpor_historical import ImportCporHistoricalStagingLine, ImportCporHistoricalTokenSurrogate
+from app.models.cpor_historical import ImportCporHistoricalTokenSurrogate
+from app.models.cpor_payment import CporPaymentEvidence
 from app.models.dimensions import DimChannel, DimCustomer, DimDistributor, DimProduct, DimRegion
 from app.models.ingestion import ImportJob
 from app.services.commercial_tenant_profile import tenant_currency_code
@@ -36,6 +38,7 @@ from app.services.cpor.historical_import.provisional_parties import (
     create_party,
 )
 from app.services.cpor.historical_import.resolve import map_staging_tokens
+from app.services.cpor.promotion_type_vocab import require_channel
 from app.services.imports.dsi_steward_candidate_ops import StewardOpError
 from app.services.merge_redirect import living_customer_clause, living_distributor_clause
 from app.services.steward_audit import record_steward_audit_sync
@@ -43,7 +46,10 @@ from app.services.steward_audit import record_steward_audit_sync
 if TYPE_CHECKING:
     from app.services.cpor.historical_import.history_store import HistoryStore
 
-MAP_ACTIONS = {"map_customer": "customer", "map_distributor": "distributor", "resolve_product": "product"}
+MAP_ACTIONS = {
+    "map_customer": "customer", "map_distributor": "distributor", "resolve_product": "product",
+    "map_case": "case",
+}
 CREATE_ACTIONS = {
     "create_provisional_customer": "customer",
     "create_provisional_distributor": "distributor",
@@ -51,8 +57,6 @@ CREATE_ACTIONS = {
 #: As for DSI: many small writes for a new record, one write for the rest.
 MAX_CREATE = 200
 MAX_NAMES = 5000
-
-_Line = ImportCporHistoricalStagingLine
 
 NOT_OPEN = "It has no open rows any more. It was matched or ignored in the meantime."
 CHANGED = "Its rows changed since the preview, so nothing was done. Look at it again."
@@ -64,6 +68,9 @@ class CporBulkStewardBody(BaseModel):
         "map_customer",
         "map_distributor",
         "resolve_product",
+        # Payments only: the case a payment belongs to, or a new case for its code on apply.
+        "map_case",
+        "create_case",
         "create_provisional_customer",
         "create_provisional_distributor",
         "ignore",
@@ -73,6 +80,9 @@ class CporBulkStewardBody(BaseModel):
     customer_id: int | None = Field(default=None, gt=0)
     distributor_id: int | None = Field(default=None, gt=0)
     product_id: int | None = Field(default=None, gt=0)
+    case_id: int | None = Field(default=None, gt=0)
+    #: Of the new cases. A person says it when the tenant has more than one.
+    case_channel: str | None = Field(default=None, max_length=32)
     #: Keep a mapped customer or distributor name for later imports from this source.
     remember_name: bool = False
     #: A name of the person's own for a new record, by candidate id.
@@ -106,6 +116,7 @@ class CporBulkStewardBody(BaseModel):
             "map_customer": self.customer_id,
             "map_distributor": self.distributor_id,
             "resolve_product": self.product_id,
+            "map_case": self.case_id,
         }.get(self.action)
 
 
@@ -120,6 +131,15 @@ class _Row:
     support_usd: float
     value: float | None
     ignored: int = 0  # how many names on this row are ignored
+    currency: str = ""  # of a payment; its amount is ``value``
+
+
+def amounts_by_currency(rows: Iterable[Any]) -> dict[str, float]:
+    """Payments are added per currency, never across currencies."""
+    out: dict[str, float] = defaultdict(float)
+    for r in rows:
+        out[r.currency] += r.value or 0.0
+    return {c: round(v, 4) for c, v in sorted(out.items())}
 
 
 @dataclass
@@ -130,7 +150,11 @@ class _Name:
     rows: tuple[_Row, ...] = ()
 
     def answer(self, ok: bool, **more: Any) -> dict[str, Any]:
-        values = [r.value for r in self.rows if r.value is not None]
+        if self.rows and self.rows[0].currency:
+            more = {"amounts": amounts_by_currency(self.rows), **more}
+            values: list[float] = []
+        else:
+            values = [r.value for r in self.rows if r.value is not None]
         return {
             "candidate_id": self.candidate_id,
             "entity_type": self.entity,
@@ -148,12 +172,29 @@ class _Name:
         return self.answer(False, skip_reason=reason, detail=detail, **more)
 
 
+def _row_of(
+    rid: int, code: str | None, planned: Any, sold: Any, support: Any, usd: Any, value: Any, on_row: int
+) -> _Row:
+    return _Row(
+        int(rid), (code or "").strip(), float(planned or 0), float(sold or 0),
+        float((sold if sold is not None else planned) or 0), float(support or 0), float(usd or 0),
+        None if value is None else float(value), on_row,
+    )
+
+
 def _load_names(
-    db: Session, job_id: int, candidate_ids: Iterable[int], *, lock: bool = False, ignored: bool = False
+    db: Session, job: ImportJob, candidate_ids: Iterable[int], *, lock: bool = False, ignored: bool = False
 ) -> list[_Name]:
     """The names behind the ids, in the order asked for, with their open (or ignored) rows."""
     ids = list(dict.fromkeys(int(i) for i in candidate_ids))
     surrogate = ImportCporHistoricalTokenSurrogate
+    store, job_id = ignores.store_of(job), int(job.id)
+    line = store.line
+    figures = (
+        (line.amount, line.currency_code) if store.payments else
+        (line.estimate_qty, line.result_qty, line.ttl_support, line.ttl_support_usd, line.ttl_result_usd)
+    )
+    own_currency = tenant_currency_code(job.tenant_id) or "?"
     known = {
         int(sid): (str(entity), str(token))
         for sid, entity, token in db.execute(
@@ -164,28 +205,29 @@ def _load_names(
     }
     rows: dict[tuple[str, str], list[_Row]] = defaultdict(list)
     for entity in sorted({e for e, _ in known.values()}):
-        name = ignores.name_column(entity)
-        stmt = select(
-            _Line.id, name, _Line.case_code, _Line.estimate_qty, _Line.result_qty, _Line.ttl_support,
-            _Line.ttl_support_usd, _Line.ttl_result_usd, _Line.skip_apply, _Line.flags_json,
-        ).where(_Line.import_job_id == job_id, name.in_({t for e, t in known.values() if e == entity}))
+        name = store.name(entity)
+        stmt = select(line.id, name, getattr(line, store.code), line.flags_json, *figures).where(
+            line.import_job_id == job_id, name.in_({t for e, t in known.values() if e == entity})
+        )
         if ignored:
-            stmt = stmt.where(_Line.skip_apply.is_(True))
+            stmt = stmt.where(line.skip_apply.is_(True))
         else:
-            stmt = stmt.where(_Line.skip_apply.is_(False), ignores.target_column(entity).is_(None))
+            stmt = stmt.where(line.skip_apply.is_(False), store.is_open(entity))
         if lock:
-            stmt = stmt.order_by(_Line.id).with_for_update()
-        for rid, token, code, planned, sold, support, usd, value, _skip, flags in db.execute(stmt):
+            stmt = stmt.order_by(line.id).with_for_update()
+        for rid, token, code, flags, *values in db.execute(stmt):
             on_row = ignores.ignored_entities(flags) if ignored else {}
             if ignored and (entity not in on_row or ignores.file_leaves_out(flags)):
                 continue
-            rows[entity, token].append(
-                _Row(
-                    int(rid), (code or "").strip(), float(planned or 0), float(sold or 0),
-                    float((sold if sold is not None else planned) or 0), float(support or 0), float(usd or 0),
-                    None if value is None else float(value), len(on_row),
+            if store.payments:
+                amount, currency = values
+                row = replace(
+                    _row_of(rid, code, 0, 0, 0, 0, amount, len(on_row)),
+                    currency=(currency or "").strip().upper() or own_currency,
                 )
-            )
+            else:
+                row = _row_of(rid, code, *values, len(on_row))
+            rows[entity, token].append(row)
     return [
         _Name(i, *known[i], tuple(rows.get(known[i], ()))) if i in known else _Name(i)
         for i in ids
@@ -202,15 +244,25 @@ def _case_effect(db: Session, job: ImportJob, names: list[_Name], *, bring_back:
     for r in rows:
         lost[r.case_code] += 1
     codes = sorted(set(lost) - {""})
+    store = ignores.store_of(job)
+    if store.payments:
+        return {
+            "rows": len(rows),
+            "rows_stay_out": len(found) - len(rows),
+            "cases": len(codes),
+            "amounts": amounts_by_currency(rows),
+            "payments_in_cip": _already_applied(db, [r.id for r in rows]),
+        }
+    line = store.line
     loading: dict[str, int] = {}
     existing: set[str] = set()
-    code_of = func.trim(_Line.case_code)
+    code_of = func.trim(line.case_code)
     for i in range(0, len(codes), 1000):
         part = codes[i : i + 1000]
         loading.update(
             db.execute(
                 select(code_of, func.count())
-                .where(_Line.import_job_id == job.id, _Line.skip_apply.is_(False), code_of.in_(part))
+                .where(line.import_job_id == job.id, line.skip_apply.is_(False), code_of.in_(part))
                 .group_by(code_of)
             ).tuples().all()
         )
@@ -232,7 +284,27 @@ def _case_effect(db: Session, job: ImportJob, names: list[_Name], *, bring_back:
     }
 
 
+def _already_applied(db: Session, line_ids: list[int]) -> int:
+    """Of these payment rows, the ones CIP has already. Ignoring a name does not remove them."""
+    line = ignores.PAYMENTS.line
+    return sum(
+        int(db.scalar(
+            select(func.count()).select_from(line)
+            .join(CporPaymentEvidence, CporPaymentEvidence.source_key == line.source_key)
+            .where(line.id.in_(line_ids[i : i + 5000]))
+        ) or 0)
+        for i in range(0, len(line_ids), 5000)
+    )
+
+
 def _target_name(db: Session, job: ImportJob, entity: str, target_id: int) -> str:
+    if entity == "case" and ignores.store_of(job).payments:
+        code = db.scalar(
+            select(CporCase.case_code).where(CporCase.id == target_id, CporCase.tenant_id == job.tenant_id)
+        )
+        if code is None:
+            raise StewardOpError("This case is not available. Choose another one.", status_code=404)
+        return str(code)
     if entity == "product":
         found = db.execute(
             select(DimProduct.name, DimProduct.sku).where(
@@ -297,7 +369,13 @@ def _sort_out(
 
 
 def _entity_of(action: str) -> str | None:
-    return MAP_ACTIONS.get(action) or CREATE_ACTIONS.get(action)
+    return "case" if action == "create_case" else MAP_ACTIONS.get(action) or CREATE_ACTIONS.get(action)
+
+
+def _check_action(job: ImportJob, action: str) -> None:
+    entity = _entity_of(action)
+    if entity is not None and entity not in ignores.store_of(job).fields:
+        raise StewardOpError("This import has no such names.", status_code=400)
 
 
 def _totals(results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -336,8 +414,9 @@ def preview_bulk(
     db: Session, job: ImportJob, body: CporBulkStewardBody, history: HistoryStore | None = None
 ) -> dict[str, Any]:
     """What the action would do, name by name. Nothing is written."""
+    _check_action(job, body.action)
     ignored = body.action == "restore"
-    names = _load_names(db, int(job.id), body.candidate_ids, ignored=ignored)
+    names = _load_names(db, job, body.candidate_ids, ignored=ignored)
     entity = _entity_of(body.action)
     usable, answers = _sort_out(names, entity, ignored=ignored)
     effect = None
@@ -361,6 +440,9 @@ def preview_bulk(
                 skip_reason=item.skip_reason,
                 existing=item.existing,
             )
+    elif body.action == "create_case":
+        for n, item in _new_cases(db, job, usable):
+            answers[n.candidate_id] = n.answer(item["skip_reason"] is None, **item)
     else:
         for n in usable:
             answers[n.candidate_id] = n.answer(True, detail=None)
@@ -377,8 +459,9 @@ def apply_bulk(
     history: HistoryStore | None = None,
 ) -> dict[str, Any]:
     """Do it. The caller holds the job and commits; an exception means nothing was done at all."""
+    _check_action(job, body.action)
     ignored = body.action == "restore"
-    names = _load_names(db, int(job.id), body.candidate_ids, lock=True, ignored=ignored)
+    names = _load_names(db, job, body.candidate_ids, lock=True, ignored=ignored)
     entity = _entity_of(body.action)
     usable, answers = _sort_out(names, entity, expected=body.expected_rows, ignored=ignored)
     if body.action == "resolve_product" and body.expected_other_rows:
@@ -392,6 +475,8 @@ def apply_bulk(
         answers |= _map(db, job, body, user, entity or "", usable, may_remember=may_remember)
     elif body.action in CREATE_ACTIONS:
         answers |= _create(db, job, body, user, entity or "", usable)
+    elif body.action == "create_case":
+        answers |= _create_cases(db, job, body, user, usable)
     else:
         answers |= _set_aside(db, job, body, user, usable, bring_back=ignored)
     results = [answers[n.candidate_id] for n in names]
@@ -408,7 +493,7 @@ def apply_bulk(
 
 def _audit(db: Session, job: ImportJob, user: dict[str, Any], entity: str, **event: Any) -> None:
     record_steward_audit_sync(
-        {**user, "tenant_id": job.tenant_id}, db=db, importer="cpor", entity_type=entity,
+        {**user, "tenant_id": job.tenant_id}, db=db, importer=ignores.store_of(job).importer, entity_type=entity,
         import_job_id=int(job.id), **event,
     )
 
@@ -422,7 +507,9 @@ def _map(
     if not names:
         return {}
     tokens = [n.token or "" for n in names]
-    updated = map_staging_tokens(db, job_id=int(job.id), entity=entity, tokens=tokens, dim_id=target)
+    updated = map_staging_tokens(
+        db, job_id=int(job.id), entity=entity, tokens=tokens, dim_id=target, store=ignores.store_of(job)
+    )
     if updated != sum(len(n.rows) for n in names):
         raise StewardOpError("This selection changed. Refresh the job.", status_code=409)
     remembered: list[int] = []
@@ -490,7 +577,8 @@ def _create(
     if targets:
         rows = {n.token or "": len(n.rows) for n, *_ in done}
         updated = map_staging_tokens(
-            db, job_id=int(job.id), entity=entity, tokens=list(targets), dim_id=targets, expected_counts=rows
+            db, job_id=int(job.id), entity=entity, tokens=list(targets), dim_id=targets, expected_counts=rows,
+            store=ignores.store_of(job),
         )
         if not updated:
             raise StewardOpError("This selection changed. Refresh the job.", status_code=409)
@@ -514,18 +602,106 @@ def _create(
     return out
 
 
+def _new_cases(db: Session, job: ImportJob, names: list[_Name]) -> Iterable[tuple[_Name, dict[str, Any]]]:
+    """Which codes may get a new case when the payments are applied: only the ones no case fits."""
+    from app.services.cpor.payment_evidence.case_link import CASE_CODE_MAX, find_fits
+
+    fits = find_fits(db, job.tenant_id, [n.token or "" for n in names])
+    line = ignores.PAYMENTS.line
+    with_customer: set[str] = set()
+    ids = [r.id for n in names for r in n.rows]
+    for i in range(0, len(ids), 5000):
+        with_customer.update(
+            db.scalars(
+                select(ignores.PAYMENTS.name("case"))
+                .where(line.id.in_(ids[i : i + 5000]), line.resolved_customer_id.is_not(None))
+                .distinct()
+            )
+        )
+    for n in names:
+        found = fits.get(n.token or "", [])
+        item: dict[str, Any] = {"skip_reason": None, "detail": None, "existing": None, "proposed_display_name": n.token}
+        if len(found) == 1:
+            item |= {
+                "skip_reason": "already_exists", "detail": f"Case {found[0].code} fits this code.",
+                "existing": {"id": found[0].case_id, "name": found[0].code, "code": found[0].code},
+            }
+        elif found:
+            item |= {
+                "skip_reason": "already_exists",
+                "detail": f"{len(found)} cases fit: {', '.join(f.code for f in found)}. Choose one with Map to existing.",
+            }
+        elif len(n.token or "") > CASE_CODE_MAX:
+            item |= {"skip_reason": "invalid_name", "detail": "This code is too long for a case."}
+        elif n.token not in with_customer:
+            item["detail"] = "Its customer is not matched yet. Without one, no case is made and the payment loads without a case."
+        yield n, item
+
+
+def _create_cases(
+    db: Session, job: ImportJob, body: CporBulkStewardBody, user: dict[str, Any], names: list[_Name]
+) -> dict[int, dict[str, Any]]:
+    """Mark these codes for a new case on apply, or link them to the one case that fits, when asked."""
+    try:
+        channel = require_channel(job.tenant_id, body.case_channel)
+    except ValueError as exc:
+        raise StewardOpError(
+            "Choose the channel of the new cases." if str(exc) == "channel_required"
+            else "This channel is not one of the CPOR channels in Settings.", status_code=400,
+        ) from exc
+    out: dict[int, dict[str, Any]] = {}
+    marked: list[_Name] = []
+    linked: list[tuple[_Name, dict[str, Any]]] = []
+    for n, item in _new_cases(db, job, names):
+        existing = item["existing"]
+        if item["skip_reason"] is None:
+            marked.append(n)
+            out[n.candidate_id] = n.answer(
+                True, outcome="created", target_id=ignores.NEW_CASE, target_label="New case on apply",
+                detail=item["detail"],
+            )
+        elif existing is not None and body.map_existing.get(n.candidate_id) == existing["id"]:
+            linked.append((n, existing))
+            out[n.candidate_id] = n.answer(
+                True, outcome="mapped", target_id=existing["id"], target_label=existing["name"], detail=None
+            )
+        else:
+            out[n.candidate_id] = n.answer(False, **item)
+    line = ignores.PAYMENTS.line
+    if marked:
+        ids = [r.id for n in marked for r in n.rows]
+        said = ignores.PAYMENTS.flags().op("||", return_type=JSONB)(
+            literal({ignores.NEW_CASE_KEY: {"channel": channel}}, JSONB)
+        )
+        ignores.write_rows(
+            db, ids, {line.create_shell_case: True, line.flags_json: said}, ignores.PAYMENTS
+        )
+        tokens = [n.token or "" for n in marked]
+        _audit(
+            db, job, user, "case", action="create_case", target_dim="case", target_id=ignores.NEW_CASE,
+            payload={"updated": len(ids), "token_count": len(tokens), "tokens": tokens, "line_ids": ids},
+        )
+    for n, existing in linked:
+        ignores.write_rows(db, [r.id for r in n.rows], {line.linked_case_id: existing["id"]}, ignores.PAYMENTS)
+        _audit(
+            db, job, user, "case", action="map", entity_token=n.token, target_dim="case", target_id=existing["id"],
+            payload={"updated": len(n.rows), "line_ids": [r.id for r in n.rows]},
+        )
+    return out
+
+
 def _set_aside(
     db: Session, job: ImportJob, body: CporBulkStewardBody, user: dict[str, Any], names: list[_Name],
     *, bring_back: bool,
 ) -> dict[int, dict[str, Any]]:
     out: dict[int, dict[str, Any]] = {}
-    notes = (body.notes or "").strip() or None
+    notes, store = (body.notes or "").strip() or None, ignores.store_of(job)
     who = str(user.get("display_name") or user.get("email") or user.get("id") or "") or None
     for entity in sorted({n.entity for n in names if n.entity}):
         mine = [n for n in names if n.entity == entity]
         tokens = [n.token or "" for n in mine]
         if bring_back:
-            back = ignores.restore_cpor_tokens(db, job_id=int(job.id), entity=entity, tokens=tokens)
+            back = ignores.restore_cpor_tokens(db, job_id=int(job.id), entity=entity, tokens=tokens, store=store)
             for n in mine:
                 counts = back.get(n.token or "", {"rows": 0, "loaded_again": 0})
                 still = counts["rows"] - counts["loaded_again"]
@@ -536,7 +712,7 @@ def _set_aside(
                 )
         else:
             left = ignores.ignore_cpor_tokens(
-                db, job_id=int(job.id), entity=entity, tokens=tokens, actor=who, notes=notes
+                db, job_id=int(job.id), entity=entity, tokens=tokens, actor=who, notes=notes, store=store
             )
             if any(left.get(n.token or "") != len(n.rows) for n in mine):
                 raise StewardOpError("This selection changed. Refresh the job.", status_code=409)

@@ -48,6 +48,7 @@ TASK_CLASS_BY_NAME: dict[str, str] = {
     "imports.infer_dsi": "pipeline",
     "imports.dsi_apply": "pipeline",
     "imports.shipment_apply": "pipeline",
+    "imports.cpor_payment_apply": "pipeline",
     "imports.product_master_validate": "master",
     "imports.product_master_commit": "master",
     "imports.dsi_bulk_provisional_customers": "steward",

@@ -1,6 +1,6 @@
 'use client';
 
-import { Alert, Box, Checkbox, FormControlLabel, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Checkbox, FormControlLabel, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -19,8 +19,8 @@ import { useStewardBulkSteward } from '@/features/import-steward/useStewardBulkS
 import { apiGet } from '@/lib/api';
 
 import { cporDimLabel, fetchCporDimOptions, type CporDimPick } from './cporHistoricalImportApi';
-import type { CporEntityTabId } from './cporHistoricalSteward.config';
-import { CPOR_BULK_CONFIG } from './cporHistoricalSteward.engineConfig';
+import type { CporAmounts, CporEntityTabId } from './cporHistoricalSteward.config';
+import { useCporImporter } from './cporImporter';
 
 export type CporBulkRow = { id: number; token: string; row_count: number };
 
@@ -28,6 +28,8 @@ export type CporBulkAction =
   | 'map_customer'
   | 'map_distributor'
   | 'resolve_product'
+  | 'map_case'
+  | 'create_case'
   | 'create_provisional_customer'
   | 'create_provisional_distributor'
   | 'ignore'
@@ -37,18 +39,23 @@ export const CPOR_MAP_ACTION = {
   product: 'resolve_product',
   customer: 'map_customer',
   distributor: 'map_distributor',
+  case: 'map_case',
 } as const satisfies Record<CporEntityTabId, CporBulkAction>;
 
 export const CPOR_CREATE_ACTION = {
   product: null,
   customer: 'create_provisional_customer',
   distributor: 'create_provisional_distributor',
+  case: 'create_case',
 } as const satisfies Record<CporEntityTabId, CporBulkAction | null>;
+
+/** A new case for a payment is a plan for apply, not a new record, so a planner may choose it. */
+export const mayMake = (entity: CporEntityTabId, mayCreate: boolean) => mayCreate || entity === 'case';
 
 /** Everything a person can do with open names of one kind. A planner makes no new records. */
 export function cporActionsFor(entity: CporEntityTabId, mayCreate: boolean): CporBulkAction[] {
   const create = CPOR_CREATE_ACTION[entity];
-  return [CPOR_MAP_ACTION[entity], ...(create && mayCreate ? [create] : []), 'ignore'];
+  return [CPOR_MAP_ACTION[entity], ...(create && mayMake(entity, mayCreate) ? [create] : []), 'ignore'];
 }
 
 export type CporBulkResult = {
@@ -63,6 +70,8 @@ export type CporBulkResult = {
   target_label?: string | null;
   proposed_display_name?: string | null;
   existing?: { id: number; name: string; code: string | null } | null;
+  /** Of payments, per currency. */
+  amounts?: CporAmounts;
   /** In a product preview, for a name several products share. */
   shared_name?: { products: number; rows: number; other_rows: number; of_this_name: boolean } | null;
 };
@@ -88,6 +97,9 @@ type Effect = {
   cases_in_cip: string[];
 };
 
+/** Of payments: the amounts per currency, and how many of the rows CIP has already. */
+type PaymentEffect = { rows: number; rows_stay_out?: number; cases: number; amounts: CporAmounts; payments_in_cip: number };
+
 const NO_PLAN: StewardBulkPlanSlice = {
   applyAllConfirmOpen: false,
   setApplyAllConfirmOpen: () => {},
@@ -96,6 +108,13 @@ const NO_PLAN: StewardBulkPlanSlice = {
 };
 
 export const formatCporNumber = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+
+/** "USD 1,250.00 and ZAR 300.50". Never one total for several currencies. */
+export function formatCporAmounts(amounts: CporAmounts | null | undefined): string {
+  const parts = Object.entries(amounts ?? {}).map(([currency, n]) =>
+    `${currency} ${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+  return parts.length ? parts.join(' and ') : 'no amount';
+}
 
 function CaseList({ title, codes }: { title: string; codes: string[] }) {
   if (!codes.length) return null;
@@ -109,7 +128,30 @@ function CaseList({ title, codes }: { title: string; codes: string[] }) {
   );
 }
 
-function EffectNote({ effect, bringBack }: { effect: Effect; bringBack: boolean }) {
+function PaymentEffectNote({ effect, bringBack }: { effect: PaymentEffect; bringBack: boolean }) {
+  return (
+    <Alert severity={bringBack ? 'info' : 'warning'} data-testid="cpor-bulk-effect">
+      <Typography variant="body2">
+        <strong>{formatCporNumber(effect.rows)} payment(s) for {formatCporNumber(effect.cases)} case code(s), {formatCporAmounts(effect.amounts)}</strong>,{' '}
+        {bringBack ? 'come back into the import.' : 'are left out of the import.'}
+      </Typography>
+      {effect.rows_stay_out ? (
+        <Typography variant="body2">
+          {formatCporNumber(effect.rows_stay_out)} payment(s) stay out, because another name on them is ignored too.
+        </Typography>
+      ) : null}
+      {!bringBack && effect.payments_in_cip ? (
+        <Typography variant="body2">
+          {formatCporNumber(effect.payments_in_cip)} of them are already in CIP and stay there. Ignoring removes nothing
+          that was loaded before.
+        </Typography>
+      ) : null}
+    </Alert>
+  );
+}
+
+function EffectNote({ effect, bringBack }: { effect: Effect | PaymentEffect; bringBack: boolean }) {
+  if ('amounts' in effect) return <PaymentEffectNote effect={effect} bringBack={bringBack} />;
   return (
     <Alert severity={bringBack ? 'info' : 'warning'} data-testid="cpor-bulk-effect">
       <Typography variant="body2">
@@ -165,8 +207,9 @@ function PreviewList({
   mapExisting: ReadonlySet<number>;
   onMapExisting: (ids: number[], on: boolean) => void;
 }) {
+  const { bulk } = useCporImporter();
   const results = preview.results as unknown as CporBulkResult[];
-  const effect = preview.totals?.effect as Effect | undefined;
+  const effect = preview.totals?.effect as Effect | PaymentEffect | undefined;
   const skipped = results.filter((r) => !r.ok);
   const existing = skipped.filter((r) => r.existing).map((r) => r.candidate_id);
   const shared = results.filter((r) => r.ok && r.shared_name);
@@ -180,7 +223,7 @@ function PreviewList({
         ) : null}
       </Typography>
       <Typography variant="caption" color={r.ok ? 'text.secondary' : 'warning.main'} component="div">
-        {r.row_count} row(s){r.detail ? ` · ${r.detail}` : ''}
+        {r.row_count} row(s){r.amounts ? ` · ${formatCporAmounts(r.amounts)}` : ''}{r.detail ? ` · ${r.detail}` : ''}
       </Typography>
       {r.ok && r.shared_name ? <SharedNote shared={r.shared_name} /> : null}
       {!r.ok && r.existing ? (
@@ -198,7 +241,7 @@ function PreviewList({
     </Box>
   );
   return (
-    <Stack spacing={1.5} data-testid={CPOR_BULK_CONFIG.bulkTestIds.previewTable}>
+    <Stack spacing={1.5} data-testid={bulk.bulkTestIds.previewTable}>
       {effect ? <EffectNote effect={effect} bringBack={preview.action === 'restore'} /> : null}
       {shared.length ? (
         <Alert severity="warning" data-testid="cpor-bulk-shared-warning">
@@ -240,6 +283,8 @@ const DIALOG: Record<CporBulkAction, { title: string; verb: string }> = {
   map_customer: { title: 'Map to an existing customer', verb: 'Map' },
   map_distributor: { title: 'Map to an existing distributor', verb: 'Map' },
   resolve_product: { title: 'Map to an existing product', verb: 'Map' },
+  map_case: { title: 'Map to an existing case', verb: 'Map' },
+  create_case: { title: 'New cases when the payments are applied', verb: 'Choose a new case for' },
   create_provisional_customer: { title: 'Create provisional customers', verb: 'Create' },
   create_provisional_distributor: { title: 'Create provisional distributors', verb: 'Create' },
   ignore: { title: 'Ignore names', verb: 'Ignore' },
@@ -247,7 +292,7 @@ const DIALOG: Record<CporBulkAction, { title: string; verb: string }> = {
 };
 
 /**
- * The matching actions of a historical CPOR job, for one name (drawer) or for the ticked ones (list).
+ * The matching actions of a CPOR job (historical cases or payments), for one name (drawer) or for the ticked ones (list).
  * Built on the shared bulk steps: choose, preview, confirm, result per name.
  */
 export function CporBulkActions({
@@ -261,6 +306,7 @@ export function CporBulkActions({
   onClose,
   previewAtOnce = false,
   productId,
+  caseChannels = [],
 }: {
   importJobId: number;
   entity: CporEntityTabId | null;
@@ -274,7 +320,11 @@ export function CporBulkActions({
   previewAtOnce?: boolean;
   /** The product that was already picked elsewhere. */
   productId?: number;
+  /** Channels a new case can have. With one, nobody is asked. */
+  caseChannels?: string[];
 }) {
+  const { bulk: config } = useCporImporter();
+  const [channel, setChannel] = useState('');
   const [target, setTarget] = useState<CporDimPick | null>(null);
   const [preferred, setPreferred] = useState<CporDimPick | null>(null);
   const [remember, setRemember] = useState(false);
@@ -290,7 +340,14 @@ export function CporBulkActions({
     onInvalidate: () => {},
     onBulkClosed: onClose,
     initialAction,
+    validateBulkForm: (action) => {
+      if (action === 'map_case') return target != null;
+      if (action === 'create_case') return caseChannels.length < 2 || Boolean(channel);
+      return true;
+    },
     getBulkBodyExtras: (action) => {
+      if (action === 'map_case') return { case_id: target?.id };
+      if (action === 'create_case') return { case_channel: channel || caseChannels[0] };
       if (action === 'map_customer' || action === 'map_distributor') return { raw_token: undefined, remember_name: remember };
       if (action === 'resolve_product') {
         return {
@@ -298,7 +355,7 @@ export function CporBulkActions({
           ...(productId ? { product_id: productId } : {}),
         };
       }
-      if (action.startsWith('create_')) {
+      if (action.startsWith('create_provisional')) {
         return {
           display_names: Object.fromEntries(ids.filter((id) => names[id]?.trim()).map((id) => [id, names[id]!.trim()])),
         };
@@ -323,7 +380,7 @@ export function CporBulkActions({
         }),
       });
     },
-    config: CPOR_BULK_CONFIG,
+    config,
   });
   const action = bulk.bulkAction as CporBulkAction;
   const creatingCustomer = action === 'create_provisional_customer';
@@ -367,7 +424,7 @@ export function CporBulkActions({
     const id = next ? String(next.id) : '';
     if (entity === 'product') bulk.setBulkProductId(id);
     else if (entity === 'customer') bulk.setBulkCustomerId(id);
-    else bulk.setBulkDistributorId(id);
+    else if (entity === 'distributor') bulk.setBulkDistributorId(id);
   };
 
   const ok = Number(bulk.previewData?.totals?.ok_count ?? 0);
@@ -381,9 +438,9 @@ export function CporBulkActions({
       plan={NO_PLAN}
       showApplyAllDialog={false}
       previewMaxWidth="md"
-      testIds={CPOR_BULK_CONFIG.bulkTestIds}
-      formatProposedLabel={CPOR_BULK_CONFIG.formatBulkProposedLabel}
-      formatAliasEvidence={CPOR_BULK_CONFIG.formatBulkAliasEvidence}
+      testIds={config.bulkTestIds}
+      formatProposedLabel={config.formatBulkProposedLabel}
+      formatAliasEvidence={config.formatBulkAliasEvidence}
       title={title}
       applyLabel={applyLabel.charAt(0).toUpperCase() + applyLabel.slice(1)}
       applyDisabled={ok + mapExisting.size === 0}
@@ -426,7 +483,7 @@ export function CporBulkActions({
         regions={regions.data ?? []}
         channels={channels.data ?? []}
         onCancel={onClose}
-        testIds={CPOR_BULK_CONFIG.bulkTestIds}
+        testIds={config.bulkTestIds}
         allowRawToken={false}
         applyInPreviewOnly
         previewLabel="Preview"
@@ -459,7 +516,21 @@ export function CporBulkActions({
         )}
         extraFields={(
           <>
-            {action.startsWith('create_') && rows.length ? (
+            {action === 'create_case' ? (
+              <Stack spacing={1} sx={{ pt: 0.75 }}>
+                <Typography variant="body2" color="text.secondary">
+                  A draft case with the same code is made when you apply, with the customer of the payment. Only these
+                  codes get one, and only when no case fits.
+                </Typography>
+                {caseChannels.length > 1 ? (
+                  <TextField select size="small" fullWidth label="Channel of the new cases" value={channel}
+                    onChange={(e) => setChannel(e.target.value)}>
+                    {caseChannels.map((c) => <MenuItem key={c} value={c}>{c}</MenuItem>)}
+                  </TextField>
+                ) : null}
+              </Stack>
+            ) : null}
+            {action.startsWith('create_provisional') && rows.length ? (
               <Stack spacing={1} sx={{ maxHeight: 280, overflowY: 'auto', pt: 0.75 }}>
                 {rows.map((r) => (
                   <TextField
@@ -480,7 +551,7 @@ export function CporBulkActions({
                 label="Remember for future imports from this source"
               />
             ) : null}
-            {!mayCreate && entity !== 'product' ? (
+            {!mayCreate && entity !== 'product' && entity !== 'case' ? (
               <Typography variant="caption" color="text.secondary">
                 Creating a new {entity} needs a steward or an admin.
               </Typography>

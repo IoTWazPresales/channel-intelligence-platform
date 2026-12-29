@@ -45,6 +45,7 @@ KIND_SHIPMENT_BULK = "shipment_bulk"
 KIND_COMMERCIAL_PLANNER_LINEUP_PARSE = "commercial_planner_lineup_parse"
 KIND_COMMERCIAL_PLANNER_BULK_LINEUP_APPLY = "commercial_planner_bulk_lineup_apply"
 KIND_CPOR_HISTORICAL_IMPORT = "cpor_historical_import"
+KIND_CPOR_PAYMENT_IMPORT = "cpor_payment_import"
 KIND_CPOR_RESOLUTION_PLAN = "cpor_resolution_plan"
 KIND_CST_RESOLUTION_PLAN = "cst_resolution_plan"
 KIND_CST_BULK = "cst_bulk"
@@ -277,6 +278,8 @@ def task_label(job: ImportJob, *, kind: str) -> str:
         return f"Applying shipment steward bulk action (job {jid})"
     if kind == KIND_CPOR_HISTORICAL_IMPORT:
         return f"Applying historical CPOR import {jid}"
+    if kind == KIND_CPOR_PAYMENT_IMPORT:
+        return f"{'Applying' if mode == 'apply' else 'Validating'} CPOR payments (job {jid})"
     if kind == KIND_CPOR_RESOLUTION_PLAN:
         return f"Applying CPOR resolution plan (job {jid})"
     if kind == KIND_CST_RESOLUTION_PLAN:
@@ -306,6 +309,8 @@ def _kind_from_template_slug(job: ImportJob) -> str:
         return KIND_PRODUCT_MASTER_COMMIT
     if slug == "cpor_historical_cases":
         return KIND_CPOR_HISTORICAL_IMPORT
+    if slug == "cpor_payment_evidence":
+        return KIND_CPOR_PAYMENT_IMPORT
     return KIND_DSI_PIPELINE
 
 

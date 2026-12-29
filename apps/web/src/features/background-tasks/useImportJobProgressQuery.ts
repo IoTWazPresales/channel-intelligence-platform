@@ -8,14 +8,14 @@ import type { BackgroundTaskKind, ImportJobPipelineProgress } from './importJobP
 
 const TERMINAL_PHASES = new Set(['complete', 'failed', 'loaded']);
 
-export type ImportJobProgressSource = 'dsi' | 'cpor_historical_import';
+export type ImportJobProgressSource = 'dsi' | 'cpor_historical_import' | 'cpor_payment_import';
 
 function progressSourceFromKind(kind?: BackgroundTaskKind): ImportJobProgressSource {
-  if (kind === 'cpor_historical_import') return 'cpor_historical_import';
+  if (kind === 'cpor_historical_import' || kind === 'cpor_payment_import') return kind;
   return 'dsi';
 }
 
-/** Poll import-job progress for one job (DSI ``dsi-progress`` or CPOR historical ``/progress``). */
+/** Poll import-job progress for one job (DSI ``dsi-progress`` or CPOR ``/progress``). */
 export function useImportJobProgressQuery(
   importJobId: number | null | undefined,
   options?: {
@@ -32,8 +32,8 @@ export function useImportJobProgressQuery(
 
   // DSI keeps the legacy key so existing invalidateQueries([..., jobId]) still hit.
   const queryKey =
-    source === 'cpor_historical_import'
-      ? (['import-job-pipeline-progress', 'cpor_historical_import', importJobId] as const)
+    source !== 'dsi'
+      ? (['import-job-pipeline-progress', source, importJobId] as const)
       : (['import-job-pipeline-progress', importJobId] as const);
 
   return useQuery({
@@ -41,8 +41,10 @@ export function useImportJobProgressQuery(
     enabled,
     refetchOnWindowFocus: false,
     queryFn: ({ signal }) =>
-      source === 'cpor_historical_import'
-        ? fetchCporHistoricalProgress(importJobId!, signal)
+      source !== 'dsi'
+        ? fetchCporHistoricalProgress(
+          importJobId!, signal, source === 'cpor_payment_import' ? 'payment-evidence' : 'historical-import'
+        )
         : fetchDsiImportPipelineProgress(importJobId!, signal),
     refetchInterval: (q) => {
       const p = q.state.data as ImportJobPipelineProgress | undefined;

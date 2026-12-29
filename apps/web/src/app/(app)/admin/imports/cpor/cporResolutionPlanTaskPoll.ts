@@ -1,5 +1,7 @@
 import { apiGet } from '@/lib/api';
 
+import { cporJobPath, type CporImporterId } from './cporHistoricalImportApi';
+
 const TERMINAL = new Set(['SUCCESS', 'FAILURE']);
 
 function sleep(ms: number): Promise<void> {
@@ -26,10 +28,11 @@ export type CporResolutionPlanTaskStatus = {
 export async function fetchCporResolutionPlanTaskProgress(
   importJobId: number,
   taskId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  importer: CporImporterId = 'historical'
 ): Promise<CporResolutionPlanTaskStatus> {
   return apiGet<CporResolutionPlanTaskStatus>(
-    `/api/v1/cpor/historical-import/jobs/${importJobId}/resolution-plan-task/${encodeURIComponent(taskId)}`,
+    `${cporJobPath(importer, importJobId)}/resolution-plan-task/${encodeURIComponent(taskId)}`,
     { signal }
   );
 }
@@ -38,13 +41,13 @@ export async function fetchCporResolutionPlanTaskProgress(
 export async function pollCporResolutionPlanTask<TResult = Record<string, unknown>>(
   importJobId: number,
   taskId: string,
-  options?: { intervalMs?: number; maxAttempts?: number }
+  options?: { intervalMs?: number; maxAttempts?: number; importer?: CporImporterId }
 ): Promise<TResult> {
   const intervalMs = options?.intervalMs ?? 800;
   const maxAttempts = options?.maxAttempts ?? 600;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const status = await fetchCporResolutionPlanTaskProgress(importJobId, taskId);
+    const status = await fetchCporResolutionPlanTaskProgress(importJobId, taskId, undefined, options?.importer);
     const state = String(status.state ?? '').toUpperCase();
     if (TERMINAL.has(state)) {
       if (state === 'FAILURE') {

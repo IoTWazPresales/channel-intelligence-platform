@@ -79,8 +79,13 @@ _CPOR_WRITE_MATRIX: dict[tuple[str, str], frozenset[Role]] = {
     ("POST", f"{_P}/historical-import/jobs/{{job_id}}/resolution-plan/apply-async"): _STEWARD_PLANNER,
     # cpor_payment_evidence.py — data-steward work
     ("PUT", f"{_P}/payment-evidence/jobs/{{job_id}}/field-mapping"): _STEWARD_PLANNER,
-    ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/map-token"): _STEWARD_PLANNER,
-    ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/mark-shell-case"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/steward-bulk-preview"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/steward-bulk-apply"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/bulk-map-token"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/matched-names/undo-preview"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/matched-names/undo"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/resolution-plan/apply-async"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/payment-evidence/links/apply"): _STEWARD_PLANNER,
     ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/re-resolve"): _STEWARD_PLANNER,
     ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/apply"): _STEWARD_PLANNER,
 }
@@ -249,7 +254,7 @@ _BEHAVIOUR_CASES = [
     ("PUT", f"{_P}/historical-import/jobs/not-an-int/field-mapping", {"mapping": {}}, Role.PLANNER, [Role.VIEWER]),
     ("PUT", f"{_P}/payment-evidence/jobs/not-an-int/field-mapping", {"mapping": {}}, Role.PLANNER, [Role.VIEWER]),
     ("POST", f"{_P}/payment-evidence/jobs/not-an-int/apply", {"confirm": True}, Role.STEWARD, [Role.VIEWER]),
-    ("POST", f"{_P}/payment-evidence/jobs/not-an-int/map-token", {}, Role.PLANNER, [Role.VIEWER]),
+    ("POST", f"{_P}/payment-evidence/jobs/not-an-int/steward-bulk-apply", {}, Role.PLANNER, [Role.VIEWER]),
     (
         "POST",
         "/api/v1/shipment-evidence/jobs/not-an-int/apply",

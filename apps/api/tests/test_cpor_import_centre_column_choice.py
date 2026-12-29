@@ -228,7 +228,7 @@ def test_mapping_routes_save_choice_until_validate():
 def test_payment_candidates_carry_amount_total_per_token():
     """Payment steward rows show the amount behind each unresolved name (shared evidence summary)."""
     from app.models.cpor_payment import ImportCporPaymentStagingLine
-    from app.services.cpor.payment_evidence.resolve import list_unresolved_payment_tokens
+    from app.services.cpor.payment_evidence.names_view import build_view
 
     job_id = _job_with_file("cpor_payment_evidence", _payment_workbook())
     tag = uuid.uuid4().hex[:8]
@@ -243,17 +243,18 @@ def test_payment_candidates_carry_amount_total_per_token():
                         sheet_name="Sheet1",
                         external_case_code=f"{code}-{tag}",
                         amount=amount,
+                        currency_code="ZAR",
                         customer_token="Acme Retail",
                         raw_source_row={},
                     )
                 )
             db.commit()
-            items = list_unresolved_payment_tokens(db, import_job_id=job_id, entity="customer")
+            view = build_view(db, db.get(ImportJob, job_id))
+            items = view.candidates["customer"]
             assert len(items) == 1
             assert items[0]["row_count"] == 3
-            assert items[0]["amount_total"] == 350.5
-            cases = list_unresolved_payment_tokens(db, import_job_id=job_id, entity="case")
-            assert sorted(c["amount_total"] for c in cases) == [0.0, 100.0, 250.5]
+            assert items[0]["amounts"] == {"ZAR": 350.5}
+            assert sorted(c["amounts"]["ZAR"] for c in view.candidates["case"]) == [0.0, 100.0, 250.5]
             db.query(ImportCporPaymentStagingLine).filter(
                 ImportCporPaymentStagingLine.import_job_id == job_id
             ).delete()

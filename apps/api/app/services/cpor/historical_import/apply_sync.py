@@ -249,8 +249,11 @@ def _apply_one_case(
     db: Session, check: CaseCheck, *, job_id: int, file_hash: str | None, actor: str | None
 ) -> dict[str, Any]:
     head, existing, history = check.rows[0], check.history.case, check.history
-    customer_id = rules.first_customer(check.rows, existing.customer_id if existing is not None else None)
-    if existing is not None and (existing.origin or "native") != "historical_import":
+    shell = history.payment_shell
+    customer_id = rules.first_customer(
+        check.rows, existing.customer_id if existing is not None and not shell else None
+    )
+    if existing is not None and not shell and (existing.origin or "native") != "historical_import":
         raise RuntimeError("native_collision")
 
     # A new historical case takes the model's default tenant (the apply sets no tenant id).
@@ -311,6 +314,13 @@ def _apply_one_case(
                 .execution_options(**INCLUDE_VOIDED)
             )
         )
+        if shell and existing is not None:
+            # Made for its payments only, in their currency. From here on it is this file's case.
+            values |= {
+                "origin": "historical_import",
+                "currency_code": require_tenant_currency_code(tenant),
+                "notes": _import_note(job_id, None),
+            }
         case_changes = _write(case, values)
 
     live = [line for line in stored if line.voided_at is None]

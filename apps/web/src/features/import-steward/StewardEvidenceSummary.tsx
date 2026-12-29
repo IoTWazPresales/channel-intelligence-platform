@@ -17,6 +17,7 @@ export function StewardEvidenceSummary({
   affectedRowCount,
   totalUnits,
   totalReportedValue,
+  amount,
   extras,
   testId = 'steward-evidence-summary',
 }: {
@@ -24,6 +25,8 @@ export function StewardEvidenceSummary({
   affectedRowCount?: number | null;
   totalUnits?: number | null;
   totalReportedValue?: number | null;
+  /** For evidence that is money only: shown in place of units and value. */
+  amount?: string;
   extras?: ReactNode;
   testId?: string;
 }) {
@@ -41,18 +44,24 @@ export function StewardEvidenceSummary({
             data-testid={`${testId}-rows`}
           />
         ) : null}
-        <Chip
-          size="small"
-          variant="outlined"
-          label={`Units ${formatNum(totalUnits)}`}
-          data-testid={`${testId}-units`}
-        />
-        <Chip
-          size="small"
-          variant="outlined"
-          label={`Value ${formatNum(totalReportedValue)}`}
-          data-testid={`${testId}-value`}
-        />
+        {amount != null ? (
+          <Chip size="small" variant="outlined" label={amount} data-testid={`${testId}-amount`} />
+        ) : (
+          <>
+            <Chip
+              size="small"
+              variant="outlined"
+              label={`Units ${formatNum(totalUnits)}`}
+              data-testid={`${testId}-units`}
+            />
+            <Chip
+              size="small"
+              variant="outlined"
+              label={`Value ${formatNum(totalReportedValue)}`}
+              data-testid={`${testId}-value`}
+            />
+          </>
+        )}
       </Stack>
       <Box>
         <Typography variant="caption" color="text.secondary" component="div">

@@ -16,7 +16,9 @@ import type { ImportStewardCandidateRowBase } from '@/features/import-steward/im
 import { useStewardWriteAccess } from '@/features/shell/stewardAccess';
 import { safeDisplayError } from '@/lib/api';
 
+import { formatCporAmounts } from './CporBulkActions';
 import type {
+  CporAmounts,
   CporCandidateSuggestion,
   CporEntityTabId,
   CporHistoricalCandidate,
@@ -51,6 +53,12 @@ export type CporStewardRow = ImportStewardCandidateRowBase & {
   version_groups?: CporVersionGroupBrief[];
   /** Affected case codes from staging enrichment (Unit C S6 payload). */
   case_codes?: string[];
+  /** Of payments. */
+  amounts?: CporAmounts;
+  /** Of a case code: what the payments say about it. */
+  payment_customers?: string[];
+  window?: string | null;
+  promotion_type_raw?: string | null;
 };
 
 export function CporCandidateStewardDrawer({
@@ -79,7 +87,7 @@ export function CporCandidateStewardDrawer({
 }) {
   const access = useStewardWriteAccess();
   const [remember, setRemember] = useState(false);
-  const allowAlias = entity !== 'product' && access.known && access.allowed;
+  const allowAlias = entity !== 'product' && entity !== 'case' && access.known && access.allowed;
   const [target, setTarget] = useState<CporDimPick | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -129,7 +137,11 @@ export function CporCandidateStewardDrawer({
     [suggestions, uniqueReady, pending, mappingDimId, busy, candidate.token, entity, allowAlias, remember]
   );
 
-  const caseCodes = (candidate.case_codes ?? []).filter(Boolean);
+  // A case code is its own code, so there the payments say more.
+  const caseCodes = entity === 'case' ? [] : (candidate.case_codes ?? []).filter(Boolean);
+  const aboutCase = entity === 'case'
+    ? [candidate.payment_customers?.join(', '), candidate.window, candidate.promotion_type_raw].filter(Boolean).join(' · ')
+    : '';
 
   const override = (
     <Stack spacing={1} data-testid="cpor-historical-drawer-override-search">
@@ -232,9 +244,12 @@ export function CporCandidateStewardDrawer({
           affectedRowCount={candidate.row_count}
           totalUnits={candidate.total_units}
           totalReportedValue={candidate.total_reported_value}
+          amount={candidate.amounts ? formatCporAmounts(candidate.amounts) : undefined}
           testId="cpor-historical-drawer-evidence"
           extras={
-            caseCodes.length > 0 ? (
+            aboutCase ? (
+              <Typography variant="body2" data-testid="cpor-payment-drawer-about-case">{aboutCase}</Typography>
+            ) : caseCodes.length > 0 ? (
               <Stack spacing={0.5}>
                 <Typography variant="caption" color="text.secondary">
                   Affected cases

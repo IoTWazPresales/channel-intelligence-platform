@@ -23,12 +23,13 @@ from app.db.session_sync import SessionLocal
 from app.models.ingestion import ImportJob
 from app.services.cpor.historical_import import product_versions
 from app.services.cpor.historical_import.history_store import HistoryStore
+from app.services.cpor.historical_import.ignored_names import PAYMENTS, store_of
 from app.services.cpor.historical_import.job_view import current_revision
 from app.services.cpor.historical_import.matched_names import APPLY_READY
 from app.services.cpor.historical_import.resolution_plan import (
     build_cpor_historical_resolution_plan_sync,
 )
-from app.services.cpor.historical_import.resolve import map_staging_token
+from app.services.cpor.historical_import.resolve import map_staging_token, map_staging_tokens
 from app.services.steward_audit import record_steward_audit_sync
 
 logger = logging.getLogger(__name__)
@@ -66,7 +67,7 @@ def _record_names(session: Session, job_id: int, user: Any, matched: dict[str, d
             {**(user or {}), "tenant_id": job.tenant_id},
             db=session,
             action=APPLY_READY,
-            importer="cpor",
+            importer=store_of(job).importer,
             entity_type=entity,
             import_job_id=job_id,
             target_dim=entity,
@@ -193,6 +194,61 @@ def run_cpor_historical_resolution_plan_apply_orchestrator(
     return combined
 
 
+def _apply_payment_plan(
+    session: Session, job: ImportJob, payload: dict[str, Any], on_progress: Callable[[int, int], None] | None
+) -> dict[str, Any]:
+    """The same for a payment file: customers, distributors and case codes, one write per type."""
+    from app.services.cpor.payment_evidence import names_view
+
+    job_id = int(job.id)
+    combined = _empty_combined(job_id)
+    revision = payload.get("revision")
+    ids = list(dict.fromkeys(int(x) for x in payload.get("candidate_ids") or []))
+    view = names_view.build_view(session, job)
+    # Hold the job so that no save comes between this check and the writes.
+    session.refresh(job, with_for_update=True)
+    now = names_view.current_revision(session, job_id)
+    if now != view.revision or (revision and now != revision):
+        session.rollback()
+        return {**combined, "list_changed": True}
+    plan = {int(r["candidate_id"]): r for r in view.plan["rows"]}
+    expected, rows_shown = payload.get("expected_targets"), payload.get("expected_rows") or {}
+    matched: dict[str, dict[str, int]] = {}
+    for cid in ids:
+        row = plan.get(cid)
+        answer: dict[str, Any] = {"candidate_id": cid, "status": "failed"}
+        if row is None:
+            answer["detail"] = "candidate_not_found"
+        elif not row["ready"] or row.get("suggested_target_id") is None:
+            answer |= {"status": "skipped_not_ready", "detail": str(row.get("plan_class") or "not_ready")}
+        elif expected is not None and expected.get(str(cid)) != row["suggested_target_id"]:
+            answer["detail"] = "target_changed_refresh_plan"
+        elif rows_shown.get(str(cid), row["row_count"]) != row["row_count"]:
+            answer["detail"] = "rows_changed_refresh_plan"
+        else:
+            matched.setdefault(str(row["entity"]), {})[str(row["token"])] = int(row["suggested_target_id"])
+            answer |= {"status": "applied", "updated_rows": row["row_count"]}
+        combined["results"].append(answer)
+    for n, (entity, targets) in enumerate(matched.items(), 1):
+        if not map_staging_tokens(
+            session, job_id=job_id, entity=entity, tokens=list(targets), dim_id=targets, store=PAYMENTS,
+            expected_counts={str(r["token"]): r["row_count"] for r in plan.values()
+                             if r["entity"] == entity and r["token"] in targets},
+        ):
+            session.rollback()
+            return {**_empty_combined(job_id), "list_changed": True}
+        if on_progress is not None:
+            on_progress(n, len(matched))
+    if matched:
+        _record_names(session, job_id, payload.get("user"), matched)
+    session.commit()
+    for answer in combined["results"]:
+        combined[answer["status"]] += 1
+    return {
+        **combined, "processed": len(ids), "partial_success": bool(combined["applied"] and combined["failed"]),
+    }
+
+
 def run_cpor_historical_resolution_plan_apply_sync(
     job_id: int,
     payload: dict[str, Any],
@@ -200,6 +256,9 @@ def run_cpor_historical_resolution_plan_apply_sync(
     on_progress: Callable[[int, int], None] | None = None,
 ) -> dict[str, Any]:
     with SessionLocal() as session:
+        job = session.get(ImportJob, job_id)
+        if job is not None and store_of(job).payments:
+            return _apply_payment_plan(session, job, payload, on_progress)
         return run_cpor_historical_resolution_plan_apply_orchestrator(
             session, job_id, payload, on_progress=on_progress
         )

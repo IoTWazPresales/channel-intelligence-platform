@@ -1,37 +1,30 @@
 import { apiGet, apiPost } from '@/lib/api';
 
-/** Existing payment-evidence endpoints (`/api/v1/cpor/payment-evidence/...`). */
+import { fetchCporHistoricalSummary } from './cporHistoricalImportApi';
+import type { CporAmounts, CporHistoricalSummary } from './cporHistoricalSteward.config';
 
-export type CporPaymentEntityTabId = 'customer' | 'distributor' | 'case';
+/** Payment-evidence endpoints (`/api/v1/cpor/payment-evidence/...`). Matching uses the shared calls. */
 
-export type CporPaymentSummary = {
-  job_id: number;
-  status: string;
-  stage: string;
-  summary: {
-    row_count: number;
-    linked_case_count: number;
-    unlinked_case_count: number;
-    shell_marked_count: number;
-    customer_unresolved_count: number;
-    distributor_unresolved_count: number;
-    distinct_case_codes: number;
-    amount_sum: number;
-  };
-  meta?: Record<string, unknown>;
+export type CporPaymentGroup = 'with_case' | 'new_case' | 'without_case' | 'ignored' | 'no_case_id' | 'repeated' | 'file';
+
+/** Every row of a payment file by where it goes. The groups add up to ``file``, per currency. */
+export type CporPaymentAccountData = Record<CporPaymentGroup, { rows: number; cases: number; amounts: CporAmounts }>;
+
+export type CporPaymentApplyResult = {
+  upserted: number;
+  outcomes?: { created: number; updated: number; unchanged: number };
+  shell_cases_created?: number;
+  /** Codes ticked for a new case that did not get one, with the reason. */
+  new_cases_not_made?: Record<string, string>;
+  customer_not_on_case?: number;
+  without_customer?: number;
+  file_account?: CporPaymentAccountData;
 };
 
-export type CporPaymentCandidate = {
-  suggestions?: import('./cporHistoricalSteward.config').CporCandidateSuggestion[];
-  token: string;
-  row_count: number;
-  amount_total?: number | null;
-  sample_case_codes?: string[];
-  create_shell_case?: boolean;
-  resolved_customer_id?: number | null;
-  window_start?: string | null;
-  window_end?: string | null;
-  promotion_type_raw?: string | null;
+/** The shared summary, with what only a payment file has. */
+export type CporPaymentSummary = Omit<CporHistoricalSummary, 'file_account'> & {
+  file_account: CporPaymentAccountData;
+  apply?: CporPaymentApplyResult | null;
 };
 
 export type CporPaymentFocusRow = {
@@ -45,55 +38,20 @@ export type CporPaymentFocusRow = {
 };
 
 export const cporPaymentQueryKeys = {
-  root: (jobId: number) => ['cpor', 'payment', 'job', jobId] as const,
-  summary: (jobId: number) => ['cpor', 'payment', 'job', jobId, 'summary'] as const,
-  candidates: (jobId: number, entity: CporPaymentEntityTabId) =>
-    ['cpor', 'payment', 'job', jobId, 'candidates', entity] as const,
   focus: (code: string) => ['cpor', 'payment', 'overlay', 'focus', code] as const,
+  links: ['cpor', 'payment', 'links'] as const,
 };
 
-export function fetchCporPaymentSummary(jobId: number, signal?: AbortSignal) {
-  return apiGet<CporPaymentSummary>(`/api/v1/cpor/payment-evidence/jobs/${jobId}/summary`, { signal });
-}
+export const asPaymentSummary = (summary: CporHistoricalSummary) => summary as unknown as CporPaymentSummary;
 
-export async function fetchCporPaymentCandidates(
-  jobId: number,
-  entity: CporPaymentEntityTabId,
-  signal?: AbortSignal
-): Promise<CporPaymentCandidate[]> {
-  const res = await apiGet<{ items: CporPaymentCandidate[] }>(
-    `/api/v1/cpor/payment-evidence/jobs/${jobId}/candidates?entity=${entity}`,
-    { signal }
-  );
-  return res.items ?? [];
-}
+/** The same read (and cache) as the matching screen. */
+export const fetchCporPaymentSummary = async (jobId: number, signal?: AbortSignal) =>
+  asPaymentSummary(await fetchCporHistoricalSummary(jobId, signal, 'payments'));
 
-export function mapCporPaymentToken(args: {
-  jobId: number;
-  entity: 'customer' | 'distributor';
-  token: string;
-  dimId: number;
-  createShellCase?: boolean;
-}) {
-  return apiPost(`/api/v1/cpor/payment-evidence/jobs/${args.jobId}/map-token`, {
-    entity: args.entity,
-    token: args.token,
-    dim_id: args.dimId,
-    create_shell_case: args.entity === 'customer' ? Boolean(args.createShellCase) : undefined,
-  });
-}
-
-export function markCporPaymentShellCase(args: { jobId: number; caseCode: string; enabled: boolean }) {
-  return apiPost(`/api/v1/cpor/payment-evidence/jobs/${args.jobId}/mark-shell-case`, {
-    case_code: args.caseCode,
-    enabled: args.enabled,
-  });
-}
-
-export function applyCporPaymentJob(jobId: number) {
-  return apiPost<{ upserted?: number; shell_cases_created?: number }>(
+export function applyCporPaymentJob(jobId: number, revision: string | undefined) {
+  return apiPost<{ async: boolean; task_id: string | null }>(
     `/api/v1/cpor/payment-evidence/jobs/${jobId}/apply`,
-    { confirm: true }
+    { confirm: true, revision }
   );
 }
 
@@ -103,3 +61,42 @@ export function fetchCporPaymentFocus(code: string, signal?: AbortSignal) {
     { signal }
   );
 }
+
+/** ``exact``: the same code. ``part``: one of the codes of a combined one. ``move``: from a case made for payments. */
+export type CporLinkRule = 'exact' | 'part' | 'move';
+
+export type CporLinkSum = {
+  payments: number;
+  codes: number;
+  cases: number;
+  amounts: CporAmounts;
+  /** Of these amounts, what counts as paid. */
+  paid_amounts: CporAmounts;
+};
+
+export type CporLinkCase = {
+  case_id: number;
+  case_code: string;
+  case_name: string | null;
+  status: string;
+  customers: string[];
+};
+
+export type CporLinksPreview = {
+  /** Of what was shown. When payments or cases change, linking is refused. */
+  token: string;
+  groups: Record<CporLinkRule | 'total' | 'several' | 'none', CporLinkSum>;
+  customer_not_on_case: number;
+  cases: Array<CporLinkCase & CporLinkSum & { rule: CporLinkRule }>;
+  cases_total: number;
+  several: Array<CporLinkSum & { code: string; fits: CporLinkCase[] }>;
+};
+
+export const fetchCporPaymentLinks = (signal?: AbortSignal) =>
+  apiGet<CporLinksPreview>('/api/v1/cpor/payment-evidence/links', { signal });
+
+export const linkCporPayments = (token: string, choices: Record<string, number>) =>
+  apiPost<{ payments: number; cases: number; moved: number; ledger_payments_written: number }>(
+    '/api/v1/cpor/payment-evidence/links/apply',
+    { token, confirm: true, choices }
+  );

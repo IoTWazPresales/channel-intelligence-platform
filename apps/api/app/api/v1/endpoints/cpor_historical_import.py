@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -31,7 +32,7 @@ from app.services.cpor.historical_import.bulk_steward import (
 )
 from app.services.cpor.historical_import.case_reasons import group_by_reason, sort_cases
 from app.services.cpor.historical_import.case_state import account_for_file, ignored_cases
-from app.services.cpor.historical_import.ignored_names import ignored_names, left_out_by_person
+from app.services.cpor.historical_import.ignored_names import ignored_names, left_out_by_person, store_of
 from app.services.cpor.historical_import.history_store import shared_history
 from app.services.cpor.historical_import.job_view import (
     LIST_CHANGED,
@@ -275,56 +276,43 @@ def _clear_cpor_resolution_plan_slot(job_id: int) -> None:
             sess.commit()
 
 
-def _dispatch_cpor_historical_apply(job_id: int) -> tuple[bool, str | None]:
-    settings = get_settings()
-    task_name = "imports.cpor_historical_apply"
+def dispatch_cpor_apply(
+    job_id: int, *, task_name: str, run: Callable[[int], Any], label: str
+) -> tuple[bool, str | None]:
+    """Hand an apply to the worker. Without a broker: a thread in development, else in the request."""
+
+    def queued(prefix: str | None, transport: str, task_id: str | None = None) -> str:
+        run_id = task_id or f"{prefix}-{uuid.uuid4().hex}"
+        create_queued_task_run(
+            task_run_id=run_id, task_name=task_name, entity_type=ENTITY_IMPORT_JOB, entity_id=job_id,
+            transport=transport,
+        )
+        return run_id
+
     try:
         result = celery_app.send_task(task_name, args=[job_id], ignore_result=True)
-        task_run_id = str(result.id)
-        create_queued_task_run(
-            task_run_id=task_run_id,
-            task_name=task_name,
-            entity_type=ENTITY_IMPORT_JOB,
-            entity_id=job_id,
-            transport=TRANSPORT_BROKER,
-        )
+        queued(None, TRANSPORT_BROKER, str(result.id))
         return True, result.id
     except Exception:
-        logger.exception("CPOR historical apply: Celery enqueue failed job_id=%s", job_id)
-        if settings.cip_dev_celery_dispatch == "in_process_thread":
-            task_run_id = f"thread-{uuid.uuid4().hex}"
-            create_queued_task_run(
-                task_run_id=task_run_id,
-                task_name=task_name,
-                entity_type=ENTITY_IMPORT_JOB,
-                entity_id=job_id,
-                transport=TRANSPORT_IN_PROCESS_THREAD,
-            )
-
-            def _in_process() -> None:
-                run_cpor_historical_apply_sync(job_id)
-
+        logger.exception("%s apply: Celery enqueue failed job_id=%s", label, job_id)
+        if get_settings().cip_dev_celery_dispatch == "in_process_thread":
             DEV_CELERY_LOGGER.warning(
-                "ENQUEUE: CPOR historical apply job_id=%s — in-process thread after broker failure.",
-                job_id,
+                "ENQUEUE: %s apply job_id=%s — in-process thread after broker failure.", label, job_id
             )
             spawn_in_process_thread_with_ledger(
-                task_run_id=task_run_id,
-                thread_name=f"cpor-hist-apply-{job_id}",
-                target=_in_process,
+                task_run_id=queued("thread", TRANSPORT_IN_PROCESS_THREAD),
+                thread_name=f"{label.lower().replace(' ', '-')}-apply-{job_id}",
+                target=lambda: run(job_id),
             )
             return True, None
-
-        task_run_id = f"inline-{uuid.uuid4().hex}"
-        create_queued_task_run(
-            task_run_id=task_run_id,
-            task_name=task_name,
-            entity_type=ENTITY_IMPORT_JOB,
-            entity_id=job_id,
-            transport=TRANSPORT_INLINE_SYNC,
-        )
-        run_inline_with_ledger(task_run_id, lambda: run_cpor_historical_apply_sync(job_id))
+        run_inline_with_ledger(queued("inline", TRANSPORT_INLINE_SYNC), lambda: run(job_id))
         return False, None
+
+
+def _dispatch_cpor_historical_apply(job_id: int) -> tuple[bool, str | None]:
+    return dispatch_cpor_apply(
+        job_id, task_name="imports.cpor_historical_apply", run=run_cpor_historical_apply_sync, label="Historical CPOR"
+    )
 
 
 @router.get("/historical-import/profiles")
@@ -780,11 +768,11 @@ def historical_undo_matches(
 
 
 def _check_manual_target(
-    db: Session, job_id: int, body: MapTokenBody | ReviewedPartyBatch
+    db: Session, job: ImportJob, body: MapTokenBody | ReviewedPartyBatch
 ) -> ImportJob:
     from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
 
-    job = _share_job(db, _get_job_sync(db, job_id))
+    job = _share_job(db, job)
     model = {"customer": DimCustomer, "distributor": DimDistributor, "product": DimProduct}[
         body.entity
     ]
@@ -831,7 +819,7 @@ def historical_map_token(
     user: dict = Depends(_require_cpor_historical_writer),
 ) -> dict[str, Any]:
     with SessionLocal() as db:
-        job = _check_manual_target(db, job_id, body)
+        job = _check_manual_target(db, _get_job_sync(db, job_id), body)
         alias_id = None
         if body.remember_name:
             alias_id = _remember_names(
@@ -884,40 +872,47 @@ def historical_bulk_map_token(
     body: ReviewedPartyBatch,
     user: dict = Depends(_require_cpor_historical_writer),
 ) -> dict[str, Any]:
-    """Review suggestions: each confirmed name to its own master. All of them or none."""
+    with SessionLocal() as db:
+        out = map_reviewed(db, _get_job_sync(db, job_id), body, user)
+        db.commit()
+    return out
+
+
+def map_reviewed(db: Session, job: ImportJob, body: ReviewedPartyBatch, user: dict) -> dict[str, Any]:
+    """Review suggestions: each confirmed name to its own master. All of them or none. For cases and
+    payments; the caller commits."""
+    store, job_id = store_of(job), int(job.id)
     targets = {r.token.strip(): r.dim_id for r in body.reviewed}
     if "" in targets or len(targets) != len(body.reviewed):
         raise HTTPException(status_code=400, detail="Select each nonblank name once.")
     tokens = list(targets)
-    with SessionLocal() as db:
-        job = _check_manual_target(db, job_id, body)
-        aliases = _remember_names(db, job, user, body.entity, targets) if body.remember_name else []
-        written: list[int] = []
-        updated = map_staging_tokens(
-            db, job_id=job_id, entity=body.entity, tokens=tokens, dim_id=targets,
-            expected_counts={r.token.strip(): r.row_count for r in body.reviewed}, line_ids=written,
-        )
-        if not updated:
-            raise HTTPException(status_code=409, detail="This selection changed. Refresh the job.")
-        record_steward_audit_sync(
-            user,
-            action="bulk_map",
-            importer="cpor",
-            entity_type=body.entity,
-            import_job_id=job_id,
-            target_dim=body.entity,
-            target_id=None,
-            payload={
-                "updated": updated,
-                "token_count": len(tokens),
-                "tokens": tokens,
-                "reviewed_targets": targets,
-                "alias_ids": aliases,
-                "line_ids": written,
-            },
-            db=db,
-        )
-        db.commit()
+    job = _check_manual_target(db, job, body)
+    aliases = _remember_names(db, job, user, body.entity, targets) if body.remember_name else []
+    written: list[int] = []
+    updated = map_staging_tokens(
+        db, job_id=job_id, entity=body.entity, tokens=tokens, dim_id=targets,
+        expected_counts={r.token.strip(): r.row_count for r in body.reviewed}, line_ids=written, store=store,
+    )
+    if not updated:
+        raise HTTPException(status_code=409, detail="This selection changed. Refresh the job.")
+    record_steward_audit_sync(
+        user,
+        action="bulk_map",
+        importer=store.importer,
+        entity_type=body.entity,
+        import_job_id=job_id,
+        target_dim=body.entity,
+        target_id=None,
+        payload={
+            "updated": updated,
+            "token_count": len(tokens),
+            "tokens": tokens,
+            "reviewed_targets": targets,
+            "alias_ids": aliases,
+            "line_ids": written,
+        },
+        db=db,
+    )
     return {"updated": updated, "entity": body.entity, "token_count": len(tokens), "dim_id": None}
 
 
@@ -1034,57 +1029,62 @@ def historical_progress(
     _user: dict = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Celery PROGRESS + DB fallback — same shape as DSI ``dsi-progress``."""
+    with SessionLocal() as db:
+        return job_progress(_get_job_sync(db, job_id), meta_key="cpor_historical", what="historical CPOR import")
+
+
+def job_progress(job: ImportJob, *, meta_key: str, what: str) -> dict[str, Any]:
+    """How far validate or apply of this job is. For historical cases and for payments."""
     from app.services.imports.background_tasks import read_celery_with_timeout
     from app.services.imports.import_job_background_metadata import (
         ACTIVE_CELERY_STATES,
         job_db_indicates_pipeline_finished,
     )
 
-    with SessionLocal() as db:
-        job = _get_job_sync(db, job_id)
-        stage = (job.stage or "").strip()
-        status = (job.status or "").strip()
-        meta = dict(job.staged_metadata or {})
-        hist = meta.get("cpor_historical") or {}
-        task_id: str | None = meta.get("celery_task_id")
-        if isinstance(task_id, dict):
-            task_id = task_id.get("task_id")  # type: ignore[assignment]
-        total_rows = int(hist.get("row_count") or hist.get("staging_upserted") or 0)
+    job_id = int(job.id)
+    stage = (job.stage or "").strip()
+    status = (job.status or "").strip()
+    meta = dict(job.staged_metadata or {})
+    hist = meta.get(meta_key) or {}
+    task_id: str | None = meta.get("celery_task_id")
+    if isinstance(task_id, dict):
+        task_id = task_id.get("task_id")  # type: ignore[assignment]
+    total_rows = int(hist.get("row_count") or hist.get("staging_upserted") or 0)
 
-        progress: dict[str, Any] = {
-            "job_id": job_id,
-            "id": job_id,
-            "stage": stage,
-            "status": status,
-            "phase": "idle",
-            "phase_label": "Idle",
-            "current_row": 0,
-            "total_rows": total_rows,
-            "pct": 0,
-            "task_state": None,
-            "pipeline_queued_at": meta.get("pipeline_queued_at"),
-            "pipeline_started_at": meta.get("pipeline_started_at"),
-            "error_summary": job.error_summary,
-            "apply": hist.get("apply"),
-            "cpor_historical": hist,
-        }
+    progress: dict[str, Any] = {
+        "job_id": job_id,
+        "id": job_id,
+        "stage": stage,
+        "status": status,
+        "phase": "idle",
+        "phase_label": "Idle",
+        "current_row": 0,
+        "total_rows": total_rows,
+        "pct": 0,
+        "task_state": None,
+        "pipeline_queued_at": meta.get("pipeline_queued_at"),
+        "pipeline_started_at": meta.get("pipeline_started_at"),
+        "error_summary": job.error_summary,
+        "apply": hist.get("apply"),
+        meta_key: hist,
+    }
 
-        if job_db_indicates_pipeline_finished(job) and (job.import_mode or "") != "apply":
-            # Validate finished
-            progress["phase"] = "complete"
-            progress["phase_label"] = "Validated" if stage == "validated" else stage or "Complete"
-            progress["pct"] = 100
-            progress["current_row"] = total_rows
-            if status in ("failed", "interrupted") or stage in ("failed", "stage_failed"):
-                progress["phase"] = "failed"
-                progress["phase_label"] = "Failed"
-            return progress
+    if job_db_indicates_pipeline_finished(job) and (job.import_mode or "") != "apply":
+        # Validate finished
+        progress["phase"] = "complete"
+        progress["phase_label"] = "Validated" if stage == "validated" else stage or "Complete"
+        progress["pct"] = 100
+        progress["current_row"] = total_rows
+        if status in ("failed", "interrupted") or stage in ("failed", "stage_failed"):
+            progress["phase"] = "failed"
+            progress["phase_label"] = "Failed"
+        return progress
 
-        if stage == "loaded" and status in ("completed", "completed_with_errors"):
-            progress["phase"] = "complete"
-            progress["phase_label"] = "Apply complete"
-            progress["pct"] = 100
-            return progress
+    if stage == "loaded" and status in ("completed", "completed_with_errors"):
+        progress["phase"] = "complete"
+        progress["phase_label"] = "Apply complete"
+        progress["pct"] = 100
+        return progress
 
     if task_id:
         try:
@@ -1107,7 +1107,7 @@ def historical_progress(
 
     if status == "running":
         progress["phase"] = "processing_rows"
-        progress["phase_label"] = "Processing historical CPOR import"
+        progress["phase_label"] = f"Processing {what}"
     elif status in ("failed", "interrupted") or stage in ("failed", "stage_failed"):
         progress["phase"] = "failed"
         progress["phase_label"] = "Failed"
@@ -1183,7 +1183,10 @@ def historical_resolution_plan_apply_async(
         job = _get_job_sync(s, job_id)
         _assert_cpor_resolution_plan_dispatch_allowed(job)
         _refuse_old_list(s, job_id, body.revision)
+    return dispatch_plan_apply(job_id, body, user)
 
+
+def dispatch_plan_apply(job_id: int, body: ResolutionPlanApplyBody, user: dict) -> dict[str, Any]:
     payload = {**body.model_dump(exclude_none=True), "user": _version_user(user)}
     from app.services.cpor.historical_import.resolution_plan_enqueue import (
         TASK_CPOR_RESOLUTION_PLAN_APPLY,
@@ -1217,6 +1220,10 @@ def historical_resolution_plan_task_status(
     Mirrors ``shipment_evidence.shipment_bulk_task_status``: clears the registered
     ``cpor_resolution_plan_task`` slot once the task is terminal.
     """
+    return plan_task_status(job_id, task_id)
+
+
+def plan_task_status(job_id: int, task_id: str) -> dict[str, Any]:
     from app.services.cpor.historical_import.resolution_plan_enqueue import (
         dev_cpor_resolution_plan_task_results,
     )

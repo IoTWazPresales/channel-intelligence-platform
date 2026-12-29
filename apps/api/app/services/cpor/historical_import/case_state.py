@@ -14,7 +14,7 @@ from typing import Any, Iterable
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.cpor import CporCase, CporCaseEvent
+from app.models.cpor import CporCase, CporCaseEvent, CporCaseLine
 from app.models.cpor_historical import ImportCporHistoricalStagingLine
 from app.models.ingestion import ImportJob
 from app.services.cpor.close_for_review import CLOSE_FOR_REVIEW_TRIGGER
@@ -24,6 +24,7 @@ from app.services.cpor.historical_import.ignored_names import (
     ignored_entities,
     left_out_by_person,
 )
+from app.services.cpor.payment_evidence.case_link import SHELL_ORIGIN
 from app.services.cpor.historical_import.resolve import historical_case_blockers, previous_product_reviews
 
 IMPORT_EVENT = "historical_import"
@@ -52,6 +53,8 @@ class CaseHistory:
     # The first figure or header edit a person made after the last import.
     person_edit: CporCaseEvent | None = None
     last_import: dict[str, Any] = field(default_factory=dict)
+    # Made only to hold payments: no line, and no person changed it. The file fills it.
+    payment_shell: bool = False
 
 
 def read_history(events: list[CporCaseEvent]) -> CaseHistory:
@@ -77,6 +80,9 @@ def load_histories(db: Session, codes: list[str]) -> dict[str, CaseHistory]:
     out: dict[str, CaseHistory] = {}
     for i in range(0, len(codes), 500):
         cases = {int(c.id): c for c in db.scalars(select(CporCase).where(CporCase.case_code.in_(codes[i : i + 500])))}
+        shells = {cid for cid, c in cases.items() if c.origin == SHELL_ORIGIN and c.status == "draft"}
+        if shells:
+            shells -= set(db.scalars(select(CporCaseLine.case_id).where(CporCaseLine.case_id.in_(shells)).distinct()))
         events: dict[int, list[CporCaseEvent]] = defaultdict(list)
         for e in db.scalars(
             select(CporCaseEvent).where(CporCaseEvent.case_id.in_(list(cases))).order_by(CporCaseEvent.id)
@@ -85,6 +91,9 @@ def load_histories(db: Session, codes: list[str]) -> dict[str, CaseHistory]:
         for cid, case in cases.items():
             history = read_history(events[cid])
             history.case = case
+            history.payment_shell = (
+                cid in shells and history.person_status is None and history.person_edit is None
+            )
             out[case.case_code] = history
     return out
 
@@ -150,6 +159,11 @@ def review_notes(
         add("rows_ignored", note)
     status = rules.decide_status(all_rows)
     case = history.case
+    if history.payment_shell:
+        add(
+            "fills_payment_case",
+            "This case was made earlier to hold its payments. The file fills it, and the payments stay on it.",
+        )
     if status.differs:
         add(
             "statuses_differ",
@@ -213,6 +227,7 @@ def _history_key(history: CaseHistory) -> tuple[Any, ...]:
         case and (case.id, case.origin, case.status, case.fx_booked_source, case.roe_snapshot),
         status and status.id,
         edit and edit.id,
+        history.payment_shell,
     )
 
 
@@ -255,7 +270,9 @@ def check_cases(
             continue
         blockers = set(historical_case_blockers(rows, recheck))
         notes = []
-        if history.case is not None and (history.case.origin or "native") != "historical_import":
+        if history.payment_shell:
+            pass
+        elif history.case is not None and (history.case.origin or "native") != "historical_import":
             blockers.add("native_collision")
         elif history.person_edit is not None:
             blockers.add("edited_in_cip")

@@ -53,7 +53,7 @@ export function useStewardBulkSteward({
   /** Consumer composition seam (e.g. shipment per-candidate display_names). */
   getBulkBodyExtras?: (action: string) => Record<string, unknown>;
   /** When set, replaces default ready check for create_provisional_customer (and may gate other actions). */
-  validateBulkForm?: () => boolean;
+  validateBulkForm?: (action: string) => boolean;
   /**
    * The screen runs the save: the preview closes at once and the list stays usable meanwhile.
    * Left out, the dialog waits for the answer.
@@ -162,11 +162,13 @@ export function useStewardBulkSteward({
       return true;
     }
     if (bulkAction === 'create_provisional_customer') {
-      return validateBulkForm ? validateBulkForm() : true;
+      return validateBulkForm ? validateBulkForm(bulkAction) : true;
     }
     if (bulkAction === 'create_provisional_distributor') return true;
     if (bulkAction === 'set_plan_fallback_region' || bulkAction === 'set_plan_fallback_channel') return true;
     if (bulkAction === 'apply_suggested_region') return selectedIds.length > 0;
+    // The importer has the field for these, so it says when they are complete.
+    if (bulkAction === 'map_case' || bulkAction === 'create_case') return validateBulkForm?.(bulkAction) ?? false;
     return false;
   }, [
     bulkAction,

@@ -20,7 +20,12 @@ from sqlalchemy.orm import Session, load_only
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.cpor_payment import CporPaymentEvidence
 from app.models.dimensions import DimCustomer
-from app.services.cpor.case_customers import cases_with_hidden_lines, line_visible, shown_customer
+from app.services.cpor.case_customers import (
+    cases_with_hidden_lines,
+    line_customer_id,
+    payment_visible,
+    shown_customer,
+)
 from app.services.cpor.pivot import is_voided_line
 
 PAID_STATUSES = frozenset({"paid", "processed", "closed"})
@@ -69,8 +74,13 @@ def compute_case_payment_recon(
     lines: list[Any],
     evidence: list[Any],
     customer: Any | None = None,
+    customer_names: dict[int, str] | None = None,
+    partly_shown: bool = False,
 ) -> dict[str, Any]:
-    """Pure recon math. ``case`` / ``lines`` / ``evidence`` are duck-typed."""
+    """Pure recon math. ``case`` / ``lines`` / ``evidence`` are duck-typed.
+
+    ``partly_shown``: this person does not see every line or payment, so nothing is said about the
+    whole case."""
     flags: list[str] = []
     case_ccy = str(getattr(case, "currency_code", None) or "").upper()
     if not case_ccy:
@@ -227,7 +237,73 @@ def compute_case_payment_recon(
         "flags": flags,
         "recon_status": recon_status,
         "explanations": explanations,
+        # The rows add up to the owed and paid amounts above.
+        "customers": _per_customer(case, lines, evidence, case_ccy, owed is not None, customer_names or {}),
+        "information": [] if partly_shown else _information(case, evidence, owed, paid_same),
     }
+
+
+def _per_customer(
+    case: Any, lines: list[Any], evidence: list[Any], case_ccy: str, owed_known: bool, names: dict[int, str]
+) -> list[dict[str, Any]]:
+    """Owed by the customer of the line, paid by the customer of the payment. A payment never takes
+    the case's customer: without one of its own it has its own row."""
+    owed: dict[int | None, float] = {}
+    on_case: set[int | None] = set()
+    for line in lines:
+        if is_voided_line(line):
+            continue
+        cid = line_customer_id(line, case)
+        on_case.add(cid)
+        owed[cid] = owed.get(cid, 0.0) + (_line_ttl_in_case_currency(line, case_ccy) or 0.0)
+    if not on_case:
+        on_case.add(getattr(case, "customer_id", None))
+    paid: dict[int | None, dict[str, float]] = {}
+    count: dict[int | None, int] = {}
+    for ev in evidence:
+        cid = getattr(ev, "customer_id", None)
+        count[cid] = count.get(cid, 0) + 1
+        amount = _f(getattr(ev, "amount", None))
+        if str(getattr(ev, "payment_status", None) or "").lower() in PAID_STATUSES and amount is not None:
+            by_currency = paid.setdefault(cid, {})
+            ccy = str(getattr(ev, "currency_code", None) or "").upper()
+            by_currency[ccy] = by_currency.get(ccy, 0.0) + amount
+    out = []
+    for cid in [*owed, *(c for c in count if c not in owed)]:
+        by_currency = paid.get(cid, {})
+        same = round(by_currency.get(case_ccy, 0.0), 4) if case_ccy else 0.0
+        mine = round(owed.get(cid, 0.0), 4) if owed_known else None
+        out.append(
+            {
+                "customer_id": cid,
+                "customer_name": names.get(cid) if cid is not None else None,
+                "owed_amount": mine,
+                "paid_amount": same,
+                "outstanding_amount": round(mine - same, 4) if mine is not None else None,
+                "paid_other_currency": {
+                    c: round(v, 4) for c, v in sorted(by_currency.items()) if not case_ccy or c != case_ccy
+                },
+                "payment_count": count.get(cid, 0),
+                # For information: this payment names a customer that the case does not have.
+                "on_case": cid is None or cid in on_case,
+            }
+        )
+    return out
+
+
+def _information(case: Any, evidence: list[Any], owed: float | None, paid: float) -> list[dict[str, str]]:
+    """What a person may want to look at. A payment never changes the status of a case."""
+    status = str(getattr(case, "status", None) or "").lower()
+    if status == "settled" and not evidence:
+        return [{"code": "settled_without_payment", "message": "This case is settled, and no payment is linked to it."}]
+    if status not in ("settled", "ended") and not _case_ineligible_for_owed(case) and owed and paid >= owed - 0.005:
+        return [
+            {
+                "code": "open_but_fully_paid",
+                "message": "This case is still open, and its payments cover all that is owed. The status stays as it is.",
+            }
+        ]
+    return []
 
 
 def shown_as_customer(customers: list[dict[str, Any]]) -> SimpleNamespace:
@@ -259,6 +335,7 @@ def load_payment_recon_by_case_id(
                 load_only(
                     CporCaseLine.id,
                     CporCaseLine.case_id,
+                    CporCaseLine.customer_id,
                     CporCaseLine.ttl_support,
                     CporCaseLine.ttl_support_usd,
                     CporCaseLine.remark,
@@ -275,7 +352,22 @@ def load_payment_recon_by_case_id(
 
     evs = list(
         session.scalars(
-            select(CporPaymentEvidence).where(
+            select(CporPaymentEvidence)
+            .options(
+                load_only(
+                    CporPaymentEvidence.id,
+                    CporPaymentEvidence.case_id,
+                    CporPaymentEvidence.external_case_code,
+                    CporPaymentEvidence.customer_id,
+                    CporPaymentEvidence.credit_note_id,
+                    CporPaymentEvidence.payment_status,
+                    CporPaymentEvidence.payment_date,
+                    CporPaymentEvidence.amount,
+                    CporPaymentEvidence.currency_code,
+                    CporPaymentEvidence.evidence_json,
+                )
+            )
+            .where(
                 or_(
                     CporPaymentEvidence.case_id.in_(ids),
                     CporPaymentEvidence.external_case_code.in_(codes),
@@ -299,9 +391,20 @@ def load_payment_recon_by_case_id(
         ev_by[cid].append(ev)
 
     cust_map = customers or {}
-    # Part of a shared case: only payments that name one of this person's customers.
-    for cid in cases_with_hidden_lines(session, ids):
-        ev_by[cid] = [ev for ev in ev_by.get(cid, []) if line_visible(ev)]
+    # My accounts: only payments that name one of this person's customers, on every case.
+    shared = cases_with_hidden_lines(session, ids)
+    partly: set[int] = set(shared)
+    for cid, found in list(ev_by.items()):
+        ev_by[cid] = [ev for ev in found if payment_visible(ev, shared_case=cid in shared)]
+        if len(ev_by[cid]) != len(found):
+            partly.add(cid)
+    named = {int(ln.customer_id) for ln in lines if ln.customer_id is not None} | {
+        int(ev.customer_id) for found in ev_by.values() for ev in found if ev.customer_id is not None
+    }
+    names = {
+        int(i): str(n)
+        for i, n in session.execute(select(DimCustomer.id, DimCustomer.name).where(DimCustomer.id.in_(named)))
+    } if named else {}
     out: dict[int, dict[str, Any]] = {}
     for case in cases:
         cust = cust_map.get(case.customer_id)
@@ -310,5 +413,7 @@ def load_payment_recon_by_case_id(
             lines=lines_by.get(case.id) or [],
             evidence=ev_by.get(case.id) or [],
             customer=cust,
+            customer_names=names,
+            partly_shown=case.id in partly,
         )
     return out

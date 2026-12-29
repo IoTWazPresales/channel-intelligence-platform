@@ -11,24 +11,33 @@ import type {
   CporVersionRow,
 } from './cporHistoricalSteward.config';
 
+/** Historical cases and payments have the same matching calls, each under its own path. */
+export type CporImporterId = 'historical' | 'payments';
+
+export const cporJobPath = (importer: CporImporterId, jobId: number) =>
+  `/api/v1/cpor/${importer === 'payments' ? 'payment-evidence' : 'historical-import'}/jobs/${jobId}`;
+
 export type CporDimPick =
   | { id: number; sku: string; name: string }
   | { id: number; customer_code: string; customer_name: string }
-  | { id: number; distributor_code: string; distributor_name: string };
+  | { id: number; distributor_code: string; distributor_name: string }
+  | { id: number; case_code: string; case_name: string | null; status: string; customer_name?: string | null };
 
 export function cporDimLabel(o: CporDimPick): string {
   if ('sku' in o) return `${o.sku} — ${o.name}`;
   if ('customer_code' in o) return `${o.customer_code} — ${o.customer_name}`;
+  if ('case_code' in o) {
+    return [o.case_code, o.case_name === o.case_code ? null : o.case_name, o.customer_name, o.status].filter(Boolean).join(' · ');
+  }
   return `${o.distributor_code} — ${o.distributor_name}`;
 }
 
 export async function fetchCporHistoricalSummary(
   jobId: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  importer: CporImporterId = 'historical'
 ): Promise<CporHistoricalSummary> {
-  return apiGet<CporHistoricalSummary>(`/api/v1/cpor/historical-import/jobs/${jobId}/summary`, {
-    signal,
-  });
+  return apiGet<CporHistoricalSummary>(`${cporJobPath(importer, jobId)}/summary`, { signal });
 }
 
 /** Build the server-paginated candidates URL — plan_class filters server-side (Unit C, S12/S9). */
@@ -38,7 +47,9 @@ export function buildCporHistoricalCandidatesUrl(
   skip: number,
   limit: number,
   planClass?: CporPlanClass | null,
-  revision?: string
+  revision?: string,
+  importer: CporImporterId = 'historical',
+  search?: string
 ): string {
   const q = new URLSearchParams();
   q.set('entity', entity);
@@ -46,17 +57,19 @@ export function buildCporHistoricalCandidatesUrl(
   q.set('limit', String(limit));
   if (planClass) q.set('plan_class', planClass);
   if (revision) q.set('revision', revision);
-  return `/api/v1/cpor/historical-import/jobs/${jobId}/candidates?${q.toString()}`;
+  if (search) q.set('q', search);
+  return `${cporJobPath(importer, jobId)}/candidates?${q.toString()}`;
 }
 
 export async function fetchCporHistoricalCandidates(
   jobId: number,
   entity: CporEntityTabId,
-  opts: { skip: number; limit: number; planClass?: CporPlanClass | null; revision?: string },
-  signal?: AbortSignal
+  opts: { skip: number; limit: number; planClass?: CporPlanClass | null; revision?: string; search?: string },
+  signal?: AbortSignal,
+  importer: CporImporterId = 'historical'
 ): Promise<CporCandidatesPageResponse> {
   return apiGet<CporCandidatesPageResponse>(
-    buildCporHistoricalCandidatesUrl(jobId, entity, opts.skip, opts.limit, opts.planClass, opts.revision),
+    buildCporHistoricalCandidatesUrl(jobId, entity, opts.skip, opts.limit, opts.planClass, opts.revision, importer, opts.search),
     { signal }
   );
 }
@@ -87,9 +100,10 @@ export async function mapReviewedCporNames(args: {
   entity: 'customer' | 'distributor';
   reviewed: ReviewedPartyMapping[];
   rememberName?: boolean;
+  importer?: CporImporterId;
 }): Promise<{ updated: number }> {
   return apiPost<{ updated: number }>(
-    `/api/v1/cpor/historical-import/jobs/${args.jobId}/bulk-map-token`,
+    `${cporJobPath(args.importer ?? 'historical', args.jobId)}/bulk-map-token`,
     { entity: args.entity, reviewed: args.reviewed, confirm: true,
       ...(args.rememberName ? { remember_name: true } : {}) }
   );
@@ -136,18 +150,19 @@ export async function undoCporProductVersions(args: {
   });
 }
 
-const matchedPath = (jobId: number) => `/api/v1/cpor/historical-import/jobs/${jobId}/matched-names`;
+const matchedPath = (jobId: number, importer: CporImporterId = 'historical') => `${cporJobPath(importer, jobId)}/matched-names`;
 
 /** What people matched in this job and can set back to open, newest first. */
 export async function fetchCporMatchedNames(
   jobId: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  importer?: CporImporterId
 ): Promise<{ names: CporMatchedName[] }> {
-  return apiGet(matchedPath(jobId), { signal });
+  return apiGet(matchedPath(jobId, importer), { signal });
 }
 
-export async function previewCporUndo(jobId: number, keys: string[]): Promise<CporUndoAnswer> {
-  return apiPost(`${matchedPath(jobId)}/undo-preview`, { keys });
+export async function previewCporUndo(jobId: number, keys: string[], importer?: CporImporterId): Promise<CporUndoAnswer> {
+  return apiPost(`${matchedPath(jobId, importer)}/undo-preview`, { keys });
 }
 
 export async function undoCporMatches(args: {
@@ -156,8 +171,9 @@ export async function undoCporMatches(args: {
   /** Rows per match as the preview showed them: one that changed since is left alone. */
   expectedRows: Record<string, number>;
   forget: string[];
+  importer?: CporImporterId;
 }): Promise<CporUndoAnswer> {
-  return apiPost(`${matchedPath(args.jobId)}/undo`, {
+  return apiPost(`${matchedPath(args.jobId, args.importer)}/undo`, {
     keys: args.keys, expected_rows: args.expectedRows, forget: args.forget,
   });
 }
@@ -217,6 +233,13 @@ export async function fetchCporDimOptions(
     const res = await apiGet<{
       items: Array<{ id: number; customer_code: string; customer_name: string }>;
     }>(`/api/v1/customers?page=1&page_size=25&q=${encodeURIComponent(q)}`, { signal });
+    return res.items ?? [];
+  }
+  if (entity === 'case') {
+    const res = await apiGet<{ items: Array<Extract<CporDimPick, { case_code: string }>> }>(
+      `/api/v1/cpor/cases?page=1&page_size=25&q=${encodeURIComponent(q)}`,
+      { signal }
+    );
     return res.items ?? [];
   }
   const res = await apiGet<{
