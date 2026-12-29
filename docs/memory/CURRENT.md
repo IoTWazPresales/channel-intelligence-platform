@@ -1,6 +1,19 @@
 # CURRENT state
 
-## 28 Dec 2026 — CPOR: shared product names in two clicks, and matches can be undone (newest; `dccc4833`, deployed)
+## 29 Dec 2026 — CPOR: held cases can load, lines can be voided, settled cases close (newest; `1afedeaf`, deployed)
+
+- **What changed:** see BACKLOG-307. Commits `79ab3389` and `1afedeaf`.
+- **Written on `cip`** (Warren's approval, backup `cip_20261229_105729.dump`): migration `20261228_0072`, then the 8 surplus lines on C24770181 and C24770182 voided. Before and after: all 1,051 cases, 9,569 lines and 435 ledger rows the same, except the void columns of those 8 lines. Planned units that count went from 325,502.7626 to 325,466.7626 (36 on C24770182). Sold units, support and result did not change.
+- **Job 1714 was not applied.** Rehearsal on `cip_test` with the final code: 274 of the 281 held cases load, 7 stay held; 392 loaded cases go from ended to settled, and 224 of the 274 are settled instead of ended. With and without the status rule all 19,161 lines are identical. Totals equal the file. A second apply changes nothing. One apply takes 25 to 57 s, the longest with tests running beside it.
+- **After the apply:** C26760971 (in CIP already, settled) gets its results: 449 sold units and 2 more lines. The Dashboard's "Settlement blocked" goes from 480 to 156 cases.
+- **API tests on `cip_test`:** 647 passed (all CPOR, settlement and budget files, roles, import boundary). `test_budget_ledger_rls_db.py` and `test_budget_ledger_ceiling_scope_db.py` change table rules and must run alone; next to other files they deadlock. Six of the nine new rule tests fail on `79ab3389`; the other three guard unchanged behaviour.
+- **Web tests:** 318 passed (promotions-funding and CPOR import folders). `tsc` and `eslint` have no errors.
+- **Screens** viewed at 1280x800 and 390x844 on a copy of the live data, before and after a real apply; no overflow.
+- **Not checked:** the live app in a signed-in browser.
+- **Deployed:** web BUILD_ID `iQvWIiwh-3_rX07Xf_j-n`; worker, API and web restarted one by one through the supervisor at 12:19 to 12:22 SAST (pid 2996, public address unchanged). No import was running. API and worker on `cip`, public login 200. `cip-deploy.ps1` was not used, for the reason given below.
+- **Next (Warren):** reload any open tab, open job 1714 in the Import Center, step Apply, and press "Apply 274 ready case(s) and update 392".
+
+## 28 Dec 2026 — CPOR: shared product names in two clicks, and matches can be undone (`dccc4833`, deployed)
 
 - **What changed:** see BACKLOG-307. No migration, no writes to `cip`.
 - **Job 1714, read only:** between the two readings (20:10 and 21:25 SAST) only Warren's own 12 matches were added (audit 446 to 457); no open product names are left. Of the 66 shared names Warren matched as a whole, the evidence would give another version for 0 rows. X1504ZA-I38512BL0W: 236 rows on 90NB1021-M020T0. X1504ZA-I58512BL0W: 210 rows on 90NB1021-M00XV0, one of them without a suggestion.
@@ -121,7 +134,7 @@
 
 **Last updated:** 2026-12-23 (local stack restarted again at 20:44 after lockout report).
 **Branch:** `feat/cpor-import-centre-20261211`. Confirm HEAD with `git rev-parse`. Latest reviewed implementation is `0afc9a3c` (`listing-capture: ship reviewed Unit 2/3 discovery, activation, and changed-page recovery`), tracking `origin/feat/cpor-import-centre-20261211`. Not promoted to `main`.
-**Database:** live `cip` at alembic `20261218_0071`. This deploy session made no steward writes. Existing listing-capture poll (`CIP_LISTING_CAPTURE_SCHEDULE=1`, `CIP_LISTING_LIVE_FETCH=1`) continued to write observations. Isolated tests used `cip_test`. Historical `wd-*` residue and proof tenant `iso019-77d2c6c1` remain on `cip_test`.
+**Database:** live `cip` at alembic `20261228_0072` (since 29 Dec 2026). This deploy session made no steward writes. Existing listing-capture poll (`CIP_LISTING_CAPTURE_SCHEDULE=1`, `CIP_LISTING_LIVE_FETCH=1`) continued to write observations. Isolated tests used `cip_test`. Historical `wd-*` residue and proof tenant `iso019-77d2c6c1` remain on `cip_test`.
 **Dev topology:** Windows local. Supervisor pid 31244 healthy after 23 Dec 20:44 restart: web `:3000` pid 44324 (`next start`, BUILD_ID `K7wP9KbBuzZaOnu5lQeFO`), API `:8001` listen pid 43452, worker wrapper pid 36396, Redis `:6379`, tunnel pid 29528. Postgres `:5432` was left running. No Docker. Discovery schedule remains off.
 
 ## Live Discover and registry (23 Dec, rebuilt `0afc9a3c`)

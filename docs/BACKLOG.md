@@ -4683,6 +4683,14 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 ## BACKLOG-307 — CPOR Import Centre: blocked rows from the 11 Dec move (open, 11 Dec 2026)
 
+**29 Dec 2026, the held cases can load, lines can be voided, and ended rows without a result do not keep a case open** (`79ab3389`, `1afedeaf`). Migration `20261228_0072`, on `cip` since 29 Dec. Readers: `docs/audits/CPOR_LINE_CUSTOMER_READERS_20261228.md`.
+- **Lines:** `cpor_case_line.customer_id` (the line's own customer) and `split_no` (rows with one key and different figures are each a line). The unique index covers live lines only. A case with several customers stays one case; `cpor_case.customer_id` is only its first customer.
+- **Void:** `voided_at`, `voided_by`, `void_reason`. Voided lines are left out of every ORM read by `db/case_line_scope.py`; pass `INCLUDE_VOIDED` to see them. The 8 surplus lines on C24770181 and C24770182 are voided on `cip`.
+- **Status (`case_rules.decide_status`):** next to settled rows, an ended row without a result quantity and a result amount (zero or blank) does not count. An ended row with a result does. A status a person set stays. Loaded cases this changes are shown as "Loaded, ready to update".
+- **Regression traps:** raw SQL on `cpor_case_line` must leave out voided lines itself. Whoever needs a customer per figure must read the line, not the case. The migration cannot go down while a line is voided, split or has another customer than its case.
+- **Closed by this:** the surplus copies and the held cases of the 26 Dec entry below.
+- **Open:** (m) seven cases of job 1714 stay held: C24448425, C24552250, C25336197, C26754672, C26A81925 (end before start), C24984644 (no product), C25120573 (no customer). (n) A sign-off link cannot be made for a case with several customers. **TRIGGER** — (m) Warren decides the dates or leaves them out; (n) someone needs to send one.
+
 **28 Dec 2026, shared product names in two clicks, and matches can be undone** (`dccc4833`). No migration. Job 1714 was not changed.
 - **Shared names:** the drawer (`CporSharedName.tsx`) shows one line per product, then "Accept all suggestions" and "Use one version for the remaining rows". The rows per customer and period are closed until asked for. One product for the whole name, the search and Bulk map first show how many rows have a suggestion for another product. Review medium also lists the remaining rows of each shared name, not ticked.
 - **Undo:** "Matched names" (`matched_names.py`, `matched-names`, `matched-names/undo-preview`, `matched-names/undo`). A match is read from the rows (`flags_json.product_choice`) or from the steward audit, so earlier matches can be undone too. Rows of cases loaded in CIP and rows of other matches stay. The undo is a new audit event, `undo_match`; the old one stays.
