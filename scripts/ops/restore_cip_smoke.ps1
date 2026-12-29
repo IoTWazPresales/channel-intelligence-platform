@@ -85,9 +85,11 @@ $copyTables = ConvertTo-TableMap (Invoke-PsqlScalar $TargetUrl $tablesSql "table
 $tables = Compare-RestoredTables -Source $sourceTables -Copy $copyTables
 if ($tables.Failures.Count) { throw "The restored copy is not complete. Tables $($tables.Failures -join '. Tables ')." }
 
-$cases = Invoke-PsqlScalar $TargetUrl "SELECT count(*) FROM cpor_case;" "cpor_case count"
+# A table that is not in the copy has no rows here; one with rows in the source has stopped the script above.
+$cases = "0"; $evidence = "0"
+if ($copyTables.ContainsKey("cpor_case")) { $cases = Invoke-PsqlScalar $TargetUrl "SELECT count(*) FROM cpor_case;" "cpor_case count" }
 $liveCases = Invoke-PsqlScalar $SourceUrl "SELECT count(*) FROM cpor_case;" "cpor_case count on the source"
-$evidence = Invoke-PsqlScalar $TargetUrl "SELECT count(*) FROM cpor_payment_evidence;" "cpor_payment_evidence count"
+if ($copyTables.ContainsKey("cpor_payment_evidence")) { $evidence = Invoke-PsqlScalar $TargetUrl "SELECT count(*) FROM cpor_payment_evidence;" "cpor_payment_evidence count" }
 $liveEvidence = Invoke-PsqlScalar $SourceUrl "SELECT count(*) FROM cpor_payment_evidence;" "cpor_payment_evidence count on the source"
 foreach ($n in @($products, $jobs, $liveProducts, $cases, $liveCases, $evidence, $liveEvidence)) { if ($n -notmatch '^\d+$') { throw "A count query returned '$n', not a number." } }
 if ($alembic -notmatch '^\S+$') { throw "alembic_version returned '$alembic'." }

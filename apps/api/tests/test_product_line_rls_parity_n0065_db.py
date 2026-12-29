@@ -299,7 +299,7 @@ def _expand(v: str | None, names: dict[str, str]) -> str | None:
 
 # Migration 0053 creates the two link tables with row security forced and one policy per command, for every row.
 LISTING_POLICIES_0053 = sorted(
-    (table, True, f"cip_{table}_{command.lower()}", command, using, check)
+    (table, True, f"cip_{table}_{command.lower()}", "PERMISSIVE", "public", command, using, check)
     for table in LISTING_LINKS
     for command, using, check in (("SELECT", "true", None), ("INSERT", None, "true"), ("UPDATE", "true", "true"))
 )
@@ -309,7 +309,8 @@ def _listing_policies(conn) -> list[tuple]:
     """Read from the shared tables, whatever policies they have: not through the policies under test."""
     return sorted(
         (tuple(r) for r in conn.execute(text(
-            "select c.relname, c.relrowsecurity and c.relforcerowsecurity, p.policyname, p.cmd, p.qual, p.with_check "
+            "select c.relname, c.relrowsecurity and c.relforcerowsecurity, p.policyname, p.permissive, "
+            "array_to_string(p.roles, ','), p.cmd, p.qual, p.with_check "
             "from pg_class c left join pg_policies p on p.schemaname = 'public' and p.tablename = c.relname "
             "where c.relnamespace = 'public'::regnamespace and c.relname = any(:t)"), {"t": sorted(LISTING_LINKS)})),
         key=lambda r: (r[0], r[2] or ""),

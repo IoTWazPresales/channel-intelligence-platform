@@ -124,6 +124,9 @@ def use_private_schema(conn, tables: Iterable[str]) -> str:
     Call it at the start of the open transaction. The caller's rollback removes the schema, and the
     connection must be closed afterwards. End the test with ``assert_shared_tables_unlocked``.
     """
+    database = conn.execute(text("select current_database()")).scalar_one()
+    print("current_database:", database)
+    assert database == "cip_test", f"tests write to cip_test only, not {database}"
     wanted = sorted({*tables, "alembic_version"})
     schema = f"private_{uuid.uuid4().hex[:12]}"
     _lock_shared(conn, wanted)
@@ -132,8 +135,6 @@ def use_private_schema(conn, tables: Iterable[str]) -> str:
     # The test may switch to another role to be subject to row security. Without these rights that role would
     # not see the schema, and its SQL would reach the shared tables. The rows are the test's own.
     conn.exec_driver_sql(f"GRANT USAGE ON SCHEMA {schema} TO PUBLIC")
-    for kind in ("TABLES", "SEQUENCES"):
-        conn.exec_driver_sql(f"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT ALL ON {kind} TO PUBLIC")
     for table in wanted:
         conn.exec_driver_sql(f'CREATE TABLE {schema}."{table}" (LIKE public."{table}" INCLUDING ALL)')
     _keep_index_names(conn, schema, wanted)
@@ -148,6 +149,9 @@ def use_private_schema(conn, tables: Iterable[str]) -> str:
     for statement in functions + rest:
         conn.exec_driver_sql(statement)
     conn.exec_driver_sql("SET LOCAL check_function_bodies = on")
+    # Only what was copied. A table that a migration creates again has the rights that migration gives.
+    for kind in ("TABLES", "SEQUENCES"):
+        conn.exec_driver_sql(f"GRANT ALL ON ALL {kind} IN SCHEMA {schema} TO PUBLIC")
     return schema
 
 

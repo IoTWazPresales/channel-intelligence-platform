@@ -76,8 +76,8 @@ $exitCode = 0
 try {
     $url = [Environment]::GetEnvironmentVariable($DatabaseUrlEnv)
     if ([string]::IsNullOrWhiteSpace($url)) { throw "environment variable $DatabaseUrlEnv is not set" }
-    $named = Get-EffectiveDatabaseName $url
-    if ($named -and $named -ne $SourceDatabase) { throw "$DatabaseUrlEnv names the database '$named', not '$SourceDatabase'. No dump was made." }
+    $named = (Get-PgUrlParts $url).Database
+    if ($named -and $named -cne $SourceDatabase) { throw "$DatabaseUrlEnv names the database '$named', not '$SourceDatabase'. No dump was made." }
     # Before the dump, so a full disk is a plain recorded failure and not a broken dump file.
     $free = Get-FreeBytes $OutDir
     $newest = @($existing | Where-Object { Get-DumpStamp $_ } | Sort-Object -Descending | Select-Object -First 1)
@@ -110,6 +110,11 @@ try {
     $record.error = Hide-Password "$_"
     $exitCode = 1
     Write-Log "BACKUP FAILED: $_"
+    # A dump that could not be verified must not count as a backup in a later run (size, retention).
+    if ($record.path -and -not $record.verified -and (Test-Path -LiteralPath $record.path)) {
+        Move-Item -LiteralPath $record.path -Destination "$($record.path).unverified"
+        $record.path = "$($record.path).unverified"
+    }
 }
 
 if ($record.result -eq 'ok' -and -not $NoRestore) {

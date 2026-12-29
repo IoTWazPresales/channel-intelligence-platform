@@ -15,6 +15,7 @@ class Stub {
         bool list = me == "pg_restore" && a[0] == "--list";
         if (!list && Environment.GetEnvironmentVariable("PGPASSWORD") != "S3cret-Pw!") { Console.Error.WriteLine("no password supplied"); return 9; }
         if (list) {
+            if (Env("BAD_DUMP") != "") { Console.WriteLine("not an archive"); return 1; }
             Console.WriteLine(";\n; Archive created at 2026-12-29 22:40:46\n;\n215; 1259 16385 TABLE public dim_product cip");
             return 0;
         }
@@ -72,7 +73,7 @@ exit `$LASTEXITCODE
     $values = @{
         SRC = "postgresql://cip_backup:$($script:Password)%21@127.0.0.1:5432/cip"
         DST = "postgresql://cip_backup:$($script:Password)%21@127.0.0.1:5432/cip_restore_smoke"
-        CALLS = "$dir\calls.txt"; FAIL = ''; SOURCE_CASES = '1200'; COPY_CASES = '1200'
+        CALLS = "$dir\calls.txt"; FAIL = ''; BAD_DUMP = ''; SOURCE_CASES = '1200'; COPY_CASES = '1200'
         SOURCE_TABLES = 'cpor_case:1,cpor_payment_evidence:1,dim_product:1,import_job:1,never_used:0'
         COPY_TABLES = 'cpor_case:1,cpor_payment_evidence:1,dim_product:1,import_job:1,never_used:0'
     }
@@ -189,12 +190,22 @@ Describe 'a backup that cannot be made' {
         $r.Dumps.Count | Should BeLessThan 41
         @($r.Backup.pruned).Count | Should BeGreaterThan 0
     }
-    It 'refuses a URL that names another database' {
-        $r = Invoke-Nightly -Stub @{ SRC = "postgresql://cip_backup:$($script:Password)%21@127.0.0.1:5432/cip_test" } -OldDumps $old
+    It 'refuses a URL that names the database <Name>' -TestCases @(@{ Name = 'cip_test' }, @{ Name = 'CIP' }) {
+        param($Name)
+        $r = Invoke-Nightly -Stub @{ SRC = "postgresql://cip_backup:$($script:Password)%21@127.0.0.1:5432/$Name" } -OldDumps $old
         $r.Exit | Should Be 1
-        $r.Backup.error | Should Be "CIP_STUB_SRC names the database 'cip_test', not 'cip'. No dump was made."
+        $r.Backup.error | Should Be "CIP_STUB_SRC names the database '$Name', not 'cip'. No dump was made."
         $r.Calls | Should Be ''
         $r.Dumps.Count | Should Be 40
+    }
+    It 'does not count a dump that cannot be read as a backup' {
+        $r = Invoke-Nightly -Stub @{ BAD_DUMP = '1' } -OldDumps $old
+        $r.Exit | Should Be 1
+        $r.Backup.result | Should Be 'failed'
+        $r.Backup.path | Should Match '\.dump\.unverified$'
+        $r.Dumps.Count | Should Be 40
+        @($r.Backup.pruned).Count | Should Be 0
+        $r.Restore | Should BeNullOrEmpty
     }
     It 'records a failed pg_dump without the password, and deletes and restores nothing' {
         $r = Invoke-Nightly -Stub @{ FAIL = 'pg_dump' } -OldDumps $old

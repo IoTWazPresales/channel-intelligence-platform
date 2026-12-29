@@ -25,7 +25,9 @@ Defaults:
 The script prints the database, host and port, never the address with its password. A URL it cannot
 read is refused without being shown. The password reaches the PostgreSQL programs through their
 environment (`PGPASSWORD`), not as an argument, so it is in no error text and no process list. The dump
-is written as `<name>.dump.partial` and gets its name only when `pg_dump` succeeded.
+is written as `<name>.dump.partial` and gets its name only when `pg_dump` succeeded. A dump that
+the nightly run cannot read back is renamed to `.unverified`; it never counts as a backup and is not
+deleted by the retention.
 
 Never commit `*.dump` files.
 
@@ -132,8 +134,8 @@ If the API does not run as the same Windows user, set `CIP_OPS_STATE_DIR` to the
   `Invoke-Pester .\scripts\ops\nightly_backup_cip.Tests.ps1`,
   `Invoke-Pester .\scripts\ops\restore_cip_smoke.Tests.ps1` and
   `Invoke-Pester .\scripts\ops\nightly_backup_run.Tests.ps1`. The last one runs the whole nightly script
-  in windows of 80 and 120 characters with stand-ins for the PostgreSQL programs. 30 Dec 2026: 53, 32
-  and 15 passed. The added restore tests mock
+  in windows of 80 and 120 characters with stand-ins for the PostgreSQL programs. 30 Dec 2026: 53, 33
+  and 17 passed. The added restore tests mock
   native commands and filesystem probes; they exercise identity mismatches and failures at
   every native step without restoring anything.
 - Pytest: `tests/unit/test_ops_health.py` covers missing, pending, untracked and stale/future
