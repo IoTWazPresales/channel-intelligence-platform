@@ -225,31 +225,49 @@ Describe 'restore_cip_smoke.ps1 checks every native step (review round 1, P1)' {
     }
 }
 
-Describe 'restore success needs exit code 0 AND the marker (review round 1, P1)' {
-    $line = 'RESTORE_SMOKE_OK database=cip_restore_smoke dim_product=18177 import_job=589 alembic=20260906_0022 live_cip_dim_product=18177'
-    $out = "Target database=cip_restore_smoke`r`nWiping public schema`r`n$line`r`n"
-    It 'accepts exit 0 with the marker for the expected database' {
-        Test-RestoreSmokeResult -ExitCode 0 -Output $out -ExpectedDatabase 'cip_restore_smoke' | Should Be $line
-        Test-RestoreSmokeResult -ExitCode 0 -Output $out -ExpectedDatabase 'CIP_Restore_Smoke' | Should Be $line
+Describe 'restore success needs exit code 0 AND a complete result (review round 1, P1)' {
+    function New-Result([hashtable]$Change = @{}, [string[]]$Without = @()) {
+        $h = [ordered]@{
+            Kind = 'cip-restore-smoke'; Database = 'cip_restore_smoke'; Alembic = '20260906_0022'
+            Tables = [long]144; SourceTables = [long]144; DimProduct = [long]18177; SourceDimProduct = [long]18177; ImportJob = [long]589
+            CporCase = [long]1200; SourceCporCase = [long]1200; PaymentEvidence = [long]900; SourcePaymentEvidence = [long]900; Notes = @()
+        }
+        foreach ($k in $Change.Keys) { $h[$k] = $Change[$k] }
+        foreach ($k in $Without) { $h.Remove($k) }
+        return [pscustomobject]$h
     }
-    It 'rejects the marker when the exit code is non-zero or missing' {
-        Test-RestoreSmokeResult -ExitCode 1 -Output $out -ExpectedDatabase 'cip_restore_smoke' | Should BeNullOrEmpty
-        Test-RestoreSmokeResult -ExitCode 2 -Output $out -ExpectedDatabase 'cip_restore_smoke' | Should BeNullOrEmpty
-        Test-RestoreSmokeResult -ExitCode $null -Output $out -ExpectedDatabase 'cip_restore_smoke' | Should BeNullOrEmpty
+    $line = 'database=cip_restore_smoke alembic=20260906_0022 tables=144/144 dim_product=18177/18177 import_job=589 cpor_case=1200/1200 cpor_payment_evidence=900/900 (copy/source)'
+    It 'accepts exit 0 with the result for the expected database, beside other output' {
+        Test-RestoreSmokeResult -ExitCode 0 -Output @('DROP SCHEMA', (New-Result), 'x') -ExpectedDatabase 'cip_restore_smoke' | Should Be $line
+        Test-RestoreSmokeResult -ExitCode 0 -Output (New-Result) -ExpectedDatabase 'CIP_Restore_Smoke' | Should Be $line
     }
-    It 'rejects exit 0 without a complete marker line' {
-        Test-RestoreSmokeResult -ExitCode 0 -Output '' -ExpectedDatabase 'cip_restore_smoke' | Should BeNullOrEmpty
-        Test-RestoreSmokeResult -ExitCode 0 -Output 'pg_restore: error: could not execute query' -ExpectedDatabase 'cip_restore_smoke' | Should BeNullOrEmpty
-        Test-RestoreSmokeResult -ExitCode 0 -Output 'RESTORE_SMOKE_OK database=cip_restore_smoke dim_product=1 import_job=1 alembic=x' -ExpectedDatabase 'cip_restore_smoke' | Should BeNullOrEmpty
-        Test-RestoreSmokeResult -ExitCode 0 -Output 'RESTORE_SMOKE_OK' -ExpectedDatabase 'cip_restore_smoke' | Should BeNullOrEmpty
-        Test-RestoreSmokeResult -ExitCode 0 -Output 'echo RESTORE_SMOKE_OK database=x dim_product=1 import_job=1 alembic=a' -ExpectedDatabase 'x' | Should BeNullOrEmpty
+    It 'adds the notes to the summary' {
+        Test-RestoreSmokeResult -ExitCode 0 -Output (New-Result @{ Notes = @('one', 'two') }) -ExpectedDatabase 'cip_restore_smoke' | Should Be "$line; NOTE: one; NOTE: two"
     }
-    It 'rejects a marker for a different database than the target' {
-        Test-RestoreSmokeResult -ExitCode 0 -Output $out -ExpectedDatabase 'cip_scratch' | Should BeNullOrEmpty
+    It 'rejects the result when the exit code is non-zero or missing' {
+        foreach ($code in @(1, 2, $null)) {
+            Test-RestoreSmokeResult -ExitCode $code -Output (New-Result) -ExpectedDatabase 'cip_restore_smoke' | Should BeNullOrEmpty
+        }
+    }
+    It 'rejects exit 0 without one complete result' {
+        $printed = 'RESTORE_SMOKE_OK database=cip_restore_smoke dim_product=1 import_job=1 alembic=x live_cip_dim_product=1'
+        foreach ($out in @(@(), @(''), @($null), @($printed), @((New-Result), (New-Result)), @((New-Result @{ Kind = 'cip-backup' })))) {
+            Test-RestoreSmokeResult -ExitCode 0 -Output $out -ExpectedDatabase 'cip_restore_smoke' | Should BeNullOrEmpty
+        }
+        foreach ($k in @('Kind', 'Database', 'Alembic', 'Tables', 'SourceTables', 'DimProduct', 'SourceDimProduct', 'ImportJob', 'CporCase', 'SourceCporCase', 'PaymentEvidence', 'SourcePaymentEvidence')) {
+            Test-RestoreSmokeResult -ExitCode 0 -Output (New-Result @{} @($k)) -ExpectedDatabase 'cip_restore_smoke' | Should BeNullOrEmpty
+            Test-RestoreSmokeResult -ExitCode 0 -Output (New-Result @{ $k = $null }) -ExpectedDatabase 'cip_restore_smoke' | Should BeNullOrEmpty
+        }
+    }
+    It 'rejects a result for a different database than the target' {
+        Test-RestoreSmokeResult -ExitCode 0 -Output (New-Result) -ExpectedDatabase 'cip_scratch' | Should BeNullOrEmpty
+        Test-RestoreSmokeResult -ExitCode 0 -Output (New-Result) -ExpectedDatabase '' | Should BeNullOrEmpty
     }
     It 'is what the nightly script uses to decide result ok' {
         $nightly = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'nightly_backup_cip.ps1') -Raw
         $nightly | Should Match 'Test-RestoreSmokeResult -ExitCode \$smokeExit'
+        $nightly.Contains('Out-String -') | Should Be $false
+        $nightly | Should Not Match 'cip(_smoke)?\.ps1.*Out-String'   # printed text is never read back
         $nightly | Should Match 'Get-RestoreTargetRefusal'
         $nightly.Contains("'^RESTORE_SMOKE_OK '") | Should Be $false   # the old marker-only check is gone
         $errs = $null
@@ -270,5 +288,85 @@ Describe 'unsupported source connections cannot bypass same-source protection' {
         }
         Test-DisposableRestoreTarget 'postgresql://u:p@h:0/scratch' 'postgresql://u:p@h/cip' | Should Be $false
         Test-DisposableRestoreTarget 'postgresql://u:p@h\\other/scratch' 'postgresql://u:p@h/cip' | Should Be $false
+    }
+}
+
+Describe 'nothing printed or logged holds a password' {
+    $pw = 'S3cret-Pw'
+    It 'names only the database and the server' {
+        Get-PgDisplayName "postgresql://cip_backup:$pw@127.0.0.1:5432/cip?sslmode=disable" | Should Be 'database cip on 127.0.0.1:5432'
+        (Get-PgDisplayName "host=h password=$pw").Contains($pw) | Should Be $false
+    }
+    It 'hides the password of a URL or a password setting inside any text' {
+        Hide-Password "connection to postgresql://u:$pw@h:5432/cip failed" | Should Be 'connection to postgresql://u:***@h:5432/cip failed'
+        Hide-Password "postgres://u:p@$pw@h/cip" | Should Be 'postgres://u:***@h/cip'
+        Hide-Password "host=h password=$pw dbname=x" | Should Be 'host=h password=*** dbname=x'
+        Hide-Password "PASSWORD = '$pw with space' x" | Should Be 'PASSWORD = *** x'
+        Hide-Password 'nothing secret' | Should Be 'nothing secret'
+    }
+    It 'refuses a URL whose password libpq cannot decode, because libpq repeats it in the error' {
+        foreach ($u in @("postgresql://u:$pw%zz@h/cip", "postgresql://u:$pw%4@h/cip", "postgresql://u:$pw%00@h/cip")) {
+            $p = Get-PgUrlParts $u
+            $p.Ok | Should Be $false
+            $p.Reason.Contains($pw) | Should Be $false
+        }
+        (Get-PgUrlParts "postgresql://u:a%40b@h/cip").Ok | Should Be $true
+    }
+    It 'backup_cip.ps1 refuses such URLs before pg_dump, without the password in the error' {
+        foreach ($u in @("postgresql://u:$pw@x@h/cip", "postgresql://u:$pw%zz@h/cip", "host=h password=$pw dbname=cip")) {
+            $msg = try { & (Join-Path $PSScriptRoot 'backup_cip.ps1') -DatabaseUrl $u -OutDir 'TestDrive:\none' -PgBin 'TestDrive:\none'; 'no error' } catch { "$_" }
+            $msg | Should Match '^Refusing to back up: '
+            $msg.Contains($pw) | Should Be $false
+        }
+    }
+    It 'no script prints a URL variable' {
+        foreach ($f in @('backup_cip.ps1', 'restore_cip_smoke.ps1', 'nightly_backup_cip.ps1', 'install_backup_task.ps1')) {
+            $lines = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot $f) | Where-Object { $_ -match '(Write-Host|Write-Log|throw)\b.*\$(DatabaseUrl|TargetUrl|SourceUrl|url|target)\b' -and $_ -notmatch 'Get-PgDisplayName \$DatabaseUrl' })
+            ($lines -join '; ') | Should Be ''
+        }
+    }
+}
+
+Describe 'free disk space before the dump' {
+    It 'needs the newest dump plus the margin' {
+        Get-FreeSpaceRefusal -FreeBytes (9GB) -NewestDumpBytes (4GB) -MarginGB 5 | Should BeNullOrEmpty
+        Get-FreeSpaceRefusal -FreeBytes (9GB - 1) -NewestDumpBytes (4GB) -MarginGB 5 | Should Be 'Not enough free disk space for the backup: 9.0 GB free, 9.0 GB needed (the newest dump is 4.0 GB, plus 5.0 GB margin). No dump was made and nothing was deleted.'
+        Get-FreeSpaceRefusal -FreeBytes (4GB) -NewestDumpBytes 0 -MarginGB 5 | Should Match 'Not enough'
+    }
+    It 'reads the free space of a drive, and gives nothing for a path without one' {
+        Get-FreeBytes $env:TEMP | Should BeGreaterThan 0
+        Get-FreeBytes '\\no-such-server\share\x' | Should BeNullOrEmpty
+    }
+}
+
+Describe 'the restored copy is compared table by table' {
+    It 'fails on tables with rows in the source that are missing or empty, and notes a different number of tables' {
+        $source = ConvertTo-TableMap 'a:1,b:1,c:0,d:1' 'x'
+        $r = Compare-RestoredTables -Source $source -Copy (ConvertTo-TableMap 'a:1,b:0,c:0' 'x')
+        ($r.Failures -join ' | ') | Should Be 'missing from the copy, with rows in the source: d | empty in the copy, with rows in the source: b'
+        ($r.Notes -join ' | ') | Should Be 'the copy has 3 tables, the source 4'
+        $same = Compare-RestoredTables -Source $source -Copy (ConvertTo-TableMap 'a:1,b:1,c:1,d:1' 'x')
+        ($same.Failures.Count + $same.Notes.Count) | Should Be 0
+        (Compare-RestoredTables -Source $source -Copy (ConvertTo-TableMap 'a:1,b:1,d:1' 'x')).Failures.Count | Should Be 0
+    }
+    It 'refuses text that is not a table list' {
+        foreach ($t in @('', 'a', 'a:2', 'a:1,,b:1', "a:1`nb:1")) { { ConvertTo-TableMap $t 'x' } | Should Throw 'not a table list' }
+    }
+}
+
+Describe 'the scheduled task' {
+    It 'starts and keeps running on battery, starts after a missed time, and may take two hours' {
+        $s = New-BackupTaskSettings
+        $s.DisallowStartIfOnBatteries | Should Be $false
+        $s.StopIfGoingOnBatteries | Should Be $false
+        $s.StartWhenAvailable | Should Be $true
+        $s.ExecutionTimeLimit | Should Be 'PT2H'
+        "$($s.MultipleInstances)" | Should Be 'IgnoreNew'
+    }
+    It 'is registered with those settings, and only with -Register' {
+        $text = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'install_backup_task.ps1') -Raw
+        $text | Should Match '(?m)^\$settings = New-BackupTaskSettings\s*$'
+        $text | Should Match 'Register-ScheduledTask .*-Settings \$settings'
+        $text.IndexOf('if (-not $Register)') | Should BeLessThan $text.IndexOf('Register-ScheduledTask ')
     }
 }

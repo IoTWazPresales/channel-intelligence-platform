@@ -15,14 +15,25 @@ Hosting / cloud DR remains deferred with P2-1 until a hosting target is set.
 
 ```powershell
 # From repo root — writes custom-format dump under .tmp/ (gitignored)
-pwsh -File scripts/ops/backup_cip.ps1 -DatabaseUrl "postgresql://<user>:<password>@127.0.0.1:5432/<db>"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/ops/backup_cip.ps1 -DatabaseUrl "postgresql://<user>:<password>@127.0.0.1:5432/<db>"
 ```
 
 Defaults:
 - URL: none. `-DatabaseUrl` is required; since #97 (`fa962f36`) the script throws `Pass -DatabaseUrl explicitly; there is no default database.` when it is missing.
 - Output: `.tmp/backups/cip_YYYYMMDD_HHMMSS.dump`
 
+The script prints the database, host and port, never the address with its password. A URL it cannot
+read is refused without being shown.
+
 Never commit `*.dump` files.
+
+### The login `cip_backup`
+
+Use this login for the nightly backup and the restore test. It reads every table of `cip`, also where
+row security hides rows from other logins (it is a member of `pg_read_all_data` and has `BYPASSRLS`,
+which `pg_dump` needs), and it can change nothing there. It owns the database `cip_restore_smoke`, so
+it can empty and fill that one. Checked on 30 Dec 2026: no table of `cip` it can write, none it cannot
+read. Its password is only in the two user environment variables below, never in a file or a task.
 
 ## Restore smoke (disposable DB)
 
@@ -52,11 +63,18 @@ The script:
    protected names and source.
 4. Drops and recreates the target's public schema, then runs `pg_restore --exit-on-error`.
    Every native command, including identity and verification queries, must exit zero.
-5. Checks product/job counts, the Alembic revision and the source product count. Only after
-   all checks succeed does it print `RESTORE_SMOKE_OK` and exit zero. A count difference from
-   the source is informational because the source may have changed since the dump.
+5. Checks product/job counts, the Alembic revision and the source product count, and compares the
+   copy with the source: the number of tables, and the rows in `dim_product`, `cpor_case` and
+   `cpor_payment_evidence`. A difference is a note, because the source may have changed since the
+   dump. A table that is missing or empty in the copy and has rows in the source is a failure, and
+   the message names it. Only after all checks succeed does the script print `RESTORE_SMOKE_OK`,
+   return its result and exit zero.
 
-The nightly caller requires **both exit code zero and a complete success marker for its target**.
+The nightly caller requires **both exit code zero and a complete result for its target**. The result
+is an object (`Kind`, `Database`, counts, notes) that the script returns, not a line of text. The
+backup script returns the path of its dump the same way. Until 29 Dec 2026 the caller searched the
+printed text; Windows PowerShell 5.1 breaks printed lines at the window width, so a good restore was
+recorded as failed when the line was longer than the window. PowerShell 7 does not do that.
 A failure remains retryable on the next run; a refused target is also written as failed restore
 status, so an older successful record cannot hide the refusal.
 
@@ -69,6 +87,9 @@ Optional alternate (needs a role with `CREATEDB`, via env `CIP_PG_ADMIN_URL`): c
 `scripts/ops/nightly_backup_cip.ps1` runs `backup_cip.ps1`, checks the dump with `pg_restore --list`, prunes old dumps, and every 7 days restores the new dump into a disposable database with `restore_cip_smoke.ps1`.
 
 - **Where:** dumps go to `%LOCALAPPDATA%\CIP\backups\cip_YYYYMMDD_HHMMSS.dump`. The log is `nightly_backup.log` in the same folder.
+- **Disk space:** before the dump, free space must cover the newest dump plus 5 GB (`-FreeSpaceMarginGB`). If not, the run is recorded as failed with the figures, no dump is made and nothing is deleted.
+- **Time limit:** two hours. On 29 Dec 2026 a dump of 4.1 GB took 7 min 6 s and the restore 8 min 2 s, 15 min 8 s in all, so the limit is about eight times the run.
+- **Laptop:** the task starts and keeps running on battery, and starts as soon as it can after a missed time.
 - **Retention:** the newest 14 daily dumps, plus the newest dump of each of the newest 8 ISO weeks. Only files with that exact name are ever deleted, and the newest dump is always kept. Change this with `-KeepDaily` and `-KeepWeekly`.
 - **Failure visibility:**
   - `last_backup.json` and `last_restore.json` in that folder;
@@ -80,8 +101,8 @@ Optional alternate (needs a role with `CREATEDB`, via env `CIP_PG_ADMIN_URL`): c
 One-time operator setup (Warren; not done by agents):
 
 ```powershell
-[Environment]::SetEnvironmentVariable('CIP_BACKUP_DATABASE_URL', 'postgresql://<user>:<password>@127.0.0.1:5432/cip', 'User')
-[Environment]::SetEnvironmentVariable('CIP_RESTORE_SMOKE_URL', 'postgresql://<user>:<password>@127.0.0.1:5432/<disposable db>', 'User')
+[Environment]::SetEnvironmentVariable('CIP_BACKUP_DATABASE_URL', 'postgresql://cip_backup:<password>@127.0.0.1:5432/cip', 'User')
+[Environment]::SetEnvironmentVariable('CIP_RESTORE_SMOKE_URL', 'postgresql://cip_backup:<password>@127.0.0.1:5432/cip_restore_smoke', 'User')
 .\scripts\ops\install_backup_task.ps1            # prints the task
 .\scripts\ops\install_backup_task.ps1 -Register  # creates "CIP nightly backup", daily 02:30
 ```
@@ -104,8 +125,12 @@ If the API does not run as the same Windows user, set `CIP_OPS_STATE_DIR` to the
 
 ## Review regression checks (no database)
 
-- Pester: `Invoke-Pester .\scripts\ops\nightly_backup_cip.Tests.ps1` and
-  `Invoke-Pester .\scripts\ops\restore_cip_smoke.Tests.ps1`. The added restore tests mock
+- Pester, in Windows PowerShell 5.1 (`powershell.exe`), the shell of the task:
+  `Invoke-Pester .\scripts\ops\nightly_backup_cip.Tests.ps1`,
+  `Invoke-Pester .\scripts\ops\restore_cip_smoke.Tests.ps1` and
+  `Invoke-Pester .\scripts\ops\nightly_backup_run.Tests.ps1`. The last one runs the whole nightly script
+  in windows of 80 and 120 characters with stand-ins for the PostgreSQL programs. 30 Dec 2026: 49, 32
+  and 13 passed. The added restore tests mock
   native commands and filesystem probes; they exercise identity mismatches and failures at
   every native step without restoring anything.
 - Pytest: `tests/unit/test_ops_health.py` covers missing, pending, untracked and stale/future

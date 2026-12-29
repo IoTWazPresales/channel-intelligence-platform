@@ -20,6 +20,7 @@ param(
     [int]$KeepDaily = 14,
     [int]$KeepWeekly = 8,
     [int]$RestoreEveryDays = 7,
+    [double]$FreeSpaceMarginGB = 5,
     [string]$PgBin = 'C:\Program Files\PostgreSQL\18\bin',
     [switch]$NoRestore,
     [switch]$PlanOnly
@@ -35,7 +36,7 @@ $restoreStatus = Join-Path $OutDir 'last_restore.json'
 
 function Write-Log {
     param([string]$Msg)
-    $line = '{0} {1}' -f (Get-Date).ToString('s'), $Msg
+    $line = '{0} {1}' -f (Get-Date).ToString('s'), (Hide-Password $Msg)
     Write-Host $line
     [System.IO.File]::AppendAllText($logFile, $line + "`r`n", $enc)
 }
@@ -59,6 +60,7 @@ if ($PlanOnly) {
     Write-Host "  1. backup_cip.ps1 -> $OutDir, then pg_restore --list must read the dump"
     $wouldDelete = Select-DumpsToDelete -Names $existing -KeepDaily $KeepDaily -KeepWeekly $KeepWeekly
     Write-Host "  2. retention: keep $KeepDaily daily + $KeepWeekly weekly; of $($existing.Count) dumps now, would delete $(@($wouldDelete).Count): $(@($wouldDelete) -join ', ')"
+    Write-Host "     the dump starts only when free disk space covers the newest dump plus $FreeSpaceMarginGB GB"
     $due = Test-RestoreDue (Read-Json $restoreStatus) (Get-Date) $RestoreEveryDays
     Write-Host "  3. disposable restore due: $due (every $RestoreEveryDays days; target from `$env:$RestoreTargetUrlEnv, set: $([bool][Environment]::GetEnvironmentVariable($RestoreTargetUrlEnv)))"
     exit 0
@@ -72,9 +74,16 @@ $exitCode = 0
 try {
     $url = [Environment]::GetEnvironmentVariable($DatabaseUrlEnv)
     if ([string]::IsNullOrWhiteSpace($url)) { throw "environment variable $DatabaseUrlEnv is not set" }
+    # Before the dump, so a full disk is a plain recorded failure and not a broken dump file.
+    $free = Get-FreeBytes $OutDir
+    $newest = @($existing | Where-Object { Get-DumpStamp $_ } | Sort-Object -Descending | Select-Object -First 1)
+    $newestBytes = if ($newest.Count) { (Get-Item -LiteralPath (Join-Path $OutDir $newest[0])).Length } else { 0 }
+    if ($null -eq $free) { Write-Log "free disk space of $OutDir could not be read; the backup goes on" }
+    elseif ($full = Get-FreeSpaceRefusal -FreeBytes $free -NewestDumpBytes $newestBytes -MarginGB $FreeSpaceMarginGB) { throw $full }
     Write-Log 'backup start'
-    $out = & (Join-Path $PSScriptRoot 'backup_cip.ps1') -DatabaseUrl $url -OutDir $OutDir -PgBin $PgBin 6>&1 | Out-String
-    $dump = ($out -split "`r?`n" | Where-Object { $_ -match '\.dump\s*$' } | Select-Object -Last 1).Trim()
+    $out = & (Join-Path $PSScriptRoot 'backup_cip.ps1') -DatabaseUrl $url -OutDir $OutDir -PgBin $PgBin
+    $made = Get-ScriptResult -Output $out -Kind 'cip-backup'
+    $dump = if ($made) { $made.Path } else { $null }
     if (-not $dump -or -not (Test-Path -LiteralPath $dump)) { throw 'backup_cip.ps1 did not report a dump file' }
     $record.path = $dump
     $record.bytes = (Get-Item -LiteralPath $dump).Length
@@ -94,7 +103,7 @@ try {
     $record.result = 'ok'
     Write-Log "backup ok $dump bytes=$($record.bytes) pruned=$(@($record.pruned).Count)"
 } catch {
-    $record.error = "$_"
+    $record.error = Hide-Password "$_"
     $exitCode = 1
     Write-Log "BACKUP FAILED: $_"
 }
@@ -121,18 +130,18 @@ if ($record.result -eq 'ok' -and -not $NoRestore) {
         $r = [ordered]@{ result = 'failed'; started = (Get-Date).ToString('s'); finished = $null; dump = $record.path; detail = $null }
         try {
             Write-Log 'disposable restore start'
-            # Review fix: good only with exit code 0 AND the marker for the expected database. The helper
-            # ends with an explicit exit 0 on success and throws on any failed native step, so a missing
-            # or non-zero code means the restore did not complete.
+            # Review fix: good only with exit code 0 AND a complete result for the expected database. The
+            # helper ends with an explicit exit 0 on success and throws on any failed native step, so a
+            # missing or non-zero code means the restore did not complete.
             $global:LASTEXITCODE = $null
-            $rout = & (Join-Path $PSScriptRoot 'restore_cip_smoke.ps1') -DumpPath $record.path -TargetUrl $target -SourceUrl $url -PgBin $PgBin 6>&1 | Out-String
+            $rout = & (Join-Path $PSScriptRoot 'restore_cip_smoke.ps1') -DumpPath $record.path -TargetUrl $target -SourceUrl $url -PgBin $PgBin
             $smokeExit = $LASTEXITCODE
             $ok = Test-RestoreSmokeResult -ExitCode $smokeExit -Output $rout -ExpectedDatabase (Get-EffectiveDatabaseName $target)
-            if (-not $ok) { throw "restore_cip_smoke.ps1 did not succeed (exit code '$smokeExit'; RESTORE_SMOKE_OK for the target database was not printed)" }
+            if (-not $ok) { throw "restore_cip_smoke.ps1 did not succeed (exit code '$smokeExit'; it returned no complete result for the target database)" }
             $r.detail = $ok; $r.result = 'ok'
             Write-Log "restore ok: $($r.detail)"
         } catch {
-            $r.detail = "$_"; $exitCode = 1
+            $r.detail = Hide-Password "$_"; $exitCode = 1
             Write-Log "RESTORE FAILED: $_"
         }
         $r.finished = (Get-Date).ToString('s')

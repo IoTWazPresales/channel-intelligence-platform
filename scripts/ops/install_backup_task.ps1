@@ -10,6 +10,7 @@ param(
     [switch]$Register
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'nightly_backup_lib.ps1')
 $script = (Resolve-Path (Join-Path $PSScriptRoot 'nightly_backup_cip.ps1')).Path
 $taskArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $script
 
@@ -21,6 +22,6 @@ if (-not $Register) { Write-Host 'Not registered (pass -Register).'; exit 0 }
 
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArgs
 $trigger = New-ScheduledTaskTrigger -Daily -At $At
-$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
+$settings = New-BackupTaskSettings
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Description 'CIP nightly backup, retention and periodic disposable restore (scripts/ops/nightly_backup_cip.ps1)' -Force | Out-Null
 Write-Host "Registered '$TaskName'. Check: Get-ScheduledTaskInfo -TaskName '$TaskName'"

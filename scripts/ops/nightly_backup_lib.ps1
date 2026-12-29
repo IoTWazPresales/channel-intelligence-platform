@@ -81,6 +81,8 @@ function Get-PgUrlParts {
     $authority = $rest.Substring(0, $slash)
     $path = $rest.Substring($slash + 1)
     if (($authority.Length - $authority.Replace('@', '').Length) -gt 1) { $r.Reason = 'the URL has more than one @ in its authority'; return $r }
+    # libpq repeats a token it cannot decode in its error text, and that token holds the password.
+    if ($authority -match '%(?![0-9A-Fa-f]{2})|%00') { $r.Reason = 'the user name or password has a % that is not followed by two hex digits'; return $r }
     $hostPort = $authority.Substring($authority.LastIndexOf('@') + 1)
     if ($hostPort -notmatch '^(?:[A-Za-z0-9_.-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?$') {
         $r.Reason = 'the URL host or port is not a plain single connection target'; return $r
@@ -155,15 +157,96 @@ function Test-DisposableRestoreTarget {
     return ($null -eq (Get-RestoreTargetRefusal -TargetUrl $TargetUrl -SourceUrl $SourceUrl))
 }
 
+# backup_cip.ps1 and restore_cip_smoke.ps1 return their result as an object with a Kind, beside whatever
+# they print. Windows PowerShell 5.1 breaks captured text at the width of the window (80, or 120 without
+# one), so a long printed line cannot be read back reliably.
+function Get-ScriptResult {
+    # The one result object of -Kind among everything a script returned; $null when there is none or more.
+    param([object[]]$Output, [string]$Kind)
+    $found = @(@($Output) | Where-Object { $_ -is [psobject] -and $_.PSObject.Properties['Kind'] -and $_.Kind -eq $Kind })
+    if ($found.Count -ne 1) { return $null }
+    return $found[0]
+}
+
 function Test-RestoreSmokeResult {
-    # Both exit zero and a complete marker for the expected target are required.
-    param($ExitCode, [string]$Output, [string]$ExpectedDatabase)
+    # Both exit zero and a complete result for the expected target are required. Returns a summary line.
+    param($ExitCode, [object[]]$Output, [string]$ExpectedDatabase)
     if ($null -eq $ExitCode -or $ExitCode -ne 0) { return $null }
-    if ([string]::IsNullOrWhiteSpace($Output) -or [string]::IsNullOrWhiteSpace($ExpectedDatabase)) { return $null }
-    foreach ($line in ($Output -split "\r?\n")) {
-        if ($line -match '^RESTORE_SMOKE_OK database=(\S+) dim_product=\d+ import_job=\d+ alembic=\S+ live_cip_dim_product=\d+\s*$') {
-            if ($matches[1].ToLowerInvariant() -eq $ExpectedDatabase.ToLowerInvariant()) { return $line.Trim() }
-        }
+    if ([string]::IsNullOrWhiteSpace($ExpectedDatabase)) { return $null }
+    $r = Get-ScriptResult -Output $Output -Kind 'cip-restore-smoke'
+    if ($null -eq $r) { return $null }
+    $counts = @('Tables', 'SourceTables', 'DimProduct', 'SourceDimProduct', 'ImportJob', 'CporCase', 'SourceCporCase', 'PaymentEvidence', 'SourcePaymentEvidence')
+    foreach ($name in $counts) {
+        $p = $r.PSObject.Properties[$name]
+        if (-not $p -or $p.Value -isnot [long] -or $p.Value -lt 0) { return $null }
     }
-    return $null
+    if (-not $r.PSObject.Properties['Alembic'] -or "$($r.Alembic)" -notmatch '^\S+$') { return $null }
+    if (-not $r.PSObject.Properties['Database'] -or "$($r.Database)" -ne $ExpectedDatabase) { return $null }
+    $line = "database=$($r.Database) alembic=$($r.Alembic) tables=$($r.Tables)/$($r.SourceTables) dim_product=$($r.DimProduct)/$($r.SourceDimProduct) import_job=$($r.ImportJob) cpor_case=$($r.CporCase)/$($r.SourceCporCase) cpor_payment_evidence=$($r.PaymentEvidence)/$($r.SourcePaymentEvidence) (copy/source)"
+    foreach ($note in @($r.Notes)) { if ($note) { $line += "; NOTE: $note" } }
+    return $line
+}
+
+function ConvertTo-TableMap {
+    # 'a:1,b:0' (table:has rows) -> @{ a = $true; b = $false }. Throws on anything else.
+    param([string]$Text, [string]$What)
+    $map = @{}
+    foreach ($item in ($Text -split ',')) {
+        if ($item -notmatch '^([^:,]+):([01])$') { throw "$What returned text that is not a table list." }
+        $map[$matches[1]] = ($matches[2] -eq '1')
+    }
+    return $map
+}
+
+function Compare-RestoredTables {
+    # A table that has rows in the source and is missing or empty in the copy is a failure. Any other
+    # difference is a note: the source can change after the dump.
+    param([hashtable]$Source, [hashtable]$Copy)
+    $missing = @(); $empty = @(); $notes = @()
+    foreach ($t in ($Source.Keys | Sort-Object)) {
+        if (-not $Source[$t]) { continue }
+        if (-not $Copy.ContainsKey($t)) { $missing += $t } elseif (-not $Copy[$t]) { $empty += $t }
+    }
+    $failures = @()
+    if ($missing.Count) { $failures += "missing from the copy, with rows in the source: $($missing -join ', ')" }
+    if ($empty.Count) { $failures += "empty in the copy, with rows in the source: $($empty -join ', ')" }
+    if ($Source.Count -ne $Copy.Count) { $notes += "the copy has $($Copy.Count) tables, the source $($Source.Count)" }
+    return [pscustomobject]@{ Failures = $failures; Notes = $notes }
+}
+
+function Get-PgDisplayName {
+    # What may be printed about a connection: the database and the server, never the user or password.
+    param([string]$Url)
+    $p = Get-PgUrlParts $Url
+    if (-not $p.Ok) { return 'a database whose URL is not supported' }
+    return "database $($p.Database) on $($p.HostPort)"
+}
+
+function Hide-Password {
+    # Text safe to log: the password of any connection URL or password= setting in it is replaced.
+    param([string]$Text)
+    $t = [regex]::Replace("$Text", '(?i)(postgres(?:ql)?://[^:/@\s]*):\S*@', '$1:***@')
+    return [regex]::Replace($t, "(?i)(password\s*=\s*)('[^']*'|[^\s&;]+)", '$1***')
+}
+
+function Get-FreeBytes {
+    # Free bytes for the current user on the drive of -Path, or $null when it cannot be read (a network path).
+    param([string]$Path)
+    try { return ([System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($Path)))).AvailableFreeSpace } catch { return $null }
+}
+
+function Get-FreeSpaceRefusal {
+    # $null when the next dump fits: free space must cover the newest dump plus the margin.
+    param([long]$FreeBytes, [long]$NewestDumpBytes, [double]$MarginGB)
+    $needed = $NewestDumpBytes + [long]($MarginGB * 1GB)
+    if ($FreeBytes -ge $needed) { return $null }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $gb = { param($b) ($b / 1GB).ToString('0.0', $inv) + ' GB' }
+    return "Not enough free disk space for the backup: $(& $gb $FreeBytes) free, $(& $gb $needed) needed (the newest dump is $(& $gb $NewestDumpBytes), plus $(& $gb ([long]($MarginGB * 1GB))) margin). No dump was made and nothing was deleted."
+}
+
+function New-BackupTaskSettings {
+    # Starts and keeps running on battery, and starts as soon as possible after a missed time. Two hours
+    # is about eight times the run of 2026-12-29 (dump 4.1 GB in 7 minutes, restore in 8).
+    return New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
 }
