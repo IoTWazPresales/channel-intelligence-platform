@@ -311,17 +311,18 @@ def _voided_line_json(line: CporCaseLine, product: DimProduct | None, customer_n
     }
 
 
-def _import_review(session: Session, case: CporCase) -> list[str]:
-    """What the last historical import asked a person to look at on this case."""
+def _import_review(session: Session, case: CporCase) -> tuple[list[str], bool]:
+    """What the last historical import says about this case, and whether a person has to decide on it."""
     if getattr(case, "origin", None) != "historical_import" or cases_with_hidden_lines(session, [case.id]):
-        return []
+        return [], False
     payload = session.scalar(
         select(CporCaseEvent.payload_json)
         .where(CporCaseEvent.case_id == case.id, CporCaseEvent.event_type == "historical_import")
         .order_by(CporCaseEvent.id.desc())
         .limit(1)
     )
-    return list((payload or {}).get("review") or [])
+    notes = list((payload or {}).get("review") or [])
+    return notes, bool(set(notes) - set((payload or {}).get("information") or []))
 
 
 def _case_json(
@@ -589,7 +590,7 @@ def _case_detail(session: Session, case: CporCase) -> dict[str, Any]:
             ),
             evidence_basis=basis,
         )
-        out["import_review"] = _import_review(session, case)
+        out["import_review"], out["import_review_decide"] = _import_review(session, case)
         return out
 
 

@@ -1,4 +1,4 @@
-"""Loaded, ready or held: where each case of a historical job stands, and what loaded cases need a look.
+"""Loaded, to update, ready or held: where each case of a historical job stands, and what loaded cases need a look.
 
 Notes are grouped by reason, so a person reads one line per reason and not every case. A reason is
 either a decision for a person or information only.
@@ -43,6 +43,7 @@ REASONS: dict[str, Reason] = {
         "Cancelled rows next to live rows count as the file has them",
         "Should cancelled rows count in the case? If not, void those lines.",
     ),
+    "ended_without_result": Reason("Ended rows without a result do not keep the case open"),
     "separate_lines": Reason("Rows with different figures are each their own line"),
     "several_customers": Reason("The case covers more than one customer. Each line has its own"),
     "rates_differ": Reason("The rows give different exchange rates. Each line keeps its own"),
@@ -55,8 +56,9 @@ REASONS: dict[str, Reason] = {
 
 
 def sort_cases(job_apply: dict[str, Any], checks: dict[str, CaseCheck]) -> dict[str, list[str]]:
-    """``loaded``: in CIP as these rows give it. ``ready``: would load now. ``held``: cannot load."""
-    out: dict[str, list[str]] = {"loaded": [], "ready": [], "held": []}
+    """``loaded``: in CIP as these rows give it. ``update``: loaded, and apply would settle it.
+    ``ready``: would load now. ``held``: cannot load."""
+    out: dict[str, list[str]] = {"loaded": [], "update": [], "ready": [], "held": []}
     held_then = job_apply.get("blocked_detail") or {}
     made_from = job_apply.get("loaded_cases")  # not saved by applies before 28 Dec 2026
     for code, check in checks.items():
@@ -65,7 +67,8 @@ def sort_cases(job_apply: dict[str, Any], checks: dict[str, CaseCheck]) -> dict[
             loaded = made_from.get(code) == fingerprint(check)
         else:
             loaded = in_cip and code not in held_then
-        out["held" if check.blockers else "loaded" if loaded else "ready"].append(code)
+        in_step = "update" if check.becomes_settled else "loaded"
+        out["held" if check.blockers else in_step if loaded else "ready"].append(code)
     return out
 
 

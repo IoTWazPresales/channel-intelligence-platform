@@ -187,6 +187,14 @@ describe('PlanWorkspace approve / FX (N-0044, ported from CporCaseWorkspace)', (
     ).toBeInTheDocument();
   });
 
+  it('shows import notes without a decision as information', async () => {
+    detail = { ...baseCase, import_review: ['3 ended row(s) have no result.'], import_review_decide: false };
+    renderWorkspace();
+    const note = await screen.findByTestId('plan-import-review');
+    expect(note).toHaveTextContent('About this imported case:3 ended row(s) have no result.');
+    expect(note).not.toHaveTextContent('Check this');
+  });
+
   it('shows a figure the imported file did not give as not in file, and what to check', async () => {
     detail = {
       ...baseCase,

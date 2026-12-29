@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from app.api.v1.endpoints import cpor_cases as cases_api
 from app.api.v1.endpoints import cpor_exports as exports_api
+from app.api.v1.endpoints import cpor_historical_import as import_api
 from app.core.my_accounts import request_account_view_ids, request_my_account_ids
 from app.models.budget_ledger import BudgetLedgerEntry
 from app.models.cpor import CporCase, CporCaseEvent, CporCaseLine
@@ -384,10 +385,10 @@ def test_loaded_ready_and_held_are_apart_and_checks_are_grouped(env):
     row = _row(env, 1)
     _row(env, 2, cost_basis=850, lifecycle_status="ended")
     _row(env, 3, case_code=env.code + "-H", window_end=D(2024, 1, 1))
-    assert _groups(env)[2] == {"loaded": [], "ready": [env.code], "held": [env.code + "-H"]}
+    assert _groups(env)[2] == {"loaded": [], "update": [], "ready": [env.code], "held": [env.code + "-H"]}
     _apply(env)
     applied, checks, stand = _groups(env)
-    assert stand == {"loaded": [env.code], "ready": [], "held": [env.code + "-H"]}
+    assert stand == {"loaded": [env.code], "update": [], "ready": [], "held": [env.code + "-H"]}
     groups = {g["reason"]: g for g in group_by_reason(env.db, applied, checks, stand["loaded"])}
     assert set(groups) == {"statuses_differ", "separate_lines"}
     assert groups["statuses_differ"]["decide"] and groups["separate_lines"]["decide"] is None
@@ -395,3 +396,101 @@ def test_loaded_ready_and_held_are_apart_and_checks_are_grouped(env):
     row.resolved_product_id = env.products[1]  # matched again: this case would load again
     env.db.flush()
     assert _groups(env)[2]["ready"] == [env.code]
+
+
+# --- ended rows without a result ------------------------------------------------------------------
+
+NO_RESULT = {"result_qty": 0, "ttl_result": 0, "ttl_result_usd": None}
+
+
+def _ended(env, n, **over):
+    return _row(env, n, lifecycle_status="ended", resolved_product_id=env.products[n - 1], **{**NO_RESULT, **over})
+
+
+def test_ended_rows_without_a_result_do_not_keep_a_settled_case_open(env):
+    rows = [_row(env, 1), _ended(env, 2), _ended(env, 3, result_qty=None, ttl_result=None)]
+    result = _apply(env)
+    assert _case(env).status == "settled"
+    assert [n.split(" have")[0] for n in result["review"][env.code]] == ["2 ended row(s)"]
+    assert _events(env)[-1].payload_json["status"]["ended_without_result"] == 2
+    assert [float(x.estimate_qty) for x in _lines(env)] == [10, 10, 10]
+    _same_as_file(result, rows)
+    with SimpleSession(env):
+        shown = cases_api.get_case(_case(env).id, user=USER)
+    assert shown["import_review"] == result["review"][env.code]
+    assert shown["import_review_decide"] is False  # information only: nothing to check on the case
+    assert _apply(env)["outcomes"]["unchanged"] == 1
+
+
+@pytest.mark.parametrize("result", [{"result_qty": 1}, {"ttl_result": 100}, {"ttl_result_usd": 5}])
+def test_an_ended_row_with_a_result_keeps_the_case_open(env, result):
+    _row(env, 1)
+    _ended(env, 2)
+    _ended(env, 3, **result)
+    review = _apply(env)["review"][env.code]
+    assert _case(env).status == "ended"
+    with SimpleSession(env):
+        assert cases_api.get_case(_case(env).id, user=USER)["import_review_decide"] is True
+    assert any("ended 1, settled 1" in n for n in review) and any(n.startswith("1 ended row(s)") for n in review)
+
+
+@pytest.mark.parametrize(("first", "expected"), [("ended", "ended"), ("cancelled", "ended"), ("draft", "draft")])
+def test_the_rule_needs_settled_rows_and_nothing_else_open(env, first, expected):
+    _row(env, 1, lifecycle_status=first, **NO_RESULT)
+    _ended(env, 2)
+    if first == "draft":
+        _row(env, 3, resolved_product_id=env.products[2])
+    _apply(env)
+    assert _case(env).status == expected
+
+
+def _loaded_before_the_rule(env):
+    """As the apply of 28 Dec left it: ended, with nothing said about the ended rows."""
+    _row(env, 1)
+    _ended(env, 2)
+    _apply(env)
+    event = _events(env)[-1]
+    event.payload_json = {**event.payload_json, "status": {"file": "ended", "used": "ended", "kept": False}, "review": []}
+    _case(env).status = _case(env).workflow_status = "ended"
+    env.job.staged_metadata = {"cpor_historical": {"apply": {"applied_cases": 1}}}
+    env.db.flush()
+
+
+def test_a_loaded_case_is_ready_to_update_and_only_its_status_changes(env, monkeypatch):
+    _loaded_before_the_rule(env)
+    assert _groups(env)[2] == {"loaded": [], "update": [env.code], "ready": [], "held": []}
+    env.job.stage = "loaded"
+    env.db.commit()
+    started = []
+    monkeypatch.setattr(import_api, "SessionLocal", env.session)
+    monkeypatch.setattr(import_api, "_dispatch_cpor_historical_apply", lambda j: (started.append(j) or True, None))
+    shown = import_api.historical_job_summary(env.job.id, _user=USER)
+    assert (shown["cases_loaded"], shown["cases_to_update"], shown["cases_ready"], shown["cases_blocked"]) == (0, 1, 0, 0)
+    assert shown["file_account"]["loaded"]["cases"] == 1
+    assert [g["reason"] for g in shown["loaded_checks"]] == ["ended_without_result"]
+    before = _figures(env)
+    asked = import_api.ApplyBody(confirm=True, revision=shown["revision"])
+    import_api.historical_apply(env.job.id, asked, user=USER)
+    assert started == [env.job.id]  # the apply is not refused as "nothing to load"
+    env.db.expire_all()
+    result = _apply(env)
+    assert result["outcomes"]["updated"] == 1 and _case(env).status == "settled"
+    assert _events(env)[-1].payload_json["changed"] == {"case": ["status", "workflow_status"], "lines": {}}
+    assert _figures(env) == before
+    assert _groups(env)[2]["loaded"] == [env.code]
+    asked.revision = import_api.historical_job_summary(env.job.id, _user=USER)["revision"]
+    with pytest.raises(HTTPException) as refused:
+        import_api.historical_apply(env.job.id, asked, user=USER)
+    assert refused.value.detail["error"] == "nothing_to_load"
+
+
+def test_a_status_a_person_set_stays_and_is_not_shown_as_an_update(env):
+    _loaded_before_the_rule(env)
+    case = _case(env)
+    env.db.add(CporCaseEvent(case_id=case.id, event_type="transition_cancel", actor="7", payload_json={"to": "cancelled"}))
+    case.status = case.workflow_status = "cancelled"
+    env.db.flush()
+    assert _groups(env)[2]["loaded"] == [env.code]
+    review = _apply(env)["review"][env.code]
+    assert _case(env).status == "cancelled"
+    assert any("The file says settled, but user 7" in n for n in review)

@@ -145,6 +145,8 @@ export type CporCaseDetail = {
   last_comment?: string | null;
   /** What the last historical import asked a person to check. */
   import_review?: string[];
+  /** False when none of the notes needs a decision. Missing on cases imported before 29 Dec 2026. */
+  import_review_decide?: boolean;
 };
 
 export type SupportBiasRead = {

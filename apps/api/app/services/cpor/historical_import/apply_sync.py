@@ -28,6 +28,7 @@ from app.services.commercial_tenant_profile import (
 )
 from app.services.cpor.historical_import import case_rules as rules
 from app.services.cpor.historical_import.case_rules import Note
+from app.services.cpor.historical_import.case_reasons import REASONS
 from app.services.cpor.historical_import.case_state import (
     IMPORT_EVENT,
     CaseCheck,
@@ -257,7 +258,8 @@ def _apply_one_case(
     channel = require_channel(tenant, (head.channel or "").strip() or None)
     plans = rules.build_line_plans(check.rows, tenant_vat_rate=configured_vat_rate_pct(tenant))
 
-    file_status = rules.decide_status(check.all_rows).status
+    decision = rules.decide_status(check.all_rows)
+    file_status = decision.status
     if file_status is None:
         raise ValueError("status_unknown")
     kept_status = existing is not None and history.person_status is not None
@@ -386,10 +388,13 @@ def _apply_one_case(
                             "file": file_status,
                             "used": status,
                             "kept": kept_status,
+                            "ended_without_result": decision.ended_without_result,
                             "person_event_id": history.person_status.id if history.person_status else None,
                         },
                         "rate": {"file": rates, "used": rate},
                         "review": review,
+                        # The notes nobody has to decide on: the case page shows them as information.
+                        "information": [n for n in review if REASONS[n.reason].decide is None],
                         "changed": {"case": case_changes, "lines": line_changes},
                         # Old values, enough to put the case back. A created case had none.
                         "before": {"case": before_case, "lines": before_lines},

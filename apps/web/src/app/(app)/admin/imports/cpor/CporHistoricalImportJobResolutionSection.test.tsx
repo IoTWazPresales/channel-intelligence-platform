@@ -9,7 +9,12 @@ import { stewardWriteAccess, useStewardWriteAccess } from '@/features/shell/stew
 import { CporCandidateStewardDrawer } from './CporCandidateStewardDrawer';
 import { fetchCporHistoricalCandidates, fetchCporHistoricalSummary } from './cporHistoricalImportApi';
 import { CporHistoricalImportJobResolutionSection } from './CporHistoricalImportJobResolutionSection';
-import type { CporHistoricalCandidate, CporPlanClass } from './cporHistoricalSteward.config';
+import {
+  describeApply,
+  type CporHistoricalCandidate,
+  type CporHistoricalSummary,
+  type CporPlanClass,
+} from './cporHistoricalSteward.config';
 import { CPOR_HISTORICAL_ENGINE_CONFIG } from './cporHistoricalSteward.engineConfig';
 
 const PRODUCT_CANDIDATES: CporHistoricalCandidate[] = [
@@ -194,7 +199,7 @@ describe('CporHistoricalImportJobResolutionSection', () => {
     vi.clearAllMocks();
     vi.mocked(fetchCporHistoricalSummary).mockResolvedValueOnce({
       id: 42, stage: 'validated', status: 'completed', file_name: 'test.xlsx',
-      staging_count: 12, cases_loaded: 1045, cases_ready: 0, cases_blocked: 1, unresolved_counts: {},
+      staging_count: 12, cases_loaded: 1045, cases_to_update: 392, cases_ready: 0, cases_blocked: 1, unresolved_counts: {},
       case_blockers: { previous_product_mapping: ['CASE1'], edited_in_cip: ['CASE2'] },
       held_notes: { CASE2: ['A person changed this case.'] },
       loaded_checks: [
@@ -209,6 +214,7 @@ describe('CporHistoricalImportJobResolutionSection', () => {
     wrap(<CporHistoricalImportJobResolutionSection importJobId={42} />);
     expect(await screen.findByText('CASE2: A person changed this case.')).toBeInTheDocument();
     expect(screen.getByTestId('cpor-cases-loaded')).toHaveTextContent('1,045');
+    expect(screen.getByTestId('cpor-cases-update')).toHaveTextContent('392');
     expect(screen.getByTestId('cpor-cases-ready')).toHaveTextContent('0');
     expect(screen.getByTestId('cpor-check-statuses_differ')).toHaveTextContent('Needs a decision');
     expect(screen.getByTestId('cpor-check-rates_differ')).toHaveTextContent('Information only');
@@ -220,6 +226,16 @@ describe('CporHistoricalImportJobResolutionSection', () => {
       '/api/v1/cpor/historical-import/jobs/42/map-token',
       { entity: 'product', token: 'MA', dim_id: 34, previous_product: { product_id: 34, row_count: 3 } },
     ));
+  });
+
+  it('says what apply would do', () => {
+    const base = { cases_blocked: 7 } as CporHistoricalSummary;
+    expect(describeApply({ ...base, cases_ready: 0 })).toEqual({ count: 0, button: 'Nothing to apply', text: '' });
+    expect(describeApply({ ...base, cases_ready: 3 }).button).toBe('Apply 3 ready case(s)');
+    expect(describeApply({ ...base, cases_ready: 0, cases_to_update: 2 }).button).toBe('Update 2 case(s)');
+    const both = describeApply({ ...base, cases_ready: 3, cases_to_update: 2 });
+    expect(both.button).toBe('Apply 3 ready case(s) and update 2');
+    expect(both.text).toContain('2 loaded case(s) become settled');
   });
 
   it('renders entity tabs when jobId is set', async () => {

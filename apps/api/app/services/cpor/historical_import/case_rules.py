@@ -137,7 +137,9 @@ def row_label(row: Any) -> str:
 @dataclass(frozen=True)
 class StatusDecision:
     status: str | None  # None: no row gives a status that can be used
-    counts: dict[str, int]
+    counts: dict[str, int]  # the rows that count for the status
+    #: Ended rows without a result, next to settled rows. They do not keep the case open.
+    ended_without_result: int = 0
 
     @property
     def differs(self) -> bool:
@@ -147,19 +149,31 @@ class StatusDecision:
         return ", ".join(f"{name} {n}" for name, n in self.counts.items())
 
 
+def has_result(row: Any) -> bool:
+    """A result quantity or a result amount. Blank and zero are both no result."""
+    return any(number(get(row, name)) for name in ("result_qty", "ttl_result", "ttl_result_usd"))
+
+
 def decide_status(rows: Iterable[Any]) -> StatusDecision:
     """All rows of the case, also the ones that are not loaded.
 
     Same everywhere: that status. Different: the least finished. Cancelled only when every row
-    is cancelled.
+    is cancelled. Next to settled rows, an ended row without a result has nothing left to pay, so it
+    does not count.
     """
+    rows = list(rows)
     seen = Counter((text_or_none(get(r, "lifecycle_status")) or "unknown") for r in rows)
+    idle = 0
+    if seen["settled"]:
+        idle = sum(get(r, "lifecycle_status") == "ended" and not has_result(r) for r in rows)
+        seen["ended"] -= idle
+    seen = +seen  # without the names that have no row
     ranked = sorted(seen, key=lambda s: (STATUS_ORDER.index(s) if s in STATUS_ORDER else 99, s))
     counts = {s: seen[s] for s in ranked}
     live = [s for s in ranked if s in STATUS_ORDER]
     if live:
-        return StatusDecision(live[0], counts)
-    return StatusDecision(CANCELLED if set(seen) == {CANCELLED} else None, counts)
+        return StatusDecision(live[0], counts, idle)
+    return StatusDecision(CANCELLED if set(seen) == {CANCELLED} else None, counts, idle)
 
 
 # --- exchange rate -----------------------------------------------------------

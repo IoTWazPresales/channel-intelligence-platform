@@ -274,12 +274,31 @@ export type CporHistoricalSummary = {
   plan_class_counts?: Partial<
     Record<CporEntityTabId, Partial<Record<CporPlanClass, number>>>
   >;
-  /** Every case is in one of three: in CIP already, would load now, cannot load. */
+  /** Every case is in one: in CIP already, in CIP and apply settles it, would load now, cannot load. */
   cases_loaded?: number;
+  cases_to_update?: number;
   cases_ready: number;
   cases_blocked: number;
   cpor_historical?: Record<string, unknown>;
 };
+
+/** What Apply would do now, in words for the button and the dialog. */
+export function describeApply(summary: CporHistoricalSummary) {
+  const ready = summary.cases_ready;
+  const update = summary.cases_to_update ?? 0;
+  return {
+    count: ready + update,
+    button: !ready && !update
+      ? 'Nothing to apply'
+      : !ready
+        ? `Update ${update} case(s)`
+        : `Apply ${ready} ready case(s)${update ? ` and update ${update}` : ''}`,
+    text: [
+      ready ? `${ready} ready case(s) are written as historical cases.` : '',
+      update ? `${update} loaded case(s) become settled, because their ended rows have no result. Their figures do not change.` : '',
+    ].filter(Boolean).join(' '),
+  };
+}
 
 export type CporCandidateSuggestion = {
   dim_id: number;

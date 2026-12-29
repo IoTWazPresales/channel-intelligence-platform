@@ -13,16 +13,17 @@ const SHOWN = 100;
 
 const GROUPS = [
   { id: 'loaded', label: 'Loaded', help: 'In CIP already' },
+  { id: 'update', label: 'Loaded, ready to update', help: 'Apply sets these to settled' },
   { id: 'ready', label: 'Ready, not loaded yet', help: 'Apply loads these' },
   { id: 'held', label: 'Held', help: 'Cannot load yet' },
 ] as const;
 
-/** Every case of the file is in one of the three. */
+/** Every case of the file is in one of these. */
 export function CporCaseGroups({ summary }: { summary: CporHistoricalSummary }) {
-  const count = { loaded: summary.cases_loaded ?? 0, ready: summary.cases_ready, held: summary.cases_blocked };
+  const count = { loaded: summary.cases_loaded ?? 0, update: summary.cases_to_update ?? 0, ready: summary.cases_ready, held: summary.cases_blocked };
   return (
     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={{ xs: 1, sm: 4 }} data-testid="cpor-case-groups" sx={{ mb: 1 }}>
-      {GROUPS.map((g) => (
+      {GROUPS.filter((g) => g.id !== 'update' || count.update > 0).map((g) => (
         <Box key={g.id} data-testid={`cpor-cases-${g.id}`}>
           <Typography variant="body2">{g.label}</Typography>
           <Typography variant="h6" component="p">{count[g.id].toLocaleString('en-US')}</Typography>

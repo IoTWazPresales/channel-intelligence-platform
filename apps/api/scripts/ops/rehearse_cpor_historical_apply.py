@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import sys
@@ -265,9 +266,20 @@ def main() -> int:
         totals = {}
         for f in TOTALS:
             file_total = sum((r[f] or Decimal(0) for r in staged if r["case_code"].strip() in applied and not r["skip_apply"]), Decimal(0))
-            loaded = sum((x[f] or Decimal(0) for i, x in after_lines.items() if x["case_id"] in ids_applied and i not in surplus), Decimal(0))
+            loaded = sum((x[f] or Decimal(0) for i, x in after_lines.items() if x["case_id"] in ids_applied and i not in surplus and not x["voided_at"]), Decimal(0))
             totals[f] = {"file": float(file_total), "loaded": float(loaded), "difference": float(loaded - file_total)}
             print(f"  {f:16} file {file_total:>18,.4f}  loaded {loaded:>18,.4f}  difference {loaded - file_total}")
+
+        # Every figure of every line, to compare two rehearsals: ids and times differ, nothing else may.
+        code_of = {v["id"]: c for c, v in after.items()}
+        skip = {"id", "case_id", "created_at", "updated_at"}
+        figures = sorted(
+            json.dumps([code_of[x["case_id"]], {k: plain(v) for k, v in x.items() if k not in skip}], sort_keys=True)
+            for x in after_lines.values()
+        )
+        lines_digest = hashlib.sha256("\n".join(figures).encode()).hexdigest()
+        statuses = {c: v["status"] for c, v in sorted(after.items())}
+        print(f"{len(figures)} lines after the apply, digest {lines_digest[:16]}")
 
         # --- can the event put every changed case back? ---
         ev = table("cpor_case_event")
@@ -333,6 +345,7 @@ def main() -> int:
             held_before=held_before,
             loaded_lines_changed=moved,
             rows=live_count, runs=runs, second_run_identical=same, totals=totals, unrestorable=bad,
+            lines_digest=lines_digest, statuses=statuses,
             changes=changes, live_held=live_held, held_difference=differ,
         )
         (out / "rehearsal.json").write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")

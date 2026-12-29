@@ -528,8 +528,8 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
       ) : null}
 
       {data.import_review?.length ? (
-        <Alert severity="warning" data-testid="plan-import-review">
-          Check this imported case:
+        <Alert severity={data.import_review_decide === false ? 'info' : 'warning'} data-testid="plan-import-review">
+          {data.import_review_decide === false ? 'About this imported case:' : 'Check this imported case:'}
           <Stack component="ul" sx={{ pl: 2, m: 0 }}>
             {data.import_review.map((note) => (
               <Typography component="li" variant="body2" key={note}>

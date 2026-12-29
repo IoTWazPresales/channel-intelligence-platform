@@ -99,6 +99,20 @@ class CaseCheck:
     notes: list[str]  # plain reasons for the held case
     review: list[str]  # loaded, but a person should look
     ignored: list[Any] = field(default_factory=list)  # rows a person left out
+    file_status: rules.StatusDecision | None = None
+
+    @property
+    def becomes_settled(self) -> bool:
+        """In CIP and still open, only because of ended rows without a result. Apply settles it."""
+        case, status = self.history.case, self.file_status
+        return (
+            case is not None
+            and self.history.person_status is None
+            and status is not None
+            and status.ended_without_result > 0
+            and status.status == "settled"
+            and case.status != "settled"
+        )
 
 
 def _person(e: CporCaseEvent) -> str:
@@ -140,6 +154,12 @@ def review_notes(
         add(
             "statuses_differ",
             f"The rows give different statuses ({status.describe()}). The least finished is {status.status}.",
+        )
+    if n := status.ended_without_result:
+        add(
+            "ended_without_result",
+            f"{n} ended row(s) have no result quantity and no result amount, so they do not keep the case open. "
+            f"By the file the case is {status.status}.",
         )
     if history.person_status is not None and case is not None and case.status != status.status:
         add(
@@ -243,11 +263,12 @@ def check_cases(
                 f"{_person(history.person_edit).capitalize()} changed this case in CIP after the last import. "
                 "The file does not replace those changes."
             )
-        if rules.decide_status(all_rows).status is None:
+        file_status = rules.decide_status(all_rows)
+        if file_status.status is None:
             blockers.add("status_unknown")
         out[code] = CaseCheck(
             code, rows, all_rows, history, sorted(blockers), notes,
-            review_notes(rows, all_rows, history, ignored), ignored,
+            review_notes(rows, all_rows, history, ignored), ignored, file_status,
         )
         if known is not None:
             known[code] = (seen, replace(out[code], history=CaseHistory()))

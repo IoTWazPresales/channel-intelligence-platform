@@ -46,6 +46,7 @@ import {
 } from './cporHistoricalImportApi';
 import {
   CPOR_HISTORICAL_STEWARD_CONFIG,
+  describeApply,
   invalidateCporHistoricalStewardQueries,
   type CporFileAccountData,
   type CporIgnoredCases,
@@ -598,7 +599,7 @@ export function CporImportFlow({
           {historical && historicalSummary.data ? (
             <Alert severity="info" data-testid="cpor-import-apply-summary">
               <CporCaseGroups summary={historicalSummary.data} />
-              {historicalSummary.data.cases_ready < 1 ? (
+              {describeApply(historicalSummary.data).count < 1 ? (
                 <Typography variant="body2" data-testid="cpor-nothing-to-load">
                   Nothing is left to load{historicalSummary.data.cases_blocked ? '. Resolve the held cases to load them.' : '.'}
                 </Typography>
@@ -679,7 +680,9 @@ export function CporImportFlow({
                 jobRunning ||
                 apply.isPending ||
                 !jobValidated ||
-                (historical && (historicalSummary.isFetching || (historicalSummary.data?.cases_ready ?? 0) < 1))
+                (historical && (historicalSummary.isFetching ||
+                    !historicalSummary.data ||
+                    describeApply(historicalSummary.data).count < 1))
               }
               onClick={() => setApplyConfirmOpen(true)}
               data-testid="cpor-import-apply"
@@ -687,9 +690,7 @@ export function CporImportFlow({
               {historical
                 ? !historicalSummary.data
                   ? 'Apply'
-                  : historicalSummary.data.cases_ready < 1
-                    ? 'Nothing to apply'
-                    : `Apply ${historicalSummary.data.cases_ready} ready case(s)`
+                  : describeApply(historicalSummary.data).button
                 : 'Apply payment evidence'}
             </Button>
           </Stack>
@@ -699,7 +700,7 @@ export function CporImportFlow({
             <DialogContent>
               <Typography variant="body2">
                 {historical
-                  ? `${historicalSummary.data?.cases_ready ?? 0} ready case(s) are written as historical cases. Held cases stay held. A case created in CIP is never overwritten.${ignoredText}`
+                  ? `${historicalSummary.data ? describeApply(historicalSummary.data).text : ''} Held cases stay held. A case created in CIP is never overwritten.${ignoredText}`
                   : `${paymentSummary.data?.summary.row_count ?? 0} row(s) are written as payment evidence. Case status in the file is kept as evidence only.`}
               </Typography>
             </DialogContent>
