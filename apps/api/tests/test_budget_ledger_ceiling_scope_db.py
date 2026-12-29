@@ -1,8 +1,8 @@
 """Portfolio ceiling counts every product line. Listing stays on the caller's scope.
 
-cip_test only. One transaction, always rolled back. Migration 20261113_0062 is applied
-inside that transaction when the database does not have it yet, then rolled back, so
-cip is never written and cip_test is not left migrated.
+cip_test only. One transaction, always rolled back, on a private copy of the tables
+(tests/_private_schema.py), so no other test waits for it. Migration 20261113_0062 is
+applied to that copy, so cip is never written and cip_test is not left migrated.
 
 A planner scoped to one product line has two campaign commits of 600 on two lines.
 The tenant ceiling is 1000. The export gate must block, because the draw is 1200.
@@ -22,6 +22,7 @@ from fastapi import HTTPException
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
+from tests._private_schema import assert_shared_tables_unlocked, use_private_schema
 from tests._rls_role import engage_nonsuperuser_role, release_nonsuperuser_role
 
 _VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
@@ -90,6 +91,9 @@ def test_scoped_planner_export_blocks_on_tenant_ceiling(monkeypatch: pytest.Monk
             )
 
             m62 = _load(_M62)
+            use_private_schema(
+                conn, ["budget_ledger_entry", "dim_product", "cpor_case", "cpor_case_line"]
+            )
             ops_ctx = MigrationContext.configure(conn)
             with Operations.context(ops_ctx):
                 m62.downgrade()
@@ -203,6 +207,7 @@ def test_scoped_planner_export_blocks_on_tenant_ceiling(monkeypatch: pytest.Monk
                 assert under_scoped["money_over"] is False
             finally:
                 session.close()
+            assert_shared_tables_unlocked(conn)
         finally:
             release_nonsuperuser_role(conn, engaged)
             tx.rollback()

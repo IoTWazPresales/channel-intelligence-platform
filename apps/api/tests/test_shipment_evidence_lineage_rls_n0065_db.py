@@ -11,7 +11,8 @@ everyone. Warren's decision (2026-10-08): a row with no product inherits the lin
 identity's resolved observation; with none it is visible only to admins (open scope) and
 stewards; ``shipment_evidence_current`` picks the current row before row security applies.
 
-Fixture (one transaction, always rolled back; constraints relaxed inside it):
+Fixture (one transaction, always rolled back, on a private copy of the tables, so no other test
+waits for it; constraints relaxed inside it):
   products pA (line A), pB (line B)
   K1: older observation O1o with no product (line L1o, no product), newer O1n on pB (L1n on pB)
   K2: one observation O2 with no product (L2, no product): truly unresolved
@@ -32,6 +33,7 @@ from contextlib import contextmanager
 import pytest
 from sqlalchemy import create_engine, text
 
+from tests._private_schema import assert_shared_tables_unlocked, use_private_schema
 from tests._rls_role import engage_nonsuperuser_role, release_nonsuperuser_role
 from sqlalchemy.pool import NullPool
 
@@ -53,7 +55,7 @@ def _relax(conn, table: str) -> None:
     t = _q(table)
     for (name,) in conn.execute(
         text("select conname from pg_constraint where conrelid = cast(:t as regclass) and contype in ('f','c','x')"),
-        {"t": f"public.{t}"},
+        {"t": t},
     ).all():
         conn.execute(text(f"ALTER TABLE {t} DROP CONSTRAINT {_q(name)}"))
     for (name,) in conn.execute(
@@ -62,7 +64,7 @@ def _relax(conn, table: str) -> None:
                where a.attrelid = cast(:t as regclass) and a.attnum > 0 and not a.attisdropped
                  and a.attnotnull and a.attname <> 'id'"""
         ),
-        {"t": f"public.{t}"},
+        {"t": t},
     ).all():
         conn.execute(text(f"ALTER TABLE {t} ALTER COLUMN {_q(name)} DROP NOT NULL"))
     conn.execute(text(f"ALTER TABLE {t} DISABLE TRIGGER USER"))
@@ -112,6 +114,7 @@ def lineage():
     tx = conn.begin()
     engaged = False
     try:
+        use_private_schema(conn, ["dim_product", *TABLES])
         engaged = engage_nonsuperuser_role(conn)
         assert _applied(rev, "20261009_0026"), f"cip_test must have 0026 applied, is at {rev}"
         tag = uuid.uuid4().hex[:8]
@@ -166,6 +169,7 @@ def lineage():
             conn.execute(text(f"ALTER TABLE {_q(t)} FORCE ROW LEVEL SECURITY"))
         yield conn, lines, keys, {"shipment_evidence_observation": O, "shipment_evidence_line": L,
                                   "fact_inbound_shipment": inb}
+        assert_shared_tables_unlocked(conn)
     finally:
         release_nonsuperuser_role(conn, engaged)
         tx.rollback()
@@ -364,7 +368,7 @@ def test_view_refresh_keeps_the_current_pick(lineage) -> None:
         definition = conn.execute(text("select pg_get_viewdef('shipment_evidence_current'::regclass)")).scalar_one()
         assert "cip_sev_current_observation_ids" in definition
         assert "security_invoker=true" in str(conn.execute(text(
-            "select reloptions from pg_class where relname = 'shipment_evidence_current'")).scalar_one())
+            "select reloptions from pg_class where oid = 'shipment_evidence_current'::regclass")).scalar_one())
         planner_a = next(c for c in CASES if c[0] == "planner A")
         assert _measure(conn, lines, keys, fx, *planner_a[1:4]) == planner_a[4]
     finally:
@@ -404,6 +408,7 @@ def no_product():
     tx = conn.begin()
     engaged = False
     try:
+        use_private_schema(conn, ["dim_product", *NO_PRODUCT_TABLES])
         engaged = engage_nonsuperuser_role(conn)
         _require_0027(conn)
         tag = uuid.uuid4().hex[:8]
@@ -426,6 +431,7 @@ def no_product():
         for t in ("dim_product", *NO_PRODUCT_TABLES):
             conn.execute(text(f"ALTER TABLE {_q(t)} FORCE ROW LEVEL SECURITY"))
         yield conn, lines, fx
+        assert_shared_tables_unlocked(conn)
     finally:
         release_nonsuperuser_role(conn, engaged)
         tx.rollback()
@@ -533,7 +539,7 @@ def test_no_product_insert_check_unchanged_returning_fails_closed(no_product, ta
 
 
 def _pick_query(conn) -> tuple[list[str], str]:
-    cfg, src = conn.execute(text("select proconfig, prosrc from pg_proc where proname = :n"), {"n": PICK}).one()
+    cfg, src = conn.execute(text("select proconfig, prosrc from pg_proc where oid = to_regproc(:n)"), {"n": PICK}).one()
     query = src.split("RETURN QUERY", 1)[1].split(";", 1)[0]
     return list(cfg or []), query
 

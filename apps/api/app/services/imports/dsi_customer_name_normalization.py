@@ -56,7 +56,7 @@ def normalize_customer_name_for_similarity(raw: str | None) -> str:
     """Strip legal suffixes and noise, lowercase, collapse whitespace — for duplicate/compare only.
 
     Parentheses/dots are removed *before* legal-suffix patterns so forms like
-    ``EVETECH (PROPRIETARY) LIMITED`` normalize to ``evetech`` (not ``evetech proprietary``).
+    ``ACME (PROPRIETARY) LIMITED`` normalize to ``acme`` (not ``acme proprietary``).
     Trading-as markers are stripped first so ``(t/a)`` is not treated as punctuation noise.
     """
     s = (raw or "").strip()

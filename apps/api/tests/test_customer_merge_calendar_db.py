@@ -1,6 +1,7 @@
 """B-3: a customer merge moves customer calendar events to the keeper under forced row security.
 
-cip_test only. One transaction, always rolled back. Migration 20261118_0063 is applied inside
+cip_test only. One transaction, always rolled back, on a private copy of the three tables
+(tests/_private_schema.py), so no other test waits for it. Migration 20261118_0063 is applied inside
 it (downgrade then upgrade, so the UPDATE grant and policy are the edited ones), then rolled
 back. The merge runs as a role that is subject to row security (``tests/_rls_role.py``), with
 no calendar tenant bound by the caller, which is how the real merge starts.
@@ -19,6 +20,7 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
+from tests._private_schema import assert_shared_tables_unlocked, use_private_schema
 from tests._rls_role import engage_nonsuperuser_role, release_nonsuperuser_role
 
 _VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
@@ -57,10 +59,14 @@ def conn():
             from alembic.runtime.migration import MigrationContext
 
             mod = _load_migration()
+            use_private_schema(
+                connection, ["dim_customer", "customer_calendar_event", "customer_calendar_mapping_profile"]
+            )
             with Operations.context(MigrationContext.configure(connection)):
                 mod.downgrade()
                 mod.upgrade()
             yield connection
+            assert_shared_tables_unlocked(connection)
         finally:
             tx.rollback()
     finally:

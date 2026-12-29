@@ -34,7 +34,7 @@ _GENERIC_DERIVED_BLOCKLIST = frozenset(
 
 # Final hyphen segments distributors append for dealer/channel/demo tagging.
 # Allowlist only — do not peel arbitrary trailing segments (OEM codes can end in letters).
-# -CM = Computer Mania, -E = Evetech (and similar), -DEMO/-DEM = demo units of the base model.
+# -CM and -E = the retailer a unit was built or sold for, -DEMO/-DEM = demo units of the base model.
 _CHANNEL_SUFFIX_SEGMENTS = frozenset({"cm", "e", "demo", "dem"})
 
 

@@ -1,6 +1,7 @@
 """Product-line row security on budget_ledger_entry (20261113_0062). cip_test only.
 
-One transaction, always rolled back. The test applies 0062's own downgrade() first (the
+One transaction, always rolled back, on a private copy of the tables (tests/_private_schema.py), so
+no other test waits for it. The test applies 0062's own downgrade() first (the
 20261110_0061 shape, row security off), seeds two products on two fixture lines and three ledger
 rows, and shows the old leak: a user scoped to one line reads the other line's rows. It then applies
 0062's upgrade() and measures, as the non-superuser NOBYPASSRLS role from tests/_rls_role.py, that
@@ -19,6 +20,7 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
+from tests._private_schema import assert_shared_tables_unlocked, use_private_schema
 from tests._rls_role import engage_nonsuperuser_role, release_nonsuperuser_role
 
 _VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
@@ -51,7 +53,7 @@ def _rls(conn) -> tuple[bool, bool]:
     row = conn.execute(
         text(
             "select relrowsecurity, relforcerowsecurity from pg_class "
-            "where relname = 'budget_ledger_entry'"
+            "where oid = 'budget_ledger_entry'::regclass"
         )
     ).one()
     return bool(row[0]), bool(row[1])
@@ -61,7 +63,10 @@ def _policies(conn) -> dict[str, str]:
     return {
         str(name): str(cmd)
         for name, cmd in conn.execute(
-            text("select policyname, cmd from pg_policies where tablename = 'budget_ledger_entry'")
+            text(
+                "select policyname, cmd from pg_policies "
+                "where schemaname = 'public' and tablename = 'budget_ledger_entry'"
+            )
         ).all()
     }
 
@@ -116,6 +121,7 @@ def test_budget_ledger_rows_follow_product_line_access() -> None:
 
             m62 = _load(_M62)
             m25 = _load(_M25)
+            use_private_schema(conn, ["budget_ledger_entry", "dim_product"])
             ops_ctx = MigrationContext.configure(conn)
 
             # ---- 0061 shape: no row security on the ledger
@@ -244,6 +250,7 @@ def test_budget_ledger_rows_follow_product_line_access() -> None:
             assert _rls(conn) == (True, True)
             assert _policies(conn) == {"cip_pl_select": "SELECT", "cip_pl_insert": "INSERT"}
             assert _owner_count(conn) == count_before
+            assert_shared_tables_unlocked(conn)
         finally:
             release_nonsuperuser_role(conn, engaged)
             tx.rollback()

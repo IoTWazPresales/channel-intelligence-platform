@@ -155,21 +155,22 @@ describe('SettingsPage semantic overlay gate', () => {
     apiPut.mockImplementation(async () => ({ ...PROFILE, overrides_present: [] }));
     wrap();
     await screen.findByText(/Overrides currently set/);
-    const choose = async (testId: string, name: RegExp) => {
-      fireEvent.mouseDown(await screen.findByTestId(testId));
+    // Type to open the list already narrowed. A whole list holds every country, currency or time zone, and
+    // drawing it and reading the role of each option made this test run out of time on a busy machine.
+    const pick = async (input: HTMLElement, typed: string, name: RegExp) => {
+      fireEvent.focus(input); // without it the field drops what is typed
+      fireEvent.change(input, { target: { value: typed } });
       fireEvent.click(await screen.findByRole('option', { name }));
     };
     fireEvent.click(await screen.findByTestId('tenant-profile-vat-add'));
     fireEvent.click(screen.getByTestId('tenant-profile-vat-add'));
     const countryInputs = await screen.findAllByTestId('tenant-profile-vat-country');
-    fireEvent.mouseDown(countryInputs[0]);
-    fireEvent.click(await screen.findByRole('option', { name: /GB —/ }));
+    await pick(countryInputs[0], 'GB —', /GB —/);
     fireEvent.change(screen.getAllByTestId('tenant-profile-vat-country-rate')[0], { target: { value: '0.2' } });
-    fireEvent.mouseDown(screen.getAllByTestId('tenant-profile-vat-country')[1]);
-    fireEvent.click(await screen.findByRole('option', { name: /IE —/ }));
+    await pick(screen.getAllByTestId('tenant-profile-vat-country')[1], 'IE —', /IE —/);
     fireEvent.change(screen.getAllByTestId('tenant-profile-vat-country-rate')[1], { target: { value: '0.23' } });
-    await choose('tenant-profile-currency-code', /GBP —/);
-    await choose('tenant-profile-reporting-timezone', /Europe\/London/);
+    await pick(await screen.findByTestId('tenant-profile-currency-code'), 'GBP —', /GBP —/);
+    await pick(await screen.findByTestId('tenant-profile-reporting-timezone'), 'Europe/London', /Europe\/London/);
     const set = async (id: string, value: string) => {
       const el = (await screen.findByTestId(id)) as HTMLInputElement;
       fireEvent.change(el, { target: { value } });

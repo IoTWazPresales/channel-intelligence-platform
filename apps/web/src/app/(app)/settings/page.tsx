@@ -332,6 +332,39 @@ export default function SettingsPage() {
     },
   });
 
+  // These panels do not use the tenant profile form. Kept as one element, they are not drawn again on every
+  // keystroke in that form.
+  const otherPanels = useMemo(
+    () => (
+      <>
+        <Divider sx={{ my: 3 }} />
+        <MapSettingsPanel />
+        {canEditDiscovery ? (
+          <>
+            <Divider sx={{ my: 3 }} />
+            <DiscoverySettingsPanel />
+            <Divider sx={{ my: 3 }} />
+            <ComparabilitySettingsPanel />
+            <Divider sx={{ my: 3 }} />
+            <DashboardDefaultsPanel />
+          </>
+        ) : null}
+
+        {isAdmin ? (
+          <>
+            <Divider sx={{ my: 3 }} />
+            <BusinessCalendarPanel canEdit={isAdmin} />
+            <Divider sx={{ my: 3 }} />
+            <ShippingDigestRecipientsPanel />
+            <Divider sx={{ my: 3 }} />
+            <SemanticCatalogOverlayPanel />
+          </>
+        ) : null}
+      </>
+    ),
+    [canEditDiscovery, isAdmin],
+  );
+
   const phraseOk = useMemo(() => wipePhrase.trim() === WIPE_CONFIRM_PHRASE, [wipePhrase]);
 
   return (
@@ -670,29 +703,7 @@ export default function SettingsPage() {
           </Stack>
         )}
 
-        <Divider sx={{ my: 3 }} />
-        <MapSettingsPanel />
-        {canEditDiscovery ? (
-          <>
-            <Divider sx={{ my: 3 }} />
-            <DiscoverySettingsPanel />
-            <Divider sx={{ my: 3 }} />
-            <ComparabilitySettingsPanel />
-            <Divider sx={{ my: 3 }} />
-            <DashboardDefaultsPanel />
-          </>
-        ) : null}
-
-        {isAdmin ? (
-          <>
-            <Divider sx={{ my: 3 }} />
-            <BusinessCalendarPanel canEdit={isAdmin} />
-            <Divider sx={{ my: 3 }} />
-            <ShippingDigestRecipientsPanel />
-            <Divider sx={{ my: 3 }} />
-            <SemanticCatalogOverlayPanel />
-          </>
-        ) : null}
+        {otherPanels}
 
         <Divider sx={{ my: 3 }} />
         <Typography variant="subtitle1" fontWeight={600} gutterBottom>Developer: wipe database</Typography>

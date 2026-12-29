@@ -304,8 +304,8 @@ def _sellout(session, *, dist_id: int, prod_id: int, customer_id: int) -> str:
             period_start=date(2024, 3, 1),
             transaction_date=date(2024, 3, 1),
             invoice_no="INV-FM-D",
-            # Any existing import job: the recompute is stamped with the distributor's latest job.
-            source_import_job_id=session.scalar(text("SELECT max(id) FROM import_job")),
+            # Any import job, but never a new one: another test may be about to delete its own.
+            source_import_job_id=session.scalar(text("SELECT min(id) FROM import_job")),
             units=2,
             revenue=20,
         )

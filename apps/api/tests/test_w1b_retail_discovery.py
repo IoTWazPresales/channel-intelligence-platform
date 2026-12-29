@@ -18,12 +18,12 @@ from app.models.listing_link import LINK_CONFIRMED, ListingLink
 from app.models.listing_site import ListingSite
 from app.services.listing_capture.discovery import discover_reporting_customers
 
-_EAN = "9990001112228"
+_EAN = "9990001112226"
 _HOST = "https://catalogue.example.test"
 _SITE = "catalogue-example"
 _PAGE = (
     "<html><script type=\"application/ld+json\">"
-    '{"@type":"Product","gtin13":"9990001112228","offers":['
+    '{"@type":"Product","gtin13":"9990001112226","offers":['
     '{"@type":"Offer","priceCurrency":"ZAR","price":199.00,'
     '"availability":"https://schema.org/InStock","seller":{"name":"North Counter"}},'
     '{"@type":"Offer","priceCurrency":"ZAR","price":210.00,'
@@ -275,11 +275,18 @@ def test_latest_period_of_zero_stock_does_not_reuse_an_older_period(db_session: 
     _stock(db_session, tenant=tenant, customer=customer, product=product, when=date(2026, 11, 9), soh=0)
     db_session.flush()
 
+    # robots.txt is read before anything else (341cb42a). No other address may be requested.
+    other_requests: list[str] = []
+
     def http_get(url: str):
+        if url == f"{_HOST}/robots.txt":
+            return 404, ""
+        other_requests.append(url)
         raise AssertionError(url)
 
     report = discover_reporting_customers(db_session, tenant_id=tenant, http_get=http_get)
     row = {int(item["customer_id"]): item for item in report["customers"]}[int(customer.id)]
+    assert other_requests == []
     assert row["reason"] == "no_catalogue_products"
     assert row["proposed_listings"] == 0
     assert _seed_count(db_session, int(customer.id)) == 0
@@ -292,7 +299,7 @@ def test_confirmed_link_must_still_corroborate_and_be_complete(db_session: Sessi
     stale = _customer(db_session, tenant, "stale")
     incomplete = _customer(db_session, tenant, "partial")
     stale_product = _product(db_session, tenant, ean=_EAN)
-    partial_product = _product(db_session, tenant, ean="6660001112225")
+    partial_product = _product(db_session, tenant, ean="6660001112221")
     _expect(db_session, stale, {"marketplace": "stale-example"})
     _expect(db_session, incomplete, {"marketplace": "partial-example"})
     _stock(db_session, tenant=tenant, customer=stale, product=stale_product, when=date(2026, 11, 2), soh=2)
@@ -329,7 +336,7 @@ def test_confirmed_link_must_still_corroborate_and_be_complete(db_session: Sessi
         if url.endswith("remembered-stale"):
             return 200, "<html><p>a different product</p></html>"
         if url.endswith("remembered-partial"):
-            return 200, '<html><script>{"gtin13":"6660001112225"}</script></html>'
+            return 200, '<html><script>{"gtin13":"6660001112221"}</script></html>'
         return 404, ""
 
     report = discover_reporting_customers(db_session, tenant_id=tenant, http_get=http_get)
@@ -381,7 +388,7 @@ def test_sitemap_fallback_tries_the_model_as_well_as_the_barcode(db_session: Ses
     tenant = f"t-w1b-{uuid.uuid4().hex[:8]}"
     host = "https://maps.example.test"
     customer = _customer(db_session, tenant, "maps")
-    product = _product(db_session, tenant, ean="8880001112227", model="GLIDE14")
+    product = _product(db_session, tenant, ean="8880001112221", model="GLIDE14")
     _expect(db_session, customer, {"domain": host})
     _stock(db_session, tenant=tenant, customer=customer, product=product, when=date(2026, 11, 2), soh=2)
     db_session.flush()
@@ -414,4 +421,4 @@ def test_sitemap_fallback_tries_the_model_as_well_as_the_barcode(db_session: Ses
     assert seed is not None
     assert (seed.raw_json or {})["corroboration"] == "model"
     assert (seed.raw_json or {})["price"] == 188.0
-    assert "8880001112227" not in str((seed.raw_json or {}).get("url"))
+    assert "8880001112221" not in str((seed.raw_json or {}).get("url"))

@@ -6,12 +6,13 @@ Does not write a parallel repointer. Each loser is all-or-nothing
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.services.customer_fk_discovery import discover_customer_fk_columns
+from app.services.customer_fk_discovery import TENANT_BOUND_TABLE_SETTINGS, discover_customer_fk_columns
 from app.services.customer_full_repoint import (
     _assert_zero_loser_refs,
     count_customer_fk_refs,
@@ -22,6 +23,8 @@ from app.services.merge_redirect import follow_customer_merge_redirect_sync
 
 # Match the leftover audit: skip the self-redirect column on dim_customer.
 _LEFTOVER_SKIP = {("dim_customer", "merged_into_customer_id")}
+
+_IS_MERGED = "(merged_into_customer_id IS NOT NULL OR lower(coalesce(customer_status, '')) = 'merged')"
 
 EXPECTED_DIRTY_LOSERS = 9
 EXPECTED_LEFTOVER_ROWS = 3266
@@ -56,11 +59,10 @@ def leftover_fk_counts(db: Session, customer_id: int) -> dict[str, int]:
 def list_merged_losers(db: Session) -> list[tuple[int, str, str, int | None, str]]:
     rows = db.execute(
         text(
-            """
+            f"""
             SELECT id, code, name, merged_into_customer_id, coalesce(customer_status, '')
             FROM dim_customer
-            WHERE merged_into_customer_id IS NOT NULL
-               OR lower(coalesce(customer_status, '')) = 'merged'
+            WHERE {_IS_MERGED}
             ORDER BY id
             """
         )
@@ -156,10 +158,38 @@ def assert_preview_matches_audit(preview: dict[str, Any]) -> None:
         )
 
 
-def leftover_row_total_across_merged_losers(db: Session) -> int:
+def count_rows_pointing_at(
+    db: Session, pairs: Iterable[tuple[str, str]], ids_sql: str, params: dict[str, Any] | None = None
+) -> int:
+    """Rows of each (table, column) whose value is in ``ids_sql``, summed. Reads each table once."""
+    columns: dict[str, list[str]] = {}
+    for table, column in pairs:
+        columns.setdefault(table, []).append(column)
     total = 0
-    for lid, _code, _name, _mid, _status in list_merged_losers(db):
-        total += int(sum(leftover_fk_counts(db, lid).values()))
+    for table, names in columns.items():
+        counts = " + ".join(f"count(*) FILTER (WHERE {name} IN ({ids_sql}))" for name in names)
+        total += int(db.execute(text(f"SELECT {counts} FROM {table}"), params or {}).scalar() or 0)
+    return total
+
+
+def leftover_row_total_across_merged_losers(db: Session) -> int:
+    """The sum of ``leftover_fk_counts`` over every merged customer, reading each table once.
+
+    This runs after every import. A count per customer per column took 19 minutes on ``cip_test``.
+    Tenant-bound row-security tables are counted once per tenant, under that tenant.
+    """
+    pairs = [pair for pair in discover_customer_fk_columns(db) if pair not in _LEFTOVER_SKIP]
+    bound = tuple(pair for pair in pairs if pair[0] in TENANT_BOUND_TABLE_SETTINGS)
+    merged = f"SELECT id FROM dim_customer WHERE {_IS_MERGED}"
+    total = count_rows_pointing_at(db, [pair for pair in pairs if pair not in bound], merged)
+    if not bound:
+        return total
+    tenants = db.execute(
+        text(f"SELECT tenant_id, min(id) FROM dim_customer WHERE {_IS_MERGED} GROUP BY tenant_id")
+    ).all()
+    for tenant, any_customer_id in tenants:
+        with tenant_bound_context(db, bound, customer_id=int(any_customer_id)):
+            total += count_rows_pointing_at(db, bound, f"{merged} AND tenant_id = :tenant", {"tenant": tenant})
     return total
 
 

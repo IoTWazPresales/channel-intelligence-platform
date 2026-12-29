@@ -251,6 +251,9 @@ async def test_import_trigger_bypasses_cache_after_sorted_governed_report_routes
         db.add(customer)
         await db.flush()
         case.customer_id = customer.id
+        # A line has its own customer (79ab3389), and the support figure follows the line.
+        moved = (await db.scalars(select(CporCaseLine).where(CporCaseLine.case_id == case.id))).one()
+        moved.customer_id = customer.id
         checked = check_definition({"query": {"measures": ["support_spend"], "breakdowns": ["customer"],
                                              "sort": {"by": "support_spend", "dir": "asc"}, "limit": 1}}, tenant_id=report.tenant_id)
         stored = await db.get(type(report), report.id)

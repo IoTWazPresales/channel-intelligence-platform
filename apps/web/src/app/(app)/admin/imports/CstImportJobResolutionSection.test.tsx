@@ -1,5 +1,5 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactElement } from 'react';
@@ -67,6 +67,10 @@ function renderWithClient(ui: ReactElement) {
 }
 
 describe('CstImportJobResolutionSection', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   beforeEach(() => {
     vi.mocked(apiGet).mockImplementation(async (path: string) => {
       if (path.includes('cst-mapping-state')) {
@@ -105,18 +109,29 @@ describe('CstImportJobResolutionSection', () => {
   });
 
   it('shows and searches the source identifiers for a product with no suggestion', async () => {
-    const user = userEvent.setup();
     renderWithClient(<CstImportJobResolutionSection importJobId={7} />);
 
-    const row = await screen.findByRole('row', { name: /Widget Travel Case/ });
+    // Wait on the text: looking up a row by its name reads the style of every cell, so on a busy machine
+    // the wait ran out after two or three looks.
+    await screen.findByText('widget-x');
+    const row = screen.getByRole('row', { name: /Widget Travel Case/ });
     expect(within(row).getByText('1234567890123')).toBeVisible();
     expect(within(row).getByText('78910')).toBeVisible();
     expect(within(row).getByText('No suggestion')).toBeVisible();
     expect(within(row).getByTestId('cst-import-confidence-empty')).toBeVisible();
 
-    await user.type(screen.getByRole('textbox', { name: 'Search model, barcode or product code' }), 'Travel Case');
+    const search = screen.getByRole('textbox', { name: 'Search model, barcode or product code' });
+    // The search starts 300 ms after the last change. Move the clock instead of waiting on it: on a busy
+    // machine the real wait ran out before the list was drawn again.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    fireEvent.change(search, { target: { value: 'Travel Case' } });
+    expect(screen.getByText('widget-x')).toBeInTheDocument();
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      vi.useRealTimers();
+    });
     await waitFor(() => expect(screen.queryByText('widget-x')).not.toBeInTheDocument());
-    expect(await screen.findByRole('row', { name: /Widget Travel Case/ })).toBeVisible();
+    expect(screen.getByRole('row', { name: /Widget Travel Case/ })).toBeVisible();
   });
 
   it('reviews group customer names in the shared steward drawer', async () => {

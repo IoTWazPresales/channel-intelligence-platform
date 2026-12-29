@@ -93,7 +93,8 @@ def test_plan_customer_similar_name_unique_match_maps_ready() -> None:
     assert out.get("resolution_signal") == "similar_customer_name"
 
 
-def test_plan_customer_similar_name_ambiguous_falls_through_to_provisional() -> None:
+def test_plan_customer_similar_name_ambiguous_goes_to_review() -> None:
+    """Two customers with the same similar name: a person chooses, nothing is created."""
     name_a = "Foo Bar Pty Ltd"
     name_b = "Foo Bar (Pty) Ltd"
     sim_key = normalize_customer_name_for_similarity(name_a)
@@ -129,9 +130,12 @@ def test_plan_customer_similar_name_ambiguous_falls_through_to_provisional() -> 
         default_channel_id=None,
         plan_ctx=plan_ctx,
     )
-    assert out["suggested_action"] == "create_provisional_customer"
-    assert out["plan_status"] == "ready"
-    assert out.get("suggested_target_id") is None
+    assert out["suggested_action"] == "map_customer"
+    assert out["plan_status"] == "needs_review"
+    assert out["ready"] is False
+    assert out["suggested_target_id"] is None
+    assert f"{name_a} (#1)" in out["reason"]
+    assert f"{name_b} (#2)" in out["reason"]
 
 
 def test_plan_customer_dealer_group_suffix_variant_matches_master() -> None:

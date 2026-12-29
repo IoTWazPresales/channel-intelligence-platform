@@ -27,6 +27,7 @@ ENTITY_REPORT_FANOUT = "report_fanout"
 ENTITY_LISTING_AUTOCONFIGURE = "listing_autoconfigure"
 ENTITY_LISTING_POLL = "listing_poll"
 ENTITY_LISTING_FETCH = "listing_fetch"
+ENTITY_LISTING_MATCH = "listing_match"
 
 TRANSPORT_BROKER = "broker"
 TRANSPORT_IN_PROCESS_THREAD = "in_process_thread"
@@ -133,6 +134,9 @@ def entity_from_task_args(task_name: str, args: tuple[Any, ...]) -> tuple[str, i
     if task_name == "listing_capture.poll_listings":
         # First arg is the run record, or the beat call passes no args.
         return ENTITY_LISTING_POLL, 0
+    if task_name in ("listing_capture.start_matching", "listing_capture.match_listings"):
+        # First arg is the trigger or the tenant id; both are text, not a row id.
+        return ENTITY_LISTING_MATCH, 0
     if task_name == "listing_capture.fetch_now":
         # args are (listing_ids,). The ledger stores the first listing id when one is present.
         first = 0

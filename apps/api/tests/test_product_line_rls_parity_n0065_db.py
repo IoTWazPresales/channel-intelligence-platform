@@ -1,5 +1,10 @@
 """N-0065 rounds 3-5: row-security parity, migrations 0024 vs 0025 vs 0026 vs 0027 (cip_test only).
 
+Everything runs on a private copy of the tables, functions, policies and view in one schema per
+transaction (tests/_private_schema.py), so no other test waits for it. The migrations' own SQL is
+used; only the schema name differs. The copy has the synthetic rows below, which cover every case
+of the model.
+
 For each version, on a fresh connection, in ONE transaction that is always rolled back:
   * cip_test is at 20261009_0027; every run first applies 0027's own downgrade() (to 0026);
     the 0025 run then 0026's downgrade(), the 0024 run also 0025's downgrade(); the 0027 run
@@ -54,6 +59,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, text
 
+from tests._private_schema import assert_shared_tables_unlocked, use_private_schema
 from tests._rls_role import engage_nonsuperuser_role, release_nonsuperuser_role
 from sqlalchemy.pool import NullPool
 
@@ -79,6 +85,24 @@ APPEND_ONLY = frozenset({"fact_customer_sellthrough_superseded", "fact_distribut
 APPEND_ONLY_NO_DELETE = frozenset({"budget_ledger_entry"})
 _M62 = "20261113_0062"
 _M62_FILE = "20261113_0062_budget_ledger_entry_rls.py"
+# Every table the matrix measures, besides dim_product. A new protected table must be added here.
+MEASURED = frozenset(
+    """
+    buy_recommendation catalog_product commercial_lineup_line commercial_plan_line
+    commercial_sku_assumption competitive_positioning cpor_case_line cpor_claim_evidence_line
+    cst_listing_seed customer_article_alias customer_listing customer_stock_position
+    exception_inbox_item fact_activation fact_buy_plan fact_competitor_mapping
+    fact_customer_sellthrough fact_customer_velocity fact_demand_forecast fact_dsi_forecast
+    fact_forecast fact_inbound_shipment fact_inventory_customer fact_inventory_distributor
+    fact_inventory_reconciliation fact_lineup_plan_item fact_pricing fact_product_roadmap
+    fact_returns fact_sales_sellin fact_sales_sellout fact_support forecast_summary
+    historical_lineup_import_line product_alias shipment_evidence_line shipment_evidence_observation
+    stock_health stock_risk weeks_of_cover_observation weeks_of_stock
+    """.split()
+)
+# A database built from the baseline has these two before 0025, so 0025 protects them like the rest.
+# One that got them from 20261103_0053 has that migration's own policies on them instead.
+LISTING_LINKS = frozenset({"listing_link", "listing_link_queue"})
 STEWARD = "steward"
 ALL = "ALL"
 NULL_PID = None
@@ -166,7 +190,7 @@ def _relax(conn, table: str, col: str) -> dict:
     t = _q(table)
     for (name,) in conn.execute(
         text("select conname from pg_constraint where conrelid = cast(:t as regclass) and contype in ('f','c','x')"),
-        {"t": f"public.{t}"},
+        {"t": t},
     ).all():
         conn.execute(text(f"ALTER TABLE {t} DROP CONSTRAINT {_q(name)}"))
     pk_cols = [
@@ -177,7 +201,7 @@ def _relax(conn, table: str, col: str) -> dict:
                    join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
                    where i.indrelid = cast(:t as regclass) and i.indisprimary"""
             ),
-            {"t": f"public.{t}"},
+            {"t": t},
         ).all()
     ]
     for (name,) in conn.execute(
@@ -186,7 +210,7 @@ def _relax(conn, table: str, col: str) -> dict:
                where a.attrelid = cast(:t as regclass) and a.attnum > 0 and not a.attisdropped
                  and a.attnotnull and a.attidentity = '' """
         ),
-        {"t": f"public.{t}"},
+        {"t": t},
     ).all():
         if name not in pk_cols:
             conn.execute(text(f"ALTER TABLE {t} ALTER COLUMN {_q(name)} DROP NOT NULL"))
@@ -200,7 +224,7 @@ def _relax(conn, table: str, col: str) -> dict:
                  and a.attidentity = '' and a.attgenerated = ''
                  and not exists (select 1 from pg_attrdef d where d.adrelid = a.attrelid and d.adnum = a.attnum)"""
         ),
-        {"t": f"public.{t}", "pk": pk_cols},
+        {"t": t, "pk": pk_cols},
     ).all()
     return {"pk": pk_cols, "need": [(n, ty) for n, ty in need if n != col]}
 
@@ -286,6 +310,9 @@ def run_version(ver: int) -> dict:
         engaged = False
         try:
             engaged = engage_nonsuperuser_role(conn)
+            m25 = _load(_M25)
+            shared = [t for t, _ in m25.protected_tables(conn)]
+            use_private_schema(conn, ["dim_product", *shared])
             from alembic.operations import Operations
             from alembic.runtime.migration import MigrationContext
 
@@ -298,7 +325,6 @@ def run_version(ver: int) -> dict:
             script = ScriptDirectory.from_config(Config(str(Path(__file__).resolve().parents[1] / "alembic.ini")))
             lineage = {r.revision for r in script.walk_revisions(base="base", head=rev)}
             assert "20261009_0027" in lineage, f"cip_test must have 0027 applied for the parity run, is {rev}"
-            m25 = _load(_M25)
             m26 = _load(_M26)
             m27 = _load(_M27)
             with Operations.context(MigrationContext.configure(conn)):
@@ -314,7 +340,7 @@ def run_version(ver: int) -> dict:
             definer = conn.execute(
                 text(
                     """select r.rolsuper or r.rolbypassrls from pg_proc p join pg_roles r on r.oid = p.proowner
-                       where p.proname = 'cip_product_id_editable'"""
+                       where p.oid = 'public.cip_product_id_editable(bigint)'::regprocedure"""
                 )
             ).scalar_one()
             definer_rls = not bool(definer)
@@ -513,9 +539,10 @@ def run_version(ver: int) -> dict:
 
             ok, out["plan_one_line"] = _sp(conn, plan)
             out["view_reloptions"] = conn.execute(
-                text("select reloptions from pg_class where relname = 'shipment_evidence_current'")).scalar_one()
+                text("select reloptions from pg_class where oid = 'shipment_evidence_current'::regclass")).scalar_one()
             out["pick_config"] = conn.execute(text(
-                "select proconfig from pg_proc where proname = 'cip_sev_current_observation_ids'")).scalar()
+                "select proconfig from pg_proc where oid = to_regproc('public.cip_sev_current_observation_ids')")).scalar()
+            assert_shared_tables_unlocked(conn)
         finally:
             release_nonsuperuser_role(conn, engaged)
             tx.rollback()
@@ -607,13 +634,11 @@ def test_parity_0024_to_0027_every_protected_table() -> None:
         Path(out).write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
     print(json.dumps({k: v for k, v in report.items() if not k.startswith("per_table")}, indent=1,
                      default=str)[:20000])
-    # 45 when written; N-0087 dropped four scaffold tables (20261011_0032), and the append-only
-    # superseded tables are measured separately (APPEND_ONLY). The budget ledger is append-only
-    # with no UPDATE/DELETE policy and is measured separately (APPEND_ONLY_NO_DELETE).
-    # A fresh upgrade create_alls listing_link and listing_link_queue before 0025, so both carry
-    # the same inline product-line policies and are part of this count. A new protected table
-    # must be added here.
-    assert r25["n_tables"] == 44 and r26["n_tables"] == 44 and r27["n_tables"] == 44
+    # The append-only tables are measured separately (APPEND_ONLY, APPEND_ONLY_NO_DELETE).
+    for run in (r24, r25, r26, r27):
+        measured = set(run["tables"]) - {"dim_product"}
+        assert measured - LISTING_LINKS == MEASURED, sorted(measured ^ MEASURED)
+        assert measured & LISTING_LINKS in (set(), LISTING_LINKS), sorted(measured & LISTING_LINKS)
     assert not s24["mismatches"], s24["mismatches"][:5]
     assert not s25["mismatches"], s25["mismatches"][:5]
     assert not s26["mismatches"], s26["mismatches"][:5]
@@ -746,6 +771,7 @@ def test_budget_ledger_entry_visibility_and_insert_match_the_model():
         engaged = False
         try:
             m62 = _load(_M62_FILE)
+            use_private_schema(conn, [table, "dim_product"])
             with Operations.context(MigrationContext.configure(conn)):
                 m62.downgrade()
                 m62.upgrade()
@@ -754,7 +780,7 @@ def test_budget_ledger_entry_visibility_and_insert_match_the_model():
                 unset = conn.execute(text("select current_setting(:s, true)"), {"s": setting})
                 assert unset.scalar_one() is None, setting
             rls = conn.execute(
-                text("select relrowsecurity, relforcerowsecurity from pg_class where relname = :t"),
+                text("select relrowsecurity, relforcerowsecurity from pg_class where oid = cast(:t as regclass)"),
                 {"t": table},
             ).one()
             assert tuple(rls) == (True, True)
@@ -861,6 +887,7 @@ def test_budget_ledger_entry_visibility_and_insert_match_the_model():
             assert {c[1] for c in inserts} == {True, False}, "need both allowed and denied inserts"
             assert len(cells) == len(READ_SCOPES)
             assert len(inserts) == len(EDIT_SCOPES) * len(samples)
+            assert_shared_tables_unlocked(conn)
         finally:
             release_nonsuperuser_role(conn, engaged)
             tx.rollback()

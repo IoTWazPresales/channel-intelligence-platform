@@ -190,16 +190,28 @@ def _rows(conn, tenant: str) -> dict[str, dict]:
     return {r["site_key"]: dict(r) for r in rows}
 
 
+def _fake_reply(url: str, headers=None) -> tuple[int, str]:
+    """The details document for the REST site (the reader takes the price from its buy box),
+    and a page with a plain price for the others."""
+    if "/rest/details/" in url:
+        item = {
+            "is_selected": True,
+            "is_add_to_cart_available": True,
+            "price": 10.0,
+            "listing_price": 12.0,
+            "stock_availability": {"status": "In stock"},
+        }
+        return 200, json.dumps({"buybox": {"items": [item]}})
+    return 200, json.dumps({"price": 10.0, "availability": "in_stock"})
+
+
 def _poll(conn, keys: list[str]) -> dict:
     session = Session(bind=conn)
     try:
         return poll_active_listings(
             session,
             marketplaces=keys,
-            http_get=lambda _url, headers=None: (
-                200,
-                json.dumps({"price": 10.0, "availability": "in_stock"}),
-            ),
+            http_get=_fake_reply,
             pause_store=MemorySitePauseStore(),
             sleep=lambda _s: None,
             log_result=False,

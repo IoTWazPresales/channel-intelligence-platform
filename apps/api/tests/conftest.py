@@ -32,6 +32,10 @@ import pytest
 # reproducible without ambient .env.
 def pytest_configure(config) -> None:  # type: ignore[no-untyped-def]
     os.environ.setdefault("CIP_AUTH_MODE", "stub")
+    # Same for live page fetching: off unless the process or a test turns it on. Tests also delete
+    # the variable to check the default, and Settings would then read apps/api/.env again.
+    os.environ.setdefault("CIP_LISTING_LIVE_FETCH", "0")
+    _ignore_in_env_file("cip_listing_live_fetch")
     # Tests must never reach the live Celery broker: the always-on worker consumes the same Redis,
     # so a test's `.delay(...)` ran on the real worker (2026-10-18 18:18: reports.fanout_import_complete
     # with a MagicMock argument). Tasks sent in tests go to an in-process memory transport and are
@@ -43,6 +47,19 @@ def pytest_configure(config) -> None:  # type: ignore[no-untyped-def]
 
     get_settings.cache_clear()
     _install_cip_connect_veto()
+
+
+def _ignore_in_env_file(field: str) -> None:
+    """Settings does not take ``field`` from apps/api/.env; the process environment still counts."""
+    from app.core.config import Settings
+
+    def sources(cls, settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings):  # type: ignore[no-untyped-def]
+        dotenv_settings.env_vars = {
+            key: value for key, value in dotenv_settings.env_vars.items() if key.lower() != field
+        }
+        return init_settings, env_settings, dotenv_settings, file_secret_settings
+
+    Settings.settings_customise_sources = classmethod(sources)  # type: ignore[method-assign]
 
 
 def pytest_report_header(config) -> list[str]:  # type: ignore[no-untyped-def]

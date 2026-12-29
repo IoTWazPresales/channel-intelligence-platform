@@ -1,7 +1,7 @@
 """B-1: the money ceiling counts the case being checked (``include_this_case=True``).
 
-cip_test only. One transaction, always rolled back. Migration 20261113_0062 is applied
-inside that transaction (downgrade then upgrade) so the product-line row security is real,
+cip_test only. One transaction, always rolled back, on a private copy of the tables, so no other
+test waits for it. Migration 20261113_0062 is applied to that copy (downgrade then upgrade) so the product-line row security is real,
 then rolled back, so cip is never written and cip_test is not left migrated.
 
 Ceiling 1000, approved draw 900 (a commit row on another product line than the planner's).
@@ -21,6 +21,7 @@ from fastapi import HTTPException
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
+from tests._private_schema import assert_shared_tables_unlocked, use_private_schema
 from tests._rls_role import engage_nonsuperuser_role, release_nonsuperuser_role
 
 _VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
@@ -72,11 +73,15 @@ def conn():
             from alembic.runtime.migration import MigrationContext
 
             m62 = _load(_M62)
+            use_private_schema(
+                connection, ["budget_ledger_entry", "dim_product", "dim_customer", "cpor_case", "cpor_case_line"]
+            )
             with Operations.context(MigrationContext.configure(connection)):
                 m62.downgrade()
                 m62.upgrade()
             engaged = engage_nonsuperuser_role(connection)
             yield connection
+            assert_shared_tables_unlocked(connection)
         finally:
             release_nonsuperuser_role(connection, engaged)
             tx.rollback()

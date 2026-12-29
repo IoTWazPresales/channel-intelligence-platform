@@ -15,11 +15,13 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.models.ingestion import ImportJob, ImportRowResult
-from app.services.customer_leftover_repair import leftover_row_total_across_merged_losers
+from app.services.customer_leftover_repair import (
+    count_rows_pointing_at,
+    leftover_row_total_across_merged_losers,
+)
 from app.services.distributor_fk_discovery import discover_distributor_fk_columns
 
 logger = logging.getLogger(__name__)
@@ -29,34 +31,16 @@ _DISTRIBUTOR_SKIP = {("dim_distributor", "merged_into_distributor_id")}
 
 
 def distributor_leftover_row_total(db: Session) -> int:
-    """Sum FK rows that still point at a merged distributor, excluding the merge pointer itself."""
-    losers = db.execute(
-        text(
-            """
-            SELECT id
-            FROM dim_distributor
-            WHERE merged_into_distributor_id IS NOT NULL
-               OR lower(coalesce(distributor_status, '')) = 'merged'
-            ORDER BY id
-            """
-        )
-    ).all()
-    total = 0
-    columns = discover_distributor_fk_columns(db)
-    for row in losers:
-        lid = int(row[0])
-        for table, column in columns:
-            if (table, column) in _DISTRIBUTOR_SKIP:
-                continue
-            n = int(
-                db.execute(
-                    text(f"SELECT count(*) FROM {table} WHERE {column} = :lid"),
-                    {"lid": lid},
-                ).scalar()
-                or 0
-            )
-            total += n
-    return total
+    """Sum FK rows that still point at a merged distributor, excluding the merge pointer itself.
+
+    Each table is read once for all merged distributors together: this runs after every import.
+    """
+    merged = (
+        "SELECT id FROM dim_distributor WHERE merged_into_distributor_id IS NOT NULL "
+        "OR lower(coalesce(distributor_status, '')) = 'merged'"
+    )
+    pairs = [pair for pair in discover_distributor_fk_columns(db) if pair not in _DISTRIBUTOR_SKIP]
+    return count_rows_pointing_at(db, pairs, merged)
 
 
 def measure_merged_id_leftovers(db: Session) -> dict[str, int]:
