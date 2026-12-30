@@ -162,12 +162,23 @@ class LiveSettingsRefused(pytest.fail.Exception):  # type: ignore[misc,name-defi
 
 
 _LIVE_SETTINGS = "/apps/api/storage/uploads/tenant_profiles"
+#: Old temp folders that pytest itself deletes; the tests of this guard leave a folder of that shape there.
+_PYTEST_GARBAGE = re.compile(r"/pytest-of-[^/]+/garbage-[0-9a-f-]{36}/")
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 #: Python's own notice of a file change -> which of its arguments are the files that change.
 _FILE_CHANGES = {
     "os.remove": (0,), "os.rename": (0, 1), "os.rmdir": (0,), "os.truncate": (0,), "os.link": (1,), "os.symlink": (1,),
     "shutil.copyfile": (1,), "shutil.move": (0, 1), "shutil.rmtree": (0,), "_winapi.CopyFile2": (1,),
 }
+
+
+def _holds_live_settings(folder: str) -> bool:
+    """Whether a folder above the settings (uploads, storage, api, apps, the checkout) is moved or deleted."""
+    parts = _LIVE_SETTINGS.strip("/").split("/")
+    return any(
+        folder.endswith("/" + "".join(f"{p}/" for p in parts[:n])) and os.path.isdir(folder + "/".join(parts[n:]))
+        for n in range(len(parts))
+    )
 
 
 def _refuse_live_settings_write(event: str, args: tuple) -> None:
@@ -183,7 +194,9 @@ def _refuse_live_settings_write(event: str, args: tuple) -> None:
         if not isinstance(target, (str, bytes, os.PathLike)):
             continue
         path = os.path.abspath(os.fsdecode(target)).replace("\\", "/").lower() + "/"
-        if f"{_LIVE_SETTINGS}/" in path or (event == "shutil.rmtree" and f"{path}tenant_profiles".endswith(_LIVE_SETTINGS)):
+        if _PYTEST_GARBAGE.search(path):
+            continue
+        if f"{_LIVE_SETTINGS}/" in path or (event != "open" and _holds_live_settings(path)):
             raise LiveSettingsRefused(
                 f"Refusing a test change to the settings folder of a checkout: {os.fsdecode(target)}. In the main "
                 "folder that is live data. Point _tenant_profiles_dir or LOCAL_STORAGE_PATH at tmp_path.",

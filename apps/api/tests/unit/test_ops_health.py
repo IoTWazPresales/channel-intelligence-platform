@@ -89,11 +89,14 @@ def test_backups_ok_stale_failed_unknown():
 def test_a_failed_file_copy_shows_and_the_database_backup_stays_ok():
     good = {"result": "ok", "finished": _local(NOW - timedelta(hours=9)), "verified": True}
     restore = {"result": "ok", "finished": _local(NOW - timedelta(days=3))}
-    copied = {"result": "ok", "finished": _local(NOW - timedelta(hours=9)), "uploads": {"files": 10309}}
+    uploads = {"files": 10309, "new": 3, "replaced": 1}
+    copied = {"result": "ok", "finished": _local(NOW - timedelta(hours=9)), "uploads": uploads}
 
     ok = backups_health(good, restore, copied, now=NOW)
     assert ok["files"]["state"] == ok["state"] == "ok"
-    assert ok["files"]["detail"] == "Settings and 10,309 uploaded files copied 9.0 hours ago."
+    assert ok["files"]["detail"] == (
+        "All 10,309 uploaded files and the settings have a copy, checked 9.0 hours ago (4 new or changed)."
+    )
 
     broken = {**copied, "result": "failed", "error": "Settings: there is no settings file in X"}
     failed = backups_health(good, restore, broken, now=NOW)

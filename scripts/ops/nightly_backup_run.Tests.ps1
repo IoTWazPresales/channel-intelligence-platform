@@ -46,7 +46,7 @@ Copy-Item (Join-Path $script:Bin 'psql.exe') (Join-Path $script:Bin 'pg_restore.
 
 function Invoke-Nightly {
     # Runs a copy of the scripts; -Change edits the copied restore script. Returns what the run left behind.
-    param([int]$Width = 80, [hashtable]$Stub = @{}, [double]$MarginGB = 0, [string[]]$OldDumps = @(), [scriptblock]$Change, [scriptblock]$Storage)
+    param([int]$Width = 80, [hashtable]$Stub = @{}, [double]$MarginGB = 0, [string[]]$OldDumps = @(), [scriptblock]$Change, [scriptblock]$Storage, [string]$LastFiles)
     $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $ops = Join-Path $dir 'ops'
     $out = Join-Path $dir ('a-long-folder-name-' * 4 + 'backups')
@@ -65,6 +65,7 @@ function Invoke-Nightly {
         if ($new -eq $old) { throw 'the change did not apply' }
         [IO.File]::WriteAllText($p, $new)
     }
+    if ($LastFiles) { [IO.File]::WriteAllText("$out\last_files.json", $LastFiles) }
     if ($Storage) { & $Storage $store }
     foreach ($n in $OldDumps) { [IO.File]::WriteAllText((Join-Path $out $n), 'old') }
     $run = Join-Path $dir 'run.ps1'
@@ -251,6 +252,26 @@ Describe 'the settings and the uploaded files' {
         $r.Exit | Should Be 1
         $r.Backup.result | Should Be 'ok'
         $r.Files.error | Should Match 'Settings: the folder of the uploaded files does not exist.*Uploaded files: the folder'
+    }
+    It 'do not keep the result of the database backup from being recorded' {
+        # Someone has the result file open: it can be read, not replaced.
+        $hold = { param($s) $script:Held = [IO.File]::Open("$((Get-ChildItem (Split-Path $s) -Filter '*backups').FullName)\last_files.json", 'Open', 'Read', 'Read') }
+        try { $r = Invoke-Nightly -LastFiles '{"result": "ok"}' -Storage $hold } finally { $script:Held.Close() }
+        $r.Exit | Should Be 1
+        $r.Backup.result | Should Be 'ok'
+        $r.Restore.result | Should Be 'ok'
+        $r.Everything | Should Match 'RESULT OF THE FILE COPY NOT RECORDED'
+    }
+    It 'have their contents compared once a week' {
+        $r = Invoke-Nightly
+        $r.Files.uploads.contents_compared | Should Be $true
+        $r.Files.contents_compared | Should Be $r.Files.started
+        $recent = (Get-Date).AddDays(-3).ToString('s')
+        $r = Invoke-Nightly -LastFiles "{`"contents_compared`": `"$recent`"}"
+        $r.Files.uploads.contents_compared | Should Be $false
+        $r.Files.contents_compared | Should Be $recent
+        $r = Invoke-Nightly -LastFiles "{`"contents_compared`": `"$((Get-Date).AddDays(-7).ToString('s'))`"}"
+        $r.Files.uploads.contents_compared | Should Be $true
     }
     It 'are copied also when the database backup fails' {
         $r = Invoke-Nightly -Stub @{ FAIL = 'pg_dump' }

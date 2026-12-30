@@ -11,11 +11,16 @@ from uuid import uuid4
 
 from app.services.imports import dsi_shipment_corroboration as corroboration
 from app.services.imports import product_version_evidence
-from app.services.imports.dsi_distributor_receipt_disambiguation import DistributorReceiptProductIndex
-from app.services.imports.dsi_product_shipment_tiebreak import product_received_in_month, try_shipment_tiebreak_product_id
+from app.services.imports.dsi_distributor_receipt_disambiguation import (
+    DistributorReceiptProductIndex,
+)
+from app.services.imports.dsi_product_shipment_tiebreak import (
+    product_received_in_month,
+    try_shipment_tiebreak_product_id,
+)
+from app.services.imports.dsi_shipment_corroboration import GlobalProductIdentityIndex
 from app.services.imports.dsi_temporal_supersession import ProductShipmentWindowIndex
 from app.services.imports.received_products import ReceivedProducts
-
 from tests.test_cpor_product_versions_db import env  # noqa: F401
 from tests.test_cpor_received_versions_db import _received, own_distributor  # noqa: F401
 
@@ -89,3 +94,32 @@ def test_what_was_saved_when_an_order_still_counted_is_asked_again(env):  # noqa
     assert try_shipment_tiebreak_product_id(env.db, **ask) == (None, None)
     _sent(env, env.new, date(2026, 10, 5))
     assert try_shipment_tiebreak_product_id(env.db, **ask) == (env.new, "stored_context")
+
+
+def test_a_saved_product_does_not_win_when_both_were_received(env):  # noqa: F811
+    ask = dict(
+        eligible_product_ids=[env.old, env.new], raw_token=env.name, distributor_id=env.distributor,
+        evidence_date=DAY,
+    )
+    _sent(env, env.old, date(2026, 10, 2))
+    _sent(env, env.new, date(2026, 10, 5))
+    assert try_shipment_tiebreak_product_id(env.db, **ask) == (None, None)
+    assert try_shipment_tiebreak_product_id(env.db, **ask, stored_distinct_product_ids=(env.new,)) == (None, None)
+
+
+def test_the_only_product_ever_shipped_under_a_name_was_sent(env):  # noqa: F811
+    """The company-wide rule of the resolution plan, which speaks when the distributor's month does not."""
+    ask = dict(
+        eligible_product_ids=[env.old, env.new], raw_token=env.name, distributor_id=env.distributor,
+        evidence_date=date(2025, 1, 1),
+    )
+    _ordered(env, env.new, date(2026, 10, 26))
+    everywhere = GlobalProductIdentityIndex.load(env.db)
+    assert try_shipment_tiebreak_product_id(env.db, **ask, global_product_identity=everywhere) == (None, None)
+    # The same for a product saved on a candidate that names no month any more.
+    saved = {**ask, "distributor_id": None, "evidence_date": None, "stored_distinct_product_ids": (env.new,)}
+    assert try_shipment_tiebreak_product_id(env.db, **saved, global_product_identity=everywhere) == (None, None)
+    _sent(env, env.new, date(2026, 10, 5))
+    everywhere = GlobalProductIdentityIndex.load(env.db)
+    found = try_shipment_tiebreak_product_id(env.db, **ask, global_product_identity=everywhere)
+    assert found == (env.new, "shipment_global_identity")

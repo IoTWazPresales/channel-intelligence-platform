@@ -235,14 +235,15 @@ def product_received_in_month(
     return None, None
 
 
-def _received_in_any(
+def _received(
     session: Session | None, corr_cache: Any, scopes: list[tuple[int, date]], raw: str | None, product_id: int
-) -> bool:
-    """Whether one of these distributors received the product in its month."""
-    return any(
-        product_received_in_month(session, dist_id, day, raw, [product_id], corr_cache=corr_cache)[0] is not None
+) -> set[int]:
+    """The product when one of these distributors received it in its month, else nothing."""
+    answers = (
+        product_received_in_month(session, dist_id, day, raw, [product_id], corr_cache=corr_cache)[0]
         for dist_id, day in scopes
     )
+    return {a for a in answers if a is not None}
 
 
 def try_shipment_tiebreak_product_id(
@@ -260,6 +261,9 @@ def try_shipment_tiebreak_product_id(
     global_product_identity: Any = None,
 ) -> tuple[int | None, str | None]:
     """Pick one PM id via stored validate-time ids first, then scoped corroboration, then global identity.
+
+    A stored id is asked again: since it was saved the shipments can have changed, and before 30 Dec 2026
+    an order not sent yet counted. It stays when it was received and no other eligible product was.
 
     Returns ``(product_id, tiebreak_source)`` where source is ``stored_context``,
     ``shipment_disambiguate`` (variants), ``shipment_global_identity``, or None.
@@ -280,11 +284,18 @@ def try_shipment_tiebreak_product_id(
         if not scope_attempts and distributor_id is not None and evidence_date is not None:
             scope_attempts = [(int(distributor_id), evidence_date)]
 
-    # Saved when the file was checked, when an order that was not sent yet still counted: ask again.
-    if pick is not None and (
-        not scope_attempts or _received_in_any(session, corr_cache, scope_attempts, raw_token, pick)
-    ):
-        return pick, "stored_context"
+    if pick is not None:
+        if scope_attempts:
+            ask = (session, corr_cache, scope_attempts, raw_token)
+            stays = bool(_received(*ask, pick)) and not any(
+                other in _received(*ask, other) for other in eligible_product_ids if other != pick
+            )
+        else:
+            stays = global_product_identity is None or pick in global_product_identity.distinct_product_ids_for_token(
+                raw_token
+            )
+        if stays:
+            return pick, "stored_context"
 
     if session is not None or corr_cache is not None:
         unanimous: set[int] = set()

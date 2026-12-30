@@ -3,7 +3,8 @@
 #
 #   <OutDir>\settings\settings_YYYYMMDD_HHMMSS\   every night a full copy of the settings folder. As many
 #                                                 days are kept as of the dumps.
-#   <OutDir>\uploads\...                          the uploaded files. Only new and changed ones are copied.
+#   <OutDir>\uploads\...                          the uploaded files. Only new and changed ones are copied:
+#                                                 another size or date, or with -CompareContents another content.
 #   <OutDir>\uploads_replaced\<stamp>\...         the copy that was there before a changed file was copied.
 #
 # A copy of an uploaded file is never deleted, also when the original is gone. Problems are collected and
@@ -13,14 +14,16 @@ param(
     [Parameter(Mandatory = $true)][string]$OutDir,
     [int]$KeepDaily = 14,
     [int]$KeepWeekly = 8,
-    [double]$FreeSpaceMarginGB = 5
+    [double]$FreeSpaceMarginGB = 5,
+    # Compare the contents of every uploaded file with its copy, not only the size and the date.
+    [switch]$CompareContents
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'nightly_backup_lib.ps1')
 
 $stamp = (Get-Date).ToString('yyyyMMdd_HHmmss')
 $settings = [ordered]@{ result = 'failed'; path = $null; files = 0; pruned = @(); error = $null }
-$uploads = [ordered]@{ result = 'failed'; files = 0; new = 0; replaced = 0; bytes = [long]0; failed = 0; error = $null }
+$uploads = [ordered]@{ result = 'failed'; files = 0; new = 0; replaced = 0; bytes = [long]0; failed = 0; contents_compared = [bool]$CompareContents; error = $null }
 
 function Copy-Checked {
     # A half-written copy never gets the real name: it is written beside it and checked first.
@@ -60,15 +63,16 @@ try {
         Move-Item -LiteralPath (Copy-Checked $f $target) -Destination $target
         $settings.files++
     }
-    Move-Item -LiteralPath "$made.partial" -Destination $made
-    $settings.path = $made
-    # The copy is kept in any case; a file that cannot be read is a failure someone must look at.
-    foreach ($f in $live) {
-        $text = [System.IO.File]::ReadAllText((Join-Path $made $f.Name))
+    $bad = @(foreach ($f in $live) {
         $ok = $false
-        try { $ok = $null -ne ($text | ConvertFrom-Json) } catch { }
-        if (-not $ok) { throw "the settings file $($f.Name) cannot be read as settings. It was copied as it is, and no older copy was deleted." }
-    }
+        try { $ok = $null -ne ([System.IO.File]::ReadAllText((Join-Path "$made.partial" $f.Name)) | ConvertFrom-Json) } catch { }
+        if (-not $ok) { $f.Name }
+    })
+    # An unreadable file is kept too, under another name: it never counts as the copy of its day.
+    if ($bad.Count) { $made = "${made}_unreadable" }
+    Move-Item -LiteralPath (Join-Path $root "settings_$stamp.partial") -Destination $made
+    $settings.path = $made
+    if ($bad.Count) { throw "the settings file $($bad -join ', ') cannot be read as settings. It was copied as it is, and no older copy was deleted." }
     $names = @(Get-ChildItem -LiteralPath $root -Directory | ForEach-Object { $_.Name })
     foreach ($n in (Select-SettingsToDelete -Names $names -KeepDaily $KeepDaily -KeepWeekly $KeepWeekly)) {
         Remove-Item -LiteralPath (Join-Path $root $n) -Recurse -Force
@@ -90,7 +94,10 @@ try {
     foreach ($e in @($unread)) { $problems.Add("$e") }
     $todo = @(foreach ($f in $all) {
         $copy = Get-Item -LiteralPath ($root + $f.FullName.Substring($from.Length)) -Force -ErrorAction SilentlyContinue
-        if (-not $copy -or $copy.Length -ne $f.Length -or $copy.LastWriteTimeUtc -ne $f.LastWriteTimeUtc) { $f }
+        if (-not $copy -or $copy.Length -ne $f.Length -or $copy.LastWriteTimeUtc -ne $f.LastWriteTimeUtc) { $f; continue }
+        if (-not $CompareContents) { continue }
+        try { $same = (Get-FileHash -LiteralPath $copy.FullName).Hash -eq (Get-FileHash -LiteralPath $f.FullName).Hash } catch { $same = $false }
+        if (-not $same) { $f }
     })
     $uploads.files = $all.Count
     $needed = [long](($todo | Measure-Object -Property Length -Sum).Sum)

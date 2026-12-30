@@ -14,8 +14,8 @@ function New-Store {
 }
 
 function Invoke-Copy {
-    param([string]$Dir, [double]$MarginGB = 0)
-    return Get-ScriptResult -Kind 'cip-files' -Output (& $script:Copy -StorageDir "$Dir\uploads" -OutDir "$Dir\backups" -FreeSpaceMarginGB $MarginGB)
+    param([string]$Dir, [double]$MarginGB = 0, [switch]$CompareContents)
+    return Get-ScriptResult -Kind 'cip-files' -Output (& $script:Copy -StorageDir "$Dir\uploads" -OutDir "$Dir\backups" -FreeSpaceMarginGB $MarginGB -CompareContents:$CompareContents)
 }
 
 Describe 'the settings' {
@@ -51,6 +51,13 @@ Describe 'the settings' {
         $r.Settings.error | Should Match 'default.json cannot be read as settings'
         $r.Uploads.result | Should Be 'ok'
         @(Get-ChildItem "$d\backups\settings" -Directory).Count | Should Be 41
+        # The next good night does not take it for the newest copy of that day.
+        $r.Settings.path | Should Match '_unreadable$'
+        [IO.File]::WriteAllText("$d\uploads\tenant_profiles\default.json", '{"currency_code": "ZAR"}')
+        (Invoke-Copy $d).Settings.result | Should Be 'ok'
+        Test-Path "$($r.Settings.path)\default.json" | Should Be $true
+        $left = @(Get-ChildItem "$d\backups\settings" -Directory | ForEach-Object { $_.Name })
+        $left -contains ('settings_{0}_023000' -f (Get-Date).AddDays(-13).ToString('yyyyMMdd')) | Should Be $true
     }
 }
 
@@ -82,6 +89,18 @@ Describe 'the uploaded files' {
         "$($r.Uploads.result) $($r.Uploads.new) $($r.Uploads.replaced)" | Should Be 'ok 0 0'
         Test-Path "$d\backups\uploads_replaced" | Should Be $false
         (Get-Item "$d\backups\uploads\plan.xlsx").LastWriteTimeUtc | Should Be ([datetime]'2026-01-02')
+    }
+    It 'with another content but the same size and date are found when the contents are compared' {
+        $d = New-Store
+        Invoke-Copy $d | Out-Null
+        $date = (Get-Item "$d\uploads\plan.xlsx").LastWriteTimeUtc
+        [IO.File]::WriteAllText("$d\uploads\plan.xlsx", 'TWO')
+        (Get-Item "$d\uploads\plan.xlsx").LastWriteTimeUtc = $date
+        (Invoke-Copy $d).Uploads.replaced | Should Be 0
+        $r = Invoke-Copy $d -CompareContents
+        "$($r.Uploads.result) $($r.Uploads.new) $($r.Uploads.replaced) $($r.Uploads.contents_compared)" | Should Be 'ok 0 1 True'
+        [IO.File]::ReadAllText("$d\backups\uploads\plan.xlsx") | Should Be 'TWO'
+        (Invoke-Copy $d -CompareContents).Uploads.replaced | Should Be 0
     }
     It 'stay in the backup when the original is gone' {
         $d = New-Store

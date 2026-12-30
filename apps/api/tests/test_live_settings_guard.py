@@ -12,15 +12,18 @@ import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
-import conftest as guard
 import pytest
 from app.core import config
 from app.services import commercial_tenant_profile as profile
 
+#: What the conftest beside this file raises. Not imported: ``import conftest`` can give the one of ``tests/unit``.
+Refused = pytest.fail.Exception
+REFUSED = "Refusing a test change to the settings folder .* that is live data"
+
 
 @pytest.fixture
 def live(tmp_path: Path) -> Path:
-    """A checkout's settings folder. ``guard`` refuses to write in it, so it is filled before it gets its name."""
+    """A checkout's settings folder. The conftest refuses to write in it, so it is filled before it gets its name."""
     building = tmp_path / "building"
     building.mkdir()
     (building / "default.json").write_text('{"currency_code": "ZAR"}', encoding="utf-8")
@@ -54,11 +57,15 @@ def _own(tmp_path: Path) -> Path:
         lambda f, own: f.unlink(),
         lambda f, own: shutil.rmtree(f.parent),
         lambda f, own: shutil.rmtree(f.parent.parent),
+        lambda f, own: os.rename(f.parent.parent, own.parent / "aside"),
+        lambda f, own: shutil.move(f.parent.parent.parent, own.parent / "aside"),
+        lambda f, own: shutil.rmtree(f.parents[5]),
     ],
-    ids="write append os.open new copyfile copy copy2 replace move delete rmtree rmtree-above".split(),
+    ids="write append os.open new copyfile copy copy2 replace move delete rmtree rmtree-above rename-above "
+    "move-above rmtree-checkout".split(),
 )
 def test_a_test_cannot_change_the_live_settings(live: Path, tmp_path: Path, change) -> None:
-    with pytest.raises(guard.LiveSettingsRefused, match="live data"):
+    with pytest.raises(Refused, match=REFUSED):
         change(live / "default.json", _own(tmp_path))
     assert json.loads((live / "default.json").read_text(encoding="utf-8")) == {"currency_code": "ZAR"}
     assert [p.name for p in live.iterdir()] == ["default.json"]
@@ -69,7 +76,7 @@ def test_copying_a_whole_storage_folder_over_it_is_refused(live: Path, tmp_path:
     copy = tmp_path / "cip_test_store/tenant_profiles"
     copy.mkdir(parents=True)
     (copy / "default.json").write_text("{}", encoding="utf-8")
-    with pytest.raises(guard.LiveSettingsRefused):
+    with pytest.raises(Refused, match=REFUSED):
         shutil.copytree(copy, live, dirs_exist_ok=True)
     assert json.loads((live / "default.json").read_text(encoding="utf-8")) == {"currency_code": "ZAR"}
 
@@ -82,10 +89,10 @@ def _server(monkeypatch: pytest.MonkeyPatch, live: Path, database: str, *, check
     monkeypatch.setattr(profile, "__file__", str(code))
 
 
-@pytest.mark.parametrize("database", ["cip_test", "cip_bulk_smoke", "cip_restore_smoke"])
+@pytest.mark.parametrize("database", ["cip_test", "cip_bulk_smoke", "cip_restore_smoke", "cip_clone_dup066"])
 def test_a_server_on_a_test_database_does_not_save_the_live_settings(live: Path, monkeypatch, database: str) -> None:
     _server(monkeypatch, live, database)
-    with pytest.raises(ValueError, match=f"test database {database} "):
+    with pytest.raises(ValueError, match=f"runs on the database {database}, "):
         profile.save_tenant_profile_overrides("default", {"currency_code": "USD"})
     assert [p.name for p in live.iterdir()] == ["default.json"]
 
@@ -99,7 +106,7 @@ def test_code_of_another_checkout_does_not_save_the_live_settings(live: Path, mo
 def test_the_live_server_saves(live: Path, monkeypatch) -> None:
     """Neither rule stands in its way; only the guard of the tests does, at the first write."""
     _server(monkeypatch, live, "cip")
-    with pytest.raises(guard.LiveSettingsRefused):
+    with pytest.raises(Refused, match=REFUSED):
         profile.save_tenant_profile_overrides("default", {"currency_code": "USD"})
 
 
@@ -147,3 +154,44 @@ def test_no_save_when_the_version_before_it_cannot_be_kept(store: Path, monkeypa
     with pytest.raises(OSError, match="disk full"):
         profile.save_tenant_profile_overrides("default", {"currency_code": "USD"})
     assert profile.tenant_currency_code() == "ZAR"
+
+
+@pytest.mark.parametrize("step", ["fsync", "replace"])
+def test_a_save_that_stops_halfway_leaves_the_old_settings(store: Path, monkeypatch, step: str) -> None:
+    profile.save_tenant_profile_overrides("default", {"currency_code": "ZAR"})
+    before = (store / "default.json").read_bytes()
+
+    def broken(*args):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(profile.os, step, broken)
+    monkeypatch.setattr(profile.time, "sleep", lambda s: None)
+    with pytest.raises(PermissionError, match="in use"):
+        profile.save_tenant_profile_overrides("default", {"currency_code": "USD"})
+    monkeypatch.undo()
+    assert (store / "default.json").read_bytes() == before
+    assert list(store.glob("*.new")) == []
+
+
+def test_a_save_waits_for_a_request_that_reads_the_file(store: Path, monkeypatch) -> None:
+    profile.save_tenant_profile_overrides("default", {"currency_code": "ZAR"})
+    real, tries = os.replace, []
+
+    def busy_once(src, dst):
+        tries.append(src)
+        if len(tries) == 1:
+            raise PermissionError("in use")
+        real(src, dst)
+
+    monkeypatch.setattr(profile.os, "replace", busy_once)
+    profile.save_tenant_profile_overrides("default", {"currency_code": "USD"})
+    assert len(tries) == 2 and profile.tenant_currency_code() == "USD"
+
+
+def test_pytest_can_clean_up_after_these_tests(tmp_path: Path) -> None:
+    garbage = tmp_path / "pytest-of-someone/garbage-bcefbf52-00cd-44f2-876c-4e797ee16356"
+    settings = garbage / "a_test0/main/apps/api/storage/uploads/tenant_profiles"
+    settings.mkdir(parents=True)
+    (settings / "default.json").write_text("{}", encoding="utf-8")
+    shutil.rmtree(garbage)
+    assert not garbage.exists()

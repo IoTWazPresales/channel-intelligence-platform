@@ -129,7 +129,10 @@ data. Never copy a test folder over it.**
 | Uploaded files, new and changed ones, every night | `uploads\...`, the same folders as the original | always, also when the original is gone |
 | The older copy of a file that changed | `uploads_replaced\<date of the run>\...` | always |
 
-Each copy is compared with its original before it gets its name. A file that cannot be copied (locked, for
+A file is new or changed when it has no copy, or another size or date than its copy. Once a week the
+contents of all files are compared as well, which also finds a copy that got damaged. Each copy is compared
+with its original before it gets its name. A settings file that cannot be read is copied to a folder that
+ends in `_unreadable`, counts as a failure, and never replaces a good copy. A file that cannot be copied (locked, for
 example) does not stop the others; the run is then recorded as failed, with the number of files and the
 first one. The copies are on the same disk as the originals: they help after a mistake, not after a lost disk.
 
@@ -145,7 +148,8 @@ Copy-Item "$live\default.json" "$live\default.json.before_restore"        # keep
 Copy-Item $from "$live\default.json"
 ```
 
-The app reads the file again on every request, so no restart is needed. Check the Settings screen afterwards.
+The app reads the file again on every request. Only the names and measures of the query builder
+(`semantic_overlay`) stay in memory: when those differ, restart the API. Check the Settings screen afterwards.
 
 **Put uploaded files back.** This only adds what is missing and never replaces a file that exists:
 
@@ -157,9 +161,10 @@ robocopy $from $to /E /XC /XN /XO /L     # shows what it would copy; run it agai
 
 For one file that was overwritten, take the copy from `uploads_replaced\<date>` and copy it by hand.
 
-**Tests and test servers cannot change the live settings.** A server on a test database, or one that runs the
-code of another checkout, refuses to save them. The API tests refuse every change to a settings folder of a
-checkout, whatever Python call makes it (`tests/test_live_settings_guard.py`). A copy command typed in a shell
+**Tests and test servers cannot change the live settings.** A server on any database but `cip` (or the hosted
+`postgres`), or one that runs the code of another checkout, refuses to save them. The API tests refuse to
+write, copy, move or delete a file in a settings folder of a checkout, and to move or delete a folder above it
+(`tests/test_live_settings_guard.py`). A copy command typed in a shell
 is not stopped by this.
 
 ## Full restore (destructive — explicit only)
@@ -184,7 +189,7 @@ is not stopped by this.
   `Invoke-Pester .\scripts\ops\nightly_backup_run.Tests.ps1`, and for the files
   `Invoke-Pester .\scripts\ops\backup_files.Tests.ps1`. `nightly_backup_run` runs the whole nightly script
   in windows of 80 and 120 characters with stand-ins for the PostgreSQL programs. 30 Dec 2026: 53, 33,
-  22 and 11 passed. The added restore tests mock
+  24 and 12 passed. The added restore tests mock
   native commands and filesystem probes; they exercise identity mismatches and failures at
   every native step without restoring anything.
 - Pytest: `tests/unit/test_ops_health.py` covers missing, pending, untracked and stale/future

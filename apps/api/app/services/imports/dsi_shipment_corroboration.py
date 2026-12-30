@@ -332,7 +332,7 @@ class ShipmentCorroborationCache:
 
 
 class GlobalProductIdentityIndex:
-    """Distinct resolved shipment ``product_id`` values per normalized sales-model token.
+    """Distinct resolved ``product_id`` values of sent shipment lines per normalized sales-model token.
 
     Loaded once per DSI plan request (no month or distributor filter). Used when scoped
     corroboration cannot find evidence in the job's month-windowed cache.
@@ -358,6 +358,7 @@ class GlobalProductIdentityIndex:
                 WHERE product_resolution_status = 'resolved_unique'
                   AND product_id IS NOT NULL
                   AND btrim(coalesce(sales_model_name, '')) <> ''
+                  AND {SENT_LINE_SQL}
                 """
             )
         ).fetchall()

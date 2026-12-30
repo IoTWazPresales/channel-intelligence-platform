@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import json
 import os
+import time
+import os
 import re
 from datetime import date, datetime
 from pathlib import Path
@@ -1113,12 +1115,12 @@ PREVIOUS_VERSIONS_KEPT = 20
 
 
 def _refuse_foreign_settings(folder: Path) -> None:
-    """A process on a test database, or one that runs the code of another checkout, never changes the
+    """A process on any other database than the app's own, or one that runs the code of another checkout, never changes the
     settings of a checkout. On 30 Dec 2026 a test copy replaced the live settings."""
     from sqlalchemy.engine import make_url
 
     from app.core.config import get_settings
-    from app.services.imports.cip_db_identity import is_disposable_database
+    from app.services.imports.cip_db_identity import CIP_APPLICATION_DATABASE_NAMES
 
     folder = folder.resolve()
     if tuple(part.lower() for part in folder.parts[-5:]) != _CHECKOUT_SETTINGS:
@@ -1126,9 +1128,9 @@ def _refuse_foreign_settings(folder: Path) -> None:
     settings = get_settings()
     for url in (settings.database_url, settings.database_url_sync):
         name = make_url(url).database
-        if is_disposable_database(name):
+        if name not in CIP_APPLICATION_DATABASE_NAMES:
             raise ValueError(
-                f"This server runs on the test database {name} and does not change the settings in {folder}. "
+                f"This server runs on the database {name}, not on the live one, and does not change the settings in {folder}. "
                 "Set LOCAL_STORAGE_PATH to a folder of its own."
             )
     if folder.parents[2] != Path(__file__).resolve().parents[2]:
@@ -1147,6 +1149,27 @@ def _keep_previous_version(path: Path, new_text: str) -> None:
     kept = sorted(p for p in path.parent.iterdir() if p.name.startswith(prefix))
     for extra in kept[:-PREVIOUS_VERSIONS_KEPT]:
         extra.unlink()
+
+
+def _replace_file(path: Path, text: str) -> None:
+    """Write beside the file, then swap: a full disk or a stop halfway leaves the old settings whole."""
+    new = path.with_name(f"{path.name}.new")
+    try:
+        with open(new, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        for wait in (0.05, 0.1, 0.2, 0.4, None):
+            try:
+                os.replace(new, path)
+                return
+            except PermissionError:  # Windows: another request reads the file at this moment
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    except OSError:
+        new.unlink(missing_ok=True)
+        raise
 
 
 def save_tenant_profile_overrides(tenant_id: str, overrides: dict[str, object]) -> dict[str, Any]:
@@ -1354,7 +1377,7 @@ def save_tenant_profile_overrides(tenant_id: str, overrides: dict[str, object]) 
     text = json.dumps(clean, indent=2, sort_keys=True)
     _refuse_foreign_settings(path.parent)
     _keep_previous_version(path, text)
-    path.write_text(text, encoding="utf-8", newline="\n")
+    _replace_file(path, text)
     from app.query.cache import clear_query_cache
     from app.semantics.registry import clear_catalog_cache
 

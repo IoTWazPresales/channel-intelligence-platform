@@ -123,8 +123,10 @@ def _files_health(last_files: dict[str, Any] | None, *, now: datetime) -> dict[s
     elif age_h is None or age_h > BACKUP_MAX_AGE_HOURS:
         state, detail = "stale", f"The last good copy is {age_h} hours old."
     else:
-        count = (last_files.get("uploads") or {}).get("files") or 0
-        state, detail = "ok", f"Settings and {count:,} uploaded files copied {age_h} hours ago."
+        up = last_files.get("uploads") or {}
+        copied = (up.get("new") or 0) + (up.get("replaced") or 0)
+        state = "ok"
+        detail = f"All {up.get('files') or 0:,} uploaded files and the settings have a copy, checked {age_h} hours ago ({copied:,} new or changed)."
     return {"state": state, "detail": detail, "finished": last_files.get("finished"), "age_hours": age_h}
 
 
