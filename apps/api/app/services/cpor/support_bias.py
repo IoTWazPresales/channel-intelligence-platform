@@ -286,6 +286,7 @@ def build_support_bias(
         case_flags: set[str] = set()
         line_details: list[dict[str, Any]] = []
         case_planned_ok = False
+        case_missing_sku = False
 
         # In a fixed order, as the margin lists them: the database gives the lines in any order.
         for line in sorted(case.lines or [], key=lambda x: int(x.id)):
@@ -314,6 +315,7 @@ def build_support_bias(
             if not plan["included"]:
                 if "missing_sku_assumption" in plan["flags"] or "missing_sku_economics" in plan["flags"]:
                     missing_sku_lines += 1
+                    case_missing_sku = True
                 sku_m = prod_meta.get(int(line.product_id), (None, None))
                 line_details.append(
                     {
@@ -364,7 +366,7 @@ def build_support_bias(
         if case_planned_ok and planned > 0:
             bias = (actual - planned) / planned
             tot_planned += planned
-        elif missing_sku_lines and not case_planned_ok:
+        elif case_missing_sku and not case_planned_ok:
             case_flags.add("missing_sku_assumption")
 
         tot_actual += actual

@@ -98,3 +98,42 @@ def test_actual_only_counts_when_planned_is_included():
     )
     assert missing["included"] is False
     # Callers must skip tot_actual += ttl_support_usd when included is False.
+
+
+def test_a_missing_sku_marks_only_its_own_case(monkeypatch):
+    """The mark of one case used to carry over to every later case without a plan."""
+    from app.services.cpor import support_bias
+
+    def case(number: int, product_id: int) -> SimpleNamespace:
+        line = SimpleNamespace(
+            id=number, case_id=number, customer_id=7, product_id=product_id, distributor_id=None, window_start=None,
+            remark=None, voided_at=None, estimate_qty=10.0, result_qty=None, srp=1000.0, vat_rate=0.15,
+            dealer_margin_pct=None, not_in_file=None, ttl_support_usd=5.0, ttl_support=100.0, support_unit=10.0,
+            support_usd=0.5, ttl_result=None, ttl_result_usd=None,
+        )
+        return SimpleNamespace(
+            id=number, case_code=f"C{number}", customer_id=7, tenant_id="default", window_start=None,
+            window_end=None, lines=[line],
+        )
+
+    cases = [case(1, 11), case(2, 22), case(3, 11)]
+    rows = SimpleNamespace(all=lambda: [])
+    session = SimpleNamespace(
+        scalars=lambda _q: SimpleNamespace(unique=lambda: SimpleNamespace(all=lambda: cases), all=lambda: []),
+        execute=lambda _q: rows,
+    )
+    known = SimpleNamespace(
+        controlled_cost_amount=100.0, fx_plan_currency_per_cost_currency=1.0, vat_rate_pct=0.15,
+        reserve_total_pct=0.10, promo_reserve_split_pct=1.0,
+    )
+    book = SimpleNamespace(get=lambda product_id, *_: known if product_id == 22 else None)
+    monkeypatch.setattr(support_bias, "load_values", lambda *_a, **_k: book)
+    monkeypatch.setattr(support_bias, "profit_reservation_margins", lambda _t: None)
+    monkeypatch.setattr(support_bias, "promotion_quarter", lambda *_: None)
+
+    out = support_bias.build_support_bias(session)
+    assert [c["flags"] for c in out["cases"]] == [
+        ["missing_sku_assumption"], ["profit_reservation_margins_not_configured"], ["missing_sku_assumption"],
+    ]
+    assert out["missing_sku_lines"] == 2
+    assert out["totals"]["flags"] == ["missing_sku_assumption", "partial_missing_sku_assumption"]
