@@ -199,6 +199,46 @@ def load_report_sync(db: Session, job: Any) -> dict[str, Any] | None:
     return build_report(kind, _group(rows).get(int(job.id), {}), meta.get("cst_load_parse"))
 
 
+_CST_WEEKS_SQL = """
+SELECT grain, start, CASE WHEN min(period_week) = max(period_week) THEN min(period_week) END AS week,
+       CASE WHEN min(period_year) = max(period_year) THEN min(period_year) END AS year, count(*) AS rows,
+       sum(units_sold) FILTER (WHERE counts) AS units, sum(reported_soh) FILTER (WHERE counts) AS stock
+FROM (
+    SELECT period_week, period_year, units_sold, reported_soh, apply_status IS DISTINCT FROM 'duplicate' AS counts,
+           CASE WHEN period_start_date IS NULL THEN 'none' WHEN is_month THEN 'month' ELSE 'week' END AS grain,
+           CASE WHEN is_month THEN date_trunc('month', period_start_date)::date
+                WHEN lower(coalesce(period_grain, period_type, '')) LIKE 'da%'
+                    THEN date_trunc('week', period_start_date)::date
+                ELSE period_start_date END AS start
+    FROM (
+        SELECT s.*, lower(coalesce(period_grain, period_type, '')) LIKE 'month%' AS is_month
+        FROM import_customer_sellthrough_staging_line s WHERE s.import_job_id = :job_id
+    ) line
+) placed
+GROUP BY grain, start
+ORDER BY start NULLS LAST, grain
+"""
+
+
+def cst_file_weeks(db: Session, job_id: int) -> list[dict[str, Any]]:
+    """The weeks (and months) a sell-through file holds, matched or not, with rows, units and stock.
+
+    Day rows count in their Monday to Sunday week. An identical copy found at load time counts once.
+    """
+    return [
+        {
+            "grain": r.grain,
+            "start": r.start.isoformat() if r.start else None,
+            "week": r.week,
+            "year": r.year,
+            "rows": int(r.rows),
+            "units": None if r.units is None else float(r.units),
+            "stock": None if r.stock is None else float(r.stock),
+        }
+        for r in db.execute(text(_CST_WEEKS_SQL), {"job_id": int(job_id)})
+    ]
+
+
 async def load_reports_async(db: AsyncSession, jobs: Iterable[tuple[int, str | None]]) -> dict[int, dict[str, Any]]:
     """Load reports for many jobs at once: ``[(job_id, template_slug), ...]`` -> {job_id: report}."""
     by_kind: dict[str, list[int]] = {CST: [], DSI: []}

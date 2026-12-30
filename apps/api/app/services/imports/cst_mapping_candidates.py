@@ -12,7 +12,7 @@ Entity types:
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any
 
 from sqlalchemy import String, cast, func, or_, select, update
@@ -429,7 +429,11 @@ def upsert_cst_mapping_candidates(db: Session, job_id: int) -> None:
         cand.total_units = agg["total_units"]
         cand.total_reported_value = agg["total_value"]
         cand.sample_raw_values = agg["samples"]
-        cand.context = {**(cand.context or {}), **agg["ctx"]} if cand.status in _CST_TERMINAL_STATUSES else agg["ctx"]
+        if cand.status in _CST_TERMINAL_STATUSES:
+            cand.context = {**(cand.context or {}), **agg["ctx"]}
+        else:
+            restored = {k: v for k, v in (cand.context or {}).items() if k.startswith("steward_restored_")}
+            cand.context = {**agg["ctx"], **restored}
         if entity == CST_CUSTOMER_ENTITY and agg["ctx"].get("customer_id") is not None and cand.status != "ignored":
             cand.suggested_entity_id = agg["ctx"]["customer_id"]
             cand.match_reason = "approved_alias"
@@ -604,6 +608,11 @@ def _open_line_ids_for_resolved_candidate(
 
     A customer decision updates nothing here: Validate assigned rows does that work.
     """
+    return _candidate_line_ids(session, cand, ImportCustomerSellthroughStagingLine.resolved_product_id.is_(None))
+
+
+def _candidate_line_ids(session: Session, cand: ImportEntityMappingCandidate, *product_where) -> list[int]:
+    """The lines of a product code that also meet ``product_where``, or of a location code without a location."""
     if cand.entity_type == CST_CUSTOMER_ENTITY:
         return []
     where = _staging_scope_where(session, cand)
@@ -618,7 +627,7 @@ def _open_line_ids_for_resolved_candidate(
             Line.raw_sales_model_token, Line.raw_article_token,
         )
         rows = session.execute(
-            select(Line.id, *token_cols).where(*where, Line.resolved_product_id.is_(None))
+            select(Line.id, *token_cols).where(*where, *product_where)
         ).all()
         names = (
             "raw_product_token", "raw_part_number_token", "raw_barcode_token",
@@ -852,6 +861,8 @@ def ignore_cst_candidate_sync(
     Product catalogue gaps worklist (BACKLOG-129) — never auto-create PM.
     """
     cand = _get_cst_candidate_or_raise(session, job_id, candidate_id)
+    if cand.status == "resolved" and cand.entity_type == CST_PRODUCT_ENTITY:
+        _release_waiting_lines(session, cand)
     if cand.status != "ignored":
         cand.status = "ignored"
     ctx = dict(cand.context) if isinstance(cand.context, dict) else {}
@@ -870,6 +881,47 @@ def ignore_cst_candidate_sync(
     if cand.entity_type == CST_CUSTOMER_ENTITY:
         mark_customer_decisions_pending(session, cand.import_job_id)
     session.flush()
+    return serialize_cst_candidate(cand)
+
+
+def _release_waiting_lines(session: Session, cand: ImportEntityMappingCandidate) -> None:
+    """Take a person's match off the rows of a code that have not loaded yet, so an ignored code never loads."""
+    Line = ImportCustomerSellthroughStagingLine
+    ids = _candidate_line_ids(
+        session, cand, Line.product_match_tier == "steward", Line.apply_status.is_(None), Line.fact_sellthrough_row_id.is_(None),
+    )
+    for chunk in _chunks(ids):
+        session.execute(
+            update(Line).where(Line.id.in_(chunk))
+            .values(resolved_product_id=None, product_match_tier=None, resolution_status="unresolved")
+            .execution_options(synchronize_session=False)
+        )
+    _expire_lines(session, ids)
+
+
+def restore_cst_candidate_sync(
+    session: Session, job_id: int, candidate_id: int, *, actor: str | None = None, suggest: bool = True,
+) -> dict[str, Any]:
+    """Bring an ignored code back: it needs a match again. No row is matched and nothing loads.
+
+    ``suggest``: work the suggestions out again; a caller with many codes does that once at the end.
+    """
+    cand = _get_cst_candidate_or_raise(session, job_id, candidate_id)
+    if cand.status != "ignored":
+        raise CstCandidateOpError(409, "Only an ignored code can be brought back.")
+    ctx = dict(cand.context) if isinstance(cand.context, dict) else {}
+    for key in ("steward_ignore_reason_code", "catalogue_gap"):
+        ctx.pop(key, None)
+    ctx["steward_restored_by"] = actor
+    ctx["steward_restored_at"] = datetime.now(timezone.utc).isoformat()
+    cand.context = to_jsonable(ctx)
+    cand.status = "needs_review"
+    cand.suggested_entity_id = None
+    cand.match_reason = None
+    cand.confidence_score = None
+    session.flush()
+    if suggest:
+        enrich_cst_open_candidates(session, job_id)
     return serialize_cst_candidate(cand)
 
 
@@ -900,6 +952,8 @@ def list_cst_mapping_candidates_sync(
         base = base.where(ImportEntityMappingCandidate.status.notin_(tuple(_CST_TERMINAL_STATUSES)))
     elif status == "needs_review":
         base = base.where(ImportEntityMappingCandidate.status == "needs_review")
+    elif status == "ignored":
+        base = base.where(ImportEntityMappingCandidate.status == "ignored")
     elif status == "terminal":
         base = base.where(ImportEntityMappingCandidate.status.in_(tuple(_CST_TERMINAL_STATUSES)))
 

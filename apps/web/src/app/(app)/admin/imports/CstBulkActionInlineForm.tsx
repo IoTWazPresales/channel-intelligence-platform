@@ -54,6 +54,9 @@ export function CstBulkActionInlineForm({
           Cancel
         </Button>
       </Stack>
+      {bulkAction === 'restore' ? (
+        <Typography variant="body2">Bring back the selected ignored codes.</Typography>
+      ) : (
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
         <Button
           size="small"
@@ -72,6 +75,7 @@ export function CstBulkActionInlineForm({
           Ignore
         </Button>
       </Stack>
+      )}
       {bulkAction === 'resolve_product' ? (
         <TextField
           size="small"
@@ -83,7 +87,9 @@ export function CstBulkActionInlineForm({
         />
       ) : null}
       <Typography variant="caption" color="text.secondary">
-        Preview shows per-row ok/skip, then Apply. Map uses one shared target for all selected tokens.
+        {bulkAction === 'restore'
+          ? 'Their rows need a match again. Nothing is matched or loaded.'
+          : 'Preview shows per-row ok/skip, then Apply. Map uses one shared target for all selected tokens.'}
       </Typography>
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
         <StewardPendingButton

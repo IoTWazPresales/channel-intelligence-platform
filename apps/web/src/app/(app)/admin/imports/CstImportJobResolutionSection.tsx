@@ -94,6 +94,7 @@ function defaultCstFiltersForTab(tab: CstEntityTabId): StewardCandidateFilterSta
 
 function statusFilterFromQueue(queue: string): string {
   if (queue === 'all') return 'all';
+  if (queue === 'ignored') return 'ignored';
   if (queue === 'ready_to_map') return 'open';
   if (queue === 'no_match') return 'needs_review';
   return 'needs_review';
@@ -441,9 +442,23 @@ export function CstImportJobResolutionSection({
     onError: (e) => setActionFeedback({ message: safeDisplayError(e), severity: 'error' }),
   });
 
+  const restoreMutation = useMutation({
+    mutationFn: async (candidateId: number) =>
+      apiPost(`/api/v1/imports/jobs/${importJobId}/cst-candidates/${candidateId}/restore`, {}),
+    onSuccess: () => {
+      setActionMsg('Brought back. Its rows need a match again; nothing was matched or loaded.');
+      setActionFeedback(null);
+      refreshAfterSteward();
+    },
+    onError: (e) => setActionFeedback({ message: safeDisplayError(e), severity: 'error' }),
+  });
+
+  const showingIgnored = activeFilters.queue === 'ignored';
+
   const busy =
     resolveMutation.isPending ||
     ignoreMutation.isPending ||
+    restoreMutation.isPending ||
     bulk.bulkPreview.isPending ||
     bulk.bulkApply.isPending;
 
@@ -609,7 +624,20 @@ export function CstImportJobResolutionSection({
               {
                 id: 'status',
                 header: 'Status',
-                cell: (r) => <Chip size="small" label={r.status} />,
+                cell: (r) => {
+                  const by = r.context?.steward_restored_by;
+                  const at = String(r.context?.steward_restored_at ?? '').slice(0, 10);
+                  return (
+                    <Stack spacing={0.25} alignItems="flex-start">
+                      <Chip size="small" label={r.status} />
+                      {at ? (
+                        <Typography variant="caption" color="text.secondary">
+                          Brought back{by ? ` by ${String(by)}` : ''}, {at}
+                        </Typography>
+                      ) : null}
+                    </Stack>
+                  );
+                },
               },
               {
                 id: 'plan_class',
@@ -707,6 +735,7 @@ export function CstImportJobResolutionSection({
                   hidePartyFilter
                   hideProvisionalQueue
                   hideMatchToggles
+                  showIgnoredQueue
                   clearToDefault={() => defaultCstFiltersForTab(activeTab)}
                   isAtDefault={(f) =>
                     f.queue === 'needs_review' && f.entity === activeTab && f.party === 'all'
@@ -741,24 +770,38 @@ export function CstImportJobResolutionSection({
                   />
                 ) : (
                   <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      disabled={filteredRows.length === 0 && selectedIds.length === 0}
-                      onClick={() => openBulkWorkflow('resolve_product')}
-                      data-testid="cst-bulk-map-open"
-                    >
-                      Bulk map…
-                    </Button>
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      disabled={filteredRows.length === 0 && selectedIds.length === 0}
-                      onClick={() => openBulkWorkflow('ignore')}
-                      data-testid="cst-bulk-ignore-open"
-                    >
-                      Bulk ignore…
-                    </Button>
+                    {showingIgnored ? (
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        disabled={filteredRows.length === 0 && selectedIds.length === 0}
+                        onClick={() => openBulkWorkflow('restore')}
+                        data-testid="cst-bulk-restore-open"
+                      >
+                        Bring back…
+                      </Button>
+                    ) : (
+                      <>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          disabled={filteredRows.length === 0 && selectedIds.length === 0}
+                          onClick={() => openBulkWorkflow('resolve_product')}
+                          data-testid="cst-bulk-map-open"
+                        >
+                          Bulk map…
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          disabled={filteredRows.length === 0 && selectedIds.length === 0}
+                          onClick={() => openBulkWorkflow('ignore')}
+                          data-testid="cst-bulk-ignore-open"
+                        >
+                          Bulk ignore…
+                        </Button>
+                      </>
+                    )}
                     <Typography variant="caption" color="text.secondary">
                       {selectedIds.length} selected · Ready {plan.readyPlanCandidateIds.length}
                     </Typography>
@@ -823,6 +866,10 @@ export function CstImportJobResolutionSection({
               }}
               onIgnore={async () => {
                 await ignoreMutation.mutateAsync(effectiveDetailCandidate.id);
+                setDetailCandidate(null);
+              }}
+              onRestore={async () => {
+                await restoreMutation.mutateAsync(effectiveDetailCandidate.id);
                 setDetailCandidate(null);
               }}
             />

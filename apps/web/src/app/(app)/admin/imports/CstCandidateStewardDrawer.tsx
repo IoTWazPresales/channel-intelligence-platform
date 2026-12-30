@@ -140,6 +140,7 @@ export function CstCandidateStewardDrawer({
   onClose,
   onResolve,
   onIgnore,
+  onRestore,
 }: {
   candidate: CstMappingCandidate;
   entity: CstEntityTabId;
@@ -148,6 +149,8 @@ export function CstCandidateStewardDrawer({
   onClose: () => void;
   onResolve: (entityId: number) => Promise<void>;
   onIgnore: () => Promise<void>;
+  /** Bring an ignored code back: it needs a match again. */
+  onRestore?: () => Promise<void>;
 }) {
   const [target, setTarget] = useState<DimPick | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -184,6 +187,18 @@ export function CstCandidateStewardDrawer({
     } finally {
       setPending(false);
       setMappingDimId(null);
+    }
+  };
+
+  const runRestore = async () => {
+    setPending(true);
+    setError(null);
+    try {
+      await onRestore?.();
+    } catch (e) {
+      setError(safeDisplayError(e));
+    } finally {
+      setPending(false);
     }
   };
 
@@ -337,16 +352,28 @@ export function CstCandidateStewardDrawer({
                 >
                   Map to selected
                 </Button>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  color="inherit"
-                  disabled={busy || pending || candidate.status === 'ignored'}
-                  onClick={() => void runIgnore()}
-                  data-testid="cst-import-ignore"
-                >
-                  Ignore token
-                </Button>
+                {candidate.status === 'ignored' && onRestore ? (
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    disabled={busy || pending}
+                    onClick={() => void runRestore()}
+                    data-testid="cst-import-restore"
+                  >
+                    Bring back
+                  </Button>
+                ) : (
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="inherit"
+                    disabled={busy || pending || candidate.status === 'ignored'}
+                    onClick={() => void runIgnore()}
+                    data-testid="cst-import-ignore"
+                  >
+                    Ignore token
+                  </Button>
+                )}
               </Stack>
             </Stack>
           }

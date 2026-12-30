@@ -29,6 +29,7 @@ from app.services.imports.cst_mapping_candidates import (
     ignore_cst_candidate_sync,
     list_cst_mapping_candidates_sync,
     resolve_cst_candidate_sync,
+    restore_cst_candidate_sync,
 )
 from app.services.imports.dsi_mapping_workflow import (
     dsi_mapping_gate_errors,
@@ -2690,6 +2691,16 @@ def list_cst_candidates(
     return result
 
 
+@router.get("/jobs/{job_id}/cst-file-weeks")
+def list_cst_file_weeks(job_id: int, user: dict = Depends(get_current_user)) -> dict[str, Any]:
+    """The weeks the file holds, with rows, units and stock per week."""
+    from app.services.imports.import_load_report import cst_file_weeks
+
+    with SessionLocal() as sync_db:
+        _get_cst_job_sync(sync_db, job_id, user)
+        return {"import_job_id": job_id, "weeks": cst_file_weeks(sync_db, job_id)}
+
+
 @router.get("/jobs/{job_id}/cst-candidates/{candidate_id}/evidence")
 def cst_candidate_evidence(
     job_id: int, candidate_id: int, user: dict = Depends(get_current_user),
@@ -2911,6 +2922,27 @@ def ignore_cst_candidate(
         import_job_id=job_id,
         candidate_id=candidate_id,
     )
+    return result
+
+
+@router.post("/jobs/{job_id}/cst-candidates/{candidate_id}/restore", status_code=200, dependencies=_STEWARD_WRITE)
+def restore_cst_candidate(
+    job_id: int,
+    candidate_id: int,
+    user: dict = Depends(get_current_user),
+):
+    """Bring an ignored code back: it needs a match again. Nothing is matched or loaded."""
+    with SessionLocal() as sync_db:
+        _get_cst_job_sync(sync_db, job_id, user)
+        try:
+            result = restore_cst_candidate_sync(sync_db, job_id, candidate_id, actor=actor_label_for(user))
+            record_steward_audit_sync(
+                user, action="restore", importer="cst", import_job_id=job_id, candidate_id=candidate_id, db=sync_db,
+            )
+            sync_db.commit()
+        except CstCandidateOpError as exc:
+            sync_db.rollback()
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     return result
 
 

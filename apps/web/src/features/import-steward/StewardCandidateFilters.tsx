@@ -22,6 +22,7 @@ export function StewardCandidateFilters({
   productMatchStatusCounts,
   hideProvisionalQueue = false,
   hideMatchToggles = false,
+  showIgnoredQueue = false,
 }: {
   filters: StewardCandidateFilterState;
   onChange: (next: StewardCandidateFilterState) => void;
@@ -43,6 +44,8 @@ export function StewardCandidateFilters({
   hideProvisionalQueue?: boolean;
   /** Hide verify-name / special-category / duplicate refine toggles when unused. */
   hideMatchToggles?: boolean;
+  /** Offer the ignored names, for an importer that can bring them back. */
+  showIgnoredQueue?: boolean;
 }) {
   const resolveClearTarget = clearToDefault ?? defaultStewardCandidateFilterState;
   const filtersAreDefault = isAtDefault ?? stewardFiltersAreDefault;
@@ -84,6 +87,7 @@ export function StewardCandidateFilters({
               ...(showProductMatchStatusChips
                 ? ([['ambiguous_eligible', 'Ambiguous']] as const)
                 : []),
+              ...(showIgnoredQueue ? ([['ignored', 'Ignored']] as const) : []),
             ] as const
           ).map(([value, label]) => {
             const count =

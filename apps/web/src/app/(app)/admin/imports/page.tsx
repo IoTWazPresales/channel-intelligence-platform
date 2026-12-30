@@ -72,6 +72,7 @@ import { BulkLineupBackfillDialog } from './BulkLineupBackfillDialog';
 import { DsiBulkUploadDialog } from './DsiBulkUploadDialog';
 import { CstBulkUploadDialog } from './CstBulkUploadDialog';
 import { CstLayoutMoneyReviewDialog } from './CstLayoutMoneyReviewDialog';
+import { CstFileWeeks } from './CstFileWeeks';
 import { CstFilePeriodStrip, type CstFilePeriodRow } from './CstFilePeriodStrip';
 import { DsiCoveragePanel } from './DsiCoveragePanel';
 import { DsiFileReviewStrip } from './DsiFileReviewStrip';
@@ -128,6 +129,7 @@ import {
   ImportJobLoadReport,
   importJobLoadReportQueryKey,
   useImportJobLoadReport,
+  type ImportLoadReport,
 } from './ImportJobLoadReport';
 import { DsiImportJobResolutionSection } from './DsiImportJobResolutionSection';
 import { CPOR_IMPORT_STEPS, CporImportFlow, cporStepForJob, isCporImportSlug } from './cpor/CporImportFlow';
@@ -208,6 +210,8 @@ type Job = {
   /** N-0111: never a plain "Completed" when rows did not load. */
   display_status?: string | null;
   rows_not_loaded?: number | null;
+  /** Read after the job's state in one request, so on a loaded job it is never from before the load. */
+  load_report?: ImportLoadReport | null;
   stage: string;
   file_name: string;
   error_summary: string | null;
@@ -827,19 +831,22 @@ function AdminImportsPageContent() {
     </Alert>
   );
   const cstJobCustomerId = Number(cstJobDetail?.staged_metadata?.customer_id) || null;
-  const { data: cstLoadReport } = useImportJobLoadReport(
+  const { data: cstPolledReport } = useImportJobLoadReport(
     lastJobId != null && selectedSlug === 'customer_sell_through' ? lastJobId : null
   );
-  const cstRowsWritten = cstLoadReport?.report
-    ? `${cstLoadReport.report.rows_loaded.toLocaleString()} of ${cstLoadReport.report.rows_read.toLocaleString()} rows were written to customer sell-through.`
+  // The polled report can still be the one from before the load ("0 of 595") when a load ends between
+  // two reads. The job's own report belongs to the state shown.
+  const cstReport = cstJobDetail?.load_report ?? cstPolledReport?.report;
+  const cstRowsWritten = cstReport
+    ? `${cstReport.rows_loaded.toLocaleString()} of ${cstReport.rows_read.toLocaleString()} rows were written to customer sell-through.`
     : 'Matched rows were written to customer sell-through.';
-  const cstLoadedSummary = [cstRowsWritten, cstArticleBarcodeOverrideNote(cstLoadReport?.report)]
+  const cstLoadedSummary = [cstRowsWritten, cstArticleBarcodeOverrideNote(cstReport)]
     .filter(Boolean)
     .join(' ');
   // Rows a steward matched after the job was loaded (Warren 2026-12-04): Apply loads only those.
   const cstMatchedSince =
-    (cstLoadReport?.report?.not_loaded ?? []).find((r) => r.reason === 'waiting_to_apply')?.rows ?? 0;
-  const cstNotLoadedNotes = (cstLoadReport?.report?.not_loaded ?? []).map(
+    (cstReport?.not_loaded ?? []).find((r) => r.reason === 'waiting_to_apply')?.rows ?? 0;
+  const cstNotLoadedNotes = (cstReport?.not_loaded ?? []).map(
     (r) =>
       `Not loaded: ${r.rows.toLocaleString()} row${r.rows === 1 ? '' : 's'}, ${
         r.reason === 'product_not_matched' ? 'product not matched or ignored in the steward' : r.label
@@ -5147,6 +5154,7 @@ function AdminImportsPageContent() {
         {activeStep === 6 && isCst && (!legacyCst || cstJobLoaded) && selectedTemplate && lastJobId != null ? (
           <Stack spacing={2} data-testid="cst-step-apply">
             <Typography variant="subtitle2">Apply customer sell-through</Typography>
+            <CstFileWeeks importJobId={lastJobId} />
             {cstJobLoaded && !cstJobRunning ? (
               // As the shipment Apply step: once loaded, one result box and Back. A second Apply is
               // offered only for rows matched since (mapped in the steward after the load).

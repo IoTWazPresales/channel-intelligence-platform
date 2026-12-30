@@ -57,7 +57,7 @@ vi.mock('@/lib/api', async () => {
   };
 });
 
-import { apiGet } from '@/lib/api';
+import { apiGet, apiPost } from '@/lib/api';
 
 function renderWithClient(ui: ReactElement) {
   const client = new QueryClient({
@@ -132,6 +132,45 @@ describe('CstImportJobResolutionSection', () => {
     });
     await waitFor(() => expect(screen.queryByText('widget-x')).not.toBeInTheDocument());
     expect(screen.getByRole('row', { name: /Widget Travel Case/ })).toBeVisible();
+  });
+
+  it('brings ignored codes back, one from its drawer or many at once', async () => {
+    const user = userEvent.setup();
+    const ignored: CstMappingCandidate[] = [301, 302].map((id) => ({
+      id, import_job_id: 7, entity_type: 'cst_product_token', normalized_key: `old-${id}`, row_count: 2, status: 'ignored',
+    }));
+    const usual = vi.mocked(apiGet).getMockImplementation()!;
+    vi.mocked(apiGet).mockImplementation(async (path: string, ...rest) =>
+      path.includes('status=ignored') ? { items: ignored, total: 2, skip: 0, limit: 100 } : usual(path, ...rest));
+    vi.mocked(apiPost).mockImplementation(async (_path: string, body?: unknown) => {
+      const ids = (body as { candidate_ids?: number[] }).candidate_ids ?? [];
+      return {
+        import_job_id: 7, action: 'restore', applied: ids.length, failed: 0,
+        results: ids.map((id) => ({ candidate_id: id, ok: true, normalized_key: `old-${id}` })),
+        totals: { ok_count: ids.length, not_ok_count: 0 },
+      };
+    });
+    renderWithClient(<CstImportJobResolutionSection importJobId={7} />);
+    await screen.findByText('widget-x');
+    expect(screen.queryByTestId('cst-bulk-restore-open')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('dsi-filter-queue-ignored'));
+    await screen.findByText('old-301');
+    expect(screen.queryByTestId('cst-bulk-map-open')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('cst-import-row-map-301'));
+    await user.click(await screen.findByTestId('cst-import-restore'));
+    await waitFor(() =>
+      expect(apiPost).toHaveBeenCalledWith('/api/v1/imports/jobs/7/cst-candidates/301/restore', {}));
+    expect(await screen.findByTestId('cst-import-action-msg')).toHaveTextContent('need a match again');
+
+    await user.click(screen.getByTestId('cst-bulk-restore-open'));
+    await user.click(screen.getByRole('button', { name: 'Select visible' }));
+    await user.click(await screen.findByTestId('cst-bulk-preview-inline'));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
+      '/api/v1/imports/jobs/7/cst-steward-bulk-preview', { action: 'restore', candidate_ids: [301, 302] }));
+    await user.click(await screen.findByTestId('cst-bulk-apply'));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
+      '/api/v1/imports/jobs/7/cst-steward-bulk-apply', { action: 'restore', candidate_ids: [301, 302] }));
   });
 
   it('reviews group customer names in the shared steward drawer', async () => {

@@ -2,6 +2,7 @@
 
 Actions:
   - ``ignore`` — mark candidates ignored
+  - ``restore`` — bring ignored candidates back: they need a match again
   - ``resolve_product`` — map selected tokens to one shared ``product_id`` (entity id);
     valid for both ``cst_product_token`` and ``cst_location_token`` (location uses the
     same body field as the shared engine's resolve_product path)
@@ -22,11 +23,13 @@ from app.services.imports.cst_mapping_candidates import (
     _CST_TERMINAL_STATUSES,
     CstCandidateOpError,
     cst_candidate_job_ids,
+    enrich_cst_open_candidates,
     ignore_cst_candidate_sync,
     resolve_cst_candidate_sync,
+    restore_cst_candidate_sync,
 )
 
-_ALLOWED_ACTIONS = frozenset({"ignore", "resolve_product"})
+_ALLOWED_ACTIONS = frozenset({"ignore", "restore", "resolve_product"})
 
 
 def _preview_row(
@@ -44,6 +47,15 @@ def _preview_row(
         "proposed_label": None,
         "alias_evidence": None,
     }
+    if action == "restore":
+        ignored = cand.status == "ignored"
+        return {
+            **base,
+            "ok": ignored,
+            "skip_reason": None if ignored else "not_ignored",
+            "detail": "Will need a match again" if ignored else f"Candidate status is {cand.status}",
+            "proposed_label": "needs a match" if ignored else None,
+        }
     if cand.status in _CST_TERMINAL_STATUSES:
         return {
             **base,
@@ -167,6 +179,8 @@ def apply_cst_steward_bulk(
         try:
             if action == "ignore":
                 ignore_cst_candidate_sync(session, job_id, cid)
+            elif action == "restore":
+                restore_cst_candidate_sync(session, job_id, cid, actor=actor, suggest=False)
             elif action == "resolve_product":
                 resolve_cst_candidate_sync(session, job_id, cid, int(product_id or 0), actor=actor)
             else:
@@ -184,6 +198,8 @@ def apply_cst_steward_bulk(
                     "detail": str(exc.detail),
                 }
             )
+    if action == "restore" and applied:
+        enrich_cst_open_candidates(session, job_id)
     return {
         "import_job_id": job_id,
         "action": action,

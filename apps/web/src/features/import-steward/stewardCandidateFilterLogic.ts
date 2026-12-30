@@ -9,7 +9,8 @@ export type StewardQueueFilter =
   | 'ready_to_map'
   | 'provisional'
   | 'no_match'
-  | 'ambiguous_eligible';
+  | 'ambiguous_eligible'
+  | 'ignored';
 
 export type StewardEntityFilter = 'all' | 'customer' | 'distributor' | 'product';
 export type StewardPartyFilter = 'all' | 'bill_to' | 'ship_to';
@@ -144,6 +145,7 @@ function matchesQueue(
   if (queue === 'provisional') return rowProvisionalPath(r);
   if (queue === 'no_match') return rowNoMatch(r, entityTypes);
   if (queue === 'ambiguous_eligible') return rowProductAmbiguousEligible(r, entityTypes);
+  if (queue === 'ignored') return r.status === 'ignored';
   return true;
 }
 

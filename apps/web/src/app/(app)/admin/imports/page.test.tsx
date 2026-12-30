@@ -200,6 +200,12 @@ vi.mock('@/lib/api', async (importOriginal) => {
       }
       if (url === '/api/v1/imports/jobs/42') return mockState.jobDetail;
       if (url === '/api/v1/imports/jobs/77') return mockState.cstJobDetail;
+      if (url === '/api/v1/imports/jobs/77/cst-file-weeks') {
+        return { weeks: [
+          { grain: 'week', start: '2025-03-10', week: 11, year: 2025, rows: 3, units: 1007, stock: 6 },
+          { grain: 'week', start: '2025-03-17', week: null, year: null, rows: 1, units: null, stock: 9 },
+        ] };
+      }
       if (url === '/api/v1/imports/jobs/77/dsi-progress') {
         return { phase: 'resolving_tokens', phase_label: 'Resolving CST tokens', status: 'running' };
       }
@@ -1547,6 +1553,30 @@ describe('AdminImportsPage customer sell-through finishes like the other importe
     // As shipment: once loaded there is no second Apply on this step.
     expect(screen.queryByTestId('cst-apply-import')).not.toBeInTheDocument();
     expect(screen.queryByTestId('cst-apply-matched-since')).not.toBeInTheDocument();
+  });
+
+  it('says how many rows loaded from the job itself, not from a report read before the load', async () => {
+    // The polled report (the mock: 7,650 of 12,210) is older than the load that just ended.
+    mockState.cstJobDetail = {
+      ...mockState.cstJobDetail, stage: 'loaded', status: 'completed',
+      load_report: {
+        kind: 'customer_sell_through', rows_read: 595, rows_loaded: 582, rows_partly_loaded: 0, rows_not_loaded: 13,
+        identical_copies_counted_once: 0, files_not_read: [], files_excluded: 0,
+        not_loaded: [{ reason: 'product_not_matched', label: 'Product not matched', rows: 13, partly_loaded: false }],
+      },
+    };
+    renderPage();
+    const done = await screen.findByTestId('cst-import-loaded-success');
+    expect(within(done).getByText(/582 of 595 rows were written/)).toBeInTheDocument();
+    expect(within(done).getByText(/Not loaded: 13 rows/)).toBeInTheDocument();
+  });
+
+  it('shows the weeks the file holds on the Apply step', async () => {
+    mockState.cstJobDetail = { ...mockState.cstJobDetail, stage: 'loaded', status: 'completed' };
+    renderPage();
+    const weeks = await screen.findByTestId('cst-file-weeks');
+    expect(within(weeks).getByRole('row', { name: 'Week 11, 2025 (from 2025-03-10) 3 1,007 6' })).toBeInTheDocument();
+    expect(within(weeks).getByRole('row', { name: 'Week from 2025-03-17 1 Not reported 9' })).toBeInTheDocument();
   });
 
   it('a loaded job with rows matched since offers to load only those', async () => {
