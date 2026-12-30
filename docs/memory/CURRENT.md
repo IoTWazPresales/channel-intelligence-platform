@@ -1,6 +1,20 @@
 # CURRENT state
 
-## 30 Dec 2026: Job D is live, one product matcher for every importer but distributor sales (newest; code `b165ff77`, deployed 11:43 to 11:46 SAST)
+## 30 Dec 2026: the product matcher is finished, built and tested, NOT live (newest; branch `feat/matcher-finish-20261230`, `f21d54c4` to `76c437ed`)
+
+- **Where:** worktree `.worktrees/matcher-finish-20261230`, pushed, not merged and not deployed. The live app runs the main folder (section below). No migration, nothing written on `cip`.
+- **Distributor sales** uses the one matcher in the import, the weekly files and the re-check. BACKLOG-289 and 303 are closed. Gate on `cip`, read only, 241,922 rows: 0 newly held, 2 with another product (5602598 and 5603826, accepted), 1,154 newly matched, of which 770 carry an ignore mark (129 by a person, these stay without a product). Stored rows change only when a file is validated or re-checked again.
+- **CPOR cases:** what the distributor received is the first suggestion, confirmed by a person. Gate on 46,564 rows: 0 automatic matches change.
+- **Two small faults:** the business unit after a changed line-up period (`02fb0d85`) and the "missing SKU assumption" mark per case (`0a024257`).
+- **Other importers:** sell-through 1,330,369 rows, shipments 119,298, line-ups 3,446, bulk preview 2,143, article links 602: no row gets another product.
+- **Speed on `cip`:** distributor job 604 validates in 73.1 s (71.0 s before; an earlier pair was 71.2 against 71.7), the re-check of a file takes 2 to 3 s more, once per file. The CPOR screen on job 978 loads first in 11.9 s (10.6 s before) and after that in 2.9 to 3.8 s (2.6 to 3.1 s before); runs differ by about a second.
+- **Reviewed by Codex in two rounds, 22 findings:** 19 fixed, 1 fix taken back because it broke the gate, 2 are the same question for Warren. See the D-068 addendum and BACKLOG-302.
+- **Tests on `76c437ed`:** API on `cip_test` 6,844 passed, 0 failed, 19 skipped, 7 expected failures, all 686 files. Fifteen tests failed only in a group with others and pass alone. Web: 2,416 passed in all 359 files; one test needed a second run alone.
+- **Not checked:** the line-up dialog in a browser after its new texts; the live app signed in.
+- **Settings file of the live app, 30 Dec, 13:09 to about 13:20:** a test copy of 11 Dec was written over it by mistake and it was then restored. The list of CPOR promotion types was rebuilt from the cases, so **Warren checks it on the Settings screen**.
+- **Next (Warren):** check the settings; the open questions in BACKLOG-302; then deploy (worker, API, web).
+
+## 30 Dec 2026: Job D is live, one product matcher for every importer but distributor sales (live; code `b165ff77`, deployed 11:43 to 11:46 SAST)
 
 - **Live now:** everything in the section below that says "not deployed", and `b872a52a`. No migration, nothing written on `cip`.
 - **Deployed:** web BUILD_ID `seK901VuCUneVqXDSzUEM`; worker, API and web restarted one by one through the supervisor (supervisor pid 27292, public address unchanged). No import and no worker task was running. At 11:56 all six components were healthy, API and worker on `cip`, public login 200, and there were no errors in the logs of the first 10 minutes. `cip-deploy.ps1` was not used, for the reason given below.

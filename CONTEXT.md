@@ -12,6 +12,8 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-30 — The product matcher is finished on `feat/matcher-finish-20261230` (`f21d54c4` to `76c437ed`, pushed, NOT deployed, D-068 addendum of 30 Dec, BACKLOG-289, 302 and 303). Distributor sales takes the same steps in import, weekly files and re-check; what a distributor received is the first suggestion for a CPOR case; two small faults fixed; reviewed in two rounds.
+- 2026-12-30 — Job D deployed (`b165ff77`): one product matcher for every importer except distributor sales is live.
 - 2026-12-30 — One product matcher for every importer except distributor sales (`8ce5a9fb` to `31f81471`, pushed, NOT deployed, D-068 addendum of 29 Dec, BACKLOG-302). The part number wins over the model name, with a flag. No product is created from an upload, an AI answer is only a suggestion, and a test fails when an importer looks a product up itself. Distributor sales waits for a decision on two rows. Stored rows are not matched again (BACKLOG-347).
 - 2026-12-30 — CPOR support below zero (`7f760f55`, `9993ba23`, `1511ba4f`) deployed at 04:06 SAST: worker, API and web healthy for 10 minutes, no errors in the logs.
 - 2026-12-30 — CPOR support below zero, second review (`1511ba4f`, pushed, not yet deployed, BACKLOG-307): totals of which nothing is known are empty instead of 0, USD-only lines follow their quantity, and "Outstanding below zero" has its own Case book list. Figures on `cip` unchanged.
