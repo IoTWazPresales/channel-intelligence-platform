@@ -40,13 +40,7 @@ RULES: dict[str, dict] = {
 
 # (caller path relative to app/, module, symbol) -> allowed import sites. 13 Dec 2026.
 # Retire an entry when its swap lands (IMPORT_SYSTEM_MAP.md §5 "Ordered call-site swaps").
-ALLOWED: dict[tuple[str, str, str], int] = {
-    ("services/imports/dsi_distributor_receipt_disambiguation.py",
-     "app.services.imports.distributor_sales_inventory", "_resolve_product"): 2,
-    ("services/imports/dsi_product_shipment_tiebreak.py",
-     "app.services.imports.distributor_sales_inventory", "_shipment_disambiguate_product_id"): 1,
-    ("services/imports/dsi_resolution_plan.py", "app.services.imports.distributor_sales_inventory", "_resolve_product"): 1,
-}
+ALLOWED: dict[tuple[str, str, str], int] = {}  # empty since 30 Dec 2026: distributor sales switched
 
 
 def _module_name(path: Path, root: Path) -> str:

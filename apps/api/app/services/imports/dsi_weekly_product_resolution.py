@@ -34,7 +34,8 @@ def weekly_dsi_product_resolution_warnings(
 
     warnings: list[str] = [_WEEKLY_MODEL_GRAIN_DIAG]
     tag = (presolve_tag or "").strip().lower()
-    if tag.startswith("product_resolved_sales_model_name"):
+    # The catalogue dates only choose between products of one model.
+    if tag.startswith(("product_resolved_sales_model_name", "product_resolved_catalogue_dates")):
         warnings.append(_WEEKLY_MODEL_RESOLVED_DIAG)
     if product_error == "ambiguous_product_match" and isinstance(ambiguous_eligible, dict):
         if str(ambiguous_eligible.get("tier") or "").strip() == "sales_model_name":

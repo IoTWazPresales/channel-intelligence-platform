@@ -12,8 +12,8 @@ from app.services.imports.distributor_sales_inventory import (
     ProductResolutionIndex,
     ProductResolutionProductRow,
     _product_resolution_row_from_dim,
-    _resolve_product,
 )
+from app.services.imports.dsi_product_match import product_for_code
 
 
 def _sample_row(pid: int = 1, *, sku: str = "sku-main") -> ProductResolutionProductRow:
@@ -101,11 +101,11 @@ def test_product_resolution_index_survives_session_close_without_db_access(monke
         monkeypatch.setattr(db, "scalar", _fail_db)
         monkeypatch.setattr(db, "scalars", _fail_db)
 
-        pid, err, tag, ev = _resolve_product("sku-main", idx, date(2024, 1, 15))
-        assert pid == 1
-        assert err is None
-        assert tag == "product_resolved_sku"
-        assert ev is None
+        found = product_for_code(idx, "sku-main", date(2024, 1, 15))
+        assert found.product_id == 1
+        assert found.error is None
+        assert found.tag == "product_resolved_sku"
+        assert found.evidence is None
 
 
 def test_row_from_dim_preserves_eligibility_semantics() -> None:

@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import ValidationError
 
+from app.services.imports.dsi_product_match import DsiProductResult
 from app.services.imports.dsi_resolution_plan import (
     _resolve_dim_channel_from_source,
     build_plan_why_from_candidate,
@@ -133,8 +134,8 @@ def test_plan_product_single_match_ready() -> None:
         context={"product_match_status": "single_eligible"},
     )
     with patch("app.services.imports.dsi_resolution_plan.dsi_first_sample", return_value="SKU-1"), patch(
-        "app.services.imports.dsi_resolution_plan._resolve_product",
-        return_value=(9001, None, "alias", {}),
+        "app.services.imports.dsi_resolution_plan.product_for_code",
+        return_value=DsiProductResult(9001, None, "product_resolved_sku"),
     ):
         out = plan_dsi_candidate_sync(sess, cand, job, prod_idx, default_region_id=None, default_channel_id=None)
     assert out["suggested_action"] == "resolve_product"

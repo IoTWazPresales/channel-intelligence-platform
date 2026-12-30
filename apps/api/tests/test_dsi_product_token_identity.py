@@ -1,10 +1,8 @@
-"""Unit tests for dsi_product_token_identity."""
+"""Lookup keys for shipment evidence: no list of endings, no pattern of a brand (BACKLOG-289)."""
 
 from __future__ import annotations
 
 from app.services.imports.dsi_product_token_identity import (
-    channel_suffix_stripped_key,
-    extract_derived_sales_model_codes,
     product_identity_lookup_keys,
     trailing_separator_bases,
 )
@@ -22,15 +20,13 @@ def test_extract_embedded_asus_code_from_long_description() -> None:
         "ASUS i5-1335U 15.6 FHD+ 16GB 512GB SSD W11P B1502CVA-I58512B9X "
         "ExpertBook B1 Clamshell"
     )
-    derived = extract_derived_sales_model_codes(raw)
-    assert "b1502cva-i58512b9x" in derived
     keys = product_identity_lookup_keys(raw)
     assert keys[0] != "b1502cva-i58512b9x"  # full prose token first
     assert "b1502cva-i58512b9x" in keys
 
 
 def test_extract_ignores_generic_tokens() -> None:
-    assert extract_derived_sales_model_codes("unknown product tbd") == ()
+    assert product_identity_lookup_keys("unknown product tbd") == ("unknown product tbd",)
 
 
 def test_lookup_keys_deduplicate_full_and_derived() -> None:
@@ -39,15 +35,22 @@ def test_lookup_keys_deduplicate_full_and_derived() -> None:
     assert "b1502cva" in keys  # one-level trailer base after full
 
 
-def test_channel_suffix_stripped_key_cm_e_demo() -> None:
-    assert channel_suffix_stripped_key("v440vak-i716512w0w-cm") == "v440vak-i716512w0w"
-    assert channel_suffix_stripped_key("h7606wp-o93210b2x-e") == "h7606wp-o93210b2x"
-    assert channel_suffix_stripped_key("b3402fea-i58512b0x-demo") == "b3402fea-i58512b0x"
-    assert channel_suffix_stripped_key("bp2701 rog backpack/gr-cm") == "bp2701 rog backpack/gr"
-    assert channel_suffix_stripped_key("rc73xa-zp2410b0w-cm") == "rc73xa-zp2410b0w"
-    # Not a known channel segment — leave intact
-    assert channel_suffix_stripped_key("v440vak-i716512w0w") is None
-    assert channel_suffix_stripped_key("something-xx") is None
+def test_any_ending_is_taken_off_not_only_the_known_ones() -> None:
+    for code, base in {
+        "v440vak-i716512w0w-cm": "v440vak-i716512w0w",
+        "h7606wp-o93210b2x-e": "h7606wp-o93210b2x",
+        "b3402fea-i58512b0x-demo": "b3402fea-i58512b0x",
+        "bp2701 rog backpack/gr-cm": "bp2701 rog backpack/gr",
+        "rc73xa-zp2410b0w-cm": "rc73xa-zp2410b0w",
+        "something-xx": "something",
+    }.items():
+        assert product_identity_lookup_keys(code)[:2] == (code, base)
+
+
+def test_a_code_of_any_brand_inside_text_is_a_key_with_and_without_its_ending() -> None:
+    keys = product_identity_lookup_keys("Laptop (FX608JHII716512G0W-CM), grey")
+    assert {"fx608jhii716512g0w-cm", "fx608jhii716512g0w"} <= set(keys)
+    assert not {"laptop", "grey"} & set(keys)
 
 
 def test_trailing_separator_bases_hyphen_and_underscore() -> None:

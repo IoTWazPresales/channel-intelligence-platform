@@ -1,6 +1,6 @@
 """Per-distributor receipt disambiguation for product-ambiguous DSI rows (final tier).
 
-Runs **after** standard ``_resolve_product`` when ``ambiguous_eligible`` remains. Uses
+A step of the tie-break in ``dsi_product_match``, when several products are left. Uses
 ``shipment_evidence_line`` receipt sets keyed by canonical distributor + sales model name.
 Does not alter earlier resolution tiers or month-grain shipment corroboration.
 """
@@ -381,7 +381,8 @@ def preview_receipt_disambiguation_for_staging_rows(
         {"jid": int(import_job_id)},
     ).fetchall()
 
-    from app.services.imports.distributor_sales_inventory import _load_product_resolution_index, _resolve_product
+    from app.services.imports.distributor_sales_inventory import _load_product_resolution_index
+    from app.services.imports.dsi_product_match import products_left_for_code
 
     prod_idx = _load_product_resolution_index(db)
     tier_counts: dict[str, int] = defaultdict(int)
@@ -393,25 +394,19 @@ def preview_receipt_disambiguation_for_staging_rows(
         if ev_date is None:
             tier_counts["no_evidence_date"] += 1
             continue
-        _rpid, perr, _tag, pev = _resolve_product(
-            raw,
-            prod_idx,
-            ev_date if isinstance(ev_date, date) else None,
-            relax_inactive_dim_product_for_historical_dsi=True,
-        )
-        if pev is None or not pev.ambiguous_eligible:
+        left = products_left_for_code(prod_idx, raw, ev_date if isinstance(ev_date, date) else None)
+        if left is None:
             continue
         tier_counts["candidate_rows"] += 1
-        elig = [int(x) for x in (pev.ambiguous_eligible.get("product_ids") or []) if int(x) > 0]
         sell_qty = abs(float(qty_sold)) if qty_sold is not None and float(qty_sold) > 0 else None
         res = try_receipt_disambiguate_product(
             receipt_index,
             distributor_id=int(dist_id) if dist_id is not None else None,
             dist_id_to_canonical=dist_id_to_canonical,
             raw_product_token=str(raw) if raw else None,
-            eligible_product_ids=elig,
+            eligible_product_ids=left["product_ids"],
             evidence_date=ev_date if isinstance(ev_date, date) else None,
-            ambiguous_eligible=pev.ambiguous_eligible,
+            ambiguous_eligible=left,
             sell_out_qty=sell_qty,
         )
         if res.product_id is not None and res.resolve_reason:
@@ -461,26 +456,13 @@ def _misassign_candidate_sql() -> str:
 
 
 def _eligible_ids_for_receipt_reresolve(
-    raw: str | None,
-    prod_idx: Any,
-    ev_date: date | None,
-    *,
-    historical_relaxed: bool,
+    raw: str | None, prod_idx: Any, ev_date: date | None
 ) -> tuple[list[int], dict[str, Any] | None]:
-    """Eligible PM ids for receipt re-resolve without shipment corroboration picks."""
-    from app.services.imports.distributor_sales_inventory import _resolve_product
+    """The products the code leaves open for the receipts to choose from."""
+    from app.services.imports.dsi_product_match import products_left_for_code
 
-    _rpid, _perr, _tag, pev = _resolve_product(
-        raw,
-        prod_idx,
-        ev_date,
-        relax_inactive_dim_product_for_historical_dsi=historical_relaxed,
-        db=None,
-    )
-    if pev and pev.ambiguous_eligible:
-        elig = [int(x) for x in (pev.ambiguous_eligible.get("product_ids") or []) if int(x) > 0]
-        return elig, pev.ambiguous_eligible
-    return [], None
+    left = products_left_for_code(prod_idx, raw, ev_date)
+    return (left["product_ids"], left) if left is not None else ([], None)
 
 
 def _propose_misassign_correction(
@@ -492,12 +474,9 @@ def _propose_misassign_correction(
     prod_idx: Any,
     receipt_index: DistributorReceiptProductIndex,
     dist_id_to_canonical: dict[int, str],
-    historical_relaxed: bool,
     sell_out_qty: float | None = None,
 ) -> ReceiptDisambiguationResult | None:
-    elig, amb = _eligible_ids_for_receipt_reresolve(
-        raw, prod_idx, ev_date, historical_relaxed=historical_relaxed
-    )
+    elig, amb = _eligible_ids_for_receipt_reresolve(raw, prod_idx, ev_date)
     if not elig:
         return None
     res = try_receipt_disambiguate_product(
@@ -524,14 +503,7 @@ def preview_cross_distributor_misassignments(
     sample_limit: int = 3,
 ) -> dict[str, Any]:
     """Dry-run Unit 4: rows resolved to a SKU with no receipt for their distributor."""
-    from app.services.imports.distributor_sales_inventory import (
-        _load_product_resolution_index,
-        dsi_historical_product_eligibility_relaxed_from_import_job,
-    )
-    from app.models.ingestion import ImportJob
-
-    job = db.get(ImportJob, int(import_job_id))
-    historical_relaxed = dsi_historical_product_eligibility_relaxed_from_import_job(job) if job else True
+    from app.services.imports.distributor_sales_inventory import _load_product_resolution_index
 
     rows = db.execute(text(_misassign_candidate_sql()), {"jid": int(import_job_id)}).fetchall()
 
@@ -562,7 +534,6 @@ def preview_cross_distributor_misassignments(
             prod_idx=prod_idx,
             receipt_index=receipt_index,
             dist_id_to_canonical=dist_id_to_canonical,
-            historical_relaxed=historical_relaxed,
             sell_out_qty=sell_qty,
         )
         if res is not None and res.product_id is not None and res.resolve_reason:
@@ -586,7 +557,6 @@ def preview_cross_distributor_misassignments(
                 str(raw) if raw else None,
                 prod_idx,
                 ev_date,
-                historical_relaxed=historical_relaxed,
             )
             if elig:
                 counts["still_unresolved"] += 1
@@ -608,15 +578,11 @@ def apply_cross_distributor_misassignment_corrections(
     """Governed apply: re-resolve misassigned rows via receipt tiers (not raw DML)."""
     from app.models.import_distributor_si import ImportDistributorSiStagingLine
     from app.models.ingestion import ImportJob
-    from app.services.imports.distributor_sales_inventory import (
-        _load_product_resolution_index,
-        dsi_historical_product_eligibility_relaxed_from_import_job,
-    )
+    from app.services.imports.distributor_sales_inventory import _load_product_resolution_index
 
     job = db.get(ImportJob, int(import_job_id))
     if job is None:
         raise ValueError(f"import job {import_job_id} not found")
-    historical_relaxed = dsi_historical_product_eligibility_relaxed_from_import_job(job)
 
     rows = db.execute(text(_misassign_candidate_sql()), {"jid": int(import_job_id)}).fetchall()
     prod_idx = _load_product_resolution_index(db)
@@ -643,7 +609,6 @@ def apply_cross_distributor_misassignment_corrections(
             prod_idx=prod_idx,
             receipt_index=receipt_index,
             dist_id_to_canonical=dist_id_to_canonical,
-            historical_relaxed=historical_relaxed,
             sell_out_qty=sell_qty,
         )
         if res is None or res.product_id is None or not res.resolve_reason:

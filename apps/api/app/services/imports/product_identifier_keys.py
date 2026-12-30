@@ -4,14 +4,14 @@ One key shape on both sides, the row and the catalogue: lower-case, trimmed, Exc
 (``_product_token_key``), then dashes, spaces, underscores and slashes removed. Matching on them
 is still exact: no fuzzy or substring comparison anywhere.
 
-Two fallbacks exist only for a key that missed:
+Three fallbacks exist only for a key that missed:
 - ``peeled_key``: one final segment after the last "-" or "_" taken off. No trailer vocabulary;
   the caller accepts the base only when it names exactly one product on a full-code field.
 - ``embedded_codes``: catalogue codes written as a word of longer text, each word read by the same
   two rules. The catalogue says what a code is; there is no pattern of one brand's model names.
+- ``peeled_name``: the same single ending off a name of several words.
 
-``_product_token_key`` and the Product Master index maps are unchanged; the distributor sales
-matcher still reads them directly.
+``_product_token_key`` and the Product Master index maps are unchanged.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ def peeled_key(raw: str | None) -> tuple[str, str] | None:
     """``(base key, ending)`` with the final "-" or "_" segment taken off, or None.
 
     One segment only, and only when both the base and the ending are non-empty. Only a single word:
-    in longer text the last "-" may stand in the middle, with another code after it.
+    in longer text the last "-" may stand in the middle, with another code after it (``peeled_name``).
     """
     token = _product_token_key(raw)
     if len(token.split()) > 1:
@@ -83,6 +83,30 @@ _AROUND_A_WORD = re.compile(r"^[\W_]+|[\W_]+$")
 _MIN_EMBEDDED_LENGTH = 10
 
 
+def _long_enough_for_a_code(key: str) -> bool:
+    return len(key) >= _MIN_EMBEDDED_LENGTH and not key.isdigit() and not key.isalpha()
+
+
+def peeled_name(raw: str | None, count: Callable[[str], int]) -> tuple[str, str, str] | None:
+    """``(exact key, as written, ending)`` of a name of several words without its last "-" or "_" part.
+
+    For names such as "KW100 KEYBOARD/GN/US/80-CM": all the words before the ending together must be
+    one whole code of the catalogue. None when a word after the last "-" is a code itself: then it
+    stood in the middle of the text. ``count`` as in ``embedded_codes``.
+    """
+    token = _product_token_key(raw)
+    cut = max(token.rfind("-"), token.rfind("_"))
+    if len(token.split()) < 2 or cut <= 0:
+        return None
+    written, ending = token[:cut].strip(), token[cut + 1 :].strip()
+    key = exact_key(written)
+    if not ending or not _long_enough_for_a_code(key) or not count(key):
+        return None
+    if any(count(exact_key(_AROUND_A_WORD.sub("", word))) for word in ending.split()):
+        return None
+    return key, written, ending
+
+
 def embedded_codes(raw: str | None, count: Callable[[str], int]) -> tuple[tuple[str, str, str | None], ...]:
     """``(exact key, as written, ending taken off)`` of the codes inside longer text, in text order.
 
@@ -102,7 +126,7 @@ def embedded_codes(raw: str | None, count: Callable[[str], int]) -> tuple[tuple[
             if peeled is None or count(peeled[0]) != 1:
                 continue
             (key, ending), written = peeled, str(peeled_code(word))
-        if len(key) < _MIN_EMBEDDED_LENGTH or key.isdigit() or key.isalpha():
+        if not _long_enough_for_a_code(key):
             continue
         if key not in out or ending is None:
             out[key] = (written, ending)

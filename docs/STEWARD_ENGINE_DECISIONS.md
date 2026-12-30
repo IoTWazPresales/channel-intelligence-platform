@@ -967,6 +967,12 @@ Warren's decisions of 30 Dec 2026:
 2. **CPOR cases: what the distributor received is shown as the first suggestion.** It is never chosen automatically and it never replaces a person's choice.
 3. **The CSV paste on the Products page may keep creating products.** It is the catalogue page. This question is closed.
 
+**Distributor sales on the one matcher (30 Dec 2026, branch `feat/matcher-finish-20261230`, not deployed).**
+- **One place.** `dsi_product_match.DsiProductMatchContext` is built once per job and used by validate and by the re-check after import. The steps, each only among the products left: received by this distributor in the month; receipts; stock period; the same product chosen in both of the last two weekly files; catalogue dates.
+- **An ignored code stays ignored,** also when the catalogue gets the product later. A row that already had a product when the code was ignored keeps it.
+- **A name of several words may drop its ending** (`KW100 KEYBOARD/GN/US/80-CM`). This replaces "never off a whole text" of 29 Dec. It is tried last, and only when what is left is exactly one full code of the catalogue with at least 10 letters and digits, and no word after the last `-` is a code. When the name without its ending names several products, only the tie-break may choose. On `cip` it matters for 12 distributor rows. All other importers give the same product for every stored row as before.
+- **An AI answer** is asked once per code and is only a suggestion.
+
 
 ## D-069 · 2026-12-13 · Import canonical implementations
 

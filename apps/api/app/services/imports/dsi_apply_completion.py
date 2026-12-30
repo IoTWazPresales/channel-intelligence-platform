@@ -61,7 +61,7 @@ def complete_dsi_import_job_to_loaded(db: Session, job_id: int, *, on_progress: 
 
     # Shipment-evidence cache and ignored customers are loaded once for the whole job: a per-row
     # shipment-evidence count took ~1 s each and made a 36k-line apply run for hours.
-    ctx = build_refresh_context(db, job, lines)
+    ctx = build_refresh_context(db, job, lines, prod_idx)
     total = len(lines)
     for i, line in enumerate(lines, start=1):
         refresh_dsi_staging_line_resolution(db, job, line, prod_idx, **ctx)

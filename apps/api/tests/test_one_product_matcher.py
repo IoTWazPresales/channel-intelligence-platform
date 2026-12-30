@@ -95,11 +95,21 @@ def _sku_only(part, barcode, model, day):
     return product_id_for_code(IDX, part or barcode or model)[0]
 
 
+def _distributor_sales(part, barcode, model, day):
+    from app.services.imports.dsi_product_match import DsiProductMatchContext
+
+    codes = [c for c in (part, barcode, model) if c]
+    return DsiProductMatchContext(index=IDX).resolve(
+        codes[0], codes[1] if len(codes) > 1 else None, evidence_date=day, distributor_id=None
+    ).product_id
+
+
 IMPORTERS: dict[str, tuple[set[str], Match]] = {
     "shipments": ({"part", "barcode", "model", "date"}, _shipments),
     "line-ups (file and saved rows)": ({"part", "model", "date"}, _lineup_file),
     "line-ups (bulk preview)": ({"part", "model", "date"}, _lineup_bulk_preview),
     "customer claim files": ({"part", "barcode", "model", "date"}, _claim_file),
+    "distributor sales and stock": ({"part", "model", "date"}, _distributor_sales),
     "costs": ({"part", "model"}, _costs),
     "article links and periods": ({"model"}, _article_list),
     "catalogue gaps": ({"one code"}, _catalogue_gap),
@@ -128,6 +138,11 @@ ROWS = [
 ]
 
 
+#: A distributor's columns do not say which one holds the part number. A name the catalogue does not
+#: hold, with a link a person saved, may be either: when it disagrees with the other code, a person chooses.
+LEFT_TO_A_PERSON = {("distributor sales and stock", "part number against a linked model")}
+
+
 @pytest.mark.parametrize(
     ("importer", "row"),
     [(name, row) for name, (can, _f) in IMPORTERS.items() for row in ROWS
@@ -137,6 +152,8 @@ ROWS = [
 def test_every_importer_gives_the_product_of_the_one_matcher(importer: str, row) -> None:
     _name, _needs, part, barcode, model, expected = row
     match = IMPORTERS[importer][1]
+    if (importer, _name) in LEFT_TO_A_PERSON:
+        expected = None
     assert match(part, barcode, model, DAY) == expected
     assert match(part, barcode, model, DAY) == expected  # the same row twice: the same product
 
@@ -195,12 +212,6 @@ OWN_LOOKUP = re.compile(
 #: The files that read the catalogue by code themselves: how often, and why each may.
 MAY_READ_CODES: dict[str, tuple[int, str]] = {
     "services/imports/product_resolution_standard.py": (8, "the one matcher"),
-    "services/imports/distributor_sales_inventory.py": (
-        10,
-        "DISTRIBUTOR SALES STAYED ON ITS OLD MATCHER (30 Dec 2026): its gate expects no row with another "
-        "product and two stock lines have one, because what the distributor received now comes before the "
-        "catalogue status. Import, validate, the weekly paths and the re-check. The file also builds the index.",
-    ),
     "services/cpor/historical_import/product_evidence.py": (1, "shows a saved link next to a suggestion; a person chooses"),
     "services/cpor/historical_import/resolve.py": (4, "suggestions for a person, and why one was made"),
     "services/imports/ai_resolver_wiring.py": (2, "the products an AI answer may choose from; the answer is a suggestion"),

@@ -177,48 +177,6 @@ def check_customer_auto_resolution_at_validate(
     )
 
 
-def check_product_auto_resolution_at_validate(
-    session: Session,
-    *,
-    job: ImportJob,
-    source_definition_id: int | None,
-    distributor_id: int | None,
-    normalized_key: str,
-) -> EntityAutoResolutionResult:
-    if not weekly_auto_resolution_active(job):
-        return EntityAutoResolutionResult(outcome="none")
-    if intelligence_tier_from_job(job) != "automatic":
-        return EntityAutoResolutionResult(outcome="none")
-    if source_definition_id is None:
-        return EntityAutoResolutionResult(outcome="none")
-
-    priors = _prior_resolved_entity_ids(
-        session,
-        source_definition_id=int(source_definition_id),
-        current_job_id=int(job.id),
-        entity_type="product_identifier",
-        normalized_key=normalized_key,
-        distributor_id=distributor_id,
-        limit=2,
-    )
-    if len(priors) < 2:
-        return EntityAutoResolutionResult(outcome="none")
-    ids = {p[1] for p in priors[:2]}
-    if len(ids) == 1:
-        return EntityAutoResolutionResult(
-            outcome="resolved",
-            entity_id=int(next(iter(ids))),
-            resolution_kind="historical_product_consistent",
-        )
-    return EntityAutoResolutionResult(
-        outcome="conflict",
-        conflict_prior=[
-            {"import_job_id": p[0], "product_id": p[1], "distributor_id": p[2]}
-            for p in priors[:2]
-        ],
-    )
-
-
 def check_distributor_auto_resolution_at_validate(
     session: Session,
     *,

@@ -4415,6 +4415,8 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 
 ## BACKLOG-289 — DSI: hardcoded channel endings and an "ASUS-style" model regex in token identity
 
+**30 Dec 2026, closed (branch `feat/matcher-finish-20261230`, not deployed).** Distributor sales uses the one matcher. `_SALES_MODEL_CODE_RE` and `_CHANNEL_SUFFIX_SEGMENTS` are removed; nothing reads them. The keys for shipment evidence are now the whole text, the text without one last part, and each word that has letters and digits. The per-distributor learned endings of the idea below are not needed: any ending is dropped, and only a unique full code is accepted.
+
 **30 Dec 2026, partly done (pushed, not deployed, `8ce5a9fb`, `1103fff2`).** The model pattern of one brand is out of the product matcher (D-068), and its variant with an optional hyphen is removed. **Left:** `_SALES_MODEL_CODE_RE` and `_CHANNEL_SUFFIX_SEGMENTS` in `dsi_product_token_identity.py`. Only distributor sales reads them, and it stays on its old matcher until the two rows in BACKLOG-302 are decided.
 
 
@@ -4605,6 +4607,12 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 ## BACKLOG-302 — Switch the other product resolvers to the standard, one at a time
 
+**30 Dec 2026, distributor sales switched (branch `feat/matcher-finish-20261230`, pushed, NOT deployed).** Import, validate, the weekly paths and the re-check after import take the same steps in the same order, in `dsi_product_match.py`: received in the month, receipts, stock period, the last two weekly files, catalogue dates. `_resolve_product` is removed. See the D-068 addendum "Distributor sales on the one matcher".
+- **Gate** on `cip`, read only, 241,922 rows: 210,755 the same, 30,011 without a product both ways, 1,154 newly matched, 2 with another product (5602598 and 5603826, accepted), 0 newly held.
+- **Of the 1,154, 770 carry an ignore mark.** 129 were ignored by a person and stay without a product. 641 were left out by the import itself, because the catalogue had no product; they get one when the file is validated or re-checked again. The other 384 have no mark.
+- **Stored rows are not filled** by this work (BACKLOG-347).
+- **Fault fixed:** two earlier weekly files that disagree no longer write into the evidence object as if it were a dict.
+
 **30 Dec 2026, deployed (`b165ff77`) for every importer except distributor sales.**
 
 **Decided by Warren, 30 Dec 2026** (D-068 addendum of that date):
@@ -4651,6 +4659,8 @@ The "To decide" lines below are answered by these three. The work for 1 and 2 is
 ---
 
 ## BACKLOG-303 — Retire the hardcoded `_CHANNEL_SUFFIX_SEGMENTS`
+
+**30 Dec 2026, closed (branch `feat/matcher-finish-20261230`, not deployed).** The list is removed together with the old matcher of distributor sales. See BACKLOG-302.
 
 **30 Dec 2026, still open.** Only distributor sales uses the list, and it stays on its old matcher (BACKLOG-302). No other importer uses a fixed list of endings.
 

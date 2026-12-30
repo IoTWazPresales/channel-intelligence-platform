@@ -180,6 +180,57 @@ def intersect_eligible_with_shipment_ids(
     return None
 
 
+def product_received_in_month(
+    db: Session | None,
+    distributor_id: int | None,
+    evidence_date: date | None,
+    raw: str | None,
+    candidate_ids: list[int],
+    corr_cache: Any = None,
+) -> tuple[int | None, str | None]:
+    """What the distributor received in the month of the row: if shipment evidence points at exactly one product in ``candidate_ids``, return (id, scope).
+
+    ``scope`` is ``distinct_ids_scope`` from :func:`shipment_corroboration_for_product` when a match
+    was used (``distributor_specific`` | ``cross_distributor``), else ``None``.
+
+    When ``corr_cache`` (a ``ShipmentCorroborationCache``) is supplied, uses in-memory lookups
+    instead of per-row DB queries.
+    """
+    if (db is None and corr_cache is None) or distributor_id is None or evidence_date is None or not candidate_ids:
+        return None, None
+    if corr_cache is not None:
+        sc = corr_cache.product_corroboration(
+            int(distributor_id),
+            evidence_date,
+            raw_product_token=raw,
+            resolved_product_id=None,
+        )
+    else:
+        from app.services.imports.dsi_shipment_corroboration import shipment_corroboration_for_product
+
+        sc = shipment_corroboration_for_product(
+            db,
+            distributor_id=int(distributor_id),
+            evidence_date=evidence_date,
+            raw_product_token=raw,
+            resolved_product_id=None,
+        )
+    if not sc:
+        return None, None
+    dps = sc.get("distinct_resolved_product_ids")
+    if not isinstance(dps, list) or not dps:
+        return None, None
+    scope = sc.get("distinct_ids_scope") if isinstance(sc.get("distinct_ids_scope"), str) else None
+    elig = {int(x) for x in candidate_ids if int(x) > 0}
+    inter = elig & {int(x) for x in dps if x is not None}
+    if len(inter) == 1:
+        pick = int(next(iter(inter)))
+        if scope == "cross_distributor":
+            return None, None
+        return pick, scope
+    return None, None
+
+
 def try_shipment_tiebreak_product_id(
     session: Session | None,
     *,
@@ -207,8 +258,6 @@ def try_shipment_tiebreak_product_id(
         return None, None
 
     if session is not None or corr_cache is not None:
-        from app.services.imports.distributor_sales_inventory import _shipment_disambiguate_product_id
-
         scope_attempts = build_tiebreak_scope_attempts(
             candidate_context,
             normalized_key=normalized_key,
@@ -223,7 +272,7 @@ def try_shipment_tiebreak_product_id(
         last_scope: str | None = None
         scope_conflict = False
         for dist_id, ev_date in scope_attempts:
-            live_pick, ship_scope = _shipment_disambiguate_product_id(
+            live_pick, ship_scope = product_received_in_month(
                 session,
                 dist_id,
                 ev_date,

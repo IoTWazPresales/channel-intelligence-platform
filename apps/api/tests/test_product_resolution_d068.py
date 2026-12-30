@@ -14,7 +14,6 @@ from app.services.imports.distributor_sales_inventory import (
     ProductResolutionProductRow,
     _product_token_key,
 )
-from app.services.imports.dsi_product_token_identity import extract_derived_sales_model_codes
 from app.services.imports.product_identifier_keys import (
     embedded_codes,
     exact_key,
@@ -155,8 +154,6 @@ def test_model_codes_inside_long_text_are_found_with_or_without_their_hyphen() -
     held = {"e1504tan82b0w", "m515da382g3w"}.__contains__
     assert embedded_codes("Asus E1504TA-N82B0W laptop", held) == (("e1504tan82b0w", "e1504ta-n82b0w", None),)
     assert embedded_codes("M515DA-382G3W-A-B", held) == ()  # one token: whole or one peel only
-    # The distributor sales extractor keeps its strict hyphenated form.
-    assert extract_derived_sales_model_codes("ASUS FX608JHII716512G0W") == ()
 
 
 @pytest.mark.parametrize("text", ["{}", "Laptop {}", "Laptop ({}), grey", "{} 16in Grey"])
@@ -180,6 +177,32 @@ def test_other_words_give_a_code_no_more_freedom_than_it_has_alone(text: str, co
         _row(2, sales_model_name="TWIN123-45678"), _row(3, sales_model_name="TWIN123-45678"),
     ])
     assert resolve_product_by_identifiers(idx, {SLOT_SALES_MODEL: text.format(code)}).product_id == product
+
+
+def test_a_name_of_several_words_drops_its_ending_only_when_no_code_follows() -> None:
+    """Distributor files write "KW100 KEYBOARD/GN/US/80-CM"; the ending is an ending, not a second code."""
+    idx = _index([
+        _row(1, sales_model_name="KW100 KEYBOARD/GN/US/80"),
+        _row(2, sales_model_name="X1504ZA-I38512BL0W"), _row(3, sales_model_name="X1504ZA-I38512BL0W"),
+        _row(4, sales_model_name="FX608JHII716512G0W"), _row(5, sales_model_name="TUF"),
+    ])
+
+    def match(text: str, tie_break=None):
+        return resolve_product_by_identifiers(idx, {SLOT_SALES_MODEL: text}, tie_break=tie_break)
+
+    m = match("KW100 KEYBOARD/GN/US/80-CM")
+    assert (m.product_id, m.outcomes[0].match, m.outcomes[0].peeled_ending) == (1, MATCH_PEELED, "cm")
+    # A code after the last "-" is a second code: the first part is not a name with an ending.
+    assert match("KW100 KEYBOARD/GN/US/80 - FX608JHII716512G0W").product_id == 4
+    assert match("KW100 KEYBOARD/GN/US/80 - TUF").product_id is None
+    # Too short to be a code, and part of a name.
+    assert match("TUF - gaming bag").product_id is None
+    assert match("KW100 KEYBOARD/GN/US-CM").product_id is None
+    # Several products: open, and only a tie-break may choose.
+    assert match("X1504ZA-I38512BL0W-OPT DEALP2").product_id is None
+    asked = []
+    match("X1504ZA-I38512BL0W-OPT DEALP2", lambda ids, codes: asked.append((ids, codes)))
+    assert asked == [((2, 3), ("x1504za-i38512bl0w",))]
 
 
 def test_more_than_one_product_on_a_key_is_ambiguous_and_nothing_fuzzy_matches() -> None:

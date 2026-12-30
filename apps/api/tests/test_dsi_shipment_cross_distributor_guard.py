@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from unittest.mock import MagicMock
 
-from app.services.imports.distributor_sales_inventory import _shipment_disambiguate_product_id
+from app.services.imports.dsi_product_shipment_tiebreak import product_received_in_month
 
 
 def test_cross_distributor_scope_does_not_auto_resolve() -> None:
@@ -15,7 +15,7 @@ def test_cross_distributor_scope_does_not_auto_resolve() -> None:
         "distinct_ids_scope": "cross_distributor",
         "match_count": 3,
     }
-    pick, scope = _shipment_disambiguate_product_id(
+    pick, scope = product_received_in_month(
         None,
         distributor_id=21,
         evidence_date=date(2025, 6, 1),
@@ -34,7 +34,7 @@ def test_distributor_specific_scope_still_resolves() -> None:
         "distinct_ids_scope": "distributor_specific",
         "match_count": 2,
     }
-    pick, scope = _shipment_disambiguate_product_id(
+    pick, scope = product_received_in_month(
         None,
         distributor_id=21,
         evidence_date=date(2025, 6, 1),

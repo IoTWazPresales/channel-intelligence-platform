@@ -417,49 +417,25 @@ def _product_evidence_date_outside_launch_retire_window(
     return False
 
 
-def _product_eligible_for_shipment_sku_item_code_anchor(
-    p: ProductResolutionProductRow | DimProduct,
-) -> bool:
-    """Shipment-only SKU-exact tier: unique ``item_code``→``dim_product.sku`` resolves as identity.
-
-    Lifecycle, ``is_active``, and launch/retire windows do **not** gate this tier — identity is
-    distinct from sellability. Uniqueness is enforced by ``ProductResolutionIndex.sku_to_id`` (1:1).
-
-    Default OFF — only consulted when ``_resolve_product`` receives ``shipment_sku_item_code_anchor``.
-    Does not alter DSI validate/apply eligibility.
-    """
-    return p is not None
-
-
 def _product_eligible_for_dsi_auto(
     p: ProductResolutionProductRow | DimProduct,
     evidence_date: date | None,
-    *,
-    relax_inactive_for_historical_dsi: bool = False,
 ) -> bool:
-    """Whether a Product Master row may receive **automatic** DSI resolution (never silent pick).
+    """Whether a Product Master row is valid on the evidence date.
 
     Inactive / clearly retired-lifecycle strings / outside launch–retire window for the evidence date
     are ineligible. Empty ``lifecycle_status`` does not alone disqualify if ``is_active`` is true.
-
-    When ``relax_inactive_for_historical_dsi`` is true (predominantly historical DSI file), any row
-    present in Product Master is treated as eligible for automatic resolution: inactive, lifecycle
-    strings, and launch/retire **date** windows are not applied (historical sell-out can predate
-    current master dates).
     """
-    if not relax_inactive_for_historical_dsi:
-        if not bool(getattr(p, "is_active", True)):
+    if not bool(getattr(p, "is_active", True)):
+        return False
+    ls = (getattr(p, "lifecycle_status", None) or "").strip().lower()
+    if ls:
+        if ls in _LIFECYCLE_INELIGIBLE_EXACT:
             return False
-        ls = (getattr(p, "lifecycle_status", None) or "").strip().lower()
-        if ls:
-            if ls in _LIFECYCLE_INELIGIBLE_EXACT:
+        for frag in ("cancel", "discard", "retire", "obsolete", "inactive", "disabled", "discontinued"):
+            if frag in ls:
                 return False
-            for frag in ("cancel", "discard", "retire", "obsolete", "inactive", "disabled", "discontinued"):
-                if frag in ls:
-                    return False
-        if _product_evidence_date_outside_launch_retire_window(p, evidence_date):
-            return False
-    return True
+    return not _product_evidence_date_outside_launch_retire_window(p, evidence_date)
 
 
 def _product_snapshot_for_dsi_context(p: ProductResolutionProductRow | DimProduct) -> dict[str, Any]:
@@ -483,22 +459,21 @@ class ProductResolutionEvidence:
     """Merged onto ``ImportEntityMappingCandidate.context`` for unresolved product tokens."""
 
     ambiguous_eligible: dict[str, Any] | None = None
-    inactive_hits: list[dict[str, Any]] = field(default_factory=list)
     receipt_disambiguation: dict[str, Any] | None = None
     temporal_supersession: dict[str, Any] | None = None
+    #: Two earlier weekly files in which people chose different products for this code.
+    prior_resolution_conflict: list[dict[str, Any]] | None = None
 
 
 def _merge_product_resolution_evidence(bucket: dict[str, Any], ev: ProductResolutionEvidence | None) -> None:
     """Accumulate per-token evidence across staging rows (same normalized product_identifier)."""
     if ev is None or (
-        not ev.inactive_hits
-        and ev.ambiguous_eligible is None
+        ev.ambiguous_eligible is None
         and ev.receipt_disambiguation is None
         and ev.temporal_supersession is None
     ):
         return
-    acc = bucket.setdefault("_pe_acc", {"inh": [], "amb": None, "receipt": None, "temporal": None, "seen": set()})
-    seen: set[tuple[str, int]] = acc["seen"]
+    acc = bucket.setdefault("_pe_acc", {"amb": None, "receipt": None, "temporal": None})
     if ev.ambiguous_eligible:
         acc["amb"] = ev.ambiguous_eligible
     if ev.receipt_disambiguation:
@@ -507,16 +482,6 @@ def _merge_product_resolution_evidence(bucket: dict[str, Any], ev: ProductResolu
         acc["temporal"] = ev.temporal_supersession
         if ev.temporal_supersession.get("fifo_candidate"):
             acc["fifo_any"] = True
-    for hit in ev.inactive_hits:
-        sid = (str(hit.get("tier") or ""), int(hit.get("product_id") or 0))
-        if sid[1] <= 0:
-            continue
-        if sid in seen:
-            continue
-        seen.add(sid)
-        acc["inh"].append(hit)
-        if len(acc["inh"]) >= 20:
-            break
 
 
 def _multimap_from_pairs(pairs: list[tuple[str, int]]) -> dict[str, tuple[int, ...]]:
@@ -898,251 +863,6 @@ def _build_distributor_resolution_cache(
         customer_redirect={},
         distributor_redirect=distributor_redirect,
     )
-
-
-def _shipment_disambiguate_product_id(
-    db: Session | None,
-    distributor_id: int | None,
-    evidence_date: date | None,
-    raw: str | None,
-    candidate_ids: list[int],
-    corr_cache: Any = None,
-) -> tuple[int | None, str | None]:
-    """If shipment evidence points at exactly one product in ``candidate_ids``, return (id, scope).
-
-    ``scope`` is ``distinct_ids_scope`` from :func:`shipment_corroboration_for_product` when a match
-    was used (``distributor_specific`` | ``cross_distributor``), else ``None``.
-
-    When ``corr_cache`` (a ``ShipmentCorroborationCache``) is supplied, uses in-memory lookups
-    instead of per-row DB queries.
-    """
-    if (db is None and corr_cache is None) or distributor_id is None or evidence_date is None or not candidate_ids:
-        return None, None
-    if corr_cache is not None:
-        sc = corr_cache.product_corroboration(
-            int(distributor_id),
-            evidence_date,
-            raw_product_token=raw,
-            resolved_product_id=None,
-        )
-    else:
-        sc = shipment_corroboration_for_product(
-            db,
-            distributor_id=int(distributor_id),
-            evidence_date=evidence_date,
-            raw_product_token=raw,
-            resolved_product_id=None,
-        )
-    if not sc:
-        return None, None
-    dps = sc.get("distinct_resolved_product_ids")
-    if not isinstance(dps, list) or not dps:
-        return None, None
-    scope = sc.get("distinct_ids_scope") if isinstance(sc.get("distinct_ids_scope"), str) else None
-    elig = {int(x) for x in candidate_ids if int(x) > 0}
-    inter = elig & {int(x) for x in dps if x is not None}
-    if len(inter) == 1:
-        pick = int(next(iter(inter)))
-        if scope == "cross_distributor":
-            return None, None
-        return pick, scope
-    return None, None
-
-
-def _resolve_product(
-    raw: str | None,
-    idx: ProductResolutionIndex,
-    evidence_date: date | None = None,
-    *,
-    relax_inactive_dim_product_for_historical_dsi: bool = False,
-    shipment_sku_item_code_anchor: bool = False,
-    db: Session | None = None,
-    distributor_id: int | None = None,
-    corr_cache: Any = None,
-) -> tuple[int | None, str | None, str | None, ProductResolutionEvidence | None]:
-    """Resolve RAW product_identifier to dim_product.id with lifecycle-aware eligibility.
-
-    **Steward-approved aliases** (``ProductAlias.confidence == "steward_approved"``), keyed like other
-    lookups via ``_product_token_key``, are evaluated **first**. They bind distributor-reported tokens to
-    Product Master rows chosen by a human and must survive revalidation even when an inactive SKU or
-    ambiguous identity tier would otherwise block automatic resolution (including inactive targets for
-    historical DSI evidence).
-
-    Automatic tier order: SKU → part_number → sales_model_name → model_name → marketing_name → ean → upc
-    → non-steward ProductAlias. Within a tier: **only eligible** rows may auto-resolve; multiple eligible
-    hits defer ambiguity until lower tiers (e.g. a clarifying alias) are tried. When multiple eligible
-    hits remain, **shipment evidence** (same distributor + calendar month, ``resolved_unique`` lines) may
-    disambiguate if exactly one distinct shipment ``product_id`` intersects the eligible id set.
-    Ineligible-only hits at a tier are recorded and the walk **continues**.
-
-    Returns ``(product_id, error_code, success_diagnostic, evidence)``. ``evidence`` is populated when
-    returning ``ambiguous_product_match`` or ``unresolved_product_inactive_only`` for mapping-queue context.
-    """
-    key = _product_token_key(raw)
-    if not key:
-        return None, "missing_product_token", None, None
-
-    sid = idx.steward_alias_by_key.get(key)
-    if sid is not None:
-        p_st = idx.products_by_id.get(int(sid))
-        if p_st is not None:
-            return int(sid), None, "product_resolved_steward_alias", None
-
-    def _eligible_ids(ids: tuple[int, ...]) -> list[int]:
-        out: list[int] = []
-        for i in ids:
-            p = idx.products_by_id.get(int(i))
-            if p is not None and _product_eligible_for_dsi_auto(
-                p,
-                evidence_date,
-                relax_inactive_for_historical_dsi=relax_inactive_dim_product_for_historical_dsi,
-            ):
-                out.append(int(i))
-        return out
-
-    def _inactive_snapshots(tier: str, ids: tuple[int, ...]) -> list[dict[str, Any]]:
-        snaps: list[dict[str, Any]] = []
-        for i in ids:
-            p = idx.products_by_id.get(int(i))
-            if p is None:
-                continue
-            if _product_eligible_for_dsi_auto(
-                p,
-                evidence_date,
-                relax_inactive_for_historical_dsi=relax_inactive_dim_product_for_historical_dsi,
-            ):
-                continue
-            s = _product_snapshot_for_dsi_context(p)
-            s["tier"] = tier
-            snaps.append(s)
-        return snaps
-
-    accumulated = ProductResolutionEvidence()
-    pending_ambiguous: ProductResolutionEvidence | None = None
-
-    pid = idx.sku_to_id.get(key)
-    if pid is not None:
-        p0 = idx.products_by_id.get(int(pid))
-        if p0 is not None:
-            sku_eligible = _product_eligible_for_dsi_auto(
-                p0,
-                evidence_date,
-                relax_inactive_for_historical_dsi=relax_inactive_dim_product_for_historical_dsi,
-            )
-            if (
-                not sku_eligible
-                and shipment_sku_item_code_anchor
-                and _product_eligible_for_shipment_sku_item_code_anchor(p0)
-            ):
-                sku_eligible = True
-            if sku_eligible:
-                return int(pid), None, "product_resolved_sku", None
-            accumulated.inactive_hits.extend(_inactive_snapshots("sku", (pid,)))
-
-    tier_maps: tuple[tuple[dict[str, tuple[int, ...]], str], ...] = (
-        (idx.part_number_to_ids, "part_number"),
-        (idx.sales_model_name_to_ids, "sales_model_name"),
-        (idx.model_name_to_ids, "model_name"),
-        (idx.marketing_name_to_ids, "marketing_name"),
-        (idx.ean_to_ids, "ean"),
-        (idx.upc_to_ids, "upc"),
-    )
-    tag_for_tier = {
-        "part_number": "product_resolved_part_number",
-        "sales_model_name": "product_resolved_sales_model_name",
-        "model_name": "product_resolved_model_name",
-        "marketing_name": "product_resolved_marketing_name",
-        "ean": "product_resolved_ean",
-        "upc": "product_resolved_upc",
-    }
-    from app.services.imports.dsi_product_token_identity import product_identity_lookup_keys
-
-    identity_keys = product_identity_lookup_keys(raw)
-    for mmap, tier in tier_maps:
-        if tier == "sales_model_name":
-            tier_ids: set[int] = set()
-            for lk in identity_keys:
-                found = mmap.get(lk)
-                if found:
-                    tier_ids.update(int(x) for x in found)
-            ids = tuple(sorted(tier_ids)) if tier_ids else None
-        else:
-            ids = mmap.get(key)
-        if not ids:
-            continue
-        elig = _eligible_ids(ids)
-        if len(elig) == 1:
-            return int(elig[0]), None, tag_for_tier[tier], None
-        if len(elig) > 1:
-            pick, ship_scope = _shipment_disambiguate_product_id(db, distributor_id, evidence_date, raw, elig, corr_cache=corr_cache)
-            if pick is not None:
-                tag = f"{tag_for_tier[tier]}_shipment_disambiguated"
-                if ship_scope == "cross_distributor":
-                    tag = f"{tag}_cross_distributor"
-                return int(pick), None, tag, None
-            snaps = [_product_snapshot_for_dsi_context(idx.products_by_id[i]) for i in sorted(set(elig))]
-            amb: dict[str, Any] = {
-                "tier": tier,
-                "product_ids": sorted(set(elig)),
-                "eligible_products": snaps[:12],
-            }
-            pending_ambiguous = ProductResolutionEvidence(ambiguous_eligible=amb)
-            continue
-        in_sn = _inactive_snapshots(tier, ids)
-        accumulated.inactive_hits.extend(in_sn)
-
-    a_ids = idx.alias_value_to_ids.get(key)
-    if a_ids:
-        elig_a: list[int] = []
-        for aid in a_ids:
-            p = idx.products_by_id.get(int(aid))
-            if p is not None and _product_eligible_for_dsi_auto(
-                p,
-                evidence_date,
-                relax_inactive_for_historical_dsi=relax_inactive_dim_product_for_historical_dsi,
-            ):
-                elig_a.append(int(aid))
-        if len(elig_a) == 1:
-            return int(elig_a[0]), None, "product_resolved_alias", None
-        if len(elig_a) > 1:
-            pick, ship_scope = _shipment_disambiguate_product_id(db, distributor_id, evidence_date, raw, elig_a, corr_cache=corr_cache)
-            if pick is not None:
-                tag = "product_resolved_alias_shipment_disambiguated"
-                if ship_scope == "cross_distributor":
-                    tag = f"{tag}_cross_distributor"
-                return int(pick), None, tag, None
-            snaps = [_product_snapshot_for_dsi_context(idx.products_by_id[i]) for i in sorted(set(elig_a))]
-            amb = {
-                "tier": "product_alias",
-                "product_ids": sorted(set(elig_a)),
-                "eligible_products": snaps[:12],
-            }
-            return None, "ambiguous_product_alias", None, ProductResolutionEvidence(ambiguous_eligible=amb)
-        in_sn = _inactive_snapshots("product_alias", a_ids)
-        accumulated.inactive_hits.extend(in_sn)
-
-    if pending_ambiguous is not None and pending_ambiguous.ambiguous_eligible:
-        amb = pending_ambiguous.ambiguous_eligible
-        pids: list[int] = []
-        for x in (amb.get("product_ids") or []):
-            try:
-                v = int(x)
-            except (TypeError, ValueError):
-                continue
-            if v > 0:
-                pids.append(v)
-        if len(pids) > 1:
-            pick, ship_scope = _shipment_disambiguate_product_id(db, distributor_id, evidence_date, raw, pids, corr_cache=corr_cache)
-            if pick is not None:
-                tier = str(amb.get("tier") or "unknown_tier")
-                tag = f"product_resolved_{tier}_shipment_disambiguated"
-                if ship_scope == "cross_distributor":
-                    tag = f"{tag}_cross_distributor"
-                return int(pick), None, tag, None
-        return None, "ambiguous_product_match", None, pending_ambiguous
-    if accumulated.inactive_hits:
-        return None, "unresolved_product_inactive_only", None, accumulated
-    return None, "unresolved_product", None, None
 
 
 def _alias_distributor_id(
@@ -2080,7 +1800,9 @@ def process_distributor_sales_inventory(
 
     preserved_candidate_steward: dict[tuple[str, str], dict[str, Any]] = {}
     from app.services.imports.dsi_mapping_candidates_list import is_dsi_mapping_candidate_terminal_status
+    from app.services.imports.dsi_product_running_change import product_ignore_reason, rows_with_product_for_codes
 
+    steward_ignored_products: dict[str, str] = {}
     for existing in db.scalars(
         select(ImportEntityMappingCandidate).where(ImportEntityMappingCandidate.import_job_id == job.id)
     ).all():
@@ -2097,6 +1819,8 @@ def process_distributor_sales_inventory(
                 preserved["suggested_entity_id"] = int(existing.suggested_entity_id)
             if existing.match_reason:
                 preserved["match_reason"] = str(existing.match_reason)
+            if st == "ignored" and existing.entity_type == "product_identifier":
+                steward_ignored_products[existing.normalized_key] = product_ignore_reason(existing)
         if preserved:
             preserved_candidate_steward[(existing.entity_type, existing.normalized_key)] = preserved
 
@@ -2105,6 +1829,9 @@ def process_distributor_sales_inventory(
         for (et, nk), pv in preserved_candidate_steward.items()
         if et == "customer_dealer_token" and pv.get("status") == "ignored" and str(nk).strip()
     )
+
+    # Ignoring a code covered its rows without a product; a row that had one keeps being matched.
+    rows_not_ignored = rows_with_product_for_codes(db, int(job.id), steward_ignored_products)
 
     db.execute(delete(ImportDistributorSiStagingLine).where(ImportDistributorSiStagingLine.import_job_id == job.id))
     db.execute(delete(ImportEntityMappingCandidate).where(ImportEntityMappingCandidate.import_job_id == job.id))
@@ -2171,8 +1898,10 @@ def process_distributor_sales_inventory(
     # --- Pre-load shipment corroboration cache (2 batch queries vs N×6 per-row) ---
     from app.services.imports.dsi_shipment_corroboration import ShipmentCorroborationCache
 
-    _date_col_for_months = _col(mapping, "transaction_date") or _col(mapping, "snapshot_date")
-    _evidence_months = _evidence_months_from_df(df, _date_col_for_months)
+    # Both dates: a stock row has only its snapshot date, and the re-check reads its month too.
+    _evidence_months = _evidence_months_from_df(df, _col(mapping, "transaction_date")) | _evidence_months_from_df(
+        df, _col(mapping, "snapshot_date")
+    )
     logger.info(
         "process_distributor_sales_inventory: job_id=%s rows=%d evidence_months=%s",
         job.id,
@@ -2231,6 +1960,26 @@ def process_distributor_sales_inventory(
     )
     intel_state = check_dsi_import_state(db, job.id, primary_dist_id)
     persist_intelligence_state_on_job(db, job, intel_state)
+
+    from app.services.imports.dsi_product_match import (
+        ERROR_IGNORED,
+        build_dsi_product_match_context,
+        second_product_code,
+    )
+
+    product_match = _dsi_session_read_with_transient_retry(
+        db,
+        lambda: build_dsi_product_match_context(
+            db,
+            job,
+            index=prod_idx,
+            corr_cache=corr_cache,
+            receipt_index=receipt_index,
+            window_index=shipment_window_index,
+            dist_id_to_canonical=dist_id_to_canonical,
+            ignored=steward_ignored_products,
+        ),
+    )
     _upfront_progress("import_intelligence")
 
     weekly_historical_customers: dict[tuple[int | None, str], Any] = {}
@@ -2329,7 +2078,6 @@ def process_distributor_sales_inventory(
         is_dsi_data_quality_block_diag,
         new_product_running_change_stats_bucket,
         product_auto_exclude_terminal_status,
-        strip_ambiguous_product_match_from_diags,
     )
 
     product_running_change_stats: dict[str, dict[str, int]] = {}
@@ -2348,10 +2096,7 @@ def process_distributor_sales_inventory(
     _PROGRESS_INTERVAL = 3.0
 
     _memo_dist: dict[str, tuple[int | None, str | None, list[str]]] = {}
-    _memo_prod: dict[
-        tuple[str, str | None, str | None, int | None],
-        tuple[int | None, str | None, list[str], str | None, ProductResolutionEvidence | None],
-    ] = {}
+    _ai_asked: set[tuple[Any, ...]] = set()
     _memo_cust: dict[
         tuple[Any, ...],
         tuple[int | None, list[str], dict[str, Any] | None, list[str]],
@@ -2382,8 +2127,10 @@ def process_distributor_sales_inventory(
         dist_raw = _cell_str(df, i, _c_dist, col_index)
         prod_raw = _cell_str(df, i, _c_prod, col_index)
         product_column = _c_prod
+        fallback_prod_raw = _cell_str(df, i, _c_fallback_prod, col_index) if _c_fallback_prod else None
+        second_prod_raw = second_product_code(prod_raw, prod_raw, fallback_prod_raw)
         if not prod_raw and _c_fallback_prod:
-            prod_raw = _cell_str(df, i, _c_fallback_prod, col_index)
+            prod_raw = fallback_prod_raw
             product_column = _c_fallback_prod
         cust_raw = _cell_str(df, i, _c_cust, col_index)
         dg_raw = _cell_str(df, i, _c_dg, col_index)
@@ -2488,145 +2235,51 @@ def process_distributor_sales_inventory(
             if dist_memo_key:
                 _memo_dist[dist_memo_key] = (rdid, derr, list(dist_diag))
 
-        # Both the identifier's source column and the distributor affect resolution.
-        prod_memo_key = (_norm_key(prod_raw) if prod_raw else "", ev_month_key, product_column, rdid)
-        pev: ProductResolutionEvidence | None = None
-        presolve_tag: str | None = None
-        perr: str | None = None
-        if prod_memo_key[0] and prod_memo_key in _memo_prod:
-            rpid, perr, prod_diag, presolve_tag, pev = _memo_prod[prod_memo_key]
-            diag.extend(prod_diag)
-        else:
-            rpid, perr, presolve_tag, pev = _resolve_product(
-                prod_raw,
-                prod_idx,
-                evidence_date,
-                relax_inactive_dim_product_for_historical_dsi=historical_relaxed,
-                shipment_sku_item_code_anchor=weekly_workflow,
-                db=db,
-                distributor_id=rdid,
-                corr_cache=corr_cache,
+        found_product = product_match.resolve(
+            prod_raw,
+            second_prod_raw,
+            evidence_date=evidence_date,
+            distributor_id=rdid,
+            qty_sold=qty_sold,
+            had_product=row_number in rows_not_ignored,
+        )
+        rpid, perr, presolve_tag, pev = (
+            found_product.product_id,
+            found_product.error,
+            found_product.tag,
+            found_product.evidence,
+        )
+        diag.extend(found_product.diagnostics())
+        from app.services.imports.dsi_weekly_product_resolution import weekly_dsi_product_resolution_warnings
+
+        for wcode in weekly_dsi_product_resolution_warnings(
+            weekly_workflow=weekly_workflow,
+            product_source_column=product_column,
+            presolve_tag=presolve_tag,
+            product_error=perr,
+            ambiguous_eligible=pev.ambiguous_eligible if pev is not None else None,
+        ):
+            if wcode not in diag:
+                diag.append(wcode)
+        # A suggestion for a person, asked once per code, month, column and distributor.
+        ai_key = (_norm_key(prod_raw), ev_month_key, product_column, rdid)
+        if rpid is None and prod_raw and found_product.ignored_reason is None and ai_key not in _ai_asked:
+            _ai_asked.add(ai_key)
+            from app.services.imports.ai_resolver_wiring import (
+                append_ai_diagnostic,
+                product_candidates_from_index,
+                try_ai_token_resolution,
             )
-            prod_diag: list[str] = []
-            if perr:
-                prod_diag.append(perr)
-                diag.append(perr)
-            elif presolve_tag:
-                prod_diag.append(presolve_tag)
-                diag.append(presolve_tag)
-            from app.services.imports.dsi_weekly_product_resolution import weekly_dsi_product_resolution_warnings
 
-            amb_for_weekly = pev.ambiguous_eligible if pev is not None else None
-            for wcode in weekly_dsi_product_resolution_warnings(
-                weekly_workflow=weekly_workflow,
-                product_source_column=product_column,
-                presolve_tag=presolve_tag,
-                product_error=perr,
-                ambiguous_eligible=amb_for_weekly,
-            ):
-                if wcode not in diag:
-                    diag.append(wcode)
-                    prod_diag.append(wcode)
-            if rpid is None and prod_raw and pev and pev.ambiguous_eligible and rdid is not None:
-                from app.services.imports.dsi_distributor_receipt_disambiguation import try_receipt_disambiguate_product
-
-                elig_ids = [int(x) for x in (pev.ambiguous_eligible.get("product_ids") or []) if int(x) > 0]
-                sell_out_qty = (
-                    abs(float(qty_sold))
-                    if qty_sold is not None and float(qty_sold) > 0
-                    else None
-                )
-                receipt_res = try_receipt_disambiguate_product(
-                    receipt_index,
-                    distributor_id=rdid,
-                    dist_id_to_canonical=dist_id_to_canonical,
-                    raw_product_token=prod_raw,
-                    eligible_product_ids=elig_ids,
-                    evidence_date=evidence_date,
-                    ambiguous_eligible=pev.ambiguous_eligible,
-                    sell_out_qty=sell_out_qty,
-                )
-                if receipt_res.evidence:
-                    pev.receipt_disambiguation = receipt_res.evidence
-                if receipt_res.product_id is not None and receipt_res.resolve_reason:
-                    rpid = int(receipt_res.product_id)
-                    presolve_tag = receipt_res.resolve_reason
-                    prod_diag.append(presolve_tag)
-                    diag.append(presolve_tag)
-                    perr = None
-                    strip_ambiguous_product_match_from_diags(diag, prod_diag)
-            if (
-                rpid is None
-                and prod_raw
-                and pev
-                and pev.ambiguous_eligible
-                and rdid is not None
-                and evidence_date is not None
-            ):
-                from app.services.imports.dsi_temporal_supersession import try_temporal_supersession_product
-
-                elig_ids_ts = [int(x) for x in (pev.ambiguous_eligible.get("product_ids") or []) if int(x) > 0]
-                temporal_res = try_temporal_supersession_product(
-                    shipment_window_index,
-                    distributor_id=rdid,
-                    dist_id_to_canonical=dist_id_to_canonical,
-                    eligible_product_ids=elig_ids_ts,
-                    evidence_date=evidence_date,
-                    ambiguous_eligible=pev.ambiguous_eligible,
-                )
-                if temporal_res.evidence:
-                    pev.temporal_supersession = temporal_res.evidence
-                if temporal_res.product_id is not None and temporal_res.resolve_reason:
-                    rpid = int(temporal_res.product_id)
-                    presolve_tag = temporal_res.resolve_reason
-                    prod_diag.append(presolve_tag)
-                    diag.append(presolve_tag)
-                    perr = None
-                    strip_ambiguous_product_match_from_diags(diag, prod_diag)
-            if rpid is None and prod_raw:
-                from app.services.imports.dsi_weekly_auto_resolution import (
-                    check_product_auto_resolution_at_validate,
-                )
-
-                prod_auto = check_product_auto_resolution_at_validate(
-                    db,
-                    job=job,
-                    source_definition_id=source_def_id,
-                    distributor_id=rdid,
-                    normalized_key=_norm_key(prod_raw),
-                )
-                if prod_auto.outcome == "resolved" and prod_auto.entity_id is not None:
-                    rpid = int(prod_auto.entity_id)
-                    prod_diag.append("product_resolved_weekly_auto")
-                    diag.append("product_resolved_weekly_auto")
-                elif prod_auto.outcome == "conflict":
-                    pev = pev or {}
-                    pev["weekly_auto_conflict"] = True
-                    pev["prior_resolution_conflict"] = prod_auto.conflict_prior
-
-            if rpid is None and prod_raw:
-                from app.services.imports.ai_resolver_wiring import (
-                    append_ai_diagnostic,
-                    product_candidates_from_index,
-                    try_ai_token_resolution,
-                )
-
-                ai_id, ai_tag, ai_suggestion = try_ai_token_resolution(
-                    raw_token=prod_raw,
-                    token_type="product",
-                    candidates=product_candidates_from_index(prod_idx, prod_raw),
-                    import_type="distributor_sales_inventory",
-                    job_id=int(job.id),
-                )
-                if ai_id is not None:
-                    rpid = ai_id
-                    prod_diag.append("product_ai_auto_resolved")
-                    diag.append("product_ai_auto_resolved")
-                elif ai_suggestion is not None and ai_tag == "ai_suggested":
-                    diag = append_ai_diagnostic(diag, token_type="product", suggestion=ai_suggestion)
-
-            if prod_memo_key[0]:
-                _memo_prod[prod_memo_key] = (rpid, perr, list(prod_diag), presolve_tag, pev)
+            _ai_id, ai_tag, ai_suggestion = try_ai_token_resolution(
+                raw_token=prod_raw,
+                token_type="product",
+                candidates=product_candidates_from_index(prod_idx, prod_raw),
+                import_type="distributor_sales_inventory",
+                job_id=int(job.id),
+            )
+            if ai_suggestion is not None and ai_tag == "ai_suggested":
+                diag = append_ai_diagnostic(diag, token_type="product", suggestion=ai_suggestion)
 
         if prod_raw:
             pk_stat = _norm_key(prod_raw)
@@ -2753,6 +2406,7 @@ def process_distributor_sales_inventory(
             rpid=rpid,
             pev=pev,
             diag=diag,
+            steward_ignored_reason=found_product.ignored_reason,
         )
         ckey_for_customer_exclude = (
             _customer_candidate_identity_norm(cust_raw, dg_raw) if sellout_or_return_attempt else ""
@@ -2954,9 +2608,11 @@ def process_distributor_sales_inventory(
                 a["total_value"] += abs(reported_rev)
             if len(a["samples"]) < 5:
                 a["samples"].append(prod_raw)
-            if isinstance(pev, dict) and pev.get("weekly_auto_conflict"):
+            if pev is not None and pev.prior_resolution_conflict:
                 a["conflict_flag"] = True
-                a["prior_resolution_conflict"] = pev.get("prior_resolution_conflict")
+                a["prior_resolution_conflict"] = pev.prior_resolution_conflict
+            if perr == ERROR_IGNORED:
+                a["ignored_has_match"] = True
             if evidence_date is not None:
                 em_dsi = evidence_date.strftime("%Y-%m")
                 dsi_mc = a.setdefault("dsi_evidence_month_counts", {})
@@ -3233,7 +2889,6 @@ def process_distributor_sales_inventory(
             acc = data.pop("_pe_acc", None)
             if isinstance(acc, dict):
                 amb = acc.get("amb")
-                inh = [x for x in (acc.get("inh") or []) if isinstance(x, dict)]
                 receipt_ev = acc.get("receipt")
                 temporal_ev = acc.get("temporal")
                 if isinstance(receipt_ev, dict) and receipt_ev:
@@ -3259,13 +2914,6 @@ def process_distributor_sales_inventory(
                             f"Ambiguous: {len(ids)} eligible Product Master rows in tier "
                             f"{tier}; auto-resolve blocked."
                         )
-                elif inh:
-                    ctx["product_match_status"] = "inactive_only"
-                    ctx["product_inactive_matches"] = inh[:16]
-                    ctx["product_match_summary"] = (
-                        f"{len(inh)} inactive/ineligible Product Master row(s) matched this token "
-                        f"(see lifecycle fields below)."
-                    )
                 else:
                     ctx["product_match_status"] = "no_match"
                     ctx["product_match_summary"] = (
@@ -3276,6 +2924,10 @@ def process_distributor_sales_inventory(
                 ctx["product_match_summary"] = (
                     "No Product Master or approved-alias match for this token."
                 )
+            if data.get("ignored_has_match"):
+                ctx["product_match_summary"] = "Ignored by a person. The catalogue names a product for this code now."
+            if nkey_clean[:512] in steward_ignored_products:
+                ctx["steward_ignore_reason_code"] = steward_ignored_products[nkey_clean[:512]]
         if data.get("strategic_channel_hint"):
             ctx["strategic_channel_hint"] = True
         if etype == "product_identifier" and data.get("shipment_corr_hit"):
@@ -3544,16 +3196,18 @@ def refresh_dsi_staging_line_resolution(
     steward_ignored_customer_keys: frozenset[str] | None = None,
     memo: dict[str, dict] | None = None,
     res_cache: Any = None,
+    product_match: Any = None,
 ) -> None:
     """Recompute resolution fields from persisted staging row (canonical JSON + raw tokens).
 
-    A whole-job pass should hand in ``corr_cache``, ``steward_ignored_customer_keys`` and ``memo`` built once by
-    ``build_refresh_context``; without them each row runs its own shipment-evidence, candidate, distributor,
+    The product takes the same steps as at validate (``dsi_product_match``), and a row of a code a person
+    ignored stays without a product.
+
+    A whole-job pass should hand in what ``build_refresh_context`` built once; without them each row runs its own shipment-evidence, candidate, distributor,
     product and customer queries (the apply of a 36k-line job then takes hours).
     """
     source = job.source
     source_def_id = source.id if source else None
-    historical_relaxed = dsi_historical_product_eligibility_relaxed_from_import_job(job)
     mapped = line.mapped_canonical if isinstance(line.mapped_canonical, dict) else {}
     dist_raw = line.raw_distributor_token
     prod_raw = line.raw_product_token
@@ -3602,25 +3256,24 @@ def refresh_dsi_staging_line_resolution(
         diag.append(derr)
 
     evidence_date = tx_date or snap_date
-    prod_key = (_norm_key(prod_raw) if prod_raw else "", evidence_date.isoformat() if evidence_date else None, rdid)
-    if memo is not None and prod_key[0] and prod_key in memo["prod"]:
-        rpid, perr, presolve_tag, pev = memo["prod"][prod_key]
-    else:
-        rpid, perr, presolve_tag, pev = _resolve_product(
+    from app.services.imports.dsi_product_match import second_product_code
+
+    if product_match is None:
+        product_match = _refresh_product_match(db, job, prod_idx, corr_cache)
+    found_product = product_match.resolve(
+        prod_raw,
+        second_product_code(
             prod_raw,
-            prod_idx,
-            evidence_date,
-            relax_inactive_dim_product_for_historical_dsi=historical_relaxed,
-            db=db,
-            distributor_id=rdid,
-            corr_cache=corr_cache,
-        )
-        if memo is not None and prod_key[0]:
-            memo["prod"][prod_key] = (rpid, perr, presolve_tag, pev)
-    if perr:
-        diag.append(perr)
-    elif presolve_tag:
-        diag.append(presolve_tag)
+            _clean_str(mapped.get("product_identifier")),
+            _clean_str(mapped.get("fallback_product_identifier")),
+        ),
+        evidence_date=evidence_date,
+        distributor_id=rdid,
+        qty_sold=qty_sold,
+        had_product=line.resolved_product_id is not None,
+    )
+    rpid, perr, pev = found_product.product_id, found_product.error, found_product.evidence
+    diag.extend(found_product.diagnostics())
 
     rdistributor_id = rdid
     rcustomer_id: int | None = None
@@ -3708,6 +3361,7 @@ def refresh_dsi_staging_line_resolution(
     from app.services.imports.dsi_product_running_change import (
         compute_dsi_hard_row_with_product_auto_exclude,
         compute_dsi_sellout_block_with_customer_auto_exclude,
+        parse_steward_ignored_line_reason,
         product_auto_exclude_terminal_status,
     )
 
@@ -3718,6 +3372,9 @@ def refresh_dsi_staging_line_resolution(
         rpid=rpid,
         pev=pev,
         diag=diag,
+        # The reason the row already carries, else the one of its code.
+        steward_ignored_reason=found_product.ignored_reason
+        and (parse_steward_ignored_line_reason(line.diagnostic_codes) or found_product.ignored_reason),
     )
     ckey_for_customer_exclude = _customer_candidate_identity_norm(cust_raw, dg_raw) if sellout_attempt else ""
     sellout_blocked_no_customer, customer_auto_exclude_reason = compute_dsi_sellout_block_with_customer_auto_exclude(
@@ -3840,10 +3497,27 @@ def refresh_dsi_staging_line_resolution(
     db.add(line)
 
 
+def _refresh_product_match(db: Session, job: ImportJob, prod_idx: ProductResolutionIndex | None, corr_cache: Any) -> Any:
+    """The product steps of this job, with the codes a person ignored on it."""
+    from app.services.imports.dsi_product_match import build_dsi_product_match_context
+    from app.services.imports.dsi_product_running_change import load_steward_ignored_product_reasons
+
+    return build_dsi_product_match_context(
+        db,
+        job,
+        index=prod_idx,
+        corr_cache=corr_cache,
+        ignored=load_steward_ignored_product_reasons(db, int(job.id)),
+    )
+
+
 def build_refresh_context(
-    db: Session, job: ImportJob, lines: list[ImportDistributorSiStagingLine]
+    db: Session,
+    job: ImportJob,
+    lines: list[ImportDistributorSiStagingLine],
+    prod_idx: ProductResolutionIndex | None = None,
 ) -> dict[str, Any]:
-    """Per-pass lookups for refreshing many staging lines: shipment-evidence cache + ignored customers.
+    """Per-pass lookups for refreshing many staging lines: what the product steps and the ignores need.
 
     Loaded once so a 36k-line apply does not run a shipment-evidence count per row.
     """
@@ -3854,10 +3528,12 @@ def build_refresh_context(
         d = ln.transaction_date or ln.snapshot_date
         if d is not None:
             months.add(d.strftime("%Y-%m"))
+    corr_cache = ShipmentCorroborationCache.load(db, months)
     return {
-        "corr_cache": ShipmentCorroborationCache.load(db, months),
+        "corr_cache": corr_cache,
+        "product_match": _refresh_product_match(db, job, prod_idx, corr_cache),
         "steward_ignored_customer_keys": _refresh_ignored_customer_keys(db, job),
-        "memo": {"dist": {}, "prod": {}, "cust": {}},
+        "memo": {"dist": {}, "cust": {}},
         # The same in-memory resolution cache validate uses, so the re-check cannot disagree with validate
         # about distributors, customers or aliases.
         "res_cache": _build_resolution_cache(
@@ -3877,7 +3553,7 @@ def refresh_dsi_staging_lines_for_job(db: Session, job: ImportJob) -> None:
             .order_by(ImportDistributorSiStagingLine.source_row_number)
         ).all()
     )
-    ctx = build_refresh_context(db, job, lines)
+    ctx = build_refresh_context(db, job, lines, prod_idx)
     for line in lines:
         refresh_dsi_staging_line_resolution(db, job, line, prod_idx, **ctx)
 

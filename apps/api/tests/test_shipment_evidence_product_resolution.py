@@ -8,9 +8,8 @@ from app.services.imports.distributor_sales_inventory import (
     ProductResolutionIndex,
     ProductResolutionProductRow,
     _product_eligible_for_dsi_auto,
-    _product_eligible_for_shipment_sku_item_code_anchor,
-    _resolve_product,
 )
+from app.services.imports.dsi_product_match import product_for_code
 from app.services.imports.shipment_evidence_import import resolve_product_for_evidence
 
 
@@ -83,7 +82,6 @@ def test_discarded_sku_exact_match_resolves_unique_in_window() -> None:
     assert status == "resolved_unique"
     assert token == sku
     assert _product_eligible_for_dsi_auto(idx.products_by_id[42], ev) is False
-    assert _product_eligible_for_shipment_sku_item_code_anchor(idx.products_by_id[42]) is True
 
 
 def test_discarded_sku_outside_launch_window_still_resolves_unique() -> None:
@@ -208,7 +206,8 @@ def test_a_single_sales_model_outside_its_dates_is_accepted_and_says_so() -> Non
     assert detail == "The product is retired or outside its catalogue dates."
 
 
-def test_resolve_product_sku_anchor_default_off_unchanged_for_dsi_path() -> None:
+def test_distributor_sales_takes_a_discarded_sku_like_shipments_do() -> None:
+    """One matcher since 30 Dec 2026 (D-068): before, only shipments matched a discarded product."""
     sku = "ANCHOR-OFF"
     ev = date(2020, 6, 15)
     idx = _idx(
@@ -223,6 +222,6 @@ def test_resolve_product_sku_anchor_default_off_unchanged_for_dsi_path() -> None
             ),
         },
     )
-    pid, err, tag, ev_out = _resolve_product(sku, idx, ev)
-    assert pid is None and err == "unresolved_product_inactive_only" and tag is None
-    assert ev_out is not None
+    found = product_for_code(idx, sku, ev)
+    assert (found.product_id, found.error, found.tag) == (3, None, "product_resolved_sku")
+    assert found.outside_dates is True

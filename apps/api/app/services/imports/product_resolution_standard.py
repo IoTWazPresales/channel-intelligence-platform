@@ -1,13 +1,14 @@
 """CIP's product matcher (the product resolution standard).
 
 ``resolve_product_by_identifiers`` is the single matcher (Warren 2026-12-07, 2026-12-10 and
-2026-12-29, D-068). ``tests/test_one_product_matcher.py`` lists who calls it and who does not yet.
+2026-12-29, D-068). ``tests/test_one_product_matcher.py`` lists who calls it.
 
 1. Input: every identifier on the row by slot, the row date and the row's customer (through the
    customer article alias lookup the caller passes).
 2. Exact keys on both sides (``product_identifier_keys``). A key that misses may peel one final
    "-"/"_" segment (accepted only for exactly one product on a full-code field) or yield whole
-   catalogue codes written inside longer text. Nothing fuzzy; more than one product is ambiguous.
+   catalogue codes written inside longer text. A name of several words may drop its ending the same
+   way, last of all and only when no code follows the "-". Nothing fuzzy; more than one product is ambiguous.
 3. A barcode that names exactly one product decides. Other identifiers are evidence; any that
    disagree are flagged ``identifier_disagrees_with_barcode`` and never block.
 4. A barcode that names several products (running change): the other identifiers pick among them.
@@ -34,7 +35,7 @@
 All lookups are in memory: the exact-key maps are derived once per loaded index (the index and its
 cache are unchanged).
 
-Every importer decides here, except distributor sales: see ``tests/test_one_product_matcher.py``.
+Every importer decides here: see ``tests/test_one_product_matcher.py``.
 """
 
 from __future__ import annotations
@@ -56,6 +57,7 @@ from app.services.imports.product_identifier_keys import (
     is_restricted_circulation_barcode,
     peeled_code,
     peeled_key,
+    peeled_name,
 )
 
 
@@ -423,6 +425,14 @@ def _match_code(
             codes=tuple(written for _code, written, _ending in inside),
         )
         return found if shared else replace(found, apart=tuple(embedded))
+    name = peeled_name(token, lambda code: len(_found(maps, FULL_CODE_FIELDS, code)[0]))
+    if name is not None:
+        base, written, ending = name
+        ids, names = _found(maps, FULL_CODE_FIELDS, base)
+        if len(ids) == 1:
+            return _outcome(
+                slot, token, base, ids, names, MATCH_PEELED, ending, _kind(maps, slot, base, names[0]), (written,)
+            )
     return IdentifierOutcome(slot, token, STATUS_NO_MATCH, key=key or None)
 
 
@@ -596,10 +606,13 @@ def _several_without_ending(
     """
     found: list[tuple[set[int], str]] = []
     for o in others:
-        base = peeled_key(o.token) if o.status == STATUS_NO_MATCH and o.slot != SLOT_CUSTOMER_CODE else None
-        ids = _found(maps, FULL_CODE_FIELDS, base[0])[0] if base else ()
+        if o.status != STATUS_NO_MATCH or o.slot == SLOT_CUSTOMER_CODE:
+            continue
+        base = peeled_key(o.token)
+        name = None if base else peeled_name(o.token, lambda code: len(_found(maps, FULL_CODE_FIELDS, code)[0]))
+        ids = _found(maps, FULL_CODE_FIELDS, base[0] if base else name[0])[0] if base or name else ()
         if ids:
-            found.append((set(ids), str(peeled_code(o.token))))
+            found.append((set(ids), str(peeled_code(o.token)) if base else name[1]))
     if not found:
         return (), ()
     common = set.intersection(*(ids for ids, _code in found))

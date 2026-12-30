@@ -14,18 +14,7 @@ from app.services.imports.dsi_product_running_change import (
     infer_dsi_ignore_reason_code,
     is_dsi_running_change_ambiguous_context,
     new_product_running_change_stats_bucket,
-    strip_ambiguous_product_match_from_diags,
 )
-
-
-def test_strip_ambiguous_product_match_from_diags() -> None:
-    diag = ["ambiguous_product_match", "customer_resolved_alias"]
-    prod_diag = ["ambiguous_product_match", "distributor_receipt_single"]
-    strip_ambiguous_product_match_from_diags(diag, prod_diag)
-    assert "ambiguous_product_match" not in prod_diag
-    assert "ambiguous_product_match" not in diag
-    assert "customer_resolved_alias" in diag
-    assert "distributor_receipt_single" in prod_diag
 
 
 def test_running_change_summary_from_stats() -> None:

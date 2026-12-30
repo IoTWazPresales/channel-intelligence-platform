@@ -35,8 +35,6 @@ DSI_STRUCTURAL_EXCLUDE_REASON_CODES = frozenset(
 
 STEWARD_IGNORED_LINE_DIAG_PREFIX = "steward_ignored_line:"
 
-_AMBIGUOUS_PRODUCT_MATCH = "ambiguous_product_match"
-
 
 def new_product_running_change_stats_bucket() -> dict[str, int]:
     return {
@@ -74,14 +72,6 @@ def accumulate_product_running_change_stat(
             bucket["resolved_other"] = int(bucket.get("resolved_other") or 0) + 1
     else:
         bucket["unresolved_rows"] = int(bucket.get("unresolved_rows") or 0) + 1
-
-
-def strip_ambiguous_product_match_from_diags(diag: list[str], prod_diag: list[str]) -> None:
-    """Remove stale ambiguous_product_match after receipt/temporal resolve (diagnostic hygiene)."""
-    while _AMBIGUOUS_PRODUCT_MATCH in prod_diag:
-        prod_diag.remove(_AMBIGUOUS_PRODUCT_MATCH)
-    if _AMBIGUOUS_PRODUCT_MATCH in diag:
-        diag.remove(_AMBIGUOUS_PRODUCT_MATCH)
 
 
 def _ambiguous_eligible_product_id_count(ctx: dict[str, Any]) -> int:
@@ -284,8 +274,14 @@ def compute_dsi_hard_row_with_product_auto_exclude(
     rpid: int | None,
     pev: Any,
     diag: list[str],
+    steward_ignored_reason: str | None = None,
 ) -> tuple[bool, str | None]:
-    """Returns (hard_row, auto_exclude_reason). Product catalogue/ambiguity → non-blocking exclude."""
+    """Returns (hard_row, auto_exclude_reason). Product catalogue/ambiguity → non-blocking exclude.
+
+    ``steward_ignored_reason``: a person left this code out of the job; its row stays out."""
+    if steward_ignored_reason and rpid is None:
+        apply_product_auto_exclude_diagnostic(diag, steward_ignored_reason)
+        return bool(derr and rdid is None), steward_ignored_reason
     auto_reason = infer_validate_auto_exclude_product_reason(perr, pev) if rpid is None else None
     if auto_reason:
         apply_product_auto_exclude_diagnostic(diag, auto_reason)
@@ -441,6 +437,47 @@ def load_steward_ignored_customer_keys(db: Any, job_id: int) -> frozenset[str]:
         )
     ).all()
     return frozenset(str(k).strip().lower() for k in rows if k and str(k).strip())
+
+
+def product_ignore_reason(candidate: Any) -> str:
+    """Why a person ignored this product code; older ignores stored no reason."""
+    ctx = candidate.context if isinstance(candidate.context, dict) else {}
+    stored = str(ctx.get("steward_ignore_reason_code") or "").strip()
+    if stored in DSI_IGNORE_REASON_CODES:
+        return stored
+    return infer_dsi_ignore_reason_code(ctx) or IGNORE_REASON_NO_CATALOGUE
+
+
+def load_steward_ignored_product_reasons(db: Any, job_id: int) -> dict[str, str]:
+    """The product codes a person ignored on this job, with the reason (sync session)."""
+    from sqlalchemy import select
+
+    from app.models.import_distributor_si import ImportEntityMappingCandidate
+
+    rows = db.scalars(
+        select(ImportEntityMappingCandidate).where(
+            ImportEntityMappingCandidate.import_job_id == int(job_id),
+            ImportEntityMappingCandidate.entity_type == "product_identifier",
+            ImportEntityMappingCandidate.status == "ignored",
+        )
+    ).all()
+    return {c.normalized_key: product_ignore_reason(c) for c in rows if c.normalized_key}
+
+
+def rows_with_product_for_codes(db: Any, job_id: int, codes: Any) -> frozenset[int]:
+    """Row numbers of the job that have one of ``codes`` and already have a product."""
+    if not codes:
+        return frozenset()
+    from sqlalchemy import select
+
+    from app.models.import_distributor_si import ImportDistributorSiStagingLine as Line
+
+    rows = db.execute(
+        select(Line.source_row_number, Line.raw_product_token).where(
+            Line.import_job_id == int(job_id), Line.resolved_product_id.isnot(None)
+        )
+    ).all()
+    return frozenset(int(n) for n, token in rows if _norm_key_for_steward_ignore_token(token)[:512] in codes)
 
 
 def is_human_fixable_dsi_blocked_staging_line(line: Any) -> bool:

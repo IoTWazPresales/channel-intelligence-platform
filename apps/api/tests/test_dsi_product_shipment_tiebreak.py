@@ -74,7 +74,7 @@ def test_try_shipment_tiebreak_multi_scope_unanimous(monkeypatch) -> None:
         return None, None
 
     monkeypatch.setattr(
-        "app.services.imports.distributor_sales_inventory._shipment_disambiguate_product_id",
+        "app.services.imports.dsi_product_shipment_tiebreak.product_received_in_month",
         fake_disambiguate,
     )
     pick, src = try_shipment_tiebreak_product_id(
@@ -100,7 +100,7 @@ def test_try_shipment_tiebreak_multi_scope_conflict_falls_through_to_global(monk
         return dist_id * 10, "distributor_specific"
 
     monkeypatch.setattr(
-        "app.services.imports.distributor_sales_inventory._shipment_disambiguate_product_id",
+        "app.services.imports.dsi_product_shipment_tiebreak.product_received_in_month",
         fake_disambiguate,
     )
     idx = _global_index({"other-token": (99,)})
@@ -125,7 +125,7 @@ def test_try_shipment_tiebreak_scope_conflict_global_singleton_wins(monkeypatch)
         return dist_id * 10, "distributor_specific"
 
     monkeypatch.setattr(
-        "app.services.imports.distributor_sales_inventory._shipment_disambiguate_product_id",
+        "app.services.imports.dsi_product_shipment_tiebreak.product_received_in_month",
         fake_disambiguate,
     )
     idx = _global_index({"token": (100,)})
@@ -208,7 +208,7 @@ def test_try_shipment_tiebreak_global_token_absent() -> None:
 def test_try_shipment_tiebreak_stored_context_wins_over_global(monkeypatch) -> None:
     idx = _global_index({"fa506": (99,)})
     monkeypatch.setattr(
-        "app.services.imports.distributor_sales_inventory._shipment_disambiguate_product_id",
+        "app.services.imports.dsi_product_shipment_tiebreak.product_received_in_month",
         lambda *_a, **_k: (99, "distributor_specific"),
     )
     pick, src = try_shipment_tiebreak_product_id(

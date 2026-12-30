@@ -21,11 +21,11 @@ from app.services.imports.distributor_sales_inventory import (
     _norm_key,
     _resolve_customer,
     _resolve_distributor,
-    _resolve_product,
     dsi_historical_product_eligibility_relaxed_from_import_job,
     dsi_historical_workflow_from_import_job,
     effective_dsi_customer_primary_for_resolution,
 )
+from app.services.imports.dsi_product_match import product_for_code
 from app.services.imports.tenant_mapping_scope import effective_tenant_id, tenant_scope_predicate
 from app.services.imports.dsi_plan_build_context import (
     DSIPlanBuildContext,
@@ -709,17 +709,8 @@ def plan_dsi_candidate_sync(
             ship_ev = parse_candidate_shipment_evidence(ctx)
             ev_date_plan = evidence_date_from_month(ship_ev.dominant_evidence_month)
             if dsi_historical_workflow_from_import_job(job) and dom is not None and plan_ctx is None:
-                pid_h, perr_h, tag_h, _ev_h = _resolve_product(
-                    raw,
-                    idx,
-                    ev_date_plan,
-                    relax_inactive_dim_product_for_historical_dsi=dsi_historical_product_eligibility_relaxed_from_import_job(
-                        job
-                    ),
-                    db=session,
-                    distributor_id=int(dom),
-                )
-                if pid_h is not None and perr_h is None:
+                found_h = product_for_code(idx, raw, ev_date_plan, distributor_id=int(dom), db=session)
+                if found_h.product_id is not None:
                     return {
                         **base,
                         "suggested_action": "resolve_product",
@@ -727,10 +718,10 @@ def plan_dsi_candidate_sync(
                         "ready": True,
                         "confidence": 0.65,
                         "reason": (
-                            f"Historical workflow: single corroborated Product Master match ({tag_h or 'resolved'}) "
+                            f"Historical workflow: single corroborated Product Master match ({found_h.tag or 'resolved'}) "
                             f"after shipment/disambiguation — propose ProductAlias bind"
                         ),
-                        "suggested_target_id": int(pid_h),
+                        "suggested_target_id": int(found_h.product_id),
                         "needs_defaults": False,
                         "needs_confirm_suspicious_distributor": False,
                     }
@@ -747,21 +738,16 @@ def plan_dsi_candidate_sync(
             }
         if pstatus == "inactive_only" or ctx.get("product_inactive_matches"):
             if dsi_historical_product_eligibility_relaxed_from_import_job(job):
-                pid_r, perr_r, tag_r, _ev_r = _resolve_product(
-                    raw,
-                    idx,
-                    None,
-                    relax_inactive_dim_product_for_historical_dsi=True,
-                )
-                if pid_r is not None and perr_r is None:
+                found_r = product_for_code(idx, raw)
+                if found_r.product_id is not None:
                     return {
                         **base,
                         "suggested_action": "resolve_product",
                         "plan_status": "ready",
                         "ready": True,
                         "confidence": 0.88,
-                        "reason": f"Single Product Master match ({tag_r or 'resolved'}) — propose ProductAlias bind",
-                        "suggested_target_id": int(pid_r),
+                        "reason": f"Single Product Master match ({found_r.tag or 'resolved'}) — propose ProductAlias bind",
+                        "suggested_target_id": int(found_r.product_id),
                         "needs_defaults": False,
                         "needs_confirm_suspicious_distributor": False,
                     }
@@ -777,21 +763,18 @@ def plan_dsi_candidate_sync(
                 "needs_confirm_suspicious_distributor": False,
             }
 
-        pid, perr, tag, _ev = _resolve_product(
-            raw,
-            idx,
-            None,
-            relax_inactive_dim_product_for_historical_dsi=dsi_historical_product_eligibility_relaxed_from_import_job(job),
-        )
-        if pid is not None and perr is None:
+        found = product_for_code(idx, raw)
+        # A link holds for every row of the code: a retired product needs a person, except in old files.
+        sure = not found.outside_dates or dsi_historical_product_eligibility_relaxed_from_import_job(job)
+        if found.product_id is not None and sure:
             return {
                 **base,
                 "suggested_action": "resolve_product",
                 "plan_status": "ready",
                 "ready": True,
                 "confidence": 0.88,
-                "reason": f"Single Product Master match ({tag or 'resolved'}) — propose ProductAlias bind",
-                "suggested_target_id": int(pid),
+                "reason": f"Single Product Master match ({found.tag or 'resolved'}) — propose ProductAlias bind",
+                "suggested_target_id": int(found.product_id),
                 "needs_defaults": False,
                 "needs_confirm_suspicious_distributor": False,
             }
@@ -801,7 +784,7 @@ def plan_dsi_candidate_sync(
             "plan_status": "needs_review",
             "ready": False,
             "confidence": 0.15,
-            "reason": (ctx.get("product_match_summary") or perr or "No safe automatic product match"),
+            "reason": (ctx.get("product_match_summary") or found.error or "No safe automatic product match"),
             "suggested_target_id": None,
             "needs_defaults": False,
             "needs_confirm_suspicious_distributor": False,
