@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from sqlalchemy import Boolean, Date, ForeignKey, Index, Integer, Numeric, SmallInteger, String, Text, func, text
+from sqlalchemy import Boolean, Date, ForeignKey, Index, Integer, Numeric, SmallInteger, String, Text, case, func, or_, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -78,3 +78,13 @@ def sold_unit_price():
     the reported selling price. For readers that value or average what was sold; a reader that needs
     the regular shelf price (SRP) reads ``unit_sell_price`` itself. On the row's ``vat_basis``."""
     return func.coalesce(FactCustomerSellthrough.realised_unit_price, FactCustomerSellthrough.unit_sell_price)
+
+
+def reported_units(fact):
+    """SQL: the row's units, or NULL when no load reported units for it.
+
+    ``units_sold`` is NOT NULL, so a row with stock only stores 0. The per-figure provenance says
+    whether a load set the units; a row without provenance came from one full load.
+    """
+    figures = func.coalesce(fact.figure_import_jobs, text("'{}'::jsonb"))
+    return case((or_(figures == text("'{}'::jsonb"), figures.has_key("units_sold")), fact.units_sold), else_=None)

@@ -36,7 +36,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session
 
 from app.models.dimensions import DimCustomer, DimProduct
-from app.models.fact_customer_sellthrough import FactCustomerSellthrough
+from app.models.fact_customer_sellthrough import FactCustomerSellthrough, reported_units
 from app.services.channel_ops_derived_stock import VELOCITY_NEAR_ZERO, weeks_of_cover_or_none
 
 # Grain policy (A3): monthly rows contribute as weekly-equivalent units (÷ 4.345).
@@ -60,6 +60,8 @@ class PeriodObs:
     reported_soh: Decimal | None
     unit_sell_price: Decimal | None
     weekly_equiv_units: Decimal
+    # False: a row with stock only. It says nothing about sales, so it is not a week without sales.
+    units_reported: bool = True
 
 
 def _weekly_equiv(units: Decimal, period_type: str) -> Decimal:
@@ -101,6 +103,7 @@ def build_observations(rows: list[Any]) -> list[PeriodObs]:
                 reported_soh=soh,
                 unit_sell_price=price,
                 weekly_equiv_units=_weekly_equiv(units, pt),
+                units_reported=r.units_sold is not None,
             )
         )
     return out
@@ -191,6 +194,8 @@ def compute_entity_metrics(
     observed_weeks = 0
     day_weeks: set[date] = set()
     for o in obs:
+        if not o.units_reported:
+            continue
         pt = o.period_type.lower()
         if pt.startswith("month"):
             observed_weeks += 4
@@ -476,7 +481,7 @@ def _read_rows(session: Session, conds: list[Any], picked: Any) -> list[Any]:
                 f.site_label,
                 f.period_start_date,
                 f.period_type,
-                f.units_sold,
+                reported_units(f).label("units_sold"),
                 f.reported_soh,
                 f.unit_sell_price,
             )

@@ -20,6 +20,7 @@ from app.services.imports.ai_import_resolver import suggest_column_mapping
 from app.models.import_customer_sellthrough_staging import ImportCustomerSellthroughStagingLine
 from app.models.ingestion import ImportJob
 from app.services.imports.parsers.customer_sell_through_flat import (
+    carries_stock,
     EXPECTED_COLUMNS_META_KEY,
     ParseResult,
     _build_alias_index,
@@ -172,18 +173,22 @@ def parse_mtd_delta_report(
 
     m_start = month_start(period_start)
     rows: list[dict[str, Any]] = []
+    skipped_no_units = 0
 
     for pos in range(len(df)):
         series = df.iloc[pos]
         product_tok = _normalize_text(series.get(col_map["raw_product_token"]))
         current_mtd = _parse_decimal(series.get(mtd_col))
-        if not product_tok or current_mtd is None:
+        if not product_tok:
+            continue
+        if current_mtd is None and not carries_stock(series, col_map):
+            skipped_no_units += 1
             continue
 
         derived = current_mtd
-        is_estimate = True
+        is_estimate = current_mtd is not None
         prior_mtd, _prior_date = (None, None)
-        if customer_id is not None:
+        if customer_id is not None and current_mtd is not None:
             prior_mtd, _prior_date = _lookup_prior_mtd(
                 db,
                 customer_id=customer_id,
@@ -200,7 +205,7 @@ def parse_mtd_delta_report(
                 warnings.append(
                     f"Negative delta detected for product token {product_tok} — MTD may have reset. Storing as 0."
                 )
-        else:
+        elif current_mtd is not None:
             warnings.append(
                 f"No prior week found for product token {product_tok} — storing MTD as weekly estimate"
             )
@@ -252,4 +257,5 @@ def parse_mtd_delta_report(
         period_start_date=period_start,
         period_type="weekly",
         warnings=warnings,
+        skipped_rows={"missing_units": skipped_no_units} if skipped_no_units else {},
     )

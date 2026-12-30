@@ -15,6 +15,7 @@ import pandas as pd
 from app.core.config import get_settings
 from app.services.imports.ai_import_resolver import suggest_column_mapping
 from app.services.imports.parsers.customer_sell_through_flat import (
+    carries_stock,
     EXPECTED_COLUMNS_META_KEY,
     ParseResult,
     _build_alias_index,
@@ -162,11 +163,15 @@ def parse_wide_extract_report(
         warnings=warnings,
     )
     rows: list[dict[str, Any]] = []
+    skipped_no_units = 0
     for pos in range(len(slim_df)):
         series = slim_df.iloc[pos]
         units = _parse_decimal(series.get(resolved["units_sold"]))
         product_tok = _normalize_text(series.get(resolved["raw_product_token"]))
-        if units is None or product_tok is None:
+        if product_tok is None:
+            continue
+        if units is None and not carries_stock(series, resolved):
+            skipped_no_units += 1
             continue
         loc_tok = (
             _normalize_text(series.get(resolved["raw_location_token"])) if resolved["raw_location_token"] else None
@@ -212,4 +217,5 @@ def parse_wide_extract_report(
         period_start_date=period_start,
         period_type="weekly",
         warnings=warnings,
+        skipped_rows={"missing_units": skipped_no_units} if skipped_no_units else {},
     )

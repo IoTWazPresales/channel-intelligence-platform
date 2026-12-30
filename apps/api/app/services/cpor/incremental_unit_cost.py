@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporCaseLine
-from app.models.fact_customer_sellthrough import FactCustomerSellthrough
+from app.models.fact_customer_sellthrough import FactCustomerSellthrough, reported_units
 from app.services.commercial_tenant_profile import claims_back_negative_support, incremental_baseline_config
 from app.services.cpor.case_customers import line_customer_id
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
@@ -52,6 +52,7 @@ def _period_units(
             FactCustomerSellthrough.product_id == int(product_id),
             FactCustomerSellthrough.period_start_date >= start,
             FactCustomerSellthrough.period_start_date <= end,
+            reported_units(FactCustomerSellthrough).is_not(None),
         )
     ).all()
     return [float(r[0] or 0) for r in rows]

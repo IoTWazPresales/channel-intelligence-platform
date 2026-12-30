@@ -19,6 +19,7 @@ import pandas as pd
 from app.core.config import get_settings
 from app.services.imports.ai_import_resolver import suggest_column_mapping
 from app.services.imports.parsers.customer_sell_through_flat import (
+    week_units,
     EXPECTED_COLUMNS_META_KEY,
     ParseResult,
     _build_alias_index,
@@ -159,11 +160,12 @@ def _parse_pivoted_dataframe(
             if period_date is None:
                 skipped_periods.append(str(col_name))
                 continue
-            units = _parse_decimal(series.get(col_name))
-            if units is None or units <= 0:
-                continue
-
             reported_soh = soh_val if latest_period_date and period_date == latest_period_date else None
+            units = _parse_decimal(series.get(col_name))
+            # A 0 in a pivoted report stays left out; an empty cell keeps the row's stock.
+            keep, units = week_units(units, holds_stock=reported_soh is not None and units is None)
+            if not keep:
+                continue
 
             row = {
                 "import_job_id": int(job_id),

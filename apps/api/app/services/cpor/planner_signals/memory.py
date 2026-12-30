@@ -20,6 +20,7 @@ from app.models.commercial_planner import CommercialCustomerTerm
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough as ST
+from app.models.fact_customer_sellthrough import reported_units
 from app.models.listing_capture import CustomerListing, ListingObservation
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
 from app.services.cpor.line_file_values import line_srp
@@ -71,7 +72,7 @@ class PastCase:
 @dataclass
 class WeekRow:
     week: date
-    units: float
+    units: float | None  # None: a row with stock only
     stock: float | None
 
 
@@ -111,7 +112,7 @@ def measure(
     weeks = [w for w in customer_weeks if first_day <= w <= last_day]
     filled, _zero, _out = fill_reported_weeks(
         [(r.week, "week", "week", r.units, r.stock, None) for r in near],
-        {r.week: r.units for r in near},
+        {r.week: r.units for r in near if r.units is not None},
         customer_weeks=weeks,
         first_seen=seen,
     )
@@ -224,7 +225,7 @@ def _weekly_rows(
             ST.product_id,
             ST.period_start_date,
             has_site.label("site"),
-            func.sum(func.coalesce(ST.units_sold, 0)),
+            func.sum(reported_units(ST)),
             func.sum(ST.reported_soh),
         )
         .where(
@@ -241,7 +242,7 @@ def _weekly_rows(
         pair = (int(customer_id), int(product_id))
         if pair in sites and not site:
             continue
-        out[pair].append(WeekRow(week, float(units or 0), None if stock is None else float(stock)))
+        out[pair].append(WeekRow(week, None if units is None else float(units), None if stock is None else float(stock)))
     return out
 
 

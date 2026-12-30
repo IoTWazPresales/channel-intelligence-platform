@@ -47,6 +47,7 @@ from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough as ST
+from app.models.fact_customer_sellthrough import reported_units
 from app.services.commercial_tenant_profile import _env_int
 from app.services.cpor.promotion_type_vocab import CUSTOMER_SELL_THROUGH, promotion_family
 from app.services.store_dc.rules import is_weekly, norm_label, weekly_rate, weeks_of_cover
@@ -133,7 +134,7 @@ def weekly_units_and_stock(
             previous = latest_soh.get(site_key)
             if previous is None or period >= previous[0]:
                 latest_soh[site_key] = (period, float(soh))
-        if is_weekly(grain, kind):
+        if is_weekly(grain, kind) and units is not None:  # None: a row with stock only
             weekly[period] = weekly.get(period, 0.0) + float(units or 0)
     return weekly, latest_soh
 
@@ -166,8 +167,9 @@ def fill_reported_weeks(
     filled = dict(weekly)
     zero: list[Any] = []
     out: list[Any] = []
+    not_reported = {row[0] for row in rows if row[3] is None}  # listed with stock only
     for week in sorted(set(customer_weeks)):
-        if week in weekly or week < start:
+        if week in weekly or week < start or week in not_reported:
             continue
         before = [w for w in stock if w < week]
         if before and stock[max(before)] < one_week:
@@ -407,12 +409,12 @@ def reported_weeks(
     window_weeks: int,
     as_of: date | None = None,
 ) -> list[date]:
-    """The customer's most recent weekly periods, newest first."""
+    """The customer's most recent weekly periods with reported units, newest first."""
     return [
         row[0]
         for row in session.execute(
             select(ST.period_start_date)
-            .where(*_scope(tenant_id, customer_id, as_of), _weekly_clause())
+            .where(*_scope(tenant_id, customer_id, as_of), _weekly_clause(), reported_units(ST).is_not(None))
             .distinct()
             .order_by(ST.period_start_date.desc())
             .limit(max(1, int(window_weeks)))
@@ -566,7 +568,7 @@ def read_book(
                 ST.period_start_date,
                 ST.period_grain,
                 ST.period_type,
-                ST.units_sold,
+                reported_units(ST),
                 ST.reported_soh,
                 ST.site_label,
             ).where(*scope, ST.product_id.in_(ids), ST.period_start_date >= cutoff)

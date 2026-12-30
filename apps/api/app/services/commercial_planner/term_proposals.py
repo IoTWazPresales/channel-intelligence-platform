@@ -38,6 +38,7 @@ from app.models.commercial_planner import CommercialCustomerTerm, CommercialDist
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer, DimDistributor
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough as ST
+from app.models.fact_customer_sellthrough import reported_units
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
 from app.services.cpor.line_file_values import line_margin
 from app.services.cpor.planner_sellthrough import _weekly_clause
@@ -268,7 +269,7 @@ def _observed_cover(
         select(
             ST.customer_id,
             ST.period_start_date.label("week"),
-            grain(ST.units_sold).label("units"),
+            grain(reported_units(ST)).label("units"),
             grain(ST.reported_soh).label("soh"),
         )
         .join(latest, latest.c.customer_id == ST.customer_id)
@@ -289,7 +290,8 @@ def _observed_cover(
             func.sum(product_week.c.soh),
         ).group_by(product_week.c.customer_id, product_week.c.week)
     ).all():
-        weeks[int(cid)].append((week, float(units or 0), None if soh is None else float(soh)))
+        if units is not None:  # a week with stock only says nothing about sales
+            weeks[int(cid)].append((week, float(units), None if soh is None else float(soh)))
     out: dict[int, dict[str, Any]] = {}
     for cid, rows in weeks.items():
         rate = sum(units for _w, units, _s in rows) / len(rows)

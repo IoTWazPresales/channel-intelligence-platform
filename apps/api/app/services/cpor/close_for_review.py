@@ -26,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporCaseEvent, CporCaseLine
-from app.models.fact_customer_sellthrough import FactCustomerSellthrough
+from app.models.fact_customer_sellthrough import FactCustomerSellthrough, reported_units
 from app.services.channel_intelligence.cst_read_model import _period_end
 from app.services.commercial_tenant_profile import reporting_today
 from app.services.cpor.case_customers import case_customer_ids, line_customer_id
@@ -211,6 +211,7 @@ def _customers_covered_through(session: Session, case: CporCase, customer_ids: l
         .where(
             FactCustomerSellthrough.tenant_id == (case.tenant_id or "default"),
             FactCustomerSellthrough.customer_id.in_(customer_ids),
+            reported_units(FactCustomerSellthrough).is_not(None),  # stock only says nothing about sales
         )
         .group_by(FactCustomerSellthrough.customer_id, FactCustomerSellthrough.period_type)
     ).all()

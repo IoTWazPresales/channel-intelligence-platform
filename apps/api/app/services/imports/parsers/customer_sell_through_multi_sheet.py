@@ -15,6 +15,8 @@ import pandas as pd
 from app.core.config import get_settings
 from app.services.imports.ai_import_resolver import suggest_column_mapping
 from app.services.imports.parsers.customer_sell_through_flat import (
+    STOCK_FIGURES,
+    carries_stock,
     EXPECTED_COLUMNS_META_KEY,
     ParseResult,
     _build_alias_index,
@@ -43,11 +45,12 @@ def _parse_sheet_rows(
     period_start: date | None,
     period_type: str,
     sheet_name: str,
-) -> tuple[list[dict[str, Any]], list[str]]:
+) -> tuple[list[dict[str, Any]], list[str], int]:
+    """Rows, warnings and how many rows were left out for having neither units nor stock."""
     warnings: list[str] = []
     header_row = _detect_header_row(raw_df, alias_index)
     if header_row is None:
-        return [], [f"Could not detect header in sheet: {sheet_name}"]
+        return [], [f"Could not detect header in sheet: {sheet_name}"], 0
 
     headers = [_normalize_text(c) or f"col_{i}" for i, c in enumerate(raw_df.iloc[header_row].tolist())]
     body = raw_df.iloc[header_row + 1 :].copy()
@@ -57,14 +60,18 @@ def _parse_sheet_rows(
 
     col_map = _resolve_source_columns(list(body.columns), field_mapping, expected_columns)
     if col_map["units_sold"] is None or col_map["raw_product_token"] is None:
-        return [], [f"Required columns not mapped in sheet: {sheet_name}"]
+        return [], [f"Required columns not mapped in sheet: {sheet_name}"], 0
 
     rows: list[dict[str, Any]] = []
+    skipped_no_units = 0
     for pos in range(len(body)):
         series = body.iloc[pos]
         units = _parse_decimal(series.get(col_map["units_sold"]))
         product_tok = _normalize_text(series.get(col_map["raw_product_token"]))
-        if units is None or product_tok is None:
+        if product_tok is None:
+            continue
+        if units is None and not carries_stock(series, col_map):
+            skipped_no_units += 1
             continue
 
         row_period = period_start
@@ -110,7 +117,7 @@ def _parse_sheet_rows(
                 "resolution_status": "pending",
             }
         )
-    return rows, warnings
+    return rows, warnings, skipped_no_units
 
 
 def parse_multi_sheet_report(
@@ -158,8 +165,9 @@ def parse_multi_sheet_report(
     sheet_plan.sort(key=lambda x: (x[2] or date.min, x[0]))
 
     all_rows: list[dict[str, Any]] = []
+    skipped_no_units = 0
     for name, raw_df, period_start, period_type in sheet_plan:
-        sheet_rows, sheet_warnings = _parse_sheet_rows(
+        sheet_rows, sheet_warnings, sheet_skipped = _parse_sheet_rows(
             raw_df,
             field_mapping=fm,
             expected_columns=expected_columns,
@@ -171,6 +179,7 @@ def parse_multi_sheet_report(
         )
         all_rows.extend(sheet_rows)
         warnings.extend(sheet_warnings)
+        skipped_no_units += sheet_skipped
 
     if not all_rows:
         return ParseResult(error="No data sheets found in multi-sheet workbook", warnings=warnings)
@@ -185,6 +194,10 @@ def parse_multi_sheet_report(
         )
         if key in deduped:
             dup_count += 1
+            if row["units_sold"] is None:
+                # Stock only: it never takes the place of reported units.
+                stock = {f: row[f] for f in STOCK_FIGURES if row.get(f) is not None}
+                row = {**deduped[key], **stock}
         deduped[key] = row
 
     if dup_count:
@@ -198,4 +211,5 @@ def parse_multi_sheet_report(
         period_start_date=latest_period,
         period_type="weekly",
         warnings=warnings,
+        skipped_rows={"missing_units": skipped_no_units} if skipped_no_units else {},
     )

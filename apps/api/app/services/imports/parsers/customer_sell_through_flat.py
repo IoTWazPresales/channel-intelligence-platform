@@ -995,7 +995,7 @@ def parse_flat_report(
             if not names_product or _parse_decimal(series.get(col_map["reported_soh"])) is None:
                 skipped += 1
                 continue
-        elif units is None or not names_product:
+        elif not names_product or (units is None and not carries_stock(series, col_map)):
             skipped += 1
             # Say which one was missing, so a mapped column that is empty in the file is visible.
             if not names_product:
@@ -1101,14 +1101,17 @@ def parse_flat_report(
             skipped_rows["missing_product"] = skipped_no_product
         if skipped_no_units:
             units_col = col_map["units_sold"]
-            if not rows and skipped_no_product == 0:
-                warnings.append(
-                    f"The column mapped to Units sold ({units_col}) has no number in any row; "
-                    "check the mapping (another column may hold the units)"
-                )
-            else:
-                warnings.append(f"Skipped {skipped_no_units} row(s) with no number in {units_col}")
+            if rows or skipped_no_product:
+                warnings.append(f"Skipped {skipped_no_units} row(s) with no number in {units_col} and no stock")
             skipped_rows["missing_units"] = skipped_no_units
+    without_units = sum(1 for r in rows if r["units_sold"] is None)
+    if not stock_only_file and without_units == len(rows) and not skipped_no_product and (rows or skipped_no_units):
+        warnings.append(
+            f"The column mapped to Units sold ({col_map['units_sold']}) has no number in any row; "
+            "check the mapping (another column may hold the units)"
+        )
+    elif not stock_only_file and without_units:
+        warnings.append(f"Kept {without_units} row(s) with stock and no units; their units are not reported")
     warnings.extend(dict.fromkeys(period_warnings))
 
     rows = enrich_flat_rows_from_companion_soh(
@@ -1130,6 +1133,25 @@ def parse_flat_report(
         error=None,
         skipped_rows=skipped_rows,
     )
+
+
+STOCK_FIGURES = ("reported_soh", "in_transit_units", "on_order_units")
+
+
+def carries_stock(series: Any, col_map: dict[str, str | None]) -> bool:
+    """The row gives a stock figure (a reported 0 is one). Such a row is kept without units too."""
+    return any(col_map.get(f) and _parse_decimal(series.get(col_map[f])) is not None for f in STOCK_FIGURES)
+
+
+def week_units(units: float | None, *, holds_stock: bool) -> tuple[bool, float | None]:
+    """(keep this week's row, its units) for a report with one column per week.
+
+    A week without units above 0 is left out, except the week the row's stock is from: there an
+    empty cell is "not reported" and a 0 is a reported 0.
+    """
+    if units is not None and units > 0:
+        return True, units
+    return holds_stock, 0.0 if units == 0 else None
 
 
 def _parse_flat_wide_week_unpivot(
@@ -1222,11 +1244,12 @@ def _parse_flat_wide_week_unpivot(
         )
 
         emitted = 0
+        has_stock = carries_stock(series, col_map)
         for col_name, period_date, period_type in week_unit_cols:
-            units = _parse_decimal(series.get(col_name))
-            if units is None or units <= 0:
-                continue
             is_latest = bool(latest_period and period_date == latest_period)
+            keep, units = week_units(_parse_decimal(series.get(col_name)), holds_stock=is_latest and has_stock)
+            if not keep:
+                continue
             reported_soh = soh_val if is_latest else None
             col_fields = fields_by_col.get(col_name) or {}
             row = {
@@ -1274,7 +1297,7 @@ def _parse_flat_wide_week_unpivot(
 
     if skipped_products:
         warnings.append(
-            f"Skipped {skipped_products} row(s) with missing product token or no positive week units"
+            f"Skipped {skipped_products} row(s) with missing product token, or no positive week units and no stock"
         )
     warnings.append(f"Wide-week unpivot: {len(week_unit_cols)} unit week column(s)")
 
