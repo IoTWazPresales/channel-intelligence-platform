@@ -948,7 +948,7 @@ Warren's two decisions of 29 Dec 2026:
 
 **Also after the review.** Each row is matched on its own date, not on the first row's. The tenant of the job or request is used in every lookup. A customer's confirmed article link is never read as a link on the model name. A catalogue gap is closed only for rows whose codes together name that product, and an ignored code stays ignored. In a claim file any one product column is enough. The note "matched on the part number, the model name points to another product" now also reaches costs, SKU-only uploads, forecasts and the catalogue-gaps page of sell-through.
 
-**Commits.** `8ce5a9fb`, `03145866`, `54fbf00e`, `a1cdd2f3`, `3207a9c9`, `1103fff2`.
+**Commits.** `8ce5a9fb`, `03145866`, `54fbf00e`, `a1cdd2f3`, `3207a9c9`, `1103fff2`; after the review `625fa560`, `773d87b0`, `86d11104`, `6b1c21da`, `58c5cd23`, `9798a569`.
 
 
 ## D-069 · 2026-12-13 · Import canonical implementations
