@@ -458,10 +458,11 @@ def _product_exact_ids(product_index: ProductResolutionIndex, token: str) -> tup
     outcome = result.outcomes[0]
     if outcome.product_ids:
         reason = outcome.tier
-        if outcome.match == MATCH_PEELED:
+        if outcome.peeled_ending is not None:
             # Preserve previously supported sales-model bases. A new inferred hit on a
             # part number, SKU, or separator variant requires an explicit choice.
-            bases = trailing_separator_bases(_product_token_key(token))
+            # A word of longer text follows the same rule as a code that stands alone.
+            bases = trailing_separator_bases(_product_token_key(token)) if outcome.match == MATCH_PEELED else outcome.codes
             prior = product_index.sales_model_name_to_ids.get(bases[0], ()) if bases else ()
             reason = "trailer_stripped" if prior == outcome.product_ids else "inferred_base"
         return list(outcome.product_ids), reason or "sales_model_name"

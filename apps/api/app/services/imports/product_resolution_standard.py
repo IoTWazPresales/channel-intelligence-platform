@@ -399,8 +399,8 @@ def _match_code(
 
     embedded: set[int] = set()
     embedded_names: list[str] = []
-    inside = embedded_codes(token, lambda code: bool(_found(maps, FULL_CODE_FIELDS, code)[0]))
-    for code, _written in inside:
+    inside = embedded_codes(token, lambda code: len(_found(maps, FULL_CODE_FIELDS, code)[0]))
+    for code, _written, _ending in inside:
         ids, names = _found(maps, FULL_CODE_FIELDS, code)
         embedded.update(ids)
         embedded_names.extend(n for n in names if n not in embedded_names)
@@ -408,12 +408,14 @@ def _match_code(
         return _outcome(
             slot,
             token,
-            ",".join(code for code, _written in inside),
+            ",".join(code for code, _written, _ending in inside),
             tuple(sorted(embedded)),
             embedded_names,
             MATCH_EMBEDDED,
+            # Only when no word names the product as it stands.
+            next((e for _code, _written, e in inside), None) if all(e for _c, _w, e in inside) else None,
             kind=KIND_PART_NUMBER if slot == SLOT_PART_NUMBER else KIND_MODEL,
-            codes=tuple(written for _code, written in inside),
+            codes=tuple(written for _code, written, _ending in inside),
         )
     return IdentifierOutcome(slot, token, STATUS_NO_MATCH, key=key or None)
 

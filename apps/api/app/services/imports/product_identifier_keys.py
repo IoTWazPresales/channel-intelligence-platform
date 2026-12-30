@@ -7,8 +7,8 @@ is still exact: no fuzzy or substring comparison anywhere.
 Two fallbacks exist only for a key that missed:
 - ``peeled_key``: one final segment after the last "-" or "_" taken off. No trailer vocabulary;
   the caller accepts the base only when it names exactly one product on a full-code field.
-- ``embedded_codes``: whole catalogue codes written inside longer text. The catalogue says what a
-  code is; there is no pattern of one brand's model names.
+- ``embedded_codes``: catalogue codes written as a word of longer text, each word read by the same
+  two rules. The catalogue says what a code is; there is no pattern of one brand's model names.
 
 ``_product_token_key`` and the Product Master index maps are unchanged; the distributor sales
 matcher still reads them directly.
@@ -73,36 +73,34 @@ def peeled_code(raw: str | None) -> str | None:
     return token[: max(token.rfind("-"), token.rfind("_"))]
 
 
-_NOT_IN_A_CODE = re.compile(r"[^0-9a-z\-_/]+")
+#: Brackets, commas and the like around a word are not part of it.
+_AROUND_A_WORD = re.compile(r"^[\W_]+|[\W_]+$")
 #: A code inside text needs this many letters and digits, both kinds present: a short word or a
 #: plain number in a description is no evidence of a product.
 _MIN_EMBEDDED_LENGTH = 10
 
 
-def embedded_codes(raw: str | None, held: Callable[[str], bool]) -> tuple[tuple[str, str], ...]:
-    """``(exact key, as written)`` of the whole codes inside longer text, in text order.
+def embedded_codes(raw: str | None, count: Callable[[str], int]) -> tuple[tuple[str, str, str | None], ...]:
+    """``(exact key, as written, ending taken off)`` of the codes inside longer text, in text order.
 
-    Only text of several words counts as longer text. A single token is matched whole or peeled
-    once (``peeled_key``); reading codes from it would peel more than one segment. ``held`` says
-    whether the catalogue holds a key as a whole code. In each word the longest held run of
-    segments wins, and a run inside it is not read again.
+    Only text of several words counts as longer text. Each word is read as if it stood alone, so
+    extra words give a code no more freedom: the whole word, or the word without one last part
+    (``peeled_key``) when that names exactly one product. Never another part of a word.
+    ``count`` says how many products the catalogue holds on a key as a whole code.
     """
     if raw is None or len(str(raw).split()) < 2:
         return ()
-    out: dict[str, str] = {}
-    for word in _NOT_IN_A_CODE.split(str(raw).lower()):
-        if len(word) < _MIN_EMBEDDED_LENGTH:
+    out: dict[str, tuple[str, str | None]] = {}
+    for part in str(raw).split():
+        word = _product_token_key(_AROUND_A_WORD.sub("", part))
+        key, written, ending = exact_key(word), word, None
+        if not count(key):
+            peeled = peeled_key(word)
+            if peeled is None or count(peeled[0]) != 1:
+                continue
+            (key, ending), written = peeled, str(peeled_code(word))
+        if len(key) < _MIN_EMBEDDED_LENGTH or key.isdigit() or key.isalpha():
             continue
-        parts = [m.span() for m in re.finditer(r"[0-9a-z]+", word)]
-        runs = [(parts[i][0], parts[j][1]) for i in range(len(parts)) for j in range(i, len(parts))]
-        taken: list[tuple[int, int]] = []
-        for start, end in sorted(runs, key=lambda r: r[0] - r[1]):
-            code = word[start:end]
-            key = exact_key(code)
-            if len(key) < _MIN_EMBEDDED_LENGTH or key.isdigit() or key.isalpha():
-                continue
-            if any(start < b and a < end for a, b in taken) or not held(key):
-                continue
-            taken.append((start, end))
-            out.setdefault(key, code)
-    return tuple(out.items())
+        if key not in out or ending is None:
+            out[key] = (written, ending)
+    return tuple((key, written, ending) for key, (written, ending) in out.items())

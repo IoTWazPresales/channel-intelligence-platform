@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
 from app.services.imports.distributor_sales_inventory import (
     ProductResolutionIndex,
     ProductResolutionProductRow,
@@ -152,10 +153,33 @@ def test_model_codes_inside_long_text_are_found_with_or_without_their_hyphen() -
     m = resolve_product_by_identifiers(IDX, {SLOT_SALES_MODEL: "ASUS TUF FX608JHII716512G0W 16in Grey"})
     assert (m.result, m.product_id, m.outcomes[0].match) == (RESULT_RESOLVED, 70085, MATCH_EMBEDDED)
     held = {"e1504tan82b0w", "m515da382g3w"}.__contains__
-    assert embedded_codes("Asus E1504TA-N82B0W laptop", held) == (("e1504tan82b0w", "e1504ta-n82b0w"),)
+    assert embedded_codes("Asus E1504TA-N82B0W laptop", held) == (("e1504tan82b0w", "e1504ta-n82b0w", None),)
     assert embedded_codes("M515DA-382G3W-A-B", held) == ()  # one token: whole or one peel only
     # The distributor sales extractor keeps its strict hyphenated form.
     assert extract_derived_sales_model_codes("ASUS FX608JHII716512G0W") == ()
+
+
+@pytest.mark.parametrize("text", ["{}", "Laptop {}", "Laptop ({}), grey", "{} 16in Grey"])
+@pytest.mark.parametrize(
+    ("code", "product"),
+    [
+        ("M515DA-382G3W", 1),
+        ("M515DA-382G3W-CM", 1),  # one last part
+        ("M515DA-382G3W-A-B", None),
+        ("CM-M515DA-382G3W", None),
+        ("M515DA-382G3W-", 1),
+        ("M515DA-382G3W.A.B", None),
+        ("M515DA-382G3W,A,B", None),
+        ("TWIN123-45678-CM", None),  # without its last part it names two products
+        ("TWIN123-45678", None),
+    ],
+)
+def test_other_words_give_a_code_no_more_freedom_than_it_has_alone(text: str, code: str, product: int | None) -> None:
+    idx = _index([
+        _row(1, sales_model_name="M515DA-382G3W"),
+        _row(2, sales_model_name="TWIN123-45678"), _row(3, sales_model_name="TWIN123-45678"),
+    ])
+    assert resolve_product_by_identifiers(idx, {SLOT_SALES_MODEL: text.format(code)}).product_id == product
 
 
 def test_more_than_one_product_on_a_key_is_ambiguous_and_nothing_fuzzy_matches() -> None:
@@ -661,3 +685,12 @@ def test_an_in_store_barcode_never_keys_a_candidate_and_is_never_stored_as_an_al
     )
     assert out["outcome"] == "restricted_circulation_barcode"
     assert _ensure_product_alias(None, "2050002265141", 70085) == (False, False)  # type: ignore[arg-type]
+
+
+def test_cpor_treats_a_word_without_its_last_part_like_the_code_alone() -> None:
+    from app.services.cpor.historical_import.resolve import _product_exact_ids
+
+    idx = _index([_row(1, sales_model_name="M515DA-382G3W"), _row(2, part_number="90NB-0QQ1-M00")])
+    for text in ("{}", "Laptop {}"):
+        assert _product_exact_ids(idx, text.format("M515DA-382G3W-CM")) == ([1], "trailer_stripped")
+        assert _product_exact_ids(idx, text.format("90NB-0QQ1-M00-CM")) == ([2], "inferred_base")

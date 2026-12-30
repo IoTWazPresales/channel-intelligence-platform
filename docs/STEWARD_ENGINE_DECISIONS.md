@@ -927,7 +927,13 @@ Warren's two decisions of 29 Dec 2026:
 - The caller passes a tie-break to `resolve_product_by_identifiers`. The matcher itself knows no distributor.
 - An ending may be dropped before the tie-break. The row only matches when one product is left after it.
 - `decided_by` in the row's evidence says which step decided.
-- Codes inside longer text are found by asking the catalogue. The model pattern of one brand is out of the matcher.
+- **A code inside longer text** (exact rule, corrected 30 Dec 2026). Before, one brand's model pattern found it. Now the catalogue says what a code is:
+  - Longer text is text of two or more words, split at spaces. Brackets, commas and other signs around a word are not part of it.
+  - Each word is read as if it stood alone: the whole word, or the word without one last part after `-` or `_` when that names exactly one product. Nothing else. `M515DA-382G3W-A-B` finds nothing, with or without other words.
+  - The word must be a full code of the catalogue (SKU, part number or sales model, not a family or marketing name), at least 10 letters and digits long, with both letters and digits.
+  - This is not "contains this text" (decision 6): the text is never searched for a piece of a code, and a piece of a word is never looked up. Two codes of different products in one text leave the row open.
+  - In CPOR a word matched without its last part is a suggestion under the same condition as a code that stands alone.
+  - **Stored rows on `cip` that match only by this rule:** CPOR 28 (14 of them did not match before: `RC71L-Z116512W0W (NR2301)`, 10 rows, and `RC71L-Z116512W0W (NR2301)-CM`, 4 rows; both name one product, 90NV0GY1-M000V0) and sell-through 909 (all `ASUS D500SC-I342B1W`, matched before too). Shipments, line-ups and article links: none. The 5 newly matched line-up rows match on their part number, not by this rule. No row needs a code that is joined to other text.
 - An AI answer for a product is a suggestion everywhere, never a match.
 - `match_note` gives the plain words the screens show.
 
