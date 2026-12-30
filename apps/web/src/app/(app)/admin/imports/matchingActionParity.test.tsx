@@ -20,8 +20,7 @@ import { ShipmentCandidateDrawerActions, ShipmentStewardActionsProvider } from '
 import { CstBulkActionInlineForm } from './CstBulkActionInlineForm';
 import { CstCandidateStewardDrawer } from './CstCandidateStewardDrawer';
 import type { CstMappingCandidate } from './cstImportSteward.config';
-import { DsiMappingStewardPanel } from './dsi/dsi-mapping-steward-panel';
-import type { DsiCandidateRow } from './dsi/dsiSteward.types';
+import { DsiMappingStewardPanel, type DsiCandidateRow } from './dsi/dsi-mapping-steward-panel';
 import { CporBulkActions, cporActionsFor } from './cpor/CporBulkActions';
 import { CporCandidateStewardDrawer } from './cpor/CporCandidateStewardDrawer';
 import { CporDrawerActions } from './cpor/CporHistoricalImportJobResolutionSection';
@@ -207,7 +206,7 @@ describe('each drawer offers the actions its importer should have', () => {
     const entity = importer.tabs.find((t) => t.id === id)!.id;
     const row = {
       id: 1, token: 'Name', entity_type: entity, normalized_key: 'Name', row_count: 1, status: 'unresolved', context: null,
-      total_units: null, total_reported_value: null, confidence_score: null, suggestions: [],
+      total_units: null, total_reported_value: null, sample_raw_values: null, match_reason: null, confidence_score: null, suggestions: [],
     };
     return (
       <CporImporterProvider value={importer}>

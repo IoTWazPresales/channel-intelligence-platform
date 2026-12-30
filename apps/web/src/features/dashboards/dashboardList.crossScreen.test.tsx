@@ -22,7 +22,8 @@ import type { Dashboard, DashboardWidget } from './types';
 const edge = vi.hoisted(() => ({
   apiGet: vi.fn(), apiPost: vi.fn(), apiPatch: vi.fn(), apiPut: vi.fn(), apiDelete: vi.fn(), apiDownloadBlob: vi.fn(),
 }));
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
   ...edge,
   safeDisplayError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));
