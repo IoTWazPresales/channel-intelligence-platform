@@ -456,6 +456,9 @@ def _product_exact_ids(product_index: ProductResolutionIndex, token: str) -> tup
     if not result.outcomes:
         return [], "none"
     outcome = result.outcomes[0]
+    if outcome.apart:
+        # Two codes of different products in one text: both are shown, a person chooses.
+        return list(outcome.product_ids), "inferred_base"
     if outcome.product_ids:
         reason = outcome.tier
         if outcome.peeled_ending is not None:

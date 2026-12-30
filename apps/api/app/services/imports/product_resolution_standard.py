@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any
 
@@ -167,6 +167,8 @@ class IdentifierOutcome:
     kind: str | None = None
     #: The codes as written that name the products, when not the whole token (ending dropped, inside text).
     codes: tuple[str, ...] = ()
+    #: The products of each code in a text whose codes share none: only another code of the row can choose.
+    apart: tuple[tuple[int, ...], ...] = ()
 
     @property
     def is_barcode(self) -> bool:
@@ -397,19 +399,22 @@ def _match_code(
                 _kind(maps, slot, base, names[0]), (str(peeled_code(token)),),
             )
 
-    embedded: set[int] = set()
+    embedded: list[tuple[int, ...]] = []
     embedded_names: list[str] = []
     inside = embedded_codes(token, lambda code: len(_found(maps, FULL_CODE_FIELDS, code)[0]))
     for code, _written, _ending in inside:
         ids, names = _found(maps, FULL_CODE_FIELDS, code)
-        embedded.update(ids)
+        embedded.append(ids)
         embedded_names.extend(n for n in names if n not in embedded_names)
     if embedded:
-        return _outcome(
+        # Each code of the text counts: the products they all name, or, when they share none, all of
+        # them with the codes kept apart.
+        shared = set.intersection(*map(set, embedded))
+        found = _outcome(
             slot,
             token,
             ",".join(code for code, _written, _ending in inside),
-            tuple(sorted(embedded)),
+            tuple(sorted(shared or set().union(*embedded))),
             embedded_names,
             MATCH_EMBEDDED,
             # Only when no word names the product as it stands.
@@ -417,6 +422,7 @@ def _match_code(
             kind=KIND_PART_NUMBER if slot == SLOT_PART_NUMBER else KIND_MODEL,
             codes=tuple(written for _code, written, _ending in inside),
         )
+        return found if shared else replace(found, apart=tuple(embedded))
     return IdentifierOutcome(slot, token, STATUS_NO_MATCH, key=key or None)
 
 
@@ -525,6 +531,11 @@ def _agreement(others: list[IdentifierOutcome], among: set[int] | None = None) -
             return _Choice("conflict")
         if len(common) == 1:
             return _Choice("one", next(iter(common)), TIER_AGREEMENT)
+        for o in others:
+            # Two codes of different products in one text: no date or receipt chooses between them.
+            left = [common & set(ids) for ids in o.apart if common & set(ids)]
+            if left and not set.intersection(*left):
+                return _Choice("conflict")
         return _Choice("several", product_ids=tuple(sorted(common)))
     if among is not None:
         return _Choice("several", product_ids=tuple(sorted(among)))

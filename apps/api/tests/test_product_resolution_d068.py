@@ -694,3 +694,51 @@ def test_cpor_treats_a_word_without_its_last_part_like_the_code_alone() -> None:
     for text in ("{}", "Laptop {}"):
         assert _product_exact_ids(idx, text.format("M515DA-382G3W-CM")) == ([1], "trailer_stripped")
         assert _product_exact_ids(idx, text.format("90NB-0QQ1-M00-CM")) == ([2], "inferred_base")
+
+
+TWO_IN_ONE_TEXT = [
+    _row(1, part_number="PART000001", sales_model_name="MODEL123456", retired=date(2024, 6, 30)),
+    _row(2, part_number="PART000002", sales_model_name="MODEL987654", launch=date(2024, 7, 1), ean="4711636287296"),
+    _row(3, part_number="PART000003", sales_model_name="SERIES-7777777"),
+    _row(4, part_number="PART000004", sales_model_name="SERIES-7777777"),
+]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "MODEL123456 MODEL987654",
+        "MODEL123456-CM MODEL987654",  # the last "-" stands in the first word
+        "MODEL987654-CM MODEL123456",
+        "Laptop MODEL123456, MODEL987654-CM",
+    ],
+)
+@pytest.mark.parametrize("slot", [SLOT_SALES_MODEL, SLOT_PART_NUMBER, SLOT_ANY])
+def test_two_codes_of_different_products_in_one_text_are_a_conflict(slot: str, text: str) -> None:
+    """Neither the dates nor what the distributor received chooses between them."""
+    from app.services.imports.product_resolution_standard import TieBreak
+
+    idx = _index(TWO_IN_ONE_TEXT)
+    for tie_break in (None, lambda _ids, _codes: TieBreak(1, "receipts", {})):
+        m = resolve_product_by_identifiers(idx, {slot: text}, as_of=date(2024, 9, 1), tie_break=tie_break)
+        assert (m.result, m.product_id) == (RESULT_CONFLICT, None)
+
+
+def test_another_code_of_the_row_still_decides_over_a_text_with_two_codes() -> None:
+    idx, text = _index(TWO_IN_ONE_TEXT), "MODEL123456 MODEL987654"
+    assert resolve_product_by_identifiers(idx, {SLOT_SALES_MODEL: text, SLOT_PART_NUMBER: "PART000001"}).product_id == 1
+    assert resolve_product_by_identifiers(idx, {SLOT_SALES_MODEL: text, SLOT_BARCODE: "4711636287296"}).product_id == 2
+
+
+def test_two_codes_in_one_text_that_name_the_same_product_agree() -> None:
+    idx = _index(TWO_IN_ONE_TEXT)
+    m = resolve_product_by_identifiers(idx, {SLOT_SALES_MODEL: "SERIES-7777777 PART000004"})
+    assert (m.result, m.product_id) == (RESULT_RESOLVED, 4)
+
+
+def test_cpor_shows_both_products_of_a_text_with_two_codes_and_chooses_none() -> None:
+    from app.services.cpor.historical_import.resolve import _product_exact_ids
+
+    idx = _index(TWO_IN_ONE_TEXT)
+    for text in ("MODEL123456 MODEL987654", "MODEL123456-CM MODEL987654"):
+        assert _product_exact_ids(idx, text) == ([1, 2], "inferred_base")  # never applied without a person

@@ -53,9 +53,12 @@ def exact_key(raw: str | None) -> str:
 def peeled_key(raw: str | None) -> tuple[str, str] | None:
     """``(base key, ending)`` with the final "-" or "_" segment taken off, or None.
 
-    One segment only, and only when both the base and the ending are non-empty.
+    One segment only, and only when both the base and the ending are non-empty. Only a single word:
+    in longer text the last "-" may stand in the middle, with another code after it.
     """
     token = _product_token_key(raw)
+    if len(token.split()) > 1:
+        return None
     cut = max(token.rfind("-"), token.rfind("_"))
     if cut <= 0:
         return None
