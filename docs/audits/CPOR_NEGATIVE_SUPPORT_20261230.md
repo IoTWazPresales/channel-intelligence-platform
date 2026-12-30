@@ -35,7 +35,7 @@ Search: `support_unit`, `support_usd`, `ttl_support`, `ttl_support_usd`, `ttl_re
 | `query/handlers/a2_cpor.py`, `services/dashboard_templates.py`, `apps/api/scripts/n0115_parity.py` | Through the portfolio and the query model |
 | `query/cache.py`, `query/shared_reads.py` | The tenant setting is part of every key, so a saved result of the other setting is never served |
 | `api/v1/endpoints/cpor_fx.py` | A case where no line has support due gets no exchange rate suggestion |
-| `services/cpor/recompute.py` | A line below zero keeps every stored figure when nothing changed. The caller names what changed: a quantity moves its own total, the exchange rate moves the USD figures, and a new price, margin, VAT or cost is calculated again, also below zero |
+| `services/cpor/recompute.py` | A line below zero keeps every figure that is stored when nothing changed. Only an empty USD figure is filled when the case has a rate, as before; no line below zero on `cip` has one. The caller names what changed: a quantity moves its own total, the exchange rate moves the USD figures, and a new price, margin, VAT or cost is calculated again, also below zero, and rounded only when stored. A line with USD only follows its quantity from the USD per unit |
 
 Web (`apps/web/src`): `features/promotions-funding/` `CaseBookSurface`, `PlanWorkspace`, `CaseLineExtras`, `CaseMarginPanel`, `PromotionPlannerSurface`, `planner/PlannerDetailPanel`, `plannerLayout/CaseSidePanel`, `lifecycle.ts`, `PortfolioReadPanel` (through the API); `features/settlement/`; `cpor-cases/[id]/CporPaymentEvidencePanel`; `app/case-approval/page.tsx` (through the API).
 
@@ -57,11 +57,11 @@ Web (`apps/web/src`): `features/promotions-funding/` `CaseBookSurface`, `PlanWor
 
 ## Averages: zero, not left out
 
-A line with no support due counts as 0 in every average: support as % of price, support per unit sold, support per extra unit, reserved against actual, margin. A line made in CIP in the same situation is stored as 0 and already counts as 0. Leaving the imported ones out would make a customer's usual support look higher than it was. Its units stay in. A line without a cost whose support is below zero is unknown: it is left out together with its units, in support per unit sold, support per extra unit, support as % of price, reserved against actual, and the margin of the line. `cip` has no such line today.
+A line with no support due counts as 0 in every average: support as % of price, support per unit sold, support per extra unit, reserved against actual, margin. A line made in CIP in the same situation is stored as 0 and already counts as 0 (one exception, as before: cost per extra unit shows an empty local figure for a stored 0, BACKLOG-307 (x)). Leaving the imported ones out would make a customer's usual support look higher than it was. Its units stay in. A line without a cost whose support is below zero is unknown: it is left out together with its units, in support per unit sold, support per extra unit, support as % of price, reserved against actual, and the margin of the line. `cip` has no such line today. When no other line gives an amount, the total of the portfolio, a group of it, and the HQ credit of matched lines is empty, not 0.
 
 ## A case where no line has support due
 
-It keeps its status. It is not in "Awaiting approval" (Case book, planner card, planner queue), not in the exchange rate suggestions and not in the blocked list. The Case book has its own list and filter "No support due" for it, and the planner card says how many there are. On `cip` these are C24447247 (ended), C24448730 and C25551501 (cancelled); none is proposed today. "Declare booked FX mode" still counts such a case: the mode is needed to settle it, whatever the amount.
+It keeps its status. It is not in "Awaiting approval" (Case book, planner card, planner queue), also not when the money ceiling flags it for a new approval, not in the exchange rate suggestions and not in the blocked list. A case with less than zero outstanding, for example because more was paid than is owed, is in its own list "Outstanding below zero", not under the blocked cases. The Case book has its own list and filter "No support due" for it, and the planner card says how many there are. On `cip` these are C24447247 (ended), C24448730 and C25551501 (cancelled); none is proposed today. "Declare booked FX mode" still counts such a case: the mode is needed to settle it, whatever the amount.
 
 ## Open: a planned quantity below zero
 
@@ -92,6 +92,7 @@ Five settled lines ("Sell-Through PP") have a planned total and a positive suppo
 | Line-up support drawn, ZAR | 483,654,771.54 | 487,315,506.18 | All 124 lines, per quarter |
 
 - **No other case changed.** The other 1,283 of 1,324 cases are identical in every read: detail, pivot, owed and paid, settlement, margin, customer page, exports, bias. No status and no status count changed.
+- **No tolerance.** Amounts are compared at the four decimals that are stored, and the rounded totals of the book at the cent.
 - **Each group on its own.** Every customer, product line, promotion type, status, quarter and case, and every customer and quarter in the norms, changed by exactly its own lines, in ZAR and USD. Errors cannot cancel each other.
 - **Every other line counts for its stored figure:** checked for all 19,157 live lines, in the case and in the settlement.
 - **The last cent of the open book.** The book adds up the cases at four decimals and rounds once: 35,109,454.1057 becomes .11 and 36,175,506.3730 becomes .37. The rounded figures differ by 1,066,052.26; before rounding the difference is 1,066,052.2673, exactly the 19 lines.

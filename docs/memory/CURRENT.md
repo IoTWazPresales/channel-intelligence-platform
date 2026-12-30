@@ -1,6 +1,6 @@
 # CURRENT state
 
-## 30 Dec 2026 — CPOR support below zero never lowers what is owed (newest; `7f760f55`, `9993ba23`, pushed, not yet deployed)
+## 30 Dec 2026 — CPOR support below zero never lowers what is owed (newest; `7f760f55`, `9993ba23`, `1511ba4f`, pushed, not yet deployed)
 
 - **What changed:** see BACKLOG-307. Every reader, the averages and all figures: `docs/audits/CPOR_NEGATIVE_SUPPORT_20261230.md`. No migration, no writes to `cip`. No stored figure changes.
 - **Rule:** a line with support per unit below zero counts as 0 and lowers nothing else. It shows "No support due" with the calculated figure. Without a cost it says "Cost missing". It lives in `services/cpor/pivot.py`.
@@ -10,7 +10,8 @@
 - **Screens** viewed on `cip_test` at 1280x800 and 390x844: Case book, plan, settlement desk, Settings. The test data is removed.
 - **Independent review, round 1 (`9993ba23`, pushed, not yet deployed):** a recompute with nothing changed keeps every stored figure of a line below zero; the line-up budget and the plan budget read only the tenant that asks; a line whose support is not known leaves the averages together with its units, and a total that is not known shows a dash instead of 0; a case where no line has support due is in its own Case book list and not in the approvals, the exchange rate suggestions or the blocked list; the tenant setting is part of every query cache key. Measured again on `cip`: every figure above is the same.
 - **Tests after the review, on `cip_test`:** 1,077 API tests passed in groups; web 329 passed. Screens viewed again: Case book, plan, planner.
-- **Open for Warren:** BACKLOG-307 (v) to (y).
+- **Review, round 2 (`1511ba4f`, pushed, not yet deployed):** a line with USD support only follows its quantity; a new price is multiplied before it is rounded; a total of which nothing is known is empty, not 0; a case where no line has support due also stays out of the approvals when the money ceiling flags it; "Outstanding below zero" has its own Case book list. All 26 measured files on `cip` are the same as before this round. 1,082 API and 332 web tests passed; the 10 new or extended tests fail on `0bf18fe2`.
+- **Open for Warren:** BACKLOG-307 (v) to (ac). "Recompute" fails on distributor-channel cases (686 on `cip`), as it did before this work.
 - **Not checked:** the live app in a signed-in browser.
 
 ## 30 Dec 2026 — Known failing tests at zero; nightly backup ready to install (`901a1512`, `3f176913`, `8f66f935`, `fad38421`, deployed)

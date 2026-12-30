@@ -4686,7 +4686,7 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 ## BACKLOG-307 — CPOR Import Centre: blocked rows from the 11 Dec move (open, 11 Dec 2026)
 
-**30 Dec 2026, support below zero never lowers what is owed** (`7f760f55`, `9993ba23`, pushed, not yet deployed). No migration. Readers and figures: `docs/audits/CPOR_NEGATIVE_SUPPORT_20261230.md`.
+**30 Dec 2026, support below zero never lowers what is owed** (`7f760f55`, `9993ba23`, `1511ba4f`, pushed, not yet deployed). No migration. Readers and figures: `docs/audits/CPOR_NEGATIVE_SUPPORT_20261230.md`.
 - **Rule:** `counted_support` and `counted_support_sql` in `services/cpor/pivot.py`. Support per unit below zero counts as 0, planned and result, local and USD, line by line. A return (negative quantity) still lowers the total. Below zero without a cost is unknown, not 0.
 - **Stored figures stay.** A recompute of a line below zero keeps every one of them, unless the caller names a changed input (`changed_input`); then only the figures of that input follow. The API sends the counted figures in `counted`, beside the stored ones.
 - **Setting:** `claim_back_negative_support` in the tenant profile, off by default.
@@ -4698,6 +4698,10 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 - **Open:** (w) The portfolio, the report builder, the norms and reserved against actual leave out a line with a planned quantity of zero or less, so a return with a negative planned quantity would lower what is owed but not those figures. It was so before; `cip` has no such line today. **TRIGGER** — (w) Warren says returns should lower them too, or a file brings a negative planned quantity.
 - **Open:** (x) Cost per extra unit shows USD 0 and an empty local figure for C26219003 and C26113297, whose stored support is 0. It was so before. **TRIGGER** — (x) the next change to `incremental_unit_cost.py`.
 - **Open:** (y) `build_budget_position` and `build_promo_plan_draft` read the other budget settings (`profile_snapshot()`) and the budget ledger (`used_usd`) without a tenant. It was so before; `cip` has one tenant. **TRIGGER** — (y) before a second tenant gets data.
+- **Was there before:** (z) "Recompute" fails on a case of the distributor channel: `waterfall.py` has steps for `reseller` only and raises `Unknown CPOR channel`. The code before this work (`e83f7cc4`) fails the same way. `cip` has 686 such cases (527 settled, 128 ended, 25 cancelled, 6 draft). Nothing is written when it fails. **TRIGGER** — (z) Warren gives the price steps of the distributor channel.
+- **Was there before:** (aa) Approval and the exchange rate backfill book a rate without working out the USD figures of the lines again; only a rate edit on the case does. New: a later "Recompute" without a change also leaves the USD figures of a line below zero as they are. They count as 0, so this matters only for a company that claims support back. **TRIGGER** — (aa) the next change to booking a rate, or a company that switches the setting on.
+- **Was there before:** (ab) An empty USD figure is filled by a recompute when the case has a rate.
+- **Was there before:** (ac) The report builder shows 0 when no amount in a group is known (`compiler.py` turns an empty sum into 0, for every measure). The portfolio and settlement show it as empty. `cip` has no such group. **TRIGGER** — (ac) the first line below zero without a cost.
 
 **29 Dec 2026, payments are matched like CPOR cases, and find their case later** (`36596e04`). No migration. Nothing was linked or changed on `cip`. Comparison: last section of `docs/audits/CPOR_IMPORT_CENTRE_DIFFERENCES_20261211.md`.
 - **One matching code:** payment rows use the CPOR cases functions through a `NameStore` (`token_surrogate.py`), with the entities customer, distributor and case. On the web the same components run with `CporImporterProvider` (`cporImporter.ts`). A new matching action is built once and serves both.
