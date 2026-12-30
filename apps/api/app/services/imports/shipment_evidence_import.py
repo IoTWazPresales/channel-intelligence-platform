@@ -1,8 +1,8 @@
 """Import processor: shipment / order evidence (XXOMRPT0025/0027, ACZA-style workbooks).
 
 Auto-detects report shape from headers. Perserves each source row in ``raw_source_row``.
-Product resolution: strongest token first (Item → EAN → UPC → sales model), reusing DSI
-``_resolve_product`` / ``ProductResolutionIndex``. Stops at first **ambiguous** outcome.
+Product resolution: every code of the line (item, EAN, UPC, sales model) goes together to the one
+product matcher, ``product_resolution_standard.resolve_product_by_identifiers`` (D-068).
 Distributor: Bill To, then Ship To via ``_resolve_distributor_strict`` (alias + exact dim only).
 """
 
@@ -40,7 +40,15 @@ from app.services.imports.distributor_sales_inventory import (
     _norm_key,
     _resolve_distributor_strict,
     _resolve_distributor_strict_from_cache,
-    _resolve_product,
+)
+from app.services.imports.product_resolution_standard import (
+    RESULT_UNMATCHED,
+    SLOT_BARCODE,
+    SLOT_PART_NUMBER,
+    SLOT_SALES_MODEL,
+    deciding_token,
+    match_note,
+    resolve_product_by_identifiers,
 )
 from app.services.imports.shipment_evidence_candidate_names import suggested_name_for_distributor_token
 from app.services.imports.shipment_evidence_customer_remainder_merge import (
@@ -400,40 +408,26 @@ def resolve_product_for_evidence(
     sales_model_name: str | None,
     evidence_date: date | None = None,
 ) -> tuple[int | None, str, str | None, str | None]:
-    """(product_id, status, token_used, detail)."""
-    tokens: list[tuple[str, str]] = []
-    if item_code:
-        tokens.append(("item", item_code))
-    if ean_code:
-        tokens.append(("ean", ean_code))
-    if upc_code:
-        tokens.append(("upc", upc_code))
-    if sales_model_name:
-        tokens.append(("sales_model", sales_model_name))
-    if not tokens:
-        return None, "no_identifier", None, None
+    """(product_id, status, token_used, detail), from the one product matcher (D-068).
 
-    last_detail: str | None = None
-    for role, raw in tokens:
-        pid, perr, tag, ev = _resolve_product(
-            raw,
-            idx,
-            evidence_date,
-            shipment_sku_item_code_anchor=(role == "item"),
-        )
-        if pid is not None and perr is None:
-            return int(pid), "resolved_unique", raw, tag or "resolved"
-        if perr in ("ambiguous_product_match", "ambiguous_product_alias"):
-            return None, "ambiguous", raw, perr
-        if ev is not None and getattr(ev, "ambiguous_eligible", None):
-            return None, "ambiguous", raw, "ambiguous_eligible"
-        if perr == "unresolved_product_inactive_only":
-            last_detail = perr
-            continue
-        last_detail = perr or tag or "unresolved"
-    if last_detail == "unresolved_product_inactive_only":
-        return None, "inactive_only", tokens[0][1], last_detail
-    return None, "no_match", tokens[-1][1], last_detail
+    Every code of the line goes in together. ``detail`` says in plain words what a person should
+    know (for example that the model name points to another product), else which field matched.
+    """
+    identifiers = [
+        (SLOT_PART_NUMBER, item_code),
+        (SLOT_BARCODE, ean_code),
+        (SLOT_BARCODE, upc_code),
+        (SLOT_SALES_MODEL, sales_model_name),
+    ]
+    match = resolve_product_by_identifiers(idx, identifiers, as_of=evidence_date)
+    if not match.outcomes:
+        return None, "no_identifier", None, None
+    note = match_note(match, idx)
+    if match.product_id is not None:
+        return int(match.product_id), "resolved_unique", deciding_token(match), note or f"product_resolved_{match.tier}"
+    if match.result == RESULT_UNMATCHED:
+        return None, "no_match", match.outcomes[-1].token, note or "unresolved_product"
+    return None, "ambiguous", deciding_token(match), note
 
 
 def resolve_distributor_for_evidence(

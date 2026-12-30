@@ -170,7 +170,8 @@ def test_discarded_sku_inverted_launch_retire_window_resolves_unique() -> None:
     assert status == "resolved_unique"
 
 
-def test_sku_anchor_does_not_loosen_sales_model_tier() -> None:
+def test_a_single_sales_model_outside_its_dates_is_accepted_and_says_so() -> None:
+    """D-068: one product is a match whatever its dates or status; the line is flagged."""
     token = "sm-discarded"
     ev = date(2020, 6, 15)
     idx = ProductResolutionIndex(
@@ -203,9 +204,8 @@ def test_sku_anchor_does_not_loosen_sales_model_tier() -> None:
         sales_model_name=token,
         evidence_date=ev,
     )
-    assert pid is None
-    assert status == "inactive_only"
-    assert detail == "unresolved_product_inactive_only"
+    assert (pid, status) == (99, "resolved_unique")
+    assert detail == "The product is retired or outside its catalogue dates."
 
 
 def test_resolve_product_sku_anchor_default_off_unchanged_for_dsi_path() -> None:

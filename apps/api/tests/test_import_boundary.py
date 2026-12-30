@@ -59,8 +59,6 @@ ALLOWED: dict[tuple[str, str, str], int] = {
     ("services/imports/dsi_resolution_plan.py", "app.services.imports.distributor_sales_inventory", "_resolve_product"): 1,
     ("services/imports/product_master_gap_resolve.py",
      "app.services.imports.product_resolution_standard", "resolve_product_id_single_match"): 1,
-    ("services/imports/shipment_evidence_import.py",
-     "app.services.imports.distributor_sales_inventory", "_resolve_product"): 1,
 }
 
 
