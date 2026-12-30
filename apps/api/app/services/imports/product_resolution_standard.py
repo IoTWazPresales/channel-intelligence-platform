@@ -125,8 +125,8 @@ FLAG_PART_NUMBER_OVER_MODEL = "part_number_over_model"
 SUGGEST_CATALOGUE_BARCODE_DIFFERS = "catalogue_barcode_differs"
 SUGGEST_SHORTLIST = "shortlist"
 
-#: Recorded on every narrowing whose caller passed no tie-break (sell-through: its rows name a
-#: customer, not a distributor), and when the tie-break passed could not choose.
+#: Recorded on every narrowing whose caller passed no tie-break (its rows name no distributor), and
+#: when the tie-break passed could not choose.
 SHIPMENT_TIEBREAK_SKIPPED = "skipped_not_customer_scoped"
 TIEBREAK_UNDECIDED = "undecided"
 
@@ -936,6 +936,8 @@ def match_note(match: ProductIdentifierMatch, idx: ProductResolutionIndex) -> st
             said.append("The product is retired or outside its catalogue dates.")
         elif code == FLAG_NARROWED_BY_LIFECYCLE:
             said.append("Several products fit. This is the only one valid on the date of the row.")
+    if match.tier == TIER_TIE_BREAK:
+        said.append("Several products fit. This is the one the distributor received.")
     if match.result == RESULT_AMBIGUOUS:
         said.append(f"Several products fit: {shown(match.suggested_product_ids)}.")
     elif match.result == RESULT_CONFLICT:
@@ -962,6 +964,7 @@ def apply_customer_memory(
     *,
     as_of: date | None = None,
     independent: Iterable[str] = (),
+    articles: Iterable[str] = (),
 ) -> tuple[int | None, dict[str, Any]]:
     """Step 7: the row customer's confirmed, dated alias after the catalogue (memory unchanged).
 
@@ -974,6 +977,8 @@ def apply_customer_memory(
 
     ``independent``: tokens the row supplied in their own non-barcode column (an article, a
     customer code). They consult memory even when their value repeats the barcode's.
+    ``articles``: tokens from the customer's own article column. A confirmed link on one of them is
+    never read as a link on the model name, also when both columns hold the same text.
     """
     check = match.to_json()
     barcodes = _deciding_barcodes(match.outcomes)
@@ -1038,7 +1043,12 @@ def apply_customer_memory(
         # The part number decides over the model name, and over a link saved on that model name. The
         # customer's own link on another code of the row still leaves the row to the steward.
         names = {exact_key(f.get("token")) for f in match.flags if f.get("code") == FLAG_PART_NUMBER_OVER_MODEL}
-        other = [(t, p) for t, p in found if p != match.product_id and exact_key(t) not in names]
+        own_articles = {exact_key(t) for t in articles if t}
+        other = [
+            (t, p)
+            for t, p in found
+            if p != match.product_id and (exact_key(t) not in names or exact_key(t) in own_articles)
+        ]
         if not other:
             return match.product_id, check
         check["customer_alias_disagrees_with_part_number"] = evidence(other)

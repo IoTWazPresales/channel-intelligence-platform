@@ -429,6 +429,7 @@ def older_column_match(
     return apply_customer_memory(
         idx, match, [t for _slot, t in identifiers], customer_alias, as_of=as_of,
         independent=[article_token] if article_token else (),
+        articles=[article_token] if article_token else (),
     )
 
 
@@ -603,7 +604,8 @@ def resolve_line_product(
     # Each non-barcode slot is its own column, so it consults memory even when it repeats the barcode.
     own = [t for slot, t in identifiers.items() if slot != SLOT_BARCODE and t]
     pid, check = apply_customer_memory(
-        idx, match, [primary] if primary else [], customer_alias, as_of=as_of, independent=own
+        idx, match, [primary] if primary else [], customer_alias, as_of=as_of, independent=own,
+        articles=[t for slot, t in identifiers.items() if slot == SLOT_CUSTOMER_CODE],
     )
     return pid, check.get("tier"), check
 
