@@ -931,9 +931,10 @@ Warren's two decisions of 29 Dec 2026:
   - Longer text is text of two or more words, split at spaces. Brackets, commas and other signs around a word are not part of it.
   - Each word is read as if it stood alone: the whole word, or the word without one last part after `-` or `_` when that names exactly one product. Nothing else. `M515DA-382G3W-A-B` finds nothing, with or without other words.
   - The word must be a full code of the catalogue (SKU, part number or sales model, not a family or marketing name), at least 10 letters and digits long, with both letters and digits.
-  - This is not "contains this text" (decision 6): the text is never searched for a piece of a code, and a piece of a word is never looked up. Two codes of different products in one text leave the row open.
+  - This is not "contains this text" (decision 6): the text is never searched for a piece of a code, and a piece of a word is never looked up.
+  - Two codes of different products in one text are a conflict: neither the receipts nor the dates choose between them. Only another code of the row can (a barcode, a part number). When the codes share products, only the shared ones count. An ending is taken off a single word only, never off a whole text.
   - In CPOR a word matched without its last part is a suggestion under the same condition as a code that stands alone.
-  - **Stored rows on `cip` that match only by this rule:** CPOR 28 (14 of them did not match before: `RC71L-Z116512W0W (NR2301)`, 10 rows, and `RC71L-Z116512W0W (NR2301)-CM`, 4 rows; both name one product, 90NV0GY1-M000V0) and sell-through 909 (all `ASUS D500SC-I342B1W`, matched before too). Shipments, line-ups and article links: none. The 5 newly matched line-up rows match on their part number, not by this rule. No row needs a code that is joined to other text.
+  - **Stored rows on `cip` that match only by this rule:** CPOR 30 (16 of them did not match before: `RC71L-Z116512W0W (NR2301)`, 10 rows, `RC71L-Z116512W0W (NR2301)-CM`, 4 rows, and `RC71L-Z116512W0W -CM`, 2 rows; all name one product, 90NV0GY1-M000V0) and sell-through 909 (all `ASUS D500SC-I342B1W`, matched before too). Shipments, line-ups and article links: none. The 5 newly matched line-up rows match on their part number, not by this rule. No row needs a code that is joined to other text.
 - An AI answer for a product is a suggestion everywhere, never a match.
 - `match_note` gives the plain words the screens show.
 
@@ -948,7 +949,16 @@ Warren's two decisions of 29 Dec 2026:
 
 **Also after the review.** Each row is matched on its own date, not on the first row's. The tenant of the job or request is used in every lookup. A customer's confirmed article link is never read as a link on the model name. A catalogue gap is closed only for rows whose codes together name that product, and an ignored code stays ignored. In a claim file any one product column is enough. The note "matched on the part number, the model name points to another product" now also reaches costs, SKU-only uploads, forecasts and the catalogue-gaps page of sell-through.
 
-**Commits.** `8ce5a9fb`, `03145866`, `54fbf00e`, `a1cdd2f3`, `3207a9c9`, `1103fff2`; after the review `625fa560`, `773d87b0`, `86d11104`, `6b1c21da`, `58c5cd23`, `9798a569`.
+**After review round 2 (30 Dec 2026).**
+- **Catalogue gaps.** The gap code only finds the rows; each row is decided on its own codes in their own columns. Only when those codes name no product at all is the gap code read too. So the order of the gaps matters only for a row whose own codes name nothing while two other codes on it (customer item, MPOR number) name different products. A sell-through row is decided exactly as its import decides it, with the customer's confirmed articles. A distributor line a person ignored gets no product. A shipment line that someone else resolved during the apply keeps its product and is not counted. One code gives one alias per apply.
+- **A person's ignore.** The automatic re-check of a sell-through job leaves out ignored codes, also those ignored because the product was missing. A person can still close such a gap on the catalogue-gaps page.
+- **A person's choices.** When a person mapped two codes of one sell-through row to different products, the row stays open. Before, the first code decided. On `cip` no row changes.
+- **Line-up jobs** belong to the tenant that started them. Their parse reads the products, customers and distributors of that tenant.
+- **Costs** are matched on the first day of the quarter of the file. **Claim files** keep every filled code column apart (EAN and UPC, SKU and Item).
+- **An AI answer without a product** no longer replaces the explanation on a shipment line. A row matched on its part number over its model name shows as "matched" on the catalogue-gaps page, not as "unresolved".
+- **Customer article against part number, counted (decision 1 of 29 Dec).** In 597,429 sell-through rows the customer's own article has a confirmed link. In 2,175 of them the part number also names one product. The two never disagree: 0 rows where a barcode decided and 0 where none did.
+
+**Commits.** `8ce5a9fb`, `03145866`, `54fbf00e`, `a1cdd2f3`, `3207a9c9`, `1103fff2`; after the review `625fa560`, `773d87b0`, `86d11104`, `6b1c21da`, `58c5cd23`, `9798a569`; after review round 2 `5ee77a45`, `4c36fefa`, `90bb9eaf`, `0aca0cf5`, `09387edc`, `997d545e`.
 
 
 ## D-069 · 2026-12-13 · Import canonical implementations

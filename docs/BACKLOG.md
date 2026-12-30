@@ -4605,11 +4605,17 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 ## BACKLOG-302 — Switch the other product resolvers to the standard, one at a time
 
-**30 Dec 2026, done for every importer except distributor sales (pushed, not deployed, `8ce5a9fb` to `31f81471`).** See the D-068 addendum of 29 Dec for the list. `resolve_product_id_single_match` is removed. `tests/test_one_product_matcher.py` fails when an importer looks a product up itself.
+**30 Dec 2026, done for every importer except distributor sales (pushed, not deployed, `8ce5a9fb` to `31f81471`, and the fixes of two review rounds).** See the D-068 addendum of 29 Dec for the list. `resolve_product_id_single_match` is removed. `tests/test_one_product_matcher.py` fails when an importer looks a product up itself.
 
 **Left: CPOR cases and what the distributor received (decision 2 of 29 Dec).** Not switched on. It would match 5,956 of 46,564 rows that stay open now (4,309 have no product stored), and it disagrees with a person's choice on 117 of the 1,602 rows where both speak. **To decide (Warren):** use it anyway for rows nobody chose, show it only as the first suggestion, or leave it.
 
 **To decide (Warren): the CSV paste on the Products page.** It creates products for unknown SKUs. It was left as it is, because it is the catalogue page itself.
+
+**Open from review round 2 (30 Dec 2026), all four older than this work.** There is one tenant today, so the first two do no harm yet.
+- **Catalogue-gaps page and scan read without a tenant:** a person of one tenant would see the open codes, quantities and job numbers of another (`product_master_gap_worklist.py`, `_collect_open_gap_tokens`).
+- **Bulk customer stock is saved without a tenant:** the product is found in the right tenant, but the stock row and a new customer are stored under `default` (`endpoints/inventory.py`, `facts_upsert.py`).
+- **Business unit after a changed period:** when a person changes the period of a bulk line-up proposal, the products are matched again but the business unit of the first period stays, so the case can get the wrong unit (`lineup_bulk_backfill_preview.py`).
+- **Queries inside loops:** the article import, the article periods and the catalogue-gap apply ask the database once per code or group, so a large selection is slow (500 codes read the open claim lines 500 times).
 
 **Left: distributor sales.** Measured on `cip`, read only, over 241,922 rows: 210,755 the same, 30,011 without a product both ways, 1,154 newly matched, 2 with another product, 0 newly held. The gate allows none with another product. The two rows and the reason are in the addendum.
 - **To decide (Warren):** are these two rows accepted? If yes, the switch can go on.
