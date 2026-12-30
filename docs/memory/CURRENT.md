@@ -1,6 +1,15 @@
 # CURRENT state
 
-## 30 Dec 2026 — One product matcher for every importer but distributor sales (newest; `8ce5a9fb` to `31f81471` and the review fixes `625fa560` to `2ff69b5e` and `5ee77a45` to `997d545e`, PUSHED, NOT DEPLOYED)
+## 30 Dec 2026: Job D is live, one product matcher for every importer but distributor sales (newest; code `b165ff77`, deployed 11:43 to 11:46 SAST)
+
+- **Live now:** everything in the section below that says "not deployed", and `b872a52a`. No migration, nothing written on `cip`.
+- **Deployed:** web BUILD_ID `seK901VuCUneVqXDSzUEM`; worker, API and web restarted one by one through the supervisor (supervisor pid 27292, public address unchanged). No import and no worker task was running. At 11:56 all six components were healthy, API and worker on `cip`, public login 200, and there were no errors in the logs of the first 10 minutes. `cip-deploy.ps1` was not used, for the reason given below.
+- **Way back:** code `ce101a41` with web BUILD_ID `JgalpvbuLWU65WPw_cEjL`; that web build is kept in `docs/.tmp/finish/web-live-ce101a41` (local, not in git).
+- **Open book:** ZAR 36,175,506.37, as before. Read through the deployed service code in a read-only session. **Not checked:** the live app in a signed-in browser.
+- **Decided by Warren, 30 Dec 2026:** the two distributor sales rows are accepted, what the distributor received becomes the first suggestion for CPOR cases, and the CSV paste on the Products page may keep creating products. See the D-068 addendum of 30 Dec.
+- **Next:** distributor sales on the one matcher, the CPOR suggestion and two small faults are built in a separate worktree, `.worktrees/matcher-finish-20261230`, branch `feat/matcher-finish-20261230`. That work is not deployed and not merged here, so this folder stays equal to the live version and a restart is safe.
+
+## 30 Dec 2026 — One product matcher for every importer but distributor sales (`8ce5a9fb` to `31f81471` and the review fixes `625fa560` to `2ff69b5e` and `5ee77a45` to `997d545e`; deployed 30 Dec 2026, see above)
 
 - **Not deployed:** the live worker, API and web still run the code before this work. No migration, nothing written on `cip`.
 - **What changed:** see the D-068 addendum of 29 Dec 2026 and BACKLOG-302. Shipments, line-ups, claim files, costs, article links, catalogue gaps, uploads by SKU and hand-entered stock now decide a product the same way as sell-through and CPOR cases.

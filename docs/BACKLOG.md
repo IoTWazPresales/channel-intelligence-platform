@@ -4605,6 +4605,15 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 ## BACKLOG-302 — Switch the other product resolvers to the standard, one at a time
 
+**30 Dec 2026, deployed (`b165ff77`) for every importer except distributor sales.**
+
+**Decided by Warren, 30 Dec 2026** (D-068 addendum of that date):
+1. Distributor sales rows 5602598 and 5603826 may get product 90NX0AL1-M00560.
+2. CPOR cases show what the distributor received as the first suggestion. It is never chosen automatically and never replaces a person's choice.
+3. The CSV paste on the Products page may keep creating products. Closed.
+
+The "To decide" lines below are answered by these three. The work for 1 and 2 is on branch `feat/matcher-finish-20261230`.
+
 **30 Dec 2026, done for every importer except distributor sales (pushed, not deployed, `8ce5a9fb` to `31f81471`, and the fixes of two review rounds).** See the D-068 addendum of 29 Dec for the list. `resolve_product_id_single_match` is removed. `tests/test_one_product_matcher.py` fails when an importer looks a product up itself.
 
 **Left: CPOR cases and what the distributor received (decision 2 of 29 Dec).** Not switched on. It would match 5,956 of 46,564 rows that stay open now (4,309 have no product stored), and it disagrees with a person's choice on 117 of the 1,602 rows where both speak. **To decide (Warren):** use it anyway for rows nobody chose, show it only as the first suggestion, or leave it.

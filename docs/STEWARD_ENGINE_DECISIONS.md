@@ -960,6 +960,13 @@ Warren's two decisions of 29 Dec 2026:
 
 **Commits.** `8ce5a9fb`, `03145866`, `54fbf00e`, `a1cdd2f3`, `3207a9c9`, `1103fff2`; after the review `625fa560`, `773d87b0`, `86d11104`, `6b1c21da`, `58c5cd23`, `9798a569`; after review round 2 `5ee77a45`, `4c36fefa`, `90bb9eaf`, `0aca0cf5`, `09387edc`, `997d545e`.
 
+### D-068 addendum · 2026-12-30 · Three decisions that finish the matcher
+
+Warren's decisions of 30 Dec 2026:
+1. **Distributor sales rows 5602598 and 5603826 may get product 90NX0AL1-M00560.** Their quantity is 0, and "what the distributor received comes before the catalogue dates" (decision 2 of 29 Dec) is already the rule. Distributor sales can go to the one matcher.
+2. **CPOR cases: what the distributor received is shown as the first suggestion.** It is never chosen automatically and it never replaces a person's choice.
+3. **The CSV paste on the Products page may keep creating products.** It is the catalogue page. This question is closed.
+
 
 ## D-069 · 2026-12-13 · Import canonical implementations
 
