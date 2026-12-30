@@ -38,6 +38,9 @@ owner:
 ## Enduring constraints
 
 - A historical CPOR apply needs `cpor_channels` configured in the tenant profile; planner case creation needs `profit_reservation_margins`.
+- A shipment line without a ship confirm date is not sent, and what is not sent does not count as received (Warren, 28 Oct and 30 Dec 2026).
+- Aged stock is stock at customers; its promotion is a Sell-Through PP. A Stock PP is a full cost drop and has nothing to do with aged stock (Warren, 30 Dec 2026).
+- `apps/api/storage/uploads` of the main folder is live data: the tenant settings and the uploaded files are not in git and not in the database. Never copy a test folder over it.
 
 ## Canonical references
 

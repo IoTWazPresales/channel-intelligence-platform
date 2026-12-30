@@ -1,6 +1,20 @@
 # CURRENT state
 
-## 30 Dec 2026: the product matcher is finished, built and tested, NOT live (newest; branch `feat/matcher-finish-20261230`, `f21d54c4` to `76c437ed`)
+## 30 Dec 2026: the finished product matcher is LIVE, and the nightly backup also covers files (newest; code `24c58292`, deployed 20:09 to 20:11 SAST)
+
+- **Live now:** the section below ("built and tested, NOT live") and `06306a46`, `18f17343`, `8e544a6c`, `24c58292`. No migration, nothing written on `cip`.
+- **Not sent is not received** (Warren, 30 Dec): in every step that asks what a distributor received, a shipment line counts only with a ship confirm date. One place: `shipment_evidence_read.py`. See the second D-068 addendum of 30 Dec. **Gate** on `cip`, read only, 241,922 distributor rows: 0 newly held, 1,154 newly matched, 3 with another product (5602598, 5603826, and 5958208, which gives 90NR0KS1-M00EX0). Other importers and 46,564 CPOR rows: no row changes product.
+- **Nightly backup (02:30):** after the dump it copies the settings (dated, kept like the dumps) and new or changed uploaded files. Its own result is in `last_files.json` and on /admin/ops. **First run with files: the night of 31 Dec 2026.** Until then "Backups" on /admin/ops says "unknown". Restore: `docs/BACKUP_AND_DR.md`.
+- **Settings:** every save keeps the version before it (the last 20). A server on another database than the live one, code of another checkout and all API tests are refused.
+- **Deployed:** web BUILD_ID `6xxb-2DsEt6km2fOio3G0`; worker, API and web restarted one by one through the supervisor (supervisor pid 27292, public address unchanged). No import and no worker task was running. At 20:21 all six components were healthy, API and worker on `cip`, public login 200, and there were no errors in the logs of the first 10 minutes. `cip-deploy.ps1` was not used, for the reason given below.
+- **Settings file:** the same hash before and after the deploy (`03e81152...`).
+- **Open book:** ZAR 36,175,506.37, as before, read through the deployed service code in a read-only session. **Not checked:** the live app in a signed-in browser.
+- **Way back:** code `b165ff77` with web BUILD_ID `seK901VuCUneVqXDSzUEM`, kept in `docs/.tmp/finish/web-live-b165ff77` (local, not in git).
+- **Reviewed by Codex in two rounds:** 10 and 9 findings; 18 fixed (one of them for the greater part, the rest is in BACKLOG-302), 1 is a question for Warren. The fixes of round 2 were tested, not reviewed again.
+- **Tests on `24c58292`:** API on `cip_test`, all test files, 6,889 passed, 19 skipped, 7 expected failures; one test failed only beside other groups (deadlock) and 13 only in a group with `tests/unit`, all pass alone. Web: type check and 622 tests in 102 files (pages and administration). Pester: 53, 33, 23 and 18 passed.
+- **Next (Warren):** check the settings table; decide whether "Run shipment confirmer" on line-ups may count orders that are not sent (BACKLOG-302); look at /admin/ops on 31 Dec.
+
+## 30 Dec 2026: the product matcher is finished, built and tested, NOT live (went live the same evening, see above; branch `feat/matcher-finish-20261230`, `f21d54c4` to `76c437ed`)
 
 - **Where:** worktree `.worktrees/matcher-finish-20261230`, pushed, not merged and not deployed. The live app runs the main folder (section below). No migration, nothing written on `cip`.
 - **Distributor sales** uses the one matcher in the import, the weekly files and the re-check. BACKLOG-289 and 303 are closed. Gate on `cip`, read only, 241,922 rows: 0 newly held, 2 with another product (5602598 and 5603826, accepted), 1,154 newly matched, of which 770 carry an ignore mark (129 by a person, these stay without a product). Stored rows change only when a file is validated or re-checked again.
