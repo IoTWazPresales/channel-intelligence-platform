@@ -121,6 +121,7 @@ async def _replacing_job(db, replaces_case_id: int) -> int:
         .limit(1)
     )
     job = ImportJob(
+        tenant_id=f"t-{db.info['fixture']['tags'][-1]}",  # the tenant of the customers of this test
         source_id=source.id,
         template_slug=TEMPLATE,
         import_mode="apply",

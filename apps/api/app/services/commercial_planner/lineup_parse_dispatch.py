@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.tenant_scope import request_tenant_id
 from app.db.session_sync import SessionLocal
 from app.models.commercial_lineup import CommercialLineupCase
 from app.models.ingestion import ImportJob, ImportTemplate, SourceDefinition
@@ -20,6 +21,7 @@ from app.services.commercial_planner.lineup_parse_worker import (
     ASYNC_PARSE_ROW_THRESHOLD,
 )
 from app.services.imports.import_background_slots import SLOT_LINEUP_PARSE, set_task_slot_on_job
+from app.services.imports.tenant_mapping_scope import effective_tenant_id
 from app.services.task_run_ledger import (
     ENTITY_IMPORT_JOB,
     TRANSPORT_BROKER,
@@ -64,8 +66,12 @@ def prepare_lineup_parse_import_job_sync(
     filename: str,
     template_slug: str = "current_lineup",
     source_code: str = "current_lineup_system",
+    tenant_id: str | None = None,
 ) -> ImportJob:
-    """Create a running ImportJob audit row for an async lineup parse (per template/source)."""
+    """Create a running ImportJob audit row for an async lineup parse (per template/source).
+
+    The job belongs to ``tenant_id``, else to the tenant of the request: its parse reads the catalogue,
+    customers and distributors of that tenant."""
     case = session.get(CommercialLineupCase, case_id)
     if case is None:
         raise ValueError(f"Lineup case {case_id} not found")
@@ -82,6 +88,7 @@ def prepare_lineup_parse_import_job_sync(
 
     now = datetime.now(timezone.utc)
     job = ImportJob(
+        tenant_id=effective_tenant_id(tenant_id or request_tenant_id.get()),
         source_id=source.id,
         template_slug=template_slug,
         import_mode="apply",

@@ -20,6 +20,7 @@ import pandas as pd
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.tenant_scope import request_tenant_id
 from app.models.commercial_lineup import CommercialLineupCase, CommercialLineupLine
 from app.models.commercial_planner import (
     CommercialCustomerTerm,
@@ -58,6 +59,7 @@ from app.services.imports.distributor_sales_inventory import ProductResolutionIn
 from app.services.imports.product_code_lookup import load_catalogue_async
 from app.services.imports.product_resolution_standard import FLAG_PART_NUMBER_OVER_MODEL, match_note
 from app.services.imports.received_products import ReceivedProducts
+from app.services.imports.tenant_mapping_scope import effective_tenant_id
 from app.services.lineup.new_customer_proposal import reporting_customer_ids
 from app.services.lineup.reporting_gate import (
     cap_refused_rows,
@@ -586,6 +588,7 @@ async def parse_current_lineup_file(
         job.completed_at = None
     else:
         job = ImportJob(
+            tenant_id=effective_tenant_id(request_tenant_id.get()),
             source_id=source_id,
             template_slug=template_slug,
             import_mode="apply",
@@ -605,12 +608,16 @@ async def parse_current_lineup_file(
     effective_folder = folder_path or parse_opts.get("folder_path")
 
     try:
-        customers = (await db.execute(select(DimCustomer))).scalars().all()
-        distributors = (await db.execute(select(DimDistributor))).scalars().all()
-        product_index = await _load_product_index(db, getattr(job, "tenant_id", None))
+        # Everything the rows are matched against belongs to the tenant of the job.
+        tenant_id = effective_tenant_id(getattr(job, "tenant_id", None))
+        customers = (await db.execute(select(DimCustomer).where(DimCustomer.tenant_id == tenant_id))).scalars().all()
+        distributors = (
+            await db.execute(select(DimDistributor).where(DimDistributor.tenant_id == tenant_id))
+        ).scalars().all()
+        product_index = await _load_product_index(db, tenant_id)
         customer_map = _build_customer_map(list(customers))
         customers_by_id = {int(c.id): c for c in customers}
-        customer_alias_map = await load_approved_customer_alias_id_by_token_async(db)
+        customer_alias_map = await load_approved_customer_alias_id_by_token_async(db, tenant_id)
         distributor_map = _build_distributor_map(list(distributors))
 
         received = ReceivedProducts()

@@ -43,19 +43,21 @@ def load_approved_customer_alias_id_by_token_sync(db: Session) -> dict[str, int]
     return build_unique_approved_customer_alias_id_by_token(rows, redirect=load_customer_redirect_map(db))
 
 
-async def load_approved_customer_alias_id_by_token_async(db: AsyncSession) -> dict[str, int]:
-    """Load approved customer aliases once (async), keyed by ``normalized_token``."""
-    rows = list(
-        (
-            await db.execute(
-                select(
-                    CustomerSourceTokenAlias.normalized_token,
-                    CustomerSourceTokenAlias.customer_id,
-                    CustomerSourceTokenAlias.source_definition_id,
-                ).where(CustomerSourceTokenAlias.status == "approved")
-            )
-        ).all()
-    )
+async def load_approved_customer_alias_id_by_token_async(
+    db: AsyncSession, tenant_id: str | None = None
+) -> dict[str, int]:
+    """Load approved customer aliases once (async), keyed by ``normalized_token``; only those of the
+    customers of ``tenant_id`` when given."""
+    stmt = select(
+        CustomerSourceTokenAlias.normalized_token,
+        CustomerSourceTokenAlias.customer_id,
+        CustomerSourceTokenAlias.source_definition_id,
+    ).where(CustomerSourceTokenAlias.status == "approved")
+    if tenant_id is not None:
+        stmt = stmt.where(
+            CustomerSourceTokenAlias.customer_id.in_(select(DimCustomer.id).where(DimCustomer.tenant_id == tenant_id))
+        )
+    rows = list((await db.execute(stmt)).all())
     from app.services.merge_redirect import load_customer_redirect_map_async
 
     redirect = await load_customer_redirect_map_async(db)

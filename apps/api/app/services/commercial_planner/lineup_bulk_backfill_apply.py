@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from app.core.tenant_scope import request_tenant_id
 from app.db.session_sync import SessionLocal
 from app.models.commercial_lineup import CommercialLineupCase
 from app.models.ingestion import ImportJob
@@ -23,6 +24,7 @@ from app.services.commercial_planner.lineup_parse_dispatch import (
     enqueue_lineup_parse_sync,
     prepare_lineup_parse_import_job_sync,
 )
+from app.services.imports.tenant_mapping_scope import effective_tenant_id
 from app.utils.json_safe import to_jsonable
 
 logger = logging.getLogger(__name__)
@@ -72,6 +74,7 @@ async def persist_preview_session(
 
     now = datetime.now(timezone.utc)
     job = ImportJob(
+        tenant_id=effective_tenant_id(request_tenant_id.get()),
         source_id=source.id,
         template_slug=BULK_TEMPLATE_SLUG,
         import_mode="preview",
@@ -243,6 +246,7 @@ def _create_case_and_maybe_parse(
     superseded_by_case_id: int | None,
     enqueue_parse: bool,
     replaces_case_id: int | None = None,
+    tenant_id: str | None = None,
 ) -> tuple[int, str]:
     filename = str(prop.get("filename") or "upload")
     sheet_name = str(prop.get("sheet_name") or "") or None
@@ -283,6 +287,7 @@ def _create_case_and_maybe_parse(
             filename=filename,
             template_slug=BULK_TEMPLATE_SLUG,
             source_code=BULK_SOURCE_CODE,
+            tenant_id=tenant_id,
         )
         parse_opts: dict[str, Any] = {
             "sheet_name": sheet_name,
@@ -413,6 +418,7 @@ def apply_bulk_lineup_batch_sync(
                 superseded_by_case_id=None,
                 enqueue_parse=True,
                 replaces_case_id=replaces_case_id,
+                tenant_id=job.tenant_id,
             )
             sgk = str(prop.get("supersession_group_key") or "")
             if sgk:
