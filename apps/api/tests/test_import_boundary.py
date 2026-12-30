@@ -45,8 +45,6 @@ RULES: dict[str, dict] = {
 # (caller path relative to app/, module, symbol) -> allowed import sites. 13 Dec 2026.
 # Retire an entry when its swap lands (IMPORT_SYSTEM_MAP.md §5 "Ordered call-site swaps").
 ALLOWED: dict[tuple[str, str, str], int] = {
-    ("services/commercial_planner/lineup_business_unit_resolution.py",
-     "app.services.imports.product_resolution_standard", "resolve_product_id_single_match"): 1,
     ("services/cpor/claim_evidence_apply.py", "app.services.cpor.claim_evidence", "resolve_claim_product_id"): 1,
     ("services/imports/cst_alias_era_derive.py",
      "app.services.imports.product_resolution_standard", "resolve_product_id_single_match"): 1,

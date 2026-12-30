@@ -20,6 +20,7 @@ from app.services.commercial_planner.lineup_open_channel import (
 
 
 from app.services.commercial_planner.lineup_case_status import RESOLUTION_ALLOWED_CASE_STATUSES
+from app.services.imports.product_resolution_standard import FLAG_PART_NUMBER_OVER_MODEL
 
 
 def normalize_entity_token(value: str | None) -> str:
@@ -75,6 +76,8 @@ def refresh_diagnostics_after_entity_update(ln: CommercialLineupLine) -> None:
     """Recompute parser-aligned diagnostic_codes; preserve prior manual resolution audit tags."""
     prev = list(ln.diagnostic_codes) if isinstance(ln.diagnostic_codes, list) else []
     manual = [x for x in prev if isinstance(x, str) and x.startswith("manual_case_resolution_")]
+    if ln.product_id is not None and FLAG_PART_NUMBER_OVER_MODEL in prev:
+        manual.append(FLAG_PART_NUMBER_OVER_MODEL)
     codes: list[str] = []
     if ln.product_id is None:
         codes.append("unresolved_product")

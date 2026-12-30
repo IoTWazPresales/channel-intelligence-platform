@@ -40,8 +40,29 @@ def _shipments(part, barcode, model, day):
     )[0]
 
 
+def _lineup_file(part, barcode, model, day):
+    from app.services.commercial_planner.lineup_case_parser import _parse_file_to_row_dicts
+
+    content = f"SKU,Part Number,Model,Qty\n,{part or ''},{model or ''},5\n".encode()
+    rows, *_ = _parse_file_to_row_dicts(
+        "lineup.csv", content, product_index=IDX, customer_map={}, distributor_map={}, period_start=day
+    )
+    return rows[0]["product_id"]
+
+
+def _lineup_bulk_preview(part, barcode, model, day):
+    from app.services.commercial_planner.lineup_business_unit_resolution import (
+        LineupRowProductTokens,
+        resolve_row_product_id,
+    )
+
+    return resolve_row_product_id(IDX, LineupRowProductTokens(None, part, model), as_of=day)
+
+
 IMPORTERS: dict[str, tuple[set[str], Match]] = {
     "shipments": ({"part", "barcode", "model", "date"}, _shipments),
+    "line-ups (file and saved rows)": ({"part", "model", "date"}, _lineup_file),
+    "line-ups (bulk preview)": ({"part", "model", "date"}, _lineup_bulk_preview),
 }
 
 #: (what it shows, needs, part, barcode, model, product)
@@ -93,3 +114,31 @@ def test_a_shipment_line_says_in_plain_words_that_the_part_number_decided() -> N
         IDX, item_code="PN-0001-AA", ean_code=None, upc_code=None, sales_model_name=None, evidence_date=DAY
     )
     assert detail == "product_resolved_part_number"
+
+
+def test_a_lineup_row_carries_the_flag_and_the_note() -> None:
+    from app.services.commercial_planner.lineup_case_parser import _parse_file_to_row_dicts
+
+    content = b"Part Number,Model,Qty\nPN-0001-AA,BRAVO-2000,5\nPN-0001-AA,ALPHA-1000,5\n,SAME-8000,5\n"
+    rows, *_ = _parse_file_to_row_dicts(
+        "lineup.csv", content, product_index=IDX, customer_map={}, distributor_map={}, period_start=DAY
+    )
+    assert [r["product_id"] for r in rows] == [1, 1, None]
+    assert [r["diagnostic_codes"] for r in rows] == [["part_number_over_model"], [], ["unresolved_product"]]
+    notes = [r["raw_row_payload"]["product_match"]["note"] for r in rows]
+    assert notes[0].startswith("Matched on the part number. The model name points to another product.")
+    assert notes[1] is None
+    assert notes[2] == "Several products fit: PN-0013-X, PN-0014-X."
+
+
+def test_the_month_columns_date_a_lineup_when_the_case_has_no_period() -> None:
+    from app.services.commercial_planner.lineup_case_parser import _parse_file_to_row_dicts
+
+    def product(label: str) -> int | None:
+        rows, *_ = _parse_file_to_row_dicts(
+            "lineup.csv", b"Model,Qty\nTWIN-7000,5\n", product_index=IDX,
+            customer_map={}, distributor_map={}, period_label=label,
+        )
+        return rows[0]["product_id"]
+
+    assert (product("Q1 2024"), product("Q4 2024")) == (11, 12)

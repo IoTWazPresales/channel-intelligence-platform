@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import io
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from collections.abc import Callable
 from typing import Any
 
@@ -29,6 +29,7 @@ from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
 from app.models.ingestion import ImportJob, ImportTemplate, SourceDefinition
 from app.services.catalog.product_lines import sellable_line_codes
 from app.services.commercial_tenant_profile import vat_rate_for_data
+from app.services.commercial_planner.lineup_business_unit_resolution import PRODUCT_MATCH_KEY, lineup_row_product
 from app.services.commercial_planner.lineup_commercial_month_split import (
     HALF_YEAR_SPLIT_REQUIRES_MONTH_COLUMNS,
     HalfYearSplitRequiresMonthColumnsError,
@@ -53,6 +54,9 @@ from app.services.commercial_planner.lineup_case_supersession import (
     decide_replacement_supersession,
     soft_supersede_lineup_case,
 )
+from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
+from app.services.imports.product_resolution_index_cache import get_product_resolution_index
+from app.services.imports.product_resolution_standard import FLAG_PART_NUMBER_OVER_MODEL, match_note
 from app.services.lineup.new_customer_proposal import reporting_customer_ids
 from app.services.lineup.reporting_gate import (
     cap_refused_rows,
@@ -165,17 +169,6 @@ def _load_df(filename: str, file_bytes: bytes, *, sheet_name: str | None = None)
     return pd.read_csv(io.BytesIO(file_bytes), header=None, dtype=str)
 
 
-def _build_product_map(products: list[DimProduct]) -> dict[str, DimProduct]:
-    m: dict[str, DimProduct] = {}
-    for p in products:
-        for val in (p.sku, p.part_number, p.model_name, p.sales_model_name):
-            if val:
-                key = val.lower().strip()
-                if key and key not in m:
-                    m[key] = p
-    return m
-
-
 def _build_customer_map(customers: list[DimCustomer]) -> dict[str, DimCustomer]:
     from app.services.merge_redirect import index_by_code_and_name
 
@@ -257,19 +250,30 @@ def _resolve_pricing_for_row_dict(
     )
 
 
+async def _load_product_index(db: AsyncSession) -> ProductResolutionIndex:
+    """The catalogue as it is now: a product added a moment ago counts."""
+    return await db.run_sync(lambda session: get_product_resolution_index(session, force_refresh=True))
+
+
 def _parse_file_to_row_dicts(
     filename: str,
     file_bytes: bytes,
     *,
-    product_map: dict[str, DimProduct],
+    product_index: ProductResolutionIndex,
     customer_map: dict[str, DimCustomer],
     distributor_map: dict[str, DimDistributor],
     customer_alias_map: dict[str, int] | None = None,
     customers_by_id: dict[int, DimCustomer] | None = None,
     row_limit: int | None = None,
     sheet_name: str | None = None,
+    period_label: str | None = None,
+    period_start: date | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], int, int, int, int, int, list[str]]:
-    """Parse tabular file into serialisable row dicts. Returns rows, warnings, counts, header."""
+    """Parse tabular file into serialisable row dicts. Returns rows, warnings, counts, header.
+
+    The period dates the rows for the product matcher: ``period_start``, else what the label and
+    the month columns say.
+    """
     warnings: list[str] = []
     raw_df = _load_df(filename, file_bytes, sheet_name=sheet_name)
     header_row = _find_header_row(raw_df)
@@ -291,6 +295,7 @@ def _parse_file_to_row_dicts(
     unresolved_products = 0
     unknown_customer_rows = 0
     unknown_distributor_rows = 0
+    as_of = period_start or infer_period_start(period_label, header)[0]
     alias_map = customer_alias_map or {}
     cust_by_id = customers_by_id or {}
 
@@ -321,11 +326,13 @@ def _parse_file_to_row_dicts(
         if open_channel_row:
             customer_token_val = None
 
-        resolved_product: DimProduct | None = None
-        for lookup_val in (sku_raw, part_number_raw, model_raw):
-            if lookup_val and lookup_val.lower() in product_map:
-                resolved_product = product_map[lookup_val.lower()]
-                break
+        match = lineup_row_product(
+            product_index, sku=sku_raw, part_number=part_number_raw, model=model_raw, as_of=as_of
+        )
+        resolved_product = product_index.products_by_id[match.product_id] if match.product_id is not None else None
+        product_note = match_note(match, product_index)
+        if any(f.get("code") == FLAG_PART_NUMBER_OVER_MODEL for f in match.flags):
+            diag.append(FLAG_PART_NUMBER_OVER_MODEL)
 
         if resolved_product is None:
             diag.append("unresolved_product")
@@ -392,6 +399,8 @@ def _parse_file_to_row_dicts(
             dest: _safe_str(val) for dest, val in raw.items() if dest in payload_keys and val is not None
         }
         raw_row_payload["uploaded"] = uploaded_by_header
+        if match.outcomes:
+            raw_row_payload[PRODUCT_MATCH_KEY] = {"decided_by": match.decided_by, "result": match.result, "note": product_note}
         if open_channel_row:
             raw_row_payload[STAGING_OPEN_CHANNEL_KEY] = True
             if channel_uploaded_cell:
@@ -460,10 +469,9 @@ async def preview_current_lineup_file(
     sample_limit: int = 150,
 ) -> LineupParsePreview:
     """Parse file without writing lineup lines (preview before apply)."""
-    products = (await db.execute(select(DimProduct))).scalars().all()
     customers = (await db.execute(select(DimCustomer))).scalars().all()
     distributors = (await db.execute(select(DimDistributor))).scalars().all()
-    product_map = _build_product_map(list(products))
+    product_index = await _load_product_index(db)
     customer_map = _build_customer_map(list(customers))
     customers_by_id = {int(c.id): c for c in customers}
     customer_alias_map = await load_approved_customer_alias_id_by_token_async(db)
@@ -473,7 +481,7 @@ async def preview_current_lineup_file(
         _parse_file_to_row_dicts(
             filename,
             file_bytes,
-            product_map=product_map,
+            product_index=product_index,
             customer_map=customer_map,
             distributor_map=distributor_map,
             customer_alias_map=customer_alias_map,
@@ -587,10 +595,9 @@ async def parse_current_lineup_file(
     effective_folder = folder_path or parse_opts.get("folder_path")
 
     try:
-        products = (await db.execute(select(DimProduct))).scalars().all()
         customers = (await db.execute(select(DimCustomer))).scalars().all()
         distributors = (await db.execute(select(DimDistributor))).scalars().all()
-        product_map = _build_product_map(list(products))
+        product_index = await _load_product_index(db)
         customer_map = _build_customer_map(list(customers))
         customers_by_id = {int(c.id): c for c in customers}
         customer_alias_map = await load_approved_customer_alias_id_by_token_async(db)
@@ -600,13 +607,15 @@ async def parse_current_lineup_file(
             _parse_file_to_row_dicts(
                 filename,
                 file_bytes,
-                product_map=product_map,
+                product_index=product_index,
                 customer_map=customer_map,
                 distributor_map=distributor_map,
                 customer_alias_map=customer_alias_map,
                 customers_by_id=customers_by_id,
                 row_limit=None,
                 sheet_name=effective_sheet,
+                period_label=case.period_label,
+                period_start=case.inferred_period_start,
             )
         )
 
@@ -800,23 +809,13 @@ async def parse_current_lineup_file(
             case.product_line = case.business_unit
 
         if case.business_unit is None and lines_to_add:
-            import asyncio
-
-            from app.db.session_sync import SessionLocal as SyncSessionLocal
             from app.services.commercial_planner.lineup_business_unit_resolution import (
                 LineupRowProductTokens,
                 load_business_unit_by_product_id,
                 resolve_lineup_business_unit,
             )
-            from app.services.imports.product_resolution_index_cache import get_product_resolution_index
 
             bu_by_pid = await load_business_unit_by_product_id(db)
-
-            def _load_index() -> Any:
-                with SyncSessionLocal() as sync_db:
-                    return get_product_resolution_index(sync_db)
-
-            product_index = await asyncio.to_thread(_load_index)
             token_rows = [
                 LineupRowProductTokens(
                     sku_raw=ln.sku_raw,
@@ -833,6 +832,7 @@ async def parse_current_lineup_file(
                 folder_path=effective_folder,
                 manual_business_unit=parse_opts.get("business_unit"),
                 tenant_bu_codes=await sellable_line_codes(db),
+                as_of=case.inferred_period_start or inferred_start,
             )
             if bu_report.business_unit:
                 case.business_unit = bu_report.business_unit

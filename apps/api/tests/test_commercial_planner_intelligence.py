@@ -5,6 +5,7 @@ from __future__ import annotations
 from app.core.feature_flags import commercial_planner_enabled
 from app.main import app
 from app.services.commercial_planner.lineup_case_parser import _parse_file_to_row_dicts
+from tests.test_product_resolution_d068 import _index
 from app.services.commercial_planner.intelligence.product_rankings import (
     _score_product,
     _suggested_srp_local,
@@ -50,7 +51,7 @@ def test_parse_file_to_row_dicts_csv_minimal():
     rows, warnings, total, resolved, unresolved, _uc, _ud, _cols = _parse_file_to_row_dicts(
         "test.csv",
         csv,
-        product_map={},
+        product_index=_index([]),
         customer_map={},
         distributor_map={},
     )
@@ -68,7 +69,7 @@ def test_parse_file_drops_currency_margin_columns_mapped_as_pct():
     rows, _warnings, total, _resolved, _unresolved, _uc, _ud, _cols = _parse_file_to_row_dicts(
         "lineup.csv",
         csv,
-        product_map={},
+        product_index=_index([]),
         customer_map={},
         distributor_map={},
     )

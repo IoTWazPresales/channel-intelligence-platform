@@ -1884,7 +1884,7 @@ def test_column_metadata_catalogue_coverage():
 # ─── Phase 1 parser hardening tests ─────────────────────────────────────────
 
 
-def test_parse_upload_creates_import_job_with_correct_source():
+def test_parse_upload_creates_import_job_with_correct_source(monkeypatch):
     """Parser uses SourceDefinition.id for ImportJob.source_id; never falls back to 1."""
     import asyncio
 
@@ -1901,6 +1901,11 @@ def test_parse_upload_creates_import_job_with_correct_source():
         business_unit=None,
     )
     added: list[object] = []
+
+    from app.services.commercial_planner import lineup_case_parser
+    from tests.test_product_resolution_d068 import _index
+
+    monkeypatch.setattr(lineup_case_parser, "_load_product_index", AsyncMock(return_value=_index([])))
 
     async def run():
         db = MagicMock()
@@ -2019,7 +2024,7 @@ def test_parse_upload_returns_structured_422_when_seed_not_configured(monkeypatc
     assert detail["remediation"] == "run alembic upgrade head"
 
 
-def test_parse_upload_unknown_distributor_diagnostic():
+def test_parse_upload_unknown_distributor_diagnostic(monkeypatch):
     """Unresolved distributor token appends 'unknown_distributor' to diagnostic_codes."""
     import asyncio
 
@@ -2037,6 +2042,11 @@ def test_parse_upload_unknown_distributor_diagnostic():
         business_unit=None,
     )
     added: list[object] = []
+
+    from app.services.commercial_planner import lineup_case_parser
+    from tests.test_product_resolution_d068 import _index
+
+    monkeypatch.setattr(lineup_case_parser, "_load_product_index", AsyncMock(return_value=_index([])))
 
     async def run():
         db = MagicMock()

@@ -11,9 +11,14 @@ import pandas as pd
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.models.dimensions import DimChannel, DimCustomer, DimDistributor, DimProduct
+from app.models.dimensions import DimChannel, DimCustomer, DimDistributor
 from app.models.historical_lineup import HistoricalLineupImportHeader, HistoricalLineupImportLine
 from app.models.ingestion import ImportJob, ImportRowResult
+from app.services.imports.product_resolution_standard import (
+    FLAG_PART_NUMBER_OVER_MODEL,
+    RESULT_UNMATCHED,
+    match_note,
+)
 
 
 _SHEET_SKIP_WORDS = ("summary", "recap", "pivot", "notes")
@@ -475,7 +480,6 @@ def process_historical_lineup_import(db: Session, job: ImportJob, filename: str,
     customers = db.scalars(select(DimCustomer)).all()
     distributors = db.scalars(select(DimDistributor)).all()
     channels = db.scalars(select(DimChannel)).all()
-    products = db.scalars(select(DimProduct)).all()
 
     customer_idx = index_by_code_and_name(customers, merged_into_attr="merged_into_customer_id")
     customer_by_code = customer_idx
@@ -487,35 +491,14 @@ def process_historical_lineup_import(db: Session, job: ImportJob, filename: str,
     distributor_by_code = distributor_idx
     distributor_by_name = distributor_idx
     channel_by_code = {c.code.lower(): c for c in channels}
-    product_by_sku = {p.sku.lower(): p for p in products}
-    # Part-number is UNIQUE — safe direct dict.
-    product_by_part_number: dict[str, DimProduct] = {
-        p.part_number.lower(): p for p in products if p.part_number
-    }
-    # model_name / sales_model_name are NOT unique — only index them when unambiguous.
-    _model_name_cnt: dict[str, int] = {}
-    _sales_model_cnt: dict[str, int] = {}
-    for _p in products:
-        if _p.model_name:
-            _k = _p.model_name.lower()
-            _model_name_cnt[_k] = _model_name_cnt.get(_k, 0) + 1
-        if _p.sales_model_name:
-            _k = _p.sales_model_name.lower()
-            _sales_model_cnt[_k] = _sales_model_cnt.get(_k, 0) + 1
-    product_by_model_name: dict[str, DimProduct] = {
-        _p.model_name.lower(): _p
-        for _p in products
-        if _p.model_name and _model_name_cnt.get(_p.model_name.lower(), 0) == 1
-    }
-    product_by_sales_model_name: dict[str, DimProduct] = {
-        _p.sales_model_name.lower(): _p
-        for _p in products
-        if _p.sales_model_name and _sales_model_cnt.get(_p.sales_model_name.lower(), 0) == 1
-    }
+    # Imported here: the line-up modules import this one for its workbook parser.
+    from app.services.commercial_planner.lineup_business_unit_resolution import (
+        PRODUCT_MATCH_KEY,
+        lineup_row_product,
+    )
+    from app.services.imports.product_resolution_index_cache import get_product_resolution_index
 
-    from app.services.imports.distributor_sales_inventory import _load_product_resolution_index
-
-    product_resolution_index = _load_product_resolution_index(db)
+    product_resolution_index = get_product_resolution_index(db, force_refresh=True)
 
     for sheet in parsed_sheets:
         accepted_rows = [r for r in sheet.rows if r.status != "dropped"]
@@ -671,85 +654,40 @@ def process_historical_lineup_import(db: Session, job: ImportJob, filename: str,
                     diagnostics.append("missing_key_fields")
                 errors += 1
             else:
-                # 5-step precedence: each step only runs when product_id is still unresolved.
-                # 1. Exact SKU match.
-                if sku_raw and not product_id:
-                    _p = product_by_sku.get(sku_raw.lower())
-                    if _p:
-                        product_id = _p.id
-                # 2. SKU-field value tried as part_number (NB-style workbooks put part_no
-                #    in a "Part Number" column that canonical aliases bind to sku_raw).
-                if sku_raw and not product_id:
-                    _p = product_by_part_number.get(sku_raw.lower())
-                    if _p:
-                        product_id = _p.id
-                # 3. Explicit part_number_raw column.
-                if part_number_raw and not product_id:
-                    _p = product_by_part_number.get(part_number_raw.lower())
-                    if _p:
-                        product_id = _p.id
-                # 4. Unique model_name / sales_model_name (within-field duplicates excluded
-                #    at dict-build time above).
-                #    Cross-field guard: if model_raw resolves to product A via model_name
-                #    AND to a *different* product B via sales_model_name, do not silently
-                #    choose — emit ambiguous_product_match and skip the ILIKE step.
-                #    If both dicts point to the *same* product, resolve it normally.
-                _step4_diagnosed = False
-                if model_raw and not product_id:
-                    _by_model = product_by_model_name.get(model_raw.lower())
-                    _by_sales = product_by_sales_model_name.get(model_raw.lower())
-                    if _by_model and _by_sales and _by_model.id != _by_sales.id:
-                        # Same token uniquely identifies two different products across fields.
-                        diagnostics.append("ambiguous_product_match")
-                        errors += 1
-                        _step4_diagnosed = True
-                    elif _by_model or _by_sales:
-                        product_id = (_by_model or _by_sales).id
-                # 5. ILIKE fallback — only resolves when exactly one product matches.
-                #    Searches name, sku, part_number, model_name, and sales_model_name
-                #    (nullable fields are safe in SQL OR — NULL never matches).
-                #    Skipped when step 4 already emitted a terminal diagnostic.
-                if not product_id and not _step4_diagnosed:
-                    _ilike_tok = sku_raw or part_number_raw or model_raw
-                    _ambiguous = db.scalars(
-                        select(DimProduct).where(
-                            or_(
-                                DimProduct.name.ilike(f"%{_ilike_tok}%"),
-                                DimProduct.sku.ilike(f"%{_ilike_tok}%"),
-                                DimProduct.part_number.ilike(f"%{_ilike_tok}%"),
-                                DimProduct.model_name.ilike(f"%{_ilike_tok}%"),
-                                DimProduct.sales_model_name.ilike(f"%{_ilike_tok}%"),
-                            )
-                        )
-                    ).all()
-                    if len(_ambiguous) == 1:
-                        product_id = _ambiguous[0].id
-                        diagnostics.append("product_matched_by_ilike")
-                    elif len(_ambiguous) > 1:
-                        diagnostics.append("ambiguous_product_match")
-                        errors += 1
-                    else:
-                        from app.services.imports.ai_resolver_wiring import (
-                            product_candidates_from_index,
-                            try_ai_token_resolution,
-                        )
+                match = lineup_row_product(
+                    product_resolution_index,
+                    sku=sku_raw,
+                    part_number=part_number_raw,
+                    model=model_raw,
+                    as_of=period_start,
+                )
+                product_id = match.product_id
+                note = match_note(match, product_resolution_index)
+                payload[PRODUCT_MATCH_KEY] = {"decided_by": match.decided_by, "result": match.result, "note": note}
+                if any(f.get("code") == FLAG_PART_NUMBER_OVER_MODEL for f in match.flags):
+                    diagnostics.append(FLAG_PART_NUMBER_OVER_MODEL)
+                if product_id is None and match.result != RESULT_UNMATCHED:
+                    # Several products fit, or the codes disagree: a person decides.
+                    diagnostics.append("ambiguous_product_match")
+                    errors += 1
+                elif product_id is None:
+                    from app.services.imports.ai_resolver_wiring import (
+                        product_candidates_from_index,
+                        try_ai_token_resolution,
+                    )
 
-                        _ilike_tok = sku_raw or part_number_raw or model_raw
-                        ai_pid, _, _ = try_ai_token_resolution(
-                            raw_token=_ilike_tok or "",
-                            token_type="product",
-                            candidates=product_candidates_from_index(
-                                product_resolution_index, _ilike_tok or ""
-                            ),
-                            import_type="historical_lineup",
-                            job_id=int(job.id),
-                        )
-                        if ai_pid is not None:
-                            product_id = int(ai_pid)
-                            diagnostics.append("product_ai_auto_resolved")
-                        else:
-                            diagnostics.append("unknown_product")
-                            errors += 1
+                    raw_token = sku_raw or part_number_raw or model_raw or ""
+                    _, _, suggestion = try_ai_token_resolution(
+                        raw_token=raw_token,
+                        token_type="product",
+                        candidates=product_candidates_from_index(product_resolution_index, raw_token),
+                        import_type="historical_lineup",
+                        job_id=int(job.id),
+                    )
+                    if suggestion is not None:
+                        payload[PRODUCT_MATCH_KEY]["ai_suggested_product_id"] = int(suggestion.best_match_id)
+                    diagnostics.append("unknown_product")
+                    errors += 1
 
             numeric_fields = [
                 "msrp_local",

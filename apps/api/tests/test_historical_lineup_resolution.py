@@ -299,7 +299,7 @@ def test_product_resolution_by_exact_part_number() -> None:
         codes = {r.code for r in rows}
         # No unknown_product — resolution succeeded via part_number
         assert "unknown_product" not in codes
-        assert "historical_lineup_row_ok" in codes or "product_matched_by_ilike" in codes or "historical_lineup_processed" in codes
+        assert "historical_lineup_row_ok" in codes or "historical_lineup_processed" in codes
 
 
 def test_product_resolution_by_unique_model_name() -> None:
@@ -360,12 +360,9 @@ def test_product_resolution_ambiguous_shared_model_name_stays_unresolved() -> No
         )
 
 
-def test_product_resolution_single_ilike_match_resolves_product_id() -> None:
-    """When a product token matches no exact key, the ILIKE fallback runs.
-    - Exactly one match → product resolved + 'product_matched_by_ilike' diagnostic.
-    - Zero matches → 'unknown_product'.
-    Either way a product outcome diagnostic must appear in code or message;
-    the row must never be silently left with no product diagnostic.
+def test_a_token_no_product_carries_is_reported_as_unknown() -> None:
+    """A token that no catalogue field holds is never matched on similar text (D-068).
+    The row must never be silently left with no product diagnostic.
 
     ImportRowResult.code holds only the first diagnostic; message holds all.
     We check both to be robust to diagnostic ordering.
@@ -375,7 +372,7 @@ def test_product_resolution_single_ilike_match_resolves_product_id() -> None:
         [
             {
                 "Customer": "CUST-RES-01",
-                # Token that exact-matches nothing; ILIKE will either find one or none.
+                # Holds a real part number and more text after it.
                 "SKU": "PART-RES-001-ILIKE-TOKEN-THAT-WONT-EXACT",
                 "Qty": "1",
                 "MSRP": "100",
@@ -394,13 +391,7 @@ def test_product_resolution_single_ilike_match_resolves_product_id() -> None:
             if r.message:
                 for part in r.message.split("; "):
                     all_diagnostic_tokens.add(part.strip())
-        has_product_outcome = (
-            "product_matched_by_ilike" in all_diagnostic_tokens
-            or "unknown_product" in all_diagnostic_tokens
-            or "ambiguous_product_match" in all_diagnostic_tokens
-            or "historical_lineup_row_ok" in all_diagnostic_tokens
-        )
-        assert has_product_outcome, (
+        assert "unknown_product" in all_diagnostic_tokens, (
             f"Expected a product resolution diagnostic; got: {all_diagnostic_tokens}"
         )
 
@@ -555,7 +546,7 @@ def test_product_resolution_sku_field_fallback_to_part_number() -> None:
     part_number. A product whose part_number equals the raw SKU token is resolved
     without falling through to ILIKE.
 
-    Proof: neither 'unknown_product' nor 'product_matched_by_ilike' appears in
+    Proof: 'unknown_product' does not appear in
     any row's code or message — the match was via exact lookup only.
     """
     source_id = _seed_resolution_fixtures()
@@ -646,14 +637,12 @@ def test_product_resolution_cross_field_model_ambiguity_stays_unresolved() -> No
         )
 
 
-def test_product_single_ilike_match_positive_path() -> None:
-    """Step 5 positive path: when exact lookups all fail but exactly one product
-    ILIKE-matches the token, product_id is resolved and 'product_matched_by_ilike'
-    is recorded.
+def test_text_that_is_only_part_of_one_products_name_is_not_a_match() -> None:
+    """D-068, Warren 2026-12-29: no "contains this text". The row goes to a person.
 
     SKU-RES-ILIKE has name="ILIKE-TESTSENTINEL-2026-PRODUCT". The token
     "TESTSENTINEL-2026" does not match any product's sku/part_number/model_name/
-    sales_model_name exactly — so steps 1–4 all fail. ILIKE finds exactly one match.
+    sales_model_name. Before, the one product whose name contains it was taken.
     """
     source_id = _seed_resolution_fixtures()
     workbook = _make_simple_workbook(
@@ -672,21 +661,12 @@ def test_product_single_ilike_match_positive_path() -> None:
             select(ImportRowResult).where(ImportRowResult.job_id == processed.id)
         ).all()
         tokens = _all_diagnostic_tokens(rows)
-        assert "product_matched_by_ilike" in tokens, (
-            f"Expected product_matched_by_ilike for single ILIKE match; got: {tokens}"
-        )
-        assert "unknown_product" not in tokens, (
-            f"ILIKE single match should resolve, not unknown; got: {tokens}"
-        )
-        assert "ambiguous_product_match" not in tokens, (
-            f"ILIKE single match should not be ambiguous; got: {tokens}"
-        )
+        assert "unknown_product" in tokens, f"got: {tokens}"
+        assert "ambiguous_product_match" not in tokens, f"got: {tokens}"
 
 
-def test_product_matched_by_ilike_is_warning_not_error() -> None:
-    """product_matched_by_ilike must not escalate severity to error.
-    A row resolved via soft ILIKE match remains at severity='warning' so users
-    can review it, but it does not block apply or inflate error counts.
+def test_text_that_is_only_part_of_a_name_leaves_the_row_open_as_an_error() -> None:
+    """The row says that its product is unknown; it is not taken on similar text.
     """
     source_id = _seed_resolution_fixtures()
     workbook = _make_simple_workbook(
@@ -707,15 +687,9 @@ def test_product_matched_by_ilike_is_warning_not_error() -> None:
                 ImportRowResult.row_number > 0,
             )
         ).all()
-        ilike_rows = [r for r in rows if "product_matched_by_ilike" in (r.message or "")]
-        assert ilike_rows, (
-            f"Expected at least one row with product_matched_by_ilike; "
+        assert [(r.severity, r.code) for r in rows] == [("error", "unknown_product")], (
             f"got messages: {[r.message for r in rows]}"
         )
-        for row in ilike_rows:
-            assert row.severity != "error", (
-                f"product_matched_by_ilike must not be error; got severity={row.severity!r}"
-            )
 
 
 def test_apply_mode_resolved_product_id_is_persisted() -> None:

@@ -11,7 +11,7 @@ import io
 import re
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 import pandas as pd
@@ -170,12 +170,13 @@ def _load_product_index_sync() -> ProductResolutionIndex:
     from app.services.imports.product_resolution_index_cache import get_product_resolution_index
 
     with SessionLocal() as session:
-        return get_product_resolution_index(session)
+        return get_product_resolution_index(session, force_refresh=True)
 
 
 def _resolve_rows_products(
     rows: list[dict[str, Any]],
     index: ProductResolutionIndex,
+    as_of: date | None = None,
 ) -> tuple[int, int, list[dict[str, Any]]]:
     from app.services.commercial_planner.lineup_business_unit_resolution import resolve_row_product_id
 
@@ -188,7 +189,7 @@ def _resolve_rows_products(
             part_number_raw=_clean_token(row.get("part_number_raw")),
             model_raw=_clean_token(row.get("model_raw")),
         )
-        pid = resolve_row_product_id(index, tokens)
+        pid = resolve_row_product_id(index, tokens, as_of=as_of)
         if pid is not None:
             resolved += 1
         else:
@@ -213,6 +214,7 @@ def _split_rows_by_bu(
     rows: list[dict[str, Any]],
     index: ProductResolutionIndex,
     bu_by_pid: dict[int, str],
+    as_of: date | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     from app.services.commercial_planner.lineup_business_unit_resolution import resolve_row_product_id
 
@@ -224,7 +226,7 @@ def _split_rows_by_bu(
             part_number_raw=_clean_token(row.get("part_number_raw")),
             model_raw=_clean_token(row.get("model_raw")),
         )
-        pid = resolve_row_product_id(index, tokens)
+        pid = resolve_row_product_id(index, tokens, as_of=as_of)
         bu = bu_by_pid.get(int(pid)) if pid is not None else None
         if bu:
             buckets.setdefault(bu, []).append(row)
@@ -412,7 +414,9 @@ def build_case_proposals_for_file(
             manual_period_label=manual_period_label,
         )
 
-        resolved_n, unresolved_n, misses = _resolve_rows_products(identity_rows, product_index)
+        # The same date the saved rows are matched with: the start of the period.
+        as_of = next((p.period_start for p in period_assignments if p.period_start), None)
+        resolved_n, unresolved_n, misses = _resolve_rows_products(identity_rows, product_index, as_of)
         for m in misses:
             catalogue_misses.append(
                 {
@@ -431,6 +435,7 @@ def build_case_proposals_for_file(
             folder_path=spec.folder_path,
             manual_business_unit=manual_business_unit,
             tenant_bu_codes=tenant_bu_codes,
+            as_of=as_of,
         )
         bu_dict = bu_report.to_dict()
         sheet_bu_flags = list(bu_dict.get("flags") or [])
@@ -453,7 +458,7 @@ def build_case_proposals_for_file(
 
         row_groups: list[tuple[str, list[dict[str, Any]]]] = []
         if "bu_multi_bu_in_sheet" in bu_report.flags and not manual_business_unit:
-            buckets = _split_rows_by_bu(identity_rows, product_index, business_unit_by_product_id)
+            buckets = _split_rows_by_bu(identity_rows, product_index, business_unit_by_product_id, as_of)
             for bu_key, group_rows in buckets.items():
                 if bu_key == "_unresolved":
                     row_groups.append(("_unresolved", group_rows))
@@ -463,7 +468,7 @@ def build_case_proposals_for_file(
             row_groups.append((bu_report.business_unit or sheet.sheet_name, identity_rows))
 
         for bu_slice, slice_rows in row_groups:
-            slice_resolved, slice_unresolved, _ = _resolve_rows_products(slice_rows, product_index)
+            slice_resolved, slice_unresolved, _ = _resolve_rows_products(slice_rows, product_index, as_of)
             slice_bu_report = resolve_lineup_business_unit(
                 rows=_rows_to_product_tokens(slice_rows),
                 product_index=product_index,
@@ -474,6 +479,7 @@ def build_case_proposals_for_file(
                     bu_slice if bu_slice not in ("_unresolved", sheet.sheet_name) else None
                 ),
                 tenant_bu_codes=tenant_bu_codes,
+                as_of=as_of,
             )
             half_split_active = any(
                 "period_scope=1h_split" in (p.flags or []) for p in period_assignments
@@ -508,6 +514,7 @@ def build_case_proposals_for_file(
                         folder_path=spec.folder_path,
                         manual_business_unit=str(manual_bu) if manual_bu else None,
                         tenant_bu_codes=tenant_bu_codes,
+                        as_of=as_of,
                     )
 
                 flags = list(effective_bu_report.flags) + list(effective_period.flags) + [

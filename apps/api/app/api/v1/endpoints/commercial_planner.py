@@ -152,6 +152,7 @@ from app.services.commercial_planner.lineup_case_parser import (
 )
 from app.services.commercial_planner.lineup_case_product_line import ensure_case_product_line_from_catalogue
 from app.services.commercial_planner.lineup_header_mapping import lineup_evidence_from_uploaded
+from app.services.commercial_planner.lineup_business_unit_resolution import PRODUCT_MATCH_KEY
 from app.services.commercial_planner.lineup_open_channel import (
     CHANNEL_ROUTE_UPLOADED_CELL_KEY,
     STAGING_OPEN_CHANNEL_KEY,
@@ -3642,6 +3643,7 @@ async def list_lineup_case_lines(
             if isinstance(raw_payload.get(CHANNEL_ROUTE_UPLOADED_CELL_KEY), str)
             else None,
             "synced_commercial_plan_line_id": synced_commercial_plan_line_id(ln.raw_row_payload),
+            "product_match_note": (raw_payload.get(PRODUCT_MATCH_KEY) or {}).get("note"),
         }
         if include_product_specs:
             safe_specs_json = product_specs_json if isinstance(product_specs_json, dict) else None

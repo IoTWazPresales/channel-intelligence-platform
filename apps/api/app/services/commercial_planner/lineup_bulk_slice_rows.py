@@ -7,11 +7,12 @@ from typing import Any
 from sqlalchemy import select
 
 from app.db.session_sync import SessionLocal
-from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
+from app.models.dimensions import DimCustomer, DimDistributor
 from app.services.commercial_planner.lineup_case_parser import _parse_file_to_row_dicts
 from app.services.commercial_planner.lineup_customer_alias_resolution import (
     load_approved_customer_alias_id_by_token_sync,
 )
+from app.services.imports.product_resolution_index_cache import get_product_resolution_index
 
 
 def _clean_token(val: Any) -> str | None:
@@ -43,27 +44,19 @@ def row_match_key(row: dict[str, Any]) -> tuple[str | None, str | None, str | No
 
 def load_lineup_parser_context_sync() -> dict[str, Any]:
     with SessionLocal() as session:
-        products = list(session.scalars(select(DimProduct)).all())
+        product_index = get_product_resolution_index(session)
         customers = list(session.scalars(select(DimCustomer)).all())
         distributors = list(session.scalars(select(DimDistributor)).all())
         customer_alias_map = load_approved_customer_alias_id_by_token_sync(session)
 
     from app.services.merge_redirect import index_by_code_and_name
 
-    product_map: dict[str, DimProduct] = {}
-    for p in products:
-        for val in (p.sku, p.part_number, p.model_name, p.sales_model_name):
-            if val:
-                key = val.lower().strip()
-                if key and key not in product_map:
-                    product_map[key] = p
-
     customer_map = index_by_code_and_name(customers, merged_into_attr="merged_into_customer_id")
     distributor_map = index_by_code_and_name(distributors, merged_into_attr="merged_into_distributor_id")
 
     customers_by_id = {int(c.id): c for c in customers}
     return {
-        "product_map": product_map,
+        "product_index": product_index,
         "customer_map": customer_map,
         "distributor_map": distributor_map,
         "customer_alias_map": customer_alias_map,
@@ -81,7 +74,7 @@ def parser_row_dicts_for_sheet(
     row_dicts, *_rest = _parse_file_to_row_dicts(
         filename,
         file_bytes,
-        product_map=parser_ctx["product_map"],
+        product_index=parser_ctx["product_index"],
         customer_map=parser_ctx["customer_map"],
         distributor_map=parser_ctx["distributor_map"],
         customer_alias_map=parser_ctx["customer_alias_map"],

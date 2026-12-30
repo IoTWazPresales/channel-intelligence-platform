@@ -6,6 +6,7 @@ import io
 
 import pandas as pd
 
+from tests.test_product_resolution_d068 import _index
 from app.services.commercial_planner.lineup_bulk_slice_rows import (
     map_slice_rows_to_source_row_numbers,
     row_match_key,
@@ -30,7 +31,7 @@ def test_map_slice_rows_to_parser_source_row_numbers():
     from app.services.commercial_planner.lineup_bulk_slice_rows import parser_row_dicts_for_sheet
 
     ctx = {
-        "product_map": {},
+        "product_index": _index([]),
         "customer_map": {},
         "distributor_map": {},
         "customer_alias_map": {},

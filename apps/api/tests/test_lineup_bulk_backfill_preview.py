@@ -15,6 +15,7 @@ from app.services.commercial_planner.lineup_bulk_backfill_preview import (
     existing_case_sheet_matches_proposal,
 )
 from app.services.commercial_planner.lineup_bulk_backfill_preview import BulkFileInput
+from tests.test_product_resolution_d068 import _index
 from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
 
 
@@ -214,7 +215,7 @@ def test_d034_multi_bu_native_slice_source_rows_with_parser_ctx():
     idx = _idx(sku_to_id={"sku-nb": 1, "sku-nr": 2})
     bu_map = {1: "NB", 2: "NR"}
     parser_ctx = {
-        "product_map": {},
+        "product_index": _index([]),
         "customer_map": {},
         "distributor_map": {},
         "customer_alias_map": {},
@@ -255,7 +256,7 @@ def test_sheet1_subset_of_primary_sheet_excluded():
     )
     idx = _idx(sku_to_id={"sku-a": 1, "sku-b": 2})
     parser_ctx = {
-        "product_map": {},
+        "product_index": _index([]),
         "customer_map": {},
         "distributor_map": {},
         "customer_alias_map": {},

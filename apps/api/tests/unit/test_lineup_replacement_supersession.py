@@ -14,7 +14,20 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from app.services.commercial_planner import lineup_case_supersession as sup
+
+
+@pytest.fixture(autouse=True)
+def _empty_catalogue(monkeypatch):
+    """The fake sessions here stand for a catalogue without products."""
+    from unittest.mock import AsyncMock
+
+    from app.services.commercial_planner import lineup_case_parser
+    from tests.test_product_resolution_d068 import _index
+
+    monkeypatch.setattr(lineup_case_parser, "_load_product_index", AsyncMock(return_value=_index([])))
 
 # --- the decision (pure) ----------------------------------------------------------------------
 

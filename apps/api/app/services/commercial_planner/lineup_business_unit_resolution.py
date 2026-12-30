@@ -2,18 +2,19 @@
 
 Pure resolver tiers (never block — unresolved / low confidence surfaces flags only):
 
-1. product-derived — SKU tokens via shared ``resolve_product_id_single_match`` → dim_product.business_unit
+1. product-derived — the rows' products from the one product matcher → dim_product.business_unit
 2. shipment-derived — catalogue-miss tokens corroborated from shipment_evidence_line → product BU
 3. sheet code — a sellable product-line code (``tenant_bu_codes``, from ``dim_product.product_line``)
 4. folder path — archive segment naming a product-line code (e.g. ``NB\\2025\\Q1``)
 5. manual — steward override
 
-Reuses ``ProductResolutionIndex`` / ``product_resolution_standard`` — no parallel product resolver.
+``lineup_row_product`` is the product of a line-up row everywhere: saved rows, file preview and bulk preview.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -27,7 +28,16 @@ from app.services.imports.shipment_evidence_read import (
 
 EV = shipment_evidence_read_model()
 from app.services.imports.distributor_sales_inventory import ProductResolutionIndex, _product_token_key
-from app.services.imports.product_resolution_standard import resolve_product_id_single_match
+from app.services.imports.product_resolution_standard import (
+    SLOT_ANY,
+    SLOT_PART_NUMBER,
+    SLOT_SALES_MODEL,
+    ProductIdentifierMatch,
+    resolve_product_by_identifiers,
+)
+
+#: ``raw_row_payload`` key of a line-up line: which step chose its product, and the note for a person.
+PRODUCT_MATCH_KEY = "product_match"
 
 # Sheet/folder tiers match against the sellable product-line codes (D-g). Callers load them with
 # ``app.services.catalog.product_lines.sellable_line_codes``. There is no built-in code list:
@@ -130,24 +140,43 @@ def _majority_vote(counts: dict[str, int]) -> tuple[str | None, dict[str, int]]:
     return winner, counts
 
 
+def lineup_row_product(
+    index: ProductResolutionIndex,
+    *,
+    sku: str | None,
+    part_number: str | None,
+    model: str | None,
+    as_of: date | None = None,
+) -> ProductIdentifierMatch:
+    """The product of one line-up row, from the one product matcher (D-068).
+
+    ``sku`` is a column of older layouts that holds a SKU, a part number or a model name.
+    ``as_of`` is the start of the line-up's period.
+    """
+    return resolve_product_by_identifiers(
+        index,
+        [(SLOT_PART_NUMBER, part_number), (SLOT_SALES_MODEL, model), (SLOT_ANY, sku)],
+        as_of=as_of,
+    )
+
+
 def resolve_row_product_id(
     index: ProductResolutionIndex,
     row: LineupRowProductTokens,
+    *,
+    as_of: date | None = None,
 ) -> int | None:
-    """Resolve one lineup row to dim_product.id using the shared single-match tiers."""
-    for raw in (row.sku_raw, row.part_number_raw, row.model_raw):
-        if not raw:
-            continue
-        pid = resolve_product_id_single_match(index, raw)
-        if pid is not None:
-            return int(pid)
-    return None
+    """``dim_product.id`` of one line-up row, or None."""
+    return lineup_row_product(
+        index, sku=row.sku_raw, part_number=row.part_number_raw, model=row.model_raw, as_of=as_of
+    ).product_id
 
 
 def _derive_product_tier(
     rows: list[LineupRowProductTokens],
     index: ProductResolutionIndex,
     business_unit_by_product_id: dict[int, str],
+    as_of: date | None = None,
 ) -> tuple[str | None, float, dict[str, int], list[str]]:
     """Product-derived BU + resolution rate + per-BU vote counts + tier-local flags."""
     flags: list[str] = []
@@ -158,7 +187,7 @@ def _derive_product_tier(
     resolved_bus: list[str] = []
     resolved_count = 0
     for row in rows:
-        pid = resolve_row_product_id(index, row)
+        pid = resolve_row_product_id(index, row, as_of=as_of)
         if pid is None:
             continue
         resolved_count += 1
@@ -217,6 +246,7 @@ def resolve_lineup_business_unit(
     folder_path: str | None = None,
     manual_business_unit: str | None = None,
     tenant_bu_codes: frozenset[str] | None = None,
+    as_of: date | None = None,
 ) -> LineupBuResolutionReport:
     """Ordered fallback BU resolver. Never raises; low confidence → flags only."""
     flags: list[str] = []
@@ -235,7 +265,7 @@ def resolve_lineup_business_unit(
         )
 
     product_bu, rate, bu_counts, product_flags = _derive_product_tier(
-        rows, product_index, business_unit_by_product_id
+        rows, product_index, business_unit_by_product_id, as_of
     )
     flags.extend(product_flags)
     per_tier["product"] = {
