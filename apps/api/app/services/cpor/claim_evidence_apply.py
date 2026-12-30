@@ -33,8 +33,12 @@ _CANONICAL_ALIASES: dict[str, tuple[str, ...]] = {
     "sale_date": ("sale_date", "date", "transaction_date", "invoice_date"),
     "units": ("units", "qty", "quantity", "result_qty", "units_sold"),
     "unit_price": ("unit_price", "price", "unit_sell_price"),
-    "ean": ("ean", "ean_code", "barcode"),
+    "ean": ("ean", "ean_code", "barcode", "upc", "upc_code"),
+    "part_number": ("part_number", "part_no", "part_no.", "partnumber", "mpn"),
+    "model": ("model", "model_name", "sales_model", "sales_model_name"),
 }
+#: The columns that can say which product a row is for; one is enough.
+_PRODUCT_COLUMNS = ("product_token", "model", "part_number", "ean")
 
 
 def _norm_col(c: str) -> str:
@@ -51,6 +55,31 @@ def _map_headers(columns: list[str]) -> dict[str, str]:
                 out[canon] = by_norm[a]
                 break
     return out
+
+
+def _cell_text(raw: dict[str, Any], header: str | None) -> str | None:
+    value = raw.get(header) if header is not None else None
+    text = "" if value is None else str(value).strip()
+    return None if text.lower() in ("", "nan", "none") else text
+
+
+def claim_row_identifiers(raw: dict[str, Any], mapping: dict[str, str] | None = None) -> dict[str, str | None]:
+    """Every product code of one claim row, each from its own column, as ``resolve_claim_product_id``
+    takes them. ``raw`` is the row as uploaded, also as it is stored on a claim line.
+
+    A model column that is the file's only product column can hold any code, so it is read as one.
+    """
+    if mapping is None:
+        mapping = _map_headers([str(k) for k in raw])
+    item, model = mapping.get("product_token"), mapping.get("model")
+    if item == model and "part_number" in mapping:
+        item = None
+    return {
+        "item_code": _cell_text(raw, item),
+        "part_number": _cell_text(raw, mapping.get("part_number")),
+        "ean": _cell_text(raw, mapping.get("ean")),
+        "sales_model": _cell_text(raw, model) if model != item else None,
+    }
 
 
 def _parse_date(val: Any) -> date | None:
@@ -89,7 +118,7 @@ def parse_claim_evidence_dataframe(df: pd.DataFrame) -> tuple[list[dict[str, Any
         return [], [{"code": "empty_file", "message": "Claim evidence file has no rows"}]
     mapping = _map_headers([str(c) for c in df.columns])
     errors: list[dict[str, str]] = []
-    if "product_token" not in mapping:
+    if not any(c in mapping for c in _PRODUCT_COLUMNS):
         errors.append({"code": "missing_product", "message": "Need a product/SKU/model column"})
     if "sale_date" not in mapping:
         errors.append({"code": "missing_date", "message": "Need a sale_date / date column"})
@@ -101,13 +130,11 @@ def parse_claim_evidence_dataframe(df: pd.DataFrame) -> tuple[list[dict[str, Any
     rows: list[dict[str, Any]] = []
     for i, ser in df.iterrows():
         raw = {str(k): (None if pd.isna(v) else v) for k, v in ser.items()}
-        token = str(raw.get(mapping["product_token"]) or "").strip()
+        # The row's name on screen and in its key: the product column, else the first code it has.
+        token = next((t for c in _PRODUCT_COLUMNS if (t := _cell_text(raw, mapping.get(c)))), None)
         sale_d = _parse_date(raw.get(mapping["sale_date"]))
         units = _parse_num(raw.get(mapping["units"]))
         price = _parse_num(raw.get(mapping["unit_price"])) if "unit_price" in mapping else None
-        ean = None
-        if "ean" in mapping:
-            ean = str(raw.get(mapping["ean"]) or "").strip() or None
         if not token or sale_d is None or units is None:
             continue
         rows.append(
@@ -116,7 +143,7 @@ def parse_claim_evidence_dataframe(df: pd.DataFrame) -> tuple[list[dict[str, Any
                 "sale_date": sale_d,
                 "units": float(units),
                 "unit_price": float(price) if price is not None else None,
-                "ean": ean,
+                "identifiers": claim_row_identifiers(raw, mapping),
                 "raw_source_row": {str(k): (str(v) if v is not None else None) for k, v in raw.items()},
                 "row_ordinal": int(i) if isinstance(i, int) else len(rows),
             }
@@ -182,8 +209,7 @@ def apply_claim_evidence_to_case(
 
         pid, _tok, status, note = resolve_claim_product_id(
             index,
-            item_code=row["source_model_token"],
-            ean=row.get("ean"),
+            **row["identifiers"],
             as_of=sale_d,
         )
         if status == "unresolved":

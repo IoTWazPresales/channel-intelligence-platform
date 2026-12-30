@@ -12,6 +12,7 @@ from app.services.imports.product_resolution_standard import (
     RESULT_UNMATCHED,
     SLOT_ANY,
     SLOT_BARCODE,
+    SLOT_PART_NUMBER,
     SLOT_SALES_MODEL,
     deciding_token,
     match_note,
@@ -40,16 +41,24 @@ def resolve_claim_product_id(
     item_code: str | None = None,
     ean: str | None = None,
     sales_model: str | None = None,
+    part_number: str | None = None,
     as_of: date | None = None,
 ) -> tuple[int | None, str | None, str, str | None]:
     """The product of one claim row, from the one product matcher (D-068). Never auto-create.
 
-    ``item_code`` is the file's one product column, which may hold a SKU, a part number or a model.
+    ``item_code`` is the file's own product column, which may hold a SKU, a part number or a model.
     Returns (product_id|None, matched_token, status, note) where status is
     resolved | unresolved | ambiguous and ``note`` is what a person should know, in plain words.
     """
     match = resolve_product_by_identifiers(
-        index, [(SLOT_ANY, item_code), (SLOT_BARCODE, ean), (SLOT_SALES_MODEL, sales_model)], as_of=as_of
+        index,
+        [
+            (SLOT_PART_NUMBER, part_number),
+            (SLOT_ANY, item_code),
+            (SLOT_BARCODE, ean),
+            (SLOT_SALES_MODEL, sales_model),
+        ],
+        as_of=as_of,
     )
     note = match_note(match, index)
     if match.product_id is not None:
