@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -60,9 +61,12 @@ def _own(tmp_path: Path) -> Path:
         lambda f, own: os.rename(f.parent.parent, own.parent / "aside"),
         lambda f, own: shutil.move(f.parent.parent.parent, own.parent / "aside"),
         lambda f, own: shutil.rmtree(f.parents[5]),
+        lambda f, own: os.link(f, own.with_name("second name")),
+        lambda f, own: os.utime(f, (1, 1)),
+        lambda f, own: os.chmod(f, 0o444),
     ],
     ids="write append os.open new copyfile copy copy2 replace move delete rmtree rmtree-above rename-above "
-    "move-above rmtree-checkout".split(),
+    "move-above rmtree-checkout link utime chmod".split(),
 )
 def test_a_test_cannot_change_the_live_settings(live: Path, tmp_path: Path, change) -> None:
     with pytest.raises(Refused, match=REFUSED):
@@ -195,3 +199,39 @@ def test_pytest_can_clean_up_after_these_tests(tmp_path: Path) -> None:
     (settings / "default.json").write_text("{}", encoding="utf-8")
     shutil.rmtree(garbage)
     assert not garbage.exists()
+
+
+def test_failed_saves_do_not_push_older_versions_out(store: Path, monkeypatch) -> None:
+    for days in range(30, 52):
+        profile.save_tenant_profile_overrides("default", {"woc_min_velocity_days": days})
+    before = {p.read_bytes() for p in store.glob("*.previous_*")}
+
+    def broken(*args):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(profile.os, "replace", broken)
+    monkeypatch.setattr(profile.time, "sleep", lambda s: None)
+    for _ in range(5):
+        with pytest.raises(PermissionError):
+            profile.save_tenant_profile_overrides("default", {"woc_min_velocity_days": 80})
+    assert before <= {p.read_bytes() for p in store.glob("*.previous_*")}
+    assert len(list(store.glob("*.previous_*"))) == 21  # the live version once; the next good save removes one
+
+
+def test_two_saves_at_the_same_time_keep_both_changes(store: Path, monkeypatch) -> None:
+    profile.save_tenant_profile_overrides("default", {"currency_code": "ZAR"})
+    real = profile.load_tenant_profile_overrides
+
+    def slow(tenant_id="default"):
+        found = real(tenant_id)
+        profile.time.sleep(0.05)
+        return found
+
+    monkeypatch.setattr(profile, "load_tenant_profile_overrides", slow)
+    changes = [{"woc_min_velocity_days": 45}, {"lineup_export_draft_sheet": "Draft"}, {"below_srp_tolerance": 2}]
+    with ThreadPoolExecutor(3) as pool:
+        list(pool.map(lambda c: profile.save_tenant_profile_overrides("default", c), changes))
+    saved = json.loads((store / "default.json").read_text(encoding="utf-8"))
+    assert {key: str(value) for key, value in saved.items()} == {
+        "currency_code": "ZAR", "woc_min_velocity_days": "45", "lineup_export_draft_sheet": "Draft", "below_srp_tolerance": "2.0",
+    }

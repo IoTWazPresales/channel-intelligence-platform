@@ -105,6 +105,12 @@ def test_a_failed_file_copy_shows_and_the_database_backup_stays_ok():
 
     late = backups_health(good, restore, {**copied, "finished": _local(NOW - timedelta(hours=30))}, now=NOW)
     assert (late["state"], late["files"]["state"]) == ("stale", "stale")
+    # The run after it could not write its result.
+    newer = {**good, "started": _local(NOW - timedelta(hours=1))}
+    lost = backups_health(newer, restore, copied, now=NOW)
+    assert (lost["state"], lost["files"]["state"], lost["backup"]["state"]) == ("failed", "failed", "ok")
+    same_run = {**good, "started": _local(NOW - timedelta(hours=10))}
+    assert backups_health(same_run, restore, copied, now=NOW)["state"] == "ok"
     never = backups_health(good, restore, None, now=NOW)
     assert (never["state"], never["files"]["state"], never["backup"]["state"]) == ("unknown", "unknown", "ok")
 

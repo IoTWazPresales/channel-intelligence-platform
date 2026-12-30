@@ -7,12 +7,17 @@ and the evidence of a product version. cip_test only, and every test rolls back.
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 from uuid import uuid4
 
+from sqlalchemy import text
+
+from app.models.import_distributor_si import ImportDistributorSiStagingLine
 from app.services.imports import dsi_shipment_corroboration as corroboration
 from app.services.imports import product_version_evidence
 from app.services.imports.dsi_distributor_receipt_disambiguation import (
     DistributorReceiptProductIndex,
+    _misassign_candidate_sql,
 )
 from app.services.imports.dsi_product_shipment_tiebreak import (
     product_received_in_month,
@@ -22,7 +27,7 @@ from app.services.imports.dsi_shipment_corroboration import GlobalProductIdentit
 from app.services.imports.dsi_temporal_supersession import ProductShipmentWindowIndex
 from app.services.imports.received_products import ReceivedProducts
 from tests.test_cpor_product_versions_db import env  # noqa: F401
-from tests.test_cpor_received_versions_db import _received, own_distributor  # noqa: F401
+from tests.test_cpor_received_versions_db import _distributor, _received  # noqa: F401
 
 DAY = date(2026, 10, 7)
 
@@ -123,3 +128,38 @@ def test_the_only_product_ever_shipped_under_a_name_was_sent(env):  # noqa: F811
     everywhere = GlobalProductIdentityIndex.load(env.db)
     found = try_shipment_tiebreak_product_id(env.db, **ask, global_product_identity=everywhere)
     assert found == (env.new, "shipment_global_identity")
+
+
+def test_a_saved_product_without_a_month_stays_only_when_no_other_was_sent(env):  # noqa: F811
+    ask = dict(
+        eligible_product_ids=[env.old, env.new], raw_token=env.name, distributor_id=None, evidence_date=None,
+        stored_distinct_product_ids=(env.new,),
+    )
+    _sent(env, env.new, date(2026, 10, 5))
+    everywhere = GlobalProductIdentityIndex.load(env.db)
+    found = try_shipment_tiebreak_product_id(env.db, **ask, global_product_identity=everywhere)
+    assert found == (env.new, "stored_context")
+    _sent(env, env.old, date(2026, 10, 2))
+    everywhere = GlobalProductIdentityIndex.load(env.db)
+    assert try_shipment_tiebreak_product_id(env.db, **ask, global_product_identity=everywhere) == (None, None)
+
+
+def test_an_open_order_does_not_hide_a_row_with_a_product_only_others_received(env):  # noqa: F811
+    """The correction scripts: the row has a product its distributor only ordered."""
+    line = ImportDistributorSiStagingLine(
+        import_job_id=env.job.id, source_row_number=1, raw_product_token=env.name, resolved_product_id=env.new,
+        resolved_distributor_id=env.distributor, transaction_date=DAY, quantity_sold=Decimal("1"),
+        resolution_status="ready_sellout",
+    )
+    env.db.add(line)
+    env.db.flush()
+
+    def to_correct():
+        return [r[0] for r in env.db.execute(text(_misassign_candidate_sql()), {"jid": env.job.id})]
+
+    _ordered(env, env.new, date(2026, 10, 26))
+    assert to_correct() == []  # nobody received it
+    _received(env, env.new, date(2026, 9, 1), distributor=_distributor(env))
+    assert to_correct() == [line.id]
+    _sent(env, env.new, date(2026, 10, 5))
+    assert to_correct() == []

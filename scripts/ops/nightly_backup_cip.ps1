@@ -124,20 +124,15 @@ try {
     }
 }
 
-$files = [ordered]@{ result = 'failed'; started = (Get-Date).ToString('s'); finished = $null; settings = $null; uploads = $null; contents_compared = $null; error = $null }
+$files = [ordered]@{ result = 'failed'; started = (Get-Date).ToString('s'); finished = $null; settings = $null; uploads = $null; error = $null }
 try {
-    # Once a week the contents are compared as well; it reads every file twice.
-    $last = Read-Json $filesStatus
-    $compare = -not ($last -and $last.contents_compared) -or ((Get-Date) - [datetime]$last.contents_compared).TotalDays -ge 6.5
-    if ($last) { $files.contents_compared = $last.contents_compared }
-    Write-Log "file copy start contents_compared=$compare"
-    $fout = & (Join-Path $PSScriptRoot 'backup_files.ps1') -StorageDir $StorageDir -OutDir $OutDir -KeepDaily $KeepDaily -KeepWeekly $KeepWeekly -FreeSpaceMarginGB $FreeSpaceMarginGB -CompareContents:$compare
+    Write-Log 'file copy start'
+    $fout = & (Join-Path $PSScriptRoot 'backup_files.ps1') -StorageDir $StorageDir -OutDir $OutDir -KeepDaily $KeepDaily -KeepWeekly $KeepWeekly -FreeSpaceMarginGB $FreeSpaceMarginGB
     $copied = Get-ScriptResult -Output $fout -Kind 'cip-files'
     if (-not $copied) { throw 'backup_files.ps1 did not report a result' }
     $files.settings = $copied.Settings; $files.uploads = $copied.Uploads
     $problems = @()
     if ($copied.Settings.result -ne 'ok') { $problems += "Settings: $($copied.Settings.error)" }
-    if ($compare -and $copied.Uploads.result -eq 'ok') { $files.contents_compared = $files.started }
     if ($copied.Uploads.result -ne 'ok') { $problems += "Uploaded files: $($copied.Uploads.error)" }
     if ($problems.Count) { throw ($problems -join ' ') }
     $files.result = 'ok'
@@ -149,7 +144,8 @@ try {
 }
 $files.finished = (Get-Date).ToString('s')
 try { Write-Json $filesStatus $files } catch {
-    # The result of the database backup must still be recorded. The old file result goes stale and shows.
+    # The result of the database backup must still be recorded. The Operations page shows that
+    # this run left no result of the file copy.
     $exitCode = 1
     Write-Log "RESULT OF THE FILE COPY NOT RECORDED: $_"
 }

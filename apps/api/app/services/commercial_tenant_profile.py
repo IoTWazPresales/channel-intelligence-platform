@@ -11,14 +11,16 @@ module defaults for the keys that still have one.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
-import time
-import os
 import re
+import threading
+import time
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 # Q-001 — binding budget axis
 ConstraintAxis = Literal["money", "support_pct", "dual", "none"]
@@ -1138,22 +1140,40 @@ def _refuse_foreign_settings(folder: Path) -> None:
 
 
 def _keep_previous_version(path: Path, new_text: str) -> None:
-    """Copy the file beside itself before it is replaced. The newest ``PREVIOUS_VERSIONS_KEPT`` stay."""
+    """Copy the file beside itself before it is replaced."""
     if not path.exists():
         return
     old = path.read_bytes()
     if old == new_text.encode("utf-8"):
         return
-    prefix = f"{path.name}.previous_"  # does not end in .json, so it is never read as a tenant
-    path.with_name(f"{prefix}{datetime.now():%Y%m%d_%H%M%S_%f}").write_bytes(old)
-    kept = sorted(p for p in path.parent.iterdir() if p.name.startswith(prefix))
-    for extra in kept[:-PREVIOUS_VERSIONS_KEPT]:
-        extra.unlink()
+    kept = _previous_versions(path)
+    if kept and kept[-1].read_bytes() == old:  # a save that failed after this step
+        return
+    path.with_name(f"{path.name}.previous_{datetime.now():%Y%m%d_%H%M%S_%f}").write_bytes(old)
+
+
+def _previous_versions(path: Path) -> list[Path]:
+    """Oldest first. The names do not end in .json, so they are never read as a tenant."""
+    return sorted(p for p in path.parent.iterdir() if p.name.startswith(f"{path.name}.previous_"))
+
+
+def _one_save_at_a_time(save):
+    """A save reads the file, merges and writes it. Two at once would lose what one of them changed."""
+
+    @functools.wraps(save)
+    def locked(*args, **kwargs):
+        with _SAVE_LOCK:
+            return save(*args, **kwargs)
+
+    return locked
+
+
+_SAVE_LOCK = threading.Lock()
 
 
 def _replace_file(path: Path, text: str) -> None:
     """Write beside the file, then swap: a full disk or a stop halfway leaves the old settings whole."""
-    new = path.with_name(f"{path.name}.new")
+    new = path.with_name(f"{path.name}.{uuid4().hex}.new")
     try:
         with open(new, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
@@ -1172,6 +1192,7 @@ def _replace_file(path: Path, text: str) -> None:
         raise
 
 
+@_one_save_at_a_time
 def save_tenant_profile_overrides(tenant_id: str, overrides: dict[str, object]) -> dict[str, Any]:
     """Validate + persist overrides to ``{local_storage_path}/tenant_profiles/{tenant_id}.json``.
 
@@ -1378,6 +1399,8 @@ def save_tenant_profile_overrides(tenant_id: str, overrides: dict[str, object]) 
     _refuse_foreign_settings(path.parent)
     _keep_previous_version(path, text)
     _replace_file(path, text)
+    for extra in _previous_versions(path)[:-PREVIOUS_VERSIONS_KEPT]:
+        extra.unlink()
     from app.query.cache import clear_query_cache
     from app.semantics.registry import clear_catalog_cache
 

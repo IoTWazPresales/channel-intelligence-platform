@@ -454,6 +454,7 @@ def _misassign_candidate_sql() -> str:
                     FROM {rel} se
                     WHERE se.product_id = s.resolved_product_id
                       AND se.distributor_id = s.resolved_distributor_id
+                      AND se.{SENT_LINE_SQL}
                       AND lower(btrim(coalesce(se.sales_model_name, '')))
                           = lower(btrim(coalesce(s.raw_product_token, '')))
                   )
@@ -463,6 +464,7 @@ def _misassign_candidate_sql() -> str:
                     WHERE se2.product_id = s.resolved_product_id
                       AND se2.distributor_id IS NOT NULL
                       AND se2.distributor_id <> s.resolved_distributor_id
+                      AND se2.{SENT_LINE_SQL}
                       AND lower(btrim(coalesce(se2.sales_model_name, '')))
                           = lower(btrim(coalesce(s.raw_product_token, '')))
                   )

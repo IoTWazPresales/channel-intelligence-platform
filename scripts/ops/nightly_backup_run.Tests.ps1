@@ -262,17 +262,6 @@ Describe 'the settings and the uploaded files' {
         $r.Restore.result | Should Be 'ok'
         $r.Everything | Should Match 'RESULT OF THE FILE COPY NOT RECORDED'
     }
-    It 'have their contents compared once a week' {
-        $r = Invoke-Nightly
-        $r.Files.uploads.contents_compared | Should Be $true
-        $r.Files.contents_compared | Should Be $r.Files.started
-        $recent = (Get-Date).AddDays(-3).ToString('s')
-        $r = Invoke-Nightly -LastFiles "{`"contents_compared`": `"$recent`"}"
-        $r.Files.uploads.contents_compared | Should Be $false
-        $r.Files.contents_compared | Should Be $recent
-        $r = Invoke-Nightly -LastFiles "{`"contents_compared`": `"$((Get-Date).AddDays(-7).ToString('s'))`"}"
-        $r.Files.uploads.contents_compared | Should Be $true
-    }
     It 'are copied also when the database backup fails' {
         $r = Invoke-Nightly -Stub @{ FAIL = 'pg_dump' }
         $r.Exit | Should Be 1

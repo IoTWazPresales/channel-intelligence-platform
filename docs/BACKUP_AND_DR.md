@@ -129,9 +129,9 @@ data. Never copy a test folder over it.**
 | Uploaded files, new and changed ones, every night | `uploads\...`, the same folders as the original | always, also when the original is gone |
 | The older copy of a file that changed | `uploads_replaced\<date of the run>\...` | always |
 
-A file is new or changed when it has no copy, or another size or date than its copy. Once a week the
-contents of all files are compared as well, which also finds a copy that got damaged. Each copy is compared
-with its original before it gets its name. A settings file that cannot be read is copied to a folder that
+A file is new or changed when it has no copy, or another size, date or content than its copy. The contents of
+all files are compared every night, which takes some minutes and also finds a copy that got damaged. Each copy
+is compared with its original before it gets its name. A settings file that cannot be read is copied to a folder that
 ends in `_unreadable`, counts as a failure, and never replaces a good copy. A file that cannot be copied (locked, for
 example) does not stop the others; the run is then recorded as failed, with the number of files and the
 first one. The copies are on the same disk as the originals: they help after a mistake, not after a lost disk.
@@ -189,7 +189,7 @@ is not stopped by this.
   `Invoke-Pester .\scripts\ops\nightly_backup_run.Tests.ps1`, and for the files
   `Invoke-Pester .\scripts\ops\backup_files.Tests.ps1`. `nightly_backup_run` runs the whole nightly script
   in windows of 80 and 120 characters with stand-ins for the PostgreSQL programs. 30 Dec 2026: 53, 33,
-  24 and 12 passed. The added restore tests mock
+  23 and 18 passed. The added restore tests mock
   native commands and filesystem probes; they exercise identity mismatches and failures at
   every native step without restoring anything.
 - Pytest: `tests/unit/test_ops_health.py` covers missing, pending, untracked and stale/future

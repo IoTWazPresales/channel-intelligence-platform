@@ -167,7 +167,8 @@ _PYTEST_GARBAGE = re.compile(r"/pytest-of-[^/]+/garbage-[0-9a-f-]{36}/")
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 #: Python's own notice of a file change -> which of its arguments are the files that change.
 _FILE_CHANGES = {
-    "os.remove": (0,), "os.rename": (0, 1), "os.rmdir": (0,), "os.truncate": (0,), "os.link": (1,), "os.symlink": (1,),
+    "os.remove": (0,), "os.rename": (0, 1), "os.rmdir": (0,), "os.truncate": (0,), "os.link": (0, 1), "os.symlink": (1,),
+    "os.chmod": (0,), "os.utime": (0,),
     "shutil.copyfile": (1,), "shutil.move": (0, 1), "shutil.rmtree": (0,), "_winapi.CopyFile2": (1,),
 }
 
@@ -193,7 +194,8 @@ def _refuse_live_settings_write(event: str, args: tuple) -> None:
     for target in changed:
         if not isinstance(target, (str, bytes, os.PathLike)):
             continue
-        path = os.path.abspath(os.fsdecode(target)).replace("\\", "/").lower() + "/"
+        # The real path: a write through a link to the folder or the file is a write to it.
+        path = os.path.realpath(os.fsdecode(target)).replace("\\", "/").lower() + "/"
         if _PYTEST_GARBAGE.search(path):
             continue
         if f"{_LIVE_SETTINGS}/" in path or (event != "open" and _holds_live_settings(path)):

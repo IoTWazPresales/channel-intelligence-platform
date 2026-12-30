@@ -112,13 +112,18 @@ def services_health(status: dict[str, Any] | None, *, now: datetime) -> dict[str
     }
 
 
-def _files_health(last_files: dict[str, Any] | None, *, now: datetime) -> dict[str, Any]:
+def _files_health(
+    last_files: dict[str, Any] | None, last_backup: dict[str, Any] | None, *, now: datetime
+) -> dict[str, Any]:
     """The nightly copy of the settings and the uploaded files, apart from the database backup."""
     if not last_files:
         return {"state": "unknown", "detail": "No copy of the settings and uploaded files has been recorded."}
     finished = _when(last_files.get("finished"))
     age_h = None if finished is None else round((now - finished).total_seconds() / 3600, 1)
-    if last_files.get("result") != "ok":
+    run = _when((last_backup or {}).get("started"))
+    if finished is not None and run is not None and finished < run:
+        state, detail = "failed", f"The last nightly run left no result of the file copy. The one before is {age_h} hours old."
+    elif last_files.get("result") != "ok":
         state, detail = "failed", str(last_files.get("error") or "The last copy of the files failed.")
     elif age_h is None or age_h > BACKUP_MAX_AGE_HOURS:
         state, detail = "stale", f"The last good copy is {age_h} hours old."
@@ -137,7 +142,7 @@ def backups_health(
     *,
     now: datetime,
 ) -> dict[str, Any]:
-    out: dict[str, Any] = {"backup": None, "restore": None, "files": _files_health(last_files, now=now)}
+    out: dict[str, Any] = {"backup": None, "restore": None, "files": _files_health(last_files, last_backup, now=now)}
     if not last_backup:
         out["backup"] = {"state": "unknown", "detail": "No nightly backup has been recorded."}
     else:

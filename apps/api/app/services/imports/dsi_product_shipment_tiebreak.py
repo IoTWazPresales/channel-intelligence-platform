@@ -291,8 +291,8 @@ def try_shipment_tiebreak_product_id(
                 other in _received(*ask, other) for other in eligible_product_ids if other != pick
             )
         else:
-            stays = global_product_identity is None or pick in global_product_identity.distinct_product_ids_for_token(
-                raw_token
+            stays = global_product_identity is None or pick == intersect_eligible_with_shipment_ids(
+                eligible_product_ids, global_product_identity.distinct_product_ids_for_token(raw_token)
             )
         if stays:
             return pick, "stored_context"

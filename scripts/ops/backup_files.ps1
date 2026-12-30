@@ -3,8 +3,9 @@
 #
 #   <OutDir>\settings\settings_YYYYMMDD_HHMMSS\   every night a full copy of the settings folder. As many
 #                                                 days are kept as of the dumps.
-#   <OutDir>\uploads\...                          the uploaded files. Only new and changed ones are copied:
-#                                                 another size or date, or with -CompareContents another content.
+#   <OutDir>\uploads\...                          the uploaded files. Only new and changed ones are copied.
+#                                                 The contents are compared, so the run reads every file:
+#                                                 some minutes for 3 GB.
 #   <OutDir>\uploads_replaced\<stamp>\...         the copy that was there before a changed file was copied.
 #
 # A copy of an uploaded file is never deleted, also when the original is gone. Problems are collected and
@@ -14,16 +15,14 @@ param(
     [Parameter(Mandatory = $true)][string]$OutDir,
     [int]$KeepDaily = 14,
     [int]$KeepWeekly = 8,
-    [double]$FreeSpaceMarginGB = 5,
-    # Compare the contents of every uploaded file with its copy, not only the size and the date.
-    [switch]$CompareContents
+    [double]$FreeSpaceMarginGB = 5
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'nightly_backup_lib.ps1')
 
 $stamp = (Get-Date).ToString('yyyyMMdd_HHmmss')
 $settings = [ordered]@{ result = 'failed'; path = $null; files = 0; pruned = @(); error = $null }
-$uploads = [ordered]@{ result = 'failed'; files = 0; new = 0; replaced = 0; bytes = [long]0; failed = 0; contents_compared = [bool]$CompareContents; error = $null }
+$uploads = [ordered]@{ result = 'failed'; files = 0; new = 0; replaced = 0; bytes = [long]0; failed = 0; error = $null }
 
 function Copy-Checked {
     # A half-written copy never gets the real name: it is written beside it and checked first.
@@ -65,7 +64,8 @@ try {
     }
     $bad = @(foreach ($f in $live) {
         $ok = $false
-        try { $ok = $null -ne ([System.IO.File]::ReadAllText((Join-Path "$made.partial" $f.Name)) | ConvertFrom-Json) } catch { }
+        # The app only reads an object: {...}.
+        try { $text = [System.IO.File]::ReadAllText((Join-Path "$made.partial" $f.Name)); $ok = $text.TrimStart().StartsWith('{') -and $null -ne ($text | ConvertFrom-Json) } catch { }
         if (-not $ok) { $f.Name }
     })
     # An unreadable file is kept too, under another name: it never counts as the copy of its day.
@@ -95,7 +95,6 @@ try {
     $todo = @(foreach ($f in $all) {
         $copy = Get-Item -LiteralPath ($root + $f.FullName.Substring($from.Length)) -Force -ErrorAction SilentlyContinue
         if (-not $copy -or $copy.Length -ne $f.Length -or $copy.LastWriteTimeUtc -ne $f.LastWriteTimeUtc) { $f; continue }
-        if (-not $CompareContents) { continue }
         try { $same = (Get-FileHash -LiteralPath $copy.FullName).Hash -eq (Get-FileHash -LiteralPath $f.FullName).Hash } catch { $same = $false }
         if (-not $same) { $f }
     })
