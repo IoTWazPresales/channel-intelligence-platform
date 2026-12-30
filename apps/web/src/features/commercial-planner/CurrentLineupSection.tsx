@@ -3316,7 +3316,11 @@ export function CurrentLineupSection({
         return '—';
       }
       if (colId === 'issues')
-        return <Typography variant="caption">{lineupIssuesCell(ln)}</Typography>;
+        return (
+          <Typography variant="caption" component="div" sx={{ whiteSpace: 'normal', py: 0.5 }}>
+            {lineupIssuesCell(ln)}
+          </Typography>
+        );
       if (colId === 'sync') {
         return showSyncWorkbenchCol ? (
           <Stack spacing={0.5}>
@@ -3493,7 +3497,8 @@ export function CurrentLineupSection({
         {
           colId,
           headerName,
-          minWidth: colId === 'num' ? 72 : 120,
+          minWidth: colId === 'num' ? 72 : colId === 'issues' ? 260 : 120,
+          ...(colId === 'issues' ? { wrapText: true, autoHeight: true } : {}),
           valueGetter: (p) => (p.data ? wbCellValue(p.data as CommercialLineupLine, colId) : null),
           cellRenderer: (p: ICellRendererParams<CommercialLineupLine>) =>
             p.data ? wbCellContent(p.data, colId, false) : null,
