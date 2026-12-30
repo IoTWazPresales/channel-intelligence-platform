@@ -86,14 +86,17 @@ def _row_names(
 ) -> bool:
     """Whether the row's own codes together, each in its own column, name ``product_id`` on its date.
 
-    The gap's code only found the row. It is read only for a row that has no code of its own: added
-    to the others it could be read as a barcode and decide. A gap without a product, or a caller
+    The gap's code only found the row. It is read too when those codes name no product at all: added
+    to codes that do, it could be read as a barcode and decide. A gap without a product, or a caller
     without a catalogue, leaves the question open: True.
     """
     if idx is None or product_id is None:
         return True
     own = [(slot, code) for slot, code in codes if _norm_token(code)]
-    return resolve_product_by_identifiers(idx, own or [(SLOT_ANY, token)], as_of=as_of).product_id == product_id
+    match = resolve_product_by_identifiers(idx, own, as_of=as_of)
+    if not any(o.product_ids or o.apart for o in match.outcomes):
+        match = resolve_product_by_identifiers(idx, [*own, (SLOT_ANY, token)], as_of=as_of)
+    return match.product_id == product_id
 
 
 def match_token_to_product(

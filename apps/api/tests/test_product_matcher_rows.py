@@ -386,6 +386,10 @@ def test_a_gap_code_only_finds_the_row_and_is_not_read_as_a_barcode() -> None:
     )
     for code in ("12345678", "ALPHA-1000"):
         assert [gap._shipment_line_names(idx, line, code, product) for product in (1, 2)] == [True, False]
+    # A code outside the row's own columns is read only when those name no product.
+    assert not gap._shipment_line_names(idx, line, "PN-0002-BB", 2)
+    line.item_code, line.sales_model_name = "NOT-IN-CATALOGUE", None
+    assert gap._shipment_line_names(idx, line, "PN-0002-BB", 2)
 
 
 # ------------------------------------------------------------------ the tenant of the job
