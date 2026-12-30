@@ -18,6 +18,12 @@ from app.services.cpor.claim_evidence import (
     load_product_resolution_index,
     resolve_claim_product_id,
 )
+from app.services.imports.product_resolution_standard import (
+    SLOT_ANY,
+    SLOT_BARCODE,
+    SLOT_PART_NUMBER,
+    SLOT_SALES_MODEL,
+)
 
 _CANONICAL_ALIASES: dict[str, tuple[str, ...]] = {
     "product_token": (
@@ -39,6 +45,13 @@ _CANONICAL_ALIASES: dict[str, tuple[str, ...]] = {
 }
 #: The columns that can say which product a row is for; one is enough.
 _PRODUCT_COLUMNS = ("product_token", "model", "part_number", "ean")
+#: What a further column with a product code is read as: the first of these fields that knows its name.
+_FURTHER_COLUMNS = (
+    ("ean", SLOT_BARCODE),
+    ("part_number", SLOT_PART_NUMBER),
+    ("model", SLOT_SALES_MODEL),
+    ("product_token", SLOT_ANY),
+)
 
 
 def _norm_col(c: str) -> str:
@@ -63,7 +76,20 @@ def _cell_text(raw: dict[str, Any], header: str | None) -> str | None:
     return None if text.lower() in ("", "nan", "none") else text
 
 
-def claim_row_identifiers(raw: dict[str, Any], mapping: dict[str, str] | None = None) -> dict[str, str | None]:
+def _further_codes(raw: dict[str, Any], mapping: dict[str, str]) -> tuple[tuple[str, str], ...]:
+    """The codes in the product columns that ``mapping`` left out, such as a UPC beside an EAN."""
+    used = {mapping.get(c) for c in _PRODUCT_COLUMNS}
+    out: list[tuple[str, str]] = []
+    for header in raw:
+        name = _norm_col(header)
+        slot = next((s for c, s in _FURTHER_COLUMNS if name in _CANONICAL_ALIASES[c]), None)
+        text = _cell_text(raw, header) if slot and header not in used else None
+        if slot and text:
+            out.append((slot, text))
+    return tuple(out)
+
+
+def claim_row_identifiers(raw: dict[str, Any], mapping: dict[str, str] | None = None) -> dict[str, Any]:
     """Every product code of one claim row, each from its own column, as ``resolve_claim_product_id``
     takes them. ``raw`` is the row as uploaded, also as it is stored on a claim line.
 
@@ -79,6 +105,7 @@ def claim_row_identifiers(raw: dict[str, Any], mapping: dict[str, str] | None = 
         "part_number": _cell_text(raw, mapping.get("part_number")),
         "ean": _cell_text(raw, mapping.get("ean")),
         "sales_model": _cell_text(raw, model) if model != item else None,
+        "more": _further_codes(raw, mapping),
     }
 
 
@@ -131,7 +158,9 @@ def parse_claim_evidence_dataframe(df: pd.DataFrame) -> tuple[list[dict[str, Any
     for i, ser in df.iterrows():
         raw = {str(k): (None if pd.isna(v) else v) for k, v in ser.items()}
         # The row's name on screen and in its key: the product column, else the first code it has.
-        token = next((t for c in _PRODUCT_COLUMNS if (t := _cell_text(raw, mapping.get(c)))), None)
+        identifiers = claim_row_identifiers(raw, mapping)
+        named = (_cell_text(raw, mapping.get(c)) for c in _PRODUCT_COLUMNS)
+        token = next((t for t in (*named, *(code for _slot, code in identifiers["more"])) if t), None)
         sale_d = _parse_date(raw.get(mapping["sale_date"]))
         units = _parse_num(raw.get(mapping["units"]))
         price = _parse_num(raw.get(mapping["unit_price"])) if "unit_price" in mapping else None
@@ -143,7 +172,7 @@ def parse_claim_evidence_dataframe(df: pd.DataFrame) -> tuple[list[dict[str, Any
                 "sale_date": sale_d,
                 "units": float(units),
                 "unit_price": float(price) if price is not None else None,
-                "identifiers": claim_row_identifiers(raw, mapping),
+                "identifiers": identifiers,
                 "raw_source_row": {str(k): (str(v) if v is not None else None) for k, v in raw.items()},
                 "row_ordinal": int(i) if isinstance(i, int) else len(rows),
             }

@@ -637,15 +637,19 @@ def reresolve_job_residuals(
 ):
     """Re-resolve unresolved CST staging lines for a job using as-of aliases.
 
-    Does not mutate already-applied fact rows. When apply=true, runs
+    Lines of a code a person ignored stay as they are. Does not mutate already-applied fact rows.
+    When apply=true, runs
     apply_customer_sellthrough_staging after re-resolve (new resolved lines only).
     """
     _ = _actor(x_user_id)
     from app.models.import_customer_sellthrough_staging import ImportCustomerSellthroughStagingLine
+    from app.models.import_distributor_si import ImportEntityMappingCandidate
     from app.models.ingestion import ImportJob
-    from app.services.imports.customer_sell_through import resolve_line_product
+    from app.services.imports.cst_feed_customers import scoped_key
+    from app.services.imports.cst_mapping_candidates import CST_PRODUCT_ENTITY
+    from app.services.imports.customer_sell_through import line_primary_token, resolve_line_product
     from app.services.imports.customer_sell_through_apply import apply_customer_sellthrough_staging
-    from app.services.imports.distributor_sales_inventory import _load_product_resolution_index
+    from app.services.imports.distributor_sales_inventory import _load_product_resolution_index, _product_token_key
 
     with SessionLocal() as session:
         job = session.get(ImportJob, int(job_id))
@@ -665,6 +669,23 @@ def reresolve_job_residuals(
                 )
             ).all()
         )
+        ignored = set(
+            session.scalars(
+                select(ImportEntityMappingCandidate.normalized_key).where(
+                    ImportEntityMappingCandidate.import_job_id == int(job_id),
+                    ImportEntityMappingCandidate.entity_type == CST_PRODUCT_ENTITY,
+                    ImportEntityMappingCandidate.status == "ignored",
+                )
+            ).all()
+        )
+
+        # A feed with a customer column keeps a decision per customer: its key starts with that customer.
+        def _ignored(line) -> bool:
+            token = _product_token_key(line_primary_token(line))
+            return token in ignored or scoped_key(line.raw_customer_token, token) in ignored
+
+        if ignored:
+            lines = [line for line in lines if not _ignored(line)]
         newly = 0
         alias_cache: dict = {}
         from app.services.imports.cst_d1 import load_customer_article_aliases

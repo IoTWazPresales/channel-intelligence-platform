@@ -22,6 +22,7 @@ from app.models.historical_lineup import HistoricalLineupImportHeader, Historica
 from app.models.iam import Tenant
 from app.models.import_distributor_si import ImportDistributorSiStagingLine, ImportEntityMappingCandidate
 from app.models.ingestion import ImportJob, ImportTemplate, SourceDefinition
+from app.models.mapping import ProductAlias
 from app.services.imports import product_master_gap_resolve as gap
 from app.services.imports.historical_lineup import process_historical_lineup_import
 from sqlalchemy import select, text
@@ -194,6 +195,86 @@ def test_an_ignored_distributor_code_stays_ignored(world) -> None:
         gap.apply_gap_resolve(world.db, confirm=True, tenant_id=tenant, **pick)
         world.db.flush()
         assert candidate.status == "ignored" and line.resolved_product_id is None
+
+
+@pytest.mark.parametrize("model_first", [False, True])
+def test_the_order_of_the_gaps_does_not_decide_the_product_of_a_shipment(world, model_first: bool) -> None:
+    """One product's part number is the barcode number of another; the line itself names the first."""
+    tenant = world.tenants[0]
+    number = f"{secrets.randbelow(9 * 10**11) + 10**11}"
+    mine = world.product(tenant, f"NUM-{world.tag}")
+    mine.part_number = number
+    world.product(tenant, f"BAR-{world.tag}", ean=number)
+    line = world.shipment(world.job(tenant), item_code=number, sales_model_name=f"NUM-{world.tag}")
+    codes = [number, f"NUM-{world.tag}"]
+    gap.apply_gap_resolve(
+        world.db, tokens=codes[::-1] if model_first else codes, confirm=True, write_alias=False, tenant_id=tenant
+    )
+    world.db.expire_all()
+    assert line.product_id == mine.id
+
+
+def _distributor_gap(world, job: ImportJob, *diagnostics: list | None):
+    candidate = ImportEntityMappingCandidate(
+        import_job_id=job.id, entity_type="product_identifier", normalized_key=world.model, status="needs_review", row_count=1
+    )
+    lines = [
+        ImportDistributorSiStagingLine(
+            import_job_id=job.id, source_row_number=n, raw_product_token=world.model,
+            resolution_status="pending", apply_status="pending", diagnostic_codes=codes,
+        )
+        for n, codes in enumerate(diagnostics, start=1)
+    ]
+    world.db.add_all([candidate, *lines])
+    world.db.flush()
+    return candidate, lines
+
+
+def test_a_distributor_line_a_person_ignored_stays_ignored_beside_an_open_one(world) -> None:
+    tenant = world.tenants[0]
+    diagnostics = (None, ["unresolved_product"], ["unresolved_product", "steward_ignored_line:not_ours"])
+    for by_candidate in (False, True):
+        candidate, lines = _distributor_gap(world, world.job(tenant), *diagnostics)
+        pick = {"tokens": [], "candidate_ids": [candidate.id]} if by_candidate else {"tokens": [world.model]}
+        preview = gap.preview_gap_resolve(world.db, pick["tokens"], pick.get("candidate_ids"), tenant_id=tenant)
+        assert preview["items"][0]["counts"]["dsi_staging"] == 2
+        out = gap.apply_gap_resolve(world.db, confirm=True, write_alias=False, tenant_id=tenant, **pick)
+        assert out["items"][0]["updated"]["dsi_staging_candidates"] == 2
+        product = world.products[tenant].id
+        assert [line.resolved_product_id for line in lines] == [product, product, None]
+
+
+def test_one_code_open_in_two_jobs_gets_one_alias(world) -> None:
+    tenant = world.tenants[0]
+    candidates = [_distributor_gap(world, world.job(tenant), None)[0] for _ in range(2)]
+    out = gap.apply_gap_resolve(
+        world.db, tokens=[], candidate_ids=[c.id for c in candidates], confirm=True, tenant_id=tenant
+    )
+    assert [c.status for c in candidates] == ["resolved", "resolved"]
+    assert [i["alias_written"] for i in out["items"]] == [True, False]
+    saved = select(ProductAlias.product_id).where(ProductAlias.tenant_id == tenant)
+    assert world.db.scalars(saved).all() == [world.products[tenant].id]
+
+
+def test_a_shipment_line_someone_else_resolved_meanwhile_keeps_its_product(world) -> None:
+    tenant = world.tenants[0]
+    job = world.job(tenant)
+    lines = [world.shipment(job, sales_model_name=world.model) for _ in range(3)]
+    ids = [int(line.id) for line in lines]
+    other = world.product(tenant, f"CHOSEN-{world.tag}")
+    loaded = gap._unresolved_shipment_rows(world.db, tenant_id=tenant)
+    for values in (
+        {"id": ids[0], "product_id": other.id, "product_resolution_status": "resolved"},
+        {"id": ids[1], "product_id": None, "product_resolution_status": "steward_ignored"},
+    ):
+        world.db.execute(
+            text("update shipment_evidence_line set product_id = :product_id, "
+                 "product_resolution_status = :product_resolution_status where id = :id"),
+            values,
+        )
+    assert gap._repoint_shipment(world.db, world.model, world.products[tenant].id, lines=loaded) == 1
+    world.db.expire_all()
+    assert [line.product_id for line in lines] == [other.id, None, world.products[tenant].id]
 
 
 def _historical_job(world, tenant: str, rows: list[dict]) -> list[HistoricalLineupImportLine]:

@@ -15,7 +15,8 @@ from collections.abc import Iterable
 from datetime import date
 from typing import Any, Callable
 
-from sqlalchemy import bindparam, case, func, null, select, true, update
+from sqlalchemy import bindparam, case, cast, false, func, null, select, true, update
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
 from app.core.tenant_scope import request_tenant_id
@@ -26,7 +27,9 @@ from app.models.ingestion import ImportJob
 from app.models.mapping import ProductAlias
 from app.models.shipment_evidence import ShipmentEvidenceLine
 from app.services.imports.distributor_sales_inventory import ProductResolutionIndex, _product_token_key
+from app.services.imports.dsi_product_running_change import STEWARD_IGNORED_LINE_DIAG_PREFIX
 from app.services.imports.product_identifier_keys import is_restricted_circulation_barcode
+from app.services.cpor.claim_evidence import claim_identifier_slots
 from app.services.cpor.claim_evidence_apply import claim_row_identifiers
 from app.services.imports.shipment_evidence_rows import (
     EvidenceRow,
@@ -81,13 +84,16 @@ def _row_names(
     product_id: int | None,
     as_of: date | None,
 ) -> bool:
-    """Whether all codes of a row together, with the gap's code, name ``product_id`` on its date.
+    """Whether the row's own codes together, each in its own column, name ``product_id`` on its date.
 
-    A gap without a product, or a caller without a catalogue, leaves the question open: True.
+    The gap's code only found the row. It is read only for a row that has no code of its own: added
+    to the others it could be read as a barcode and decide. A gap without a product, or a caller
+    without a catalogue, leaves the question open: True.
     """
     if idx is None or product_id is None:
         return True
-    return resolve_product_by_identifiers(idx, [*codes, (SLOT_ANY, token)], as_of=as_of).product_id == product_id
+    own = [(slot, code) for slot, code in codes if _norm_token(code)]
+    return resolve_product_by_identifiers(idx, own or [(SLOT_ANY, token)], as_of=as_of).product_id == product_id
 
 
 def match_token_to_product(
@@ -225,6 +231,7 @@ def _preview_candidate_ids(
     ).all()
     by_id = {int(c.id): c for c in rows}
     dsi_lines = _dsi_open_lines_by_job_token(session)
+    links: dict[Any, Any] = {}
     items: list[dict[str, Any]] = []
     for raw_id in candidate_ids:
         cand = by_id.get(int(raw_id))
@@ -269,7 +276,7 @@ def _preview_candidate_ids(
         counts = _zero_counts()
         jobs: set[int] = set()
         if source == "cst":
-            n = len(_cst_open_lines(session, cand, matched.get("product_id"), idx))
+            n = len(_cst_open_lines(session, cand, matched.get("product_id"), idx, links))
             counts["cst_staging"] = n
         else:
             job_id = int(cand.import_job_id) if cand.import_job_id is not None else None
@@ -417,15 +424,28 @@ def _line_token_match(line: EvidenceRow, tok: str) -> bool:
     return any(_norm_token(field) == tok for field in _line_tokens(line))
 
 
+#: Distributor lines that wait for a product: a line a person set aside is not one of them.
+_DSI_OPEN = (
+    ImportDistributorSiStagingLine.resolved_product_id.is_(None),
+    func.coalesce(
+        func.jsonb_path_exists(
+            ImportDistributorSiStagingLine.diagnostic_codes,
+            cast(f'$[*] ? (@ starts with "{STEWARD_IGNORED_LINE_DIAG_PREFIX}")', JSONPATH),
+        ),
+        false(),
+    ).is_(False),
+)
+
+
 def _dsi_open_lines_by_job_token(session: Session) -> dict[tuple[int, str], int]:
-    """Unresolved DSI staging lines per (job, normalized token). One grouped read."""
+    """Open DSI staging lines per (job, normalized token). One grouped read."""
     rows = session.execute(
         select(
             ImportDistributorSiStagingLine.import_job_id,
             ImportDistributorSiStagingLine.raw_product_token,
             func.count(),
         )
-        .where(ImportDistributorSiStagingLine.resolved_product_id.is_(None))
+        .where(*_DSI_OPEN)
         .group_by(
             ImportDistributorSiStagingLine.import_job_id,
             ImportDistributorSiStagingLine.raw_product_token,
@@ -478,13 +498,7 @@ def _claim_line_names(idx: ProductResolutionIndex | None, line: CporClaimEvidenc
     raw = getattr(line, "raw_source_row", None)
     codes: list[tuple[str, str | None]] = []
     if isinstance(raw, dict):
-        found = claim_row_identifiers(raw)
-        codes = [
-            (SLOT_PART_NUMBER, found["part_number"]),
-            (SLOT_ANY, found["item_code"]),
-            (SLOT_BARCODE, found["ean"]),
-            (SLOT_SALES_MODEL, found["sales_model"]),
-        ]
+        codes = claim_identifier_slots(**claim_row_identifiers(raw))
     return _row_names(idx, codes, tok, product_id, getattr(line, "sale_date", None))
 
 
@@ -511,20 +525,26 @@ def _cst_open_lines(
     cand: ImportEntityMappingCandidate,
     product_id: int | None,
     idx: ProductResolutionIndex | None,
+    links: dict[Any, Any],
 ) -> list[int]:
-    """The open sell-through lines the candidate stands for, or none when the codes of one of them
-    name another product or none: the candidate is one decision, so it then stays with a person."""
+    """The open sell-through lines the candidate stands for, or none when the import would give one of
+    them another product or none: the candidate is one decision, so it then stays with a person.
+
+    The decision is the import's own, with the customer's confirmed articles (``links``: kept per
+    customer for the calls of one step)."""
     from app.models.import_customer_sellthrough_staging import ImportCustomerSellthroughStagingLine as Line
     from app.services.imports.cst_mapping_candidates import _open_line_ids_for_resolved_candidate
-    from app.services.imports.customer_sell_through import line_product_identifiers
+    from app.services.imports.customer_sell_through import resolve_line_product
 
     ids = _open_line_ids_for_resolved_candidate(session, cand)
     if not ids or product_id is None or idx is None:
         return ids
-    token = _catalogue_match_token(cand.normalized_key)
     for start in range(0, len(ids), 1000):
         for line in session.scalars(select(Line).where(Line.id.in_(ids[start : start + 1000]))).all():
-            if not _row_names(idx, line_product_identifiers(line), token, product_id, line.period_start_date):
+            found, _tier, _check = resolve_line_product(
+                idx, line, session=session, customer_id=line.resolved_customer_id, alias_cache=links
+            )
+            if found != product_id:
                 return []
     return ids
 
@@ -547,13 +567,14 @@ def _cst_staging_counts_by_key(
         )
     ).all()
     tally: _Tally = {}
+    links: dict[Any, Any] = {}
     for c in cands:
         if not cst_gap_actionable(c.status, c.context if isinstance(c.context, dict) else None):
             continue
         key = _norm_token(getattr(c, "normalized_key", None))
         if key not in keys:
             continue
-        n = len(_cst_open_lines(session, c, keys[key], idx))
+        n = len(_cst_open_lines(session, c, keys[key], idx, links))
         if n:
             _tally_add(tally, key, n, c.import_job_id)
     return tally
@@ -672,7 +693,9 @@ def _repoint_shipment(
     tenant_id: str | None = None,
     lines: list[EvidenceRow] | None = None,
 ) -> int:
-    """``lines``: the open lines, loaded once for several tokens. Lines matched here are taken out."""
+    """``lines``: the open lines, loaded once for several tokens. Lines matched here are taken out.
+
+    A line that got its product from someone else after that load keeps it, and is not counted."""
     if lines is None:
         lines = _unresolved_shipment_rows(session, tenant_id=tenant_id)
     ids: list[int] = []
@@ -683,15 +706,23 @@ def _repoint_shipment(
         return 0
     matched = set(ids)
     lines[:] = [line for line in lines if int(line.id) not in matched]
-    session.execute(
+    changed = session.execute(
         update(ShipmentEvidenceLine)
-        .where(ShipmentEvidenceLine.id.in_(ids))
+        .where(
+            ShipmentEvidenceLine.id.in_(ids),
+            ShipmentEvidenceLine.product_id.is_(None),
+            ShipmentEvidenceLine.product_resolution_status.in_(tuple(_SHIPMENT_UNRESOLVED)),
+        )
         .values(
             product_id=product_id,
             product_resolution_status="resolved",
             product_resolution_detail="catalogue_gap_bulk_resolve",
         )
-    )
+        .returning(ShipmentEvidenceLine.id)
+    ).all()
+    ids = [int(row[0]) for row in changed]
+    if not ids:
+        return 0
     # fact_inbound_shipment: resolution FKs only where still null (latest-job-wins grain unchanged)
     try:
         from app.models.facts import FactInboundShipment
@@ -742,7 +773,7 @@ def _repoint_dsi_staging(
         staging = session.scalars(
             select(ImportDistributorSiStagingLine).where(
                 ImportDistributorSiStagingLine.import_job_id == int(c.import_job_id),
-                ImportDistributorSiStagingLine.resolved_product_id.is_(None),
+                *_DSI_OPEN,
             )
         ).all()
         rows = [row for row in staging if _norm_token(row.raw_product_token) == tok]
@@ -813,6 +844,7 @@ def _repoint_cst_staging(
         )
     ).all()
     n = 0
+    links: dict[Any, Any] = {}
     for c in cands:
         if candidate_ids is not None and int(c.id) not in candidate_ids:
             continue
@@ -823,7 +855,7 @@ def _repoint_cst_staging(
             continue
         if c.import_job_id is None:
             continue
-        open_ids = _cst_open_lines(session, c, product_id, idx)
+        open_ids = _cst_open_lines(session, c, product_id, idx, links)
         if not open_ids:
             continue
         resolve_cst_candidate_sync(
@@ -866,6 +898,8 @@ def _ensure_product_alias(
             confidence="steward_approved",
         )
     )
+    # The session does not flush by itself: a later code of this apply must find this alias.
+    session.flush()
     return True, False
 
 

@@ -312,6 +312,60 @@ def test_identifiers_that_disagree_without_a_barcode_are_a_conflict_for_the_stew
     assert float(session.scalar(select(func.sum(FactCustomerSellthrough.units_sold)).where(FactCustomerSellthrough.customer_id == cid))) == 10.0
 
 
+def test_a_catalogue_gap_leaves_a_row_whose_confirmed_article_names_another_product(session: Session) -> None:
+    from app.services.imports.product_master_gap_resolve import apply_gap_resolve, preview_gap_resolve
+
+    a, b = _two_products(session)
+    cid = _customer(session, "N0111M-GAP-ARTICLE")
+    session.add(CustomerArticleAlias(customer_id=cid, article_no_normalized="art-2", product_id=b.id, status="confirmed"))
+    session.flush()
+    slots = {"PN": "raw_part_number_token", "Artikel": "raw_article_token", "Stuks": "units_sold",
+             "Voorraad": "reported_soh", "Verkoopdatum": "raw_period_ref"}
+    out = _upload(session, cid, _csv(list(slots), [[a.part_number, "ART-2", 7, 9, DAY]]), slots)
+    (line,) = _lines(session, out["import_job_id"])
+    candidate = session.scalar(
+        select(ImportEntityMappingCandidate.id).where(
+            ImportEntityMappingCandidate.import_job_id == line.import_job_id,
+            ImportEntityMappingCandidate.entity_type == "cst_product_token",
+        )
+    )
+    item = preview_gap_resolve(session, [], [candidate])["items"][0]
+    assert (item["product_id"], item["counts"]["cst_staging"]) == (a.id, 0)
+    result = apply_gap_resolve(session, tokens=[], candidate_ids=[candidate], confirm=True)
+    assert result["items"][0]["action"] == "skipped_no_lines"
+    session.refresh(line)
+    assert line.resolved_product_id is None
+
+
+@pytest.mark.parametrize("per_customer", [False, True])
+def test_the_automatic_recheck_leaves_out_codes_a_person_ignored(session: Session, monkeypatch, per_customer) -> None:
+    from contextlib import nullcontext
+
+    from app.api.v1.endpoints import cst_steward
+    from app.services.imports.cst_feed_customers import scoped_key
+
+    cid = _customer(session, "N0111M-RECHECK")
+    data = _csv(HEADER, [["N0111M-PN-A", None, None, 3, 20, DAY], ["N0111M-PN-B", None, None, 2, 5, DAY]])
+    job_id = _upload(session, cid, data, SLOTS)["import_job_id"]
+    ignored, waiting = _lines(session, job_id)
+    candidate = session.scalar(
+        select(ImportEntityMappingCandidate).where(
+            ImportEntityMappingCandidate.import_job_id == job_id,
+            ImportEntityMappingCandidate.normalized_key == "n0111m-pn-a",
+        )
+    )
+    candidate.status = "ignored"
+    if per_customer:  # a feed with a customer column keeps the decision per customer
+        ignored.raw_customer_token = "Shop 1"
+        candidate.normalized_key = scoped_key("Shop 1", "n0111m-pn-a")
+    session.flush()
+    _a, b = _two_products(session)
+    monkeypatch.setattr(cst_steward, "SessionLocal", lambda: nullcontext(session))
+    out = cst_steward.reresolve_job_residuals(job_id=job_id, apply=False, x_user_id=None)
+    assert (out["unresolved_before"], out["newly_resolved"]) == (1, 1)
+    assert [ignored.resolved_product_id, waiting.resolved_product_id] == [None, b.id]
+
+
 def test_a_product_whose_catalogue_barcode_differs_is_a_ready_suggestion_not_a_resolution(session: Session) -> None:
     """D-068 step 5: the barcode names nothing; the model names A, which holds another barcode."""
     from app.services.imports.cst_mapping_candidates import (
