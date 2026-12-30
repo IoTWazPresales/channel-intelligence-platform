@@ -19,6 +19,7 @@ from app.services.imports.distributor_sales_inventory import process_distributor
 from app.services.imports.import_job_background_metadata import persist_clear_background_task_metadata
 from app.services.imports.shipment_evidence_import import process_shipment_evidence_import
 from app.services.imports.historical_lineup import process_historical_lineup_import
+from app.services.imports.product_code_lookup import load_catalogue, product_id_for_code
 from app.storage.local import get_storage_backend
 
 logger = logging.getLogger(__name__)
@@ -153,7 +154,7 @@ def _process_inventory_sku_gate(db: Session, job: ImportJob, df: pd.DataFrame, m
         return 1
 
     sku_col = next(k for k, v in mapping.items() if v == "sku")
-    products = {p.sku.lower(): p for p in db.scalars(select(DimProduct)).all()}
+    catalogue = load_catalogue(db, job.tenant_id)
 
     for idx, row in df.iterrows():
         raw_sku = str(row.get(sku_col, "")).strip()
@@ -169,15 +170,15 @@ def _process_inventory_sku_gate(db: Session, job: ImportJob, df: pd.DataFrame, m
                 )
             )
             continue
-        match = products.get(raw_sku.lower())
-        if not match:
+        product_id, why = product_id_for_code(catalogue, raw_sku)
+        if product_id is None:
             db.add(
                 ImportRowResult(
                     job_id=job.id,
                     row_number=int(idx) + 1,
                     severity="error",
                     code="unmatched_product",
-                    message=f"No master match for SKU '{raw_sku}'",
+                    message=why,
                     raw_payload=row.where(pd.notnull(row), None).to_dict(),
                 )
             )

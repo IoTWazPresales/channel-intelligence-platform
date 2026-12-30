@@ -5,21 +5,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.dimensions import DimChannel, DimCustomer, DimProduct
-
-
-async def get_or_create_product(db: AsyncSession, sku: str) -> DimProduct:
-    sku = sku.strip()
-    if not sku:
-        raise ValueError("sku is required")
-    res = await db.execute(select(DimProduct).where(DimProduct.sku == sku))
-    row = res.scalar_one_or_none()
-    if row:
-        return row
-    row = DimProduct(sku=sku, name=f"Imported — {sku}")
-    db.add(row)
-    await db.flush()
-    return row
+from app.models.dimensions import DimChannel, DimCustomer
 
 
 async def get_or_create_customer(db: AsyncSession, code: str) -> DimCustomer:

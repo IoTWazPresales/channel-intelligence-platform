@@ -13,6 +13,7 @@ import secrets
 from datetime import date
 
 import pytest
+from app.core.tenant_scope import request_tenant_id
 from app.models.commercial_lineup import CommercialLineupCase, CommercialLineupLine
 from app.models.customer_report_config import CustomerReportConfig
 from app.models.dimensions import DimCustomer, DimProduct
@@ -91,7 +92,9 @@ async def test_bulk_upsert_writes_reporting_rows_and_refuses_the_rest_with_a_rea
         {"customer_code": c.code, "sku": product.sku, "period_start": "2026-10-01"}
         for c in (reporting, silent, no_config)
     ]
+    token = request_tenant_id.set(product.tenant_id)
     out = await bulk_upsert_lineup_items(session, rows, replace_matching=False)
+    request_tenant_id.reset(token)
     assert (out["inserted"], out["refused"], out["errors"]) == (1, 2, 0)
     refused = [r for r in out["results"] if r["status"] == "refused"]
     assert {r["reason"] for r in refused} == {"customer_not_reporting"}

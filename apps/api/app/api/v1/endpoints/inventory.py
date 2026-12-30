@@ -11,8 +11,9 @@ from app.core.security import get_optional_current_user
 from app.core.tenant_scope import tenant_id_from_user, where_tenant
 from app.models.dimensions import DimCustomer, DimProduct
 from app.models.facts import FactInventoryCustomer
-from app.services.facts_upsert import get_or_create_customer, get_or_create_product
+from app.services.facts_upsert import get_or_create_customer
 from app.services.grid_fields import fact_row_dict
+from app.services.imports.product_code_lookup import load_catalogue_async, product_id_for_code
 
 router = APIRouter()
 
@@ -90,10 +91,14 @@ async def create_inventory_customer(
 ):
     try:
         as_of = _parse_iso_date(row.as_of_date)
-        prod = await get_or_create_product(db, row.sku)
+        product_id, why = product_id_for_code(
+            await load_catalogue_async(db, tenant_id_from_user(user)), row.sku, as_of=as_of
+        )
+        if why:
+            raise ValueError(why)
         cust = await get_or_create_customer(db, row.customer_code)
         inv = FactInventoryCustomer(
-            product_id=prod.id,
+            product_id=product_id,
             customer_id=cust.id,
             as_of_date=as_of,
             on_hand_units=row.on_hand_units,
@@ -113,13 +118,16 @@ async def bulk_create_inventory_customer(body: InventoryCustomerBulkBody, db: As
     if len(body.rows) > 5000:
         raise HTTPException(status_code=400, detail="Too many rows (max 5000)")
     n = 0
+    catalogue = await load_catalogue_async(db)
     for row in body.rows:
         try:
             as_of = _parse_iso_date(row.as_of_date)
-            prod = await get_or_create_product(db, row.sku)
+            product_id, why = product_id_for_code(catalogue, row.sku, as_of=as_of)
+            if why:
+                raise ValueError(f"Row {n + 1}: {why}")
             cust = await get_or_create_customer(db, row.customer_code)
             inv = FactInventoryCustomer(
-                product_id=prod.id,
+                product_id=product_id,
                 customer_id=cust.id,
                 as_of_date=as_of,
                 on_hand_units=row.on_hand_units,

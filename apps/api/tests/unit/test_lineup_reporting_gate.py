@@ -128,6 +128,13 @@ def _bulk(monkeypatch, reporting: set[int], rows: list[dict[str, Any]]) -> tuple
 
     monkeypatch.setattr(bulk_mod, "reporting_customer_ids", fake_reporting)
     db = _FakeBulkDb()
+
+    async def catalogue(_db: Any) -> Any:
+        from tests.test_product_resolution_d068 import _index, _row as product
+
+        return _index([product(p.id, sku=p.sku) for p in db.products])
+
+    monkeypatch.setattr(bulk_mod, "load_catalogue_async", catalogue)
     out = asyncio.run(bulk_mod.bulk_upsert_lineup_items(db, rows, replace_matching=False))  # type: ignore[arg-type]
     return out, db
 

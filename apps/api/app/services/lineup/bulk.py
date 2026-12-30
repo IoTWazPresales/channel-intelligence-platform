@@ -8,8 +8,9 @@ from typing import Any
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.dimensions import DimChannel, DimCustomer, DimProduct
+from app.models.dimensions import DimChannel, DimCustomer
 from app.models.lineup import FactLineupPlanItem
+from app.services.imports.product_code_lookup import load_catalogue_async, product_id_for_code
 from app.services.lineup.new_customer_proposal import reporting_customer_ids
 from app.services.lineup.reporting_gate import REASON_NOT_REPORTING, REFUSAL_MESSAGE
 
@@ -89,8 +90,7 @@ async def bulk_upsert_lineup_items(
     ch_res = await db.execute(select(DimChannel))
     channels = {c.code.strip().lower(): c for c in ch_res.scalars().all()}
 
-    prod_res = await db.execute(select(DimProduct))
-    products_by_sku = {p.sku.strip().lower(): p for p in prod_res.scalars().all()}
+    catalogue = await load_catalogue_async(db)
 
     # One reporting-only rule for every line-up write from a file (Warren 2026-11-19).
     reporting_ids = await reporting_customer_ids(db)
@@ -118,9 +118,9 @@ async def bulk_upsert_lineup_items(
         cust = customers.get(cc.lower()) if cc else None
         if cc and not cust:
             errs.append(f"Unknown customer_code {cc!r}")
-        prod = products_by_sku.get(sku.lower()) if sku else None
-        if sku and not prod:
-            errs.append(f"Unknown sku {sku!r}")
+        product_id, why = product_id_for_code(catalogue, sku, as_of=period_start) if sku else (None, None)
+        if why:
+            errs.append(why)
 
         ch_code = str(raw.get("channel_code") or "").strip()
         channel_id: int | None = None
@@ -135,18 +135,14 @@ async def bulk_upsert_lineup_items(
         succ_id: int | None = None
         pred_sku = str(raw.get("predecessor_sku") or "").strip()
         if pred_sku:
-            p = products_by_sku.get(pred_sku.lower())
-            if not p:
-                errs.append(f"Unknown predecessor_sku {pred_sku!r}")
-            else:
-                pred_id = p.id
+            pred_id, why = product_id_for_code(catalogue, pred_sku)
+            if why:
+                errs.append(f"predecessor_sku: {why}")
         succ_sku = str(raw.get("successor_sku") or "").strip()
         if succ_sku:
-            p = products_by_sku.get(succ_sku.lower())
-            if not p:
-                errs.append(f"Unknown successor_sku {succ_sku!r}")
-            else:
-                succ_id = p.id
+            succ_id, why = product_id_for_code(catalogue, succ_sku)
+            if why:
+                errs.append(f"successor_sku: {why}")
 
         st_raw = str(raw.get("approval_status") or "draft").strip() or "draft"
         if st_raw not in _LINEUP_APPROVAL:
@@ -175,7 +171,7 @@ async def bulk_upsert_lineup_items(
             results.append({"row_index": row_index, "status": "error", "errors": errs})
             continue
 
-        assert cust is not None and prod is not None and period_start is not None
+        assert cust is not None and product_id is not None and period_start is not None
         if int(cust.id) not in reporting_ids:
             refused += 1
             results.append(
@@ -193,7 +189,7 @@ async def bulk_upsert_lineup_items(
             customer_id=cust.id,
             channel_id=channel_id,
             period_start=period_start,
-            product_id=prod.id,
+            product_id=product_id,
         )
 
         period_label = raw.get("period_label")
@@ -214,7 +210,7 @@ async def bulk_upsert_lineup_items(
                 channel_id=channel_id,
                 period_start=period_start,
                 period_label=period_label_s,
-                product_id=prod.id,
+                product_id=product_id,
                 predecessor_product_id=pred_id,
                 successor_product_id=succ_id,
                 current_range_summary=crs_s,
