@@ -1545,4 +1545,9 @@ describe('line-up issues: a part number that decided over the model name', () =>
       'Matched on the part number. The model name points to another product. missing_quantity'
     );
   });
+
+  it('shows every note of the product match, not only this one', () => {
+    const note = 'The product is retired or outside its catalogue dates.';
+    expect(lineupIssuesCell({ ...line, diagnostic_codes: [], product_match_note: note })).toBe(note);
+  });
 });
