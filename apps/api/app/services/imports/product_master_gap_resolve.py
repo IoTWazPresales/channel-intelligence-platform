@@ -589,6 +589,7 @@ def apply_gap_resolve(
         items.extend(preview_gap_resolve(session, [], candidate_ids=list(candidate_ids), **scope)["items"])
     applied: list[dict[str, Any]] = []
     total = len(items)
+    open_shipments: list[EvidenceRow] | None = None
 
     for i, item in enumerate(items):
         if on_progress:
@@ -608,7 +609,9 @@ def apply_gap_resolve(
             ship_u = claim_u = cst_u = 0
             dsi_u = _repoint_dsi_staging(session, tok, pid, candidate_ids=only, tenant_id=tenant_id)
         else:
-            ship_u = _repoint_shipment(session, tok, pid, **scope)
+            if open_shipments is None:
+                open_shipments = _unresolved_shipment_rows(session, tenant_id=tenant_id)
+            ship_u = _repoint_shipment(session, tok, pid, lines=open_shipments, **scope)
             dsi_u = _repoint_dsi_staging(session, tok, pid, tenant_id=tenant_id)
             claim_u = _repoint_cpor_claims(session, tok, pid, **scope)
             cst_u = _repoint_cst_staging(session, tok, pid, actor=actor, **scope)
@@ -667,14 +670,19 @@ def _repoint_shipment(
     *,
     idx: ProductResolutionIndex | None = None,
     tenant_id: str | None = None,
+    lines: list[EvidenceRow] | None = None,
 ) -> int:
-    lines = _unresolved_shipment_rows(session, tenant_id=tenant_id)
+    """``lines``: the open lines, loaded once for several tokens. Lines matched here are taken out."""
+    if lines is None:
+        lines = _unresolved_shipment_rows(session, tenant_id=tenant_id)
     ids: list[int] = []
     for line in lines:
         if _line_token_match(line, tok) and _shipment_line_names(idx, line, tok, product_id):
             ids.append(int(line.id))
     if not ids:
         return 0
+    matched = set(ids)
+    lines[:] = [line for line in lines if int(line.id) not in matched]
     session.execute(
         update(ShipmentEvidenceLine)
         .where(ShipmentEvidenceLine.id.in_(ids))
