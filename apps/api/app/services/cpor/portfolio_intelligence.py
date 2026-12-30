@@ -1,7 +1,8 @@
 """CPOR portfolio intelligence (A2-U1) — A2-01 / A2-02 / A2-06.
 
 Compute and aggregate in USD; ZAR is summed from each line's own totals (per-case FX).
-Voided / zero-estimate lines excluded (same rule as pivot).
+Voided / zero-estimate lines excluded (same rule as pivot). Support below zero counts as zero, and the
+units of such a line stay in the averages, as those of a line made in CIP with support 0 do.
 Claim rate (A2-03) is intentionally absent — see COMMERCIAL_SEMANTICS non-computable register.
 """
 
@@ -23,16 +24,12 @@ from app.services.cpor.evidence_basis import (
     evidence_basis_counts,
     load_evidence_basis_by_case,
 )
-from app.services.cpor.pivot import _line_ttl_support_usd, is_voided_line
-
-
-def _line_ttl_support_zar(line: CporCaseLine) -> float | None:
-    if line.ttl_support is None:
-        return None
-    try:
-        return float(line.ttl_support)
-    except (TypeError, ValueError):
-        return None
+from app.services.cpor.pivot import (
+    claims_back_by_tenant,
+    counted_support,
+    counted_ttl_support_usd,
+    is_voided_line,
+)
 
 
 def build_portfolio_intelligence(
@@ -144,8 +141,10 @@ def build_portfolio_intelligence(
 
     basis_by = load_evidence_basis_by_case(session, cases)
     mix = evidence_basis_counts(basis_by)
+    claims_back_of = claims_back_by_tenant()
 
     for case in cases:
+        claims_back = claims_back_of(getattr(case, "tenant_id", None))
         promo = (case.promotion_type or "").strip() or "(unknown)"
         is_claim = basis_by.get(int(case.id)) == CLAIM_EVIDENCED
         for line in lines_by_case[int(case.id)]:
@@ -160,8 +159,9 @@ def build_portfolio_intelligence(
                 lines_excluded_voided += 1
                 continue
 
-            usd = _line_ttl_support_usd(line)
-            zar = _line_ttl_support_zar(line)
+            usd = counted_ttl_support_usd(line, claims_back=claims_back)
+            local = counted_support(line, "ttl_support", claims_back=claims_back)
+            zar = None if local is None else float(local)
             usd_v = float(usd) if usd is not None else 0.0
             zar_v = float(zar) if zar is not None else 0.0
             res = float(line.result_qty) if line.result_qty is not None else 0.0

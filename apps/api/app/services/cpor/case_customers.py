@@ -20,6 +20,14 @@ from app.db.case_line_scope import case_has_customer
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer
 from app.services.commercial_planner.quarter_values import quarter_of
+from app.services.cpor.pivot import (
+    SUPPORT_FIGURES,
+    claims_back_by_tenant,
+    counted_support,
+    counted_support_sql,
+    no_support_due,
+    no_support_due_sql,
+)
 
 SHARED_CASE_MESSAGE = (
     "This case has lines of more than one customer. {what} would show each customer the other's lines."
@@ -60,16 +68,36 @@ def case_customer_ids(case: Any, lines: Iterable[Any]) -> list[int]:
 _SUMS = ("estimate_qty", "result_qty", "ttl_support", "ttl_support_usd", "ttl_result")
 
 
-def _shares_of(lines: Iterable[Any]) -> list[tuple[Any, ...]]:
+def _total(values: Iterable[Any]) -> Any:
+    known = [v for v in values if v is not None]
+    return sum(known) if known else None
+
+
+def _shares_of(lines: Iterable[Any], tenant_of: dict[int, str | None]) -> list[tuple[Any, ...]]:
     """The same rows as the query below, from lines that are already loaded."""
     groups: dict[tuple[int, int], list[Any]] = defaultdict(list)
     for line in lines:
         if line.voided_at is None:
             groups[(int(line.case_id), int(line.customer_id))].append(line)
-    return [
-        (*key, len(group), *(sum(v) if (v := [x for x in (getattr(ln, f) for ln in group) if x is not None]) else None for f in _SUMS))
-        for key, group in groups.items()
-    ]
+    claims_back_of = claims_back_by_tenant()
+    rows = []
+    for (case_id, customer_id), group in groups.items():
+        back = claims_back_of(tenant_of.get(case_id))
+        none_due = [ln for ln in group if no_support_due(ln, claims_back=back)]
+        rows.append(
+            (
+                case_id,
+                customer_id,
+                len(group),
+                *(
+                    _total(counted_support(ln, f, claims_back=back) if f in SUPPORT_FIGURES else getattr(ln, f) for ln in group)
+                    for f in _SUMS
+                ),
+                len(none_due),
+                _total(ln.ttl_support for ln in none_due),
+            )
+        )
+    return rows
 
 
 def load_case_customers(
@@ -78,20 +106,22 @@ def load_case_customers(
     """Per case: each customer with its share of the case. The shares add up to the case.
 
     A case with no line yet gives its own customer with nothing on it. ``lines``: all lines of the
-    cases, when the caller has them already.
+    cases, when the caller has them already. Support below zero counts as zero (``pivot.py``);
+    ``no_support_due_lines`` and ``no_support_due_calculated`` say how many lines and what was calculated.
     """
     if not cases:
         return {}
-    rows = _shares_of(lines) if lines is not None else session.execute(
+    none_due = no_support_due_sql(CporCaseLine)
+    rows = _shares_of(lines, {int(c.id): c.tenant_id for c in cases}) if lines is not None else session.execute(
         select(
             CporCaseLine.case_id,
             CporCaseLine.customer_id,
             func.count(CporCaseLine.id),
             func.sum(CporCaseLine.estimate_qty),
             func.sum(CporCaseLine.result_qty),
-            func.sum(CporCaseLine.ttl_support),
-            func.sum(CporCaseLine.ttl_support_usd),
-            func.sum(CporCaseLine.ttl_result),
+            *(func.sum(counted_support_sql(CporCaseLine, f)) for f in ("ttl_support", "ttl_support_usd", "ttl_result")),
+            func.count(CporCaseLine.id).filter(none_due),
+            func.sum(CporCaseLine.ttl_support).filter(none_due),
         )
         .where(CporCaseLine.case_id.in_([int(c.id) for c in cases]))
         .group_by(CporCaseLine.case_id, CporCaseLine.customer_id)
@@ -108,7 +138,7 @@ def load_case_customers(
     }
     out: dict[int, list[dict[str, Any]]] = {}
     for case in cases:
-        own = by_case.get(int(case.id)) or [(case.id, case.customer_id, 0, None, None, None, None, None)]
+        own = by_case.get(int(case.id)) or [(case.id, case.customer_id, 0, None, None, None, None, None, 0, None)]
         own.sort(key=lambda r: (int(r[1]) != int(case.customer_id), (names.get(int(r[1])) or ("", ""))[1] or ""))
         out[int(case.id)] = [
             {
@@ -121,8 +151,10 @@ def load_case_customers(
                 "ttl_support_zar": _float(support),
                 "ttl_support_usd": _float(support_usd),
                 "ttl_result": _float(result_amount),
+                "no_support_due_lines": int(none_due_lines),
+                "no_support_due_calculated": _float(calculated),
             }
-            for _case, cid, n, planned, result, support, support_usd, result_amount in own
+            for _case, cid, n, planned, result, support, support_usd, result_amount, none_due_lines, calculated in own
         ]
     return out
 

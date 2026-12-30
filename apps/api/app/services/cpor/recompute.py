@@ -6,6 +6,7 @@ Writes dealer_price / support_unit / ttl_support / support_usd / ttl_support_usd
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
@@ -15,6 +16,7 @@ from app.models.cpor import CporCase, CporCaseEvent, CporCaseLine
 from app.services.cpor.config import STORAGE_QUANTIZE
 from app.services.cpor.line_file_values import line_rate, not_in_file_flags
 from app.services.cpor.waterfall import (
+    compute_dealer_price,
     compute_line_waterfall,
     compute_support_usd,
     compute_ttl_result,
@@ -27,11 +29,25 @@ from app.services.cpor.waterfall import (
 def _q(value) -> float | None:
     if value is None:
         return None
-    return float(quantize_money(value, STORAGE_QUANTIZE))
+    return float(quantize_money(Decimal(str(value)), STORAGE_QUANTIZE))  # a kept figure can be a float
+
+
+def _calculated_below_zero(line: CporCaseLine, channel: str) -> bool:
+    """New inputs on a line with support below zero. The new dealer price and, when the cost is still
+    lower, the new figure below zero go on the line. False: support is due now, use the waterfall."""
+    if line.cost_basis is None:
+        return False
+    price = compute_dealer_price(line.srp, line.vat_rate, line.dealer_margin_pct, channel=channel)
+    raw = Decimal(str(line.cost_basis)) - price
+    if raw >= 0:
+        return False
+    line.dealer_price, line.support_unit = _q(price), _q(raw)
+    return True
 
 
 def _from_file_support(line: CporCaseLine, rate: Any, flags: list[str]) -> dict[str, Any]:
-    """An imported line whose file gave no SRP or margin has no waterfall. The file's dealer price
+    """An imported line whose file gave no SRP or margin has no waterfall, and one with support below
+    zero would lose that figure in it, as the waterfall stops at zero. The file's dealer price
     and support per unit stay; only the totals follow the quantities. Without a support per unit
     every stored figure stays."""
     out = {
@@ -68,15 +84,25 @@ def recompute_case_line(
     case: CporCase | None = None,
     actor: str | None = None,
     write_event: bool = False,
+    inputs_changed: bool = False,
 ) -> dict[str, Any]:
-    """Recompute one line from stored inputs. Returns values + flags (FLAG ≠ BLOCK)."""
+    """Recompute one line from stored inputs. Returns values + flags (FLAG ≠ BLOCK).
+
+    Stored support per unit below zero stays: only its totals follow the quantities and the rate. It
+    counts as zero where it is used (``pivot.py``). ``inputs_changed``: a person changed the price,
+    margin, VAT or cost, so it is calculated again and stays visible when it is still below zero.
+    """
     case = case or session.get(CporCase, line.case_id)
     if case is None:
         raise ValueError(f"cpor_case id={line.case_id} not found for line id={line.id}")
 
     rate = line_rate(line, case.roe_snapshot)
     missing = not_in_file_flags(line)
-    if missing:
+    below_zero = line.support_unit is not None and float(line.support_unit) < 0
+    if below_zero and inputs_changed and not missing:
+        below_zero = _calculated_below_zero(line, case.channel or "reseller")
+    keep = bool(missing) or below_zero
+    if keep:
         result = _from_file_support(line, rate, missing)
     else:
         result = compute_line_waterfall(
@@ -94,7 +120,7 @@ def recompute_case_line(
     line.dealer_price = _q(result["dealer_price"])
     changed["dealer_price"] = line.dealer_price
 
-    if result["support_unit"] is None and not missing:
+    if result["support_unit"] is None and not keep:
         line.support_unit = None
         line.ttl_support = None
         line.support_usd = None

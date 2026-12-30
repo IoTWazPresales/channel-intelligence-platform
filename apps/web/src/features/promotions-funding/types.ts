@@ -1,5 +1,7 @@
 import type { SettleReadiness } from '@/features/cpor/fxDisplay';
 
+import type { SupportRuleFields } from './noSupportDue';
+
 /** One customer's part of a case. The parts add up to the case. */
 export type CaseCustomerShare = {
   customer_id: number;
@@ -11,6 +13,8 @@ export type CaseCustomerShare = {
   ttl_support_zar: number | null;
   ttl_support_usd: number | null;
   ttl_result: number | null;
+  no_support_due_lines?: number;
+  no_support_due_calculated?: number | null;
 };
 
 export type CporCaseListRow = {
@@ -50,6 +54,9 @@ export type CporCaseListRow = {
   settle_readiness?: SettleReadiness;
   outstanding_amount?: number | null;
   owed_amount?: number | null;
+  /** Lines with support below zero: they count as 0. The second is what was calculated for them. */
+  no_support_due_lines?: number;
+  no_support_due_calculated?: number | null;
   paid_amount_sum?: number | null;
   payment_evidence_count?: number;
   last_claim_sale_date?: string | null;
@@ -71,7 +78,7 @@ export type CporCasesPage = {
   evidence_basis_counts?: Partial<Record<'claim_evidenced' | 'source_attested' | 'none', number>>;
 };
 
-export type CporCaseLine = {
+export type CporCaseLine = SupportRuleFields & {
   id: number;
   customer_id?: number;
   customer_name?: string | null;
@@ -138,6 +145,8 @@ export type CporCaseDetail = {
   flags: string[];
   ttl_support_zar: number | null;
   ttl_support_usd: number | null;
+  no_support_due_lines?: number;
+  no_support_due_calculated?: number | null;
   created_by?: string | null;
   evidence_basis?: 'claim_evidenced' | 'source_attested' | 'none' | null;
   intelligence_exclude?: boolean;

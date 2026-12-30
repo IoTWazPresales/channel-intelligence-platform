@@ -24,6 +24,8 @@ from app.services.cpor.line_window import (
     effective_line_window,
     line_window_info,
 )
+from app.services.commercial_tenant_profile import claims_back_negative_support
+from app.services.cpor.pivot import support_fields
 from app.services.cpor.recompute import recompute_case_line
 from app.services.cpor.settle_readiness import build_settle_readiness, count_open_assumptions_from_line_flags
 from app.services.cpor.settlement_desk import (
@@ -31,7 +33,6 @@ from app.services.cpor.settlement_desk import (
     cip_amount_product_grain,
     classify_corroboration,
     customer_amount_line_grain,
-    line_amount,
 )
 from app.services.cpor.waterfall import compute_ttl_result
 
@@ -309,6 +310,7 @@ def build_settlement_consolidation(session: Session, case_id: int) -> dict[str, 
     has_customer_report = len(claims) > 0
     cst_by_customer: dict[tuple[int, int], float] = units["cst_by_customer"]
 
+    claims_back = claims_back_negative_support(getattr(case, "tenant_id", None))
     items: list[dict[str, Any]] = []
     for line in lines:
         estimate = float(line.estimate_qty or 0)
@@ -375,6 +377,8 @@ def build_settlement_consolidation(session: Session, case_id: int) -> dict[str, 
                 "ttl_result_usd": float(line.ttl_result_usd)
                 if line.ttl_result_usd is not None
                 else None,
+                # The amounts below use what a line counts for; the figures above are as stored.
+                **support_fields(line, claims_back=claims_back),
                 "flags": line_flags,
             }
         )
@@ -397,11 +401,7 @@ def build_settlement_consolidation(session: Session, case_id: int) -> dict[str, 
     customer_amount = customer_amount_line_grain(items)
     matched = [row for row in items if row["corroboration"] == "match"]
     open_lines = [row for row in items if row["corroboration"] != "match"]
-    credit_amount = 0.0
-    for row in matched:
-        amt = line_amount(row.get("customer_qty"), row.get("support_unit"))
-        if amt is not None:
-            credit_amount += amt
+    credit_amount = customer_amount_line_grain(matched) or 0.0
     agreed_amount = customer_amount if case.status == "settled" else None
 
     return {

@@ -10,8 +10,10 @@ CPOR (``services/cpor/portfolio_intelligence.py`` and ``services/cpor/pivot.py``
 - lines: ``is_voided_line`` leaves out a line with ``voided_at``, and one whose remark carries ``[voided]`` or
   ``[split into layers]`` (its second clause is implied by the first and by the next rule), and
   the portfolio service leaves out a line whose ``float(estimate_qty or 0) <= 0``;
-- support USD per line: ``_line_ttl_support_usd`` = stored ``ttl_support_usd``, else
-  ``support_usd * estimate_qty`` when the estimate is not zero, else nothing.
+- support USD per line: ``counted_ttl_support_usd`` = stored ``ttl_support_usd``, else
+  ``support_usd * estimate_qty`` when the estimate is not zero, else nothing;
+- support ZAR per line: stored ``ttl_support``;
+- both count support below zero as zero, by the one rule in ``pivot.py``.
 
 ``tests/test_query_model_rules.py`` checks the SQL against those Python functions row by row.
 """
@@ -59,14 +61,15 @@ def cpor_portfolio_lines(aliases: dict[str, Any]) -> list[ColumnElement[bool]]:
 
 
 def cpor_line_support_usd(aliases: dict[str, Any]) -> ColumnElement[Any]:
-    line_t = aliases["__base__"]
-    return func.coalesce(
-        line_t.c.ttl_support_usd,
-        case(
-            (line_t.c.estimate_qty != 0, line_t.c.support_usd * line_t.c.estimate_qty),
-            else_=None,
-        ),
-    )
+    from app.services.cpor.pivot import counted_ttl_support_usd_sql
+
+    return counted_ttl_support_usd_sql(aliases["__base__"], tenant=aliases["case"].c.tenant_id)
+
+
+def cpor_line_support_zar(aliases: dict[str, Any]) -> ColumnElement[Any]:
+    from app.services.cpor.pivot import counted_support_sql
+
+    return counted_support_sql(aliases["__base__"], "ttl_support", tenant=aliases["case"].c.tenant_id)
 
 
 OPEN_MEASURE_RULES = frozenset({"shipment_open_quantity", "shipment_open_line"})
@@ -122,6 +125,7 @@ MODEL_RULES = {
 }
 MEASURE_RULES = {
     "cpor_line_support_usd": cpor_line_support_usd,
+    "cpor_line_support_zar": cpor_line_support_zar,
     "shipment_open_quantity": shipment_open_quantity,
     "shipment_open_line": shipment_open_line,
 }

@@ -8,6 +8,7 @@ import { useMemo } from 'react';
 import { EnterpriseDataGrid } from '@/components/EnterpriseDataGrid';
 import { ModuleDataSection } from '@/components/ModuleDataSection';
 import { apiGet } from '@/lib/api';
+import { NO_SUPPORT_DUE } from '@/features/promotions-funding/noSupportDue';
 
 type PayRow = {
   id: number;
@@ -47,6 +48,8 @@ type PaymentRecon = {
   paid_amount: number | null;
   outstanding_amount: number | null;
   owed_amount_file: number | null;
+  no_support_due_lines?: number;
+  no_support_due_calculated?: number | null;
   paid_other_currency_amount: number | null;
   paid_other_currencies: string[];
   last_payment_date: string | null;
@@ -188,6 +191,14 @@ export function CporPaymentEvidencePanel({ caseId }: { caseId: number }) {
               label={`Owed ${money(recon.owed_amount)} ${recon.currency_code}`}
               data-testid="cpor-recon-owed"
             />
+            {recon.no_support_due_lines ? (
+              <Chip
+                size="small"
+                variant="outlined"
+                label={`${NO_SUPPORT_DUE} on ${recon.no_support_due_lines} ${recon.no_support_due_lines === 1 ? 'line' : 'lines'} (calculated ${money(recon.no_support_due_calculated)})`}
+                data-testid="cpor-recon-no-support-due"
+              />
+            ) : null}
             <Chip
               size="small"
               color="info"

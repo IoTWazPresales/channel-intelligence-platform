@@ -44,6 +44,7 @@ NULL_KEYS = frozenset({"unassigned", "exclude_when_grouped"})
 KNOWN_RULES = frozenset({"cpor_portfolio_lines", "lineup_current_cases", "shipment_live_lines"})
 KNOWN_MEASURE_RULES = frozenset({
     "cpor_line_support_usd",
+    "cpor_line_support_zar",
     "shipment_open_quantity",
     "shipment_open_line",
 })

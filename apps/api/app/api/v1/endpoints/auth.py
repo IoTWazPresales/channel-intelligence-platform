@@ -600,6 +600,7 @@ class TenantCommercialProfileUpdate(BaseModel):
     cpor_promotion_types: list[str] | None = None
     cpor_channels: list[str] | None = None
     cpor_stock_promote_type: str | None = None
+    claim_back_negative_support: str | None = None
 
 
 class BusinessCalendarPreviewRequest(BaseModel):

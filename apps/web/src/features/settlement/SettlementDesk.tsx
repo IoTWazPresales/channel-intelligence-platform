@@ -719,6 +719,7 @@ export function SettlementDesk({
                     ? '—'
                     : moneyDual(selected.supportUnit, 'desk-line-support')
                 }
+                caption={selected.supportNote ?? undefined}
                 compact
               />
             </HeadlineStrip>

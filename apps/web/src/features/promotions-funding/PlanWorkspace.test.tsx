@@ -228,6 +228,39 @@ describe('PlanWorkspace approve / FX (N-0044, ported from CporCaseWorkspace)', (
     await waitFor(() => expect(screen.getAllByText('Not in file').length).toBeGreaterThanOrEqual(2));
   });
 
+  it('shows a line with no support due as 0 with the calculated figure beside it', async () => {
+    detail = {
+      ...baseCase,
+      lines: [
+        {
+          id: 9,
+          product_id: 1,
+          product_sku: 'SKU-9',
+          product_name: 'Monitor',
+          distributor_id: null,
+          pod_quarter: '26Q4',
+          srp: 100,
+          vat_rate: 0.15,
+          dealer_margin_pct: 0.1,
+          margin_source: 'historical_import',
+          cost_basis: 50,
+          cost_source: 'historical_import',
+          estimate_qty: 4,
+          dealer_price: 60,
+          support_unit: -10,
+          ttl_support: -40,
+          counted: { support_unit: 0, ttl_support: 0 },
+          no_support_due: true,
+          flags: ['no_distributor'],
+        },
+      ],
+    };
+    renderWorkspace();
+    fireEvent.click(await screen.findByRole('button', { name: /SKU-9/ }));
+    expect(await screen.findByText(/^4 units · No support due \(calculated .*40/)).toBeInTheDocument();
+    expect(screen.getByText(/this line counts as 0/)).toBeInTheDocument();
+  });
+
   it('labels the run-rate figure and hides unused history on the line drawer', async () => {
     detail = {
       ...baseCase,

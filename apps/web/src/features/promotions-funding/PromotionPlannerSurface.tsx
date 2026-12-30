@@ -116,6 +116,7 @@ import { HeadlineFigure, HeadlineStrip } from '@/features/workbench-ui/HeadlineF
 import { LifecycleRail } from '@/features/workbench-ui/LifecycleRail';
 import { Panel } from '@/features/workbench-ui/Panel';
 import { ScopeBar, StatusChip } from '@/features/workbench-ui/controls';
+import { caseSupportNote } from '@/features/promotions-funding/noSupportDue';
 
 type CustomerPick = { id: number; customer_code: string; customer_name: string };
 type PromoTypes = { promotion_types: string[] };
@@ -1170,7 +1171,8 @@ function PlanGrid({ rows, onOpen }: { rows: CporCaseListRow[]; onOpen: (id: numb
             roeSnapshot: p.data?.roe_snapshot,
             missingRoe: Boolean(p.data?.missing_roe) || p.data?.fx_booked === false,
           });
-          return `${dual.local} · ${dual.usdLine}`;
+          const note = p.data ? caseSupportNote(p.data, p.data.currency_code) : null;
+          return [dual.local, dual.usdLine, note].filter(Boolean).join(' · ');
         },
       },
       {

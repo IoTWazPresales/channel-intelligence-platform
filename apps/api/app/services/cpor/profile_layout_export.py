@@ -2,7 +2,9 @@
 
 The frozen 32-column workbook stays in ``export_xlsx``. This module reads the
 profile the historical import already stores and writes those headers back.
-It does not parse or apply a historical workbook.
+It does not parse or apply a historical workbook. Every figure is the stored one, also support below
+zero (``pivot.py``): the layout has no place to mark it, and a file that comes back through the import
+must give the line it came from.
 """
 
 from __future__ import annotations

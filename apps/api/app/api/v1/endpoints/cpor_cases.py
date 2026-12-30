@@ -19,7 +19,7 @@ from app.db.session_sync import SessionLocal
 from app.models.cpor import CporCase, CporCaseEvent, CporCaseLine, CporClaimEvidenceLine
 from app.models.customer_report_config import CustomerReportConfig
 from app.models.dimensions import DimCustomer, DimProduct
-from app.services.commercial_tenant_profile import tenant_currency_code
+from app.services.commercial_tenant_profile import claims_back_negative_support, tenant_currency_code
 from app.services.customer_reporting import reporting_customer_clauses
 from app.services.cpor.case_supersession import (
     preview_case_supersession,
@@ -74,7 +74,7 @@ from app.services.cpor.line_void import (
     void_line,
 )
 from app.services.cpor.line_window import default_line_window, follow_case_window
-from app.services.cpor.pivot import build_case_pivot
+from app.services.cpor.pivot import build_case_pivot, support_fields
 from app.services.cpor.norms_and_comparable import build_comparable_cases, build_support_norms
 from app.services.cpor.promo_plan_builder import (
     apply_cip_quantities,
@@ -258,8 +258,13 @@ def _line_flags(line: CporCaseLine) -> list[str]:
 
 
 def _line_json(
-    line: CporCaseLine, product: DimProduct | None = None, customer_name: str | None = None
+    line: CporCaseLine,
+    product: DimProduct | None = None,
+    customer_name: str | None = None,
+    *,
+    claims_back: bool,
 ) -> dict[str, Any]:
+    """The support figures are as stored; ``counted`` beside them is what the line counts for."""
     flags = _line_flags(line)
     line_ws = getattr(line, "window_start", None)
     line_we = getattr(line, "window_end", None)
@@ -297,14 +302,17 @@ def _line_json(
         "result_qty": float(line.result_qty) if line.result_qty is not None else None,
         "ttl_result": float(line.ttl_result) if line.ttl_result is not None else None,
         "ttl_result_usd": float(line.ttl_result_usd) if line.ttl_result_usd is not None else None,
+        **support_fields(line, claims_back=claims_back),
         "remark": line.remark,
         "flags": flags,
     }
 
 
-def _voided_line_json(line: CporCaseLine, product: DimProduct | None, customer_name: str | None) -> dict[str, Any]:
+def _voided_line_json(
+    line: CporCaseLine, product: DimProduct | None, customer_name: str | None, *, claims_back: bool
+) -> dict[str, Any]:
     return {
-        **_line_json(line, product, customer_name),
+        **_line_json(line, product, customer_name, claims_back=claims_back),
         "voided_at": line.voided_at.isoformat() if line.voided_at else None,
         "voided_by": line.voided_by,
         "void_reason": line.void_reason,
@@ -338,14 +346,15 @@ def _case_json(
     ttl_zar = None
     ttl_usd = None
     if lines:
-        zar_vals = [l["ttl_support"] for l in lines if l.get("ttl_support") is not None]
+        counted = [l["counted"] for l in lines]
+        zar_vals = [c["ttl_support"] for c in counted if c["ttl_support"] is not None]
         # Prefer stored ttl_support_usd (recompute); fall back to support_usd * estimate_qty.
         line_usd = []
-        for l in lines:
-            if l.get("ttl_support_usd") is not None:
-                line_usd.append(float(l["ttl_support_usd"]))
-            elif l.get("support_usd") is not None and l.get("estimate_qty") is not None:
-                line_usd.append(float(l["support_usd"]) * float(l["estimate_qty"]))
+        for l, c in zip(lines, counted):
+            if c["ttl_support_usd"] is not None:
+                line_usd.append(c["ttl_support_usd"])
+            elif l.get("ttl_support_usd") is None and c["support_usd"] is not None and l.get("estimate_qty") is not None:
+                line_usd.append(c["support_usd"] * float(l["estimate_qty"]))
         ttl_zar = sum(zar_vals) if zar_vals else None
         ttl_usd = sum(line_usd) if line_usd else None
     out: dict[str, Any] = {
@@ -385,6 +394,9 @@ def _case_json(
     }
     if customers:
         out.update(shown_customer(customers), customers=customers)
+        calculated = [c["no_support_due_calculated"] for c in customers if c["no_support_due_calculated"] is not None]
+        out["no_support_due_lines"] = sum(c["no_support_due_lines"] for c in customers)
+        out["no_support_due_calculated"] = sum(calculated) if calculated else None
     if include_lines and lines is not None:
         out["lines"] = lines
         all_flags: list[str] = []
@@ -419,7 +431,7 @@ def _case_line_aggregates(customers_by: dict[int, list[dict[str, Any]]]) -> dict
     """Line totals for the list view: the sum of each customer's share.
 
     List support must be the waterfall sum of ``cpor_case_line.ttl_support`` — the same figure
-    the case workspace shows — never payment-recon ``owed_amount``.
+    the case workspace shows, support below zero as zero — never payment-recon ``owed_amount``.
     """
     def total(shares: list[dict[str, Any]], key: str) -> float | None:
         given = [c[key] for c in shares if c[key] is not None]
@@ -565,9 +577,10 @@ def _case_detail(session: Session, case: CporCase) -> dict[str, Any]:
                 session.execute(select(DimCustomer.id, DimCustomer.name).where(DimCustomer.id.in_(missing))).all()
             )
         pmap = _products_map(session, [int(ln.product_id) for ln in every])
+        claims_back = claims_back_negative_support(case.tenant_id)
         line_jsons = [
             {
-                **_line_json(ln, pmap.get(int(ln.product_id)), names.get(ln.customer_id)),
+                **_line_json(ln, pmap.get(int(ln.product_id)), names.get(ln.customer_id), claims_back=claims_back),
                 "cancelled_in_file": ln.file_status == "cancelled",
             }
             for ln in every
@@ -575,7 +588,7 @@ def _case_detail(session: Session, case: CporCase) -> dict[str, Any]:
         ]
         out = _case_json(case, customers=customers, lines=line_jsons, include_lines=True)
         out["voided_lines"] = [
-            _voided_line_json(ln, pmap.get(int(ln.product_id)), names.get(ln.customer_id))
+            _voided_line_json(ln, pmap.get(int(ln.product_id)), names.get(ln.customer_id), claims_back=claims_back)
             for ln in every
             if ln.voided_at is not None
         ]
@@ -989,6 +1002,8 @@ def list_cases(
             row["payment_evidence_count"] = int(recon.get("payment_evidence_count") or 0)
             row["paid_amount_sum"] = recon.get("paid_amount")
             row["owed_amount"] = recon.get("owed_amount")
+            # Shown beside owed, so in the same currency.
+            row["no_support_due_calculated"] = recon.get("no_support_due_calculated")
             row["outstanding_amount"] = recon.get("outstanding_amount")
             row["recon_status"] = recon.get("recon_status")
             row["recon_flags"] = recon.get("flags") or []
@@ -1497,7 +1512,9 @@ def create_line(
         )
         session.commit()
         session.refresh(line)
-        return _line_json(line, prod, _customer_name(session, line))
+        return _line_json(
+            line, prod, _customer_name(session, line), claims_back=claims_back_negative_support(case.tenant_id)
+        )
 
 
 @router.patch("/cases/{case_id}/lines/{line_id}")
@@ -1516,6 +1533,10 @@ def patch_line(
         data = body.model_dump(exclude_unset=True)
         if not data:
             raise HTTPException(status_code=400, detail="No fields to update")
+        inputs = {"srp", "vat_rate", "dealer_margin_pct", "cost_basis"} & set(data)
+        inputs_changed = any(
+            data[k] is None or getattr(line, k) is None or float(data[k]) != float(getattr(line, k)) for k in inputs
+        )
         if "dealer_margin_pct" in data:
             line.margin_source = "manual_override"
         if "cost_basis" in data:
@@ -1543,7 +1564,14 @@ def patch_line(
         except IntegrityError:
             session.rollback()
             raise HTTPException(status_code=409, detail="Line grain conflict")
-        rep = recompute_case_line(session, line, case=case, actor=actor, write_event=False)
+        rep = recompute_case_line(
+            session,
+            line,
+            case=case,
+            actor=actor,
+            write_event=False,
+            inputs_changed=inputs_changed,
+        )
         _record_event(
             session,
             case_id=case.id,
@@ -1555,7 +1583,9 @@ def patch_line(
         session.commit()
         session.refresh(line)
         prod = session.get(DimProduct, line.product_id)
-        return _line_json(line, prod, _customer_name(session, line))
+        return _line_json(
+            line, prod, _customer_name(session, line), claims_back=claims_back_negative_support(case.tenant_id)
+        )
 
 
 @router.get("/cases/{case_id}/cip-quantities")
@@ -1695,7 +1725,7 @@ def split_layers(
                 window_end=src.window_end,
                 source_snapshot_json=split_file_marks(src),
             )
-            if new_line.source_snapshot_json is not None:
+            if new_line.source_snapshot_json is not None or float(src.support_unit or 0) < 0:
                 # No waterfall for this layer: it keeps the file's figures per unit.
                 new_line.dealer_price = src.dealer_price
                 new_line.support_unit = src.support_unit
@@ -1705,7 +1735,9 @@ def split_layers(
             except IntegrityError:
                 session.rollback()
                 raise HTTPException(status_code=409, detail=f"Layer grain conflict for pod_quarter={pq}")
-            recompute_case_line(session, new_line, case=case, write_event=False)
+            recompute_case_line(
+                session, new_line, case=case, write_event=False, inputs_changed=layer.get("cost_basis") is not None
+            )
             created.append(new_line)
         # Soft-void source after split
         src.estimate_qty = 0
@@ -1721,9 +1753,10 @@ def split_layers(
         )
         session.commit()
         prod = session.get(DimProduct, src.product_id)
+        claims_back = claims_back_negative_support(case.tenant_id)
         return {
-            "source": _line_json(src, prod),
-            "layers": [_line_json(l, prod) for l in created],
+            "source": _line_json(src, prod, claims_back=claims_back),
+            "layers": [_line_json(l, prod, claims_back=claims_back) for l in created],
         }
 
 

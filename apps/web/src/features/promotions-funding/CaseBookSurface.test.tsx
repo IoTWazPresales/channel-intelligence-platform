@@ -37,9 +37,12 @@ const listPayload = {
       status: 'ended',
       workflow_status: 'ended',
       currency_code: 'ZAR',
-      ttl_support_zar: -1050.48,
-      owed_amount: -1050.48,
-      outstanding_amount: -1050.48,
+      ttl_support_zar: 0,
+      owed_amount: 0,
+      outstanding_amount: 0,
+      line_count: 1,
+      no_support_due_lines: 1,
+      no_support_due_calculated: -1050.48,
       estimate_qty_sum: 10,
       settle_readiness: {
         fx_declared: true,
@@ -202,8 +205,11 @@ describe('CaseBookSurface', () => {
     expect(screen.getByText(/open cases \(draft and ended/i)).toBeInTheDocument();
     expect(screen.getByText('Paid on the open book')).toBeInTheDocument();
     expect(screen.getByText(/USD pending-report rows do not pay this ZAR book/i)).toBeInTheDocument();
-    expect(screen.getByText(/stored credit on the line/i)).toBeInTheDocument();
-    expect(screen.getByText(/excludes settled and negative-support/i)).toBeInTheDocument();
+    // Support below zero is not a credit and waits on nothing; the calculated figure stays beside the 0.
+    expect(screen.queryByText(/stored credit/i)).toBeNull();
+    const none = screen.getByText(/^No support due \(calculated -R\s?1,1.?K\)\. The cost is already lower/);
+    expect(none.closest('div')?.parentElement).toHaveTextContent('C24447247');
+    expect(screen.getByText(/excludes settled cases/i)).toBeInTheDocument();
     expect(screen.getByText(/FX blocked · 1/)).toBeInTheDocument();
     expect(screen.getByTestId('fx-declare-mode')).toHaveTextContent(/Declare booked FX mode · 3/);
     expect(screen.getByText(/No cases are missing a rate/i)).toBeInTheDocument();

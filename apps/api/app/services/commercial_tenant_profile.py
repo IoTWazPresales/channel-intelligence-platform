@@ -184,6 +184,8 @@ TENANT_PROFILE_OVERRIDE_KEYS: tuple[str, ...] = (
     "cpor_promotion_types",
     "cpor_channels",
     "cpor_stock_promote_type",
+    # "on" when the company claims support below zero back. Unset or "off": it counts as zero.
+    "claim_back_negative_support",
     "open_book",
     # On the water: reads forwarder and origin hub out of a shipment's Shipping Method (named groups
     # forwarder and, optionally, hub). Empty means the default in services/imports/shipment_voyage.py.
@@ -234,6 +236,7 @@ _TENANT_PROFILE_VALID_VALUES: dict[str, frozenset[str]] = {
     "line_identifier_preference": frozenset({"sku", "sales_model", "both"}),
     "week_calendar": frozenset({"monday_sunday", "none"}),
     "sales_value_vat_basis": frozenset({"ex_vat", "inc_vat"}),
+    "claim_back_negative_support": frozenset({"on", "off"}),
     "reporting_cadence": frozenset(
         {
             "weekly_monday",
@@ -1351,6 +1354,7 @@ def profile_snapshot(tenant_id: str = "default") -> dict[str, object]:
         "cpor_promotion_types": list(cpor_promotion_types(tenant_id)),
         "cpor_channels": list(cpor_channels(tenant_id)),
         "cpor_stock_promote_type": cpor_stock_promote_type(tenant_id),
+        "claim_back_negative_support": "on" if claims_back_negative_support(tenant_id) else "off",
         "sales_value_vat_basis": sales_value_vat_basis(tenant_id),
         "currency_code": tenant_currency_code(tenant_id),
         "currency_not_configured": tenant_currency_code(tenant_id) is None,
@@ -1555,6 +1559,25 @@ def cpor_stock_promote_type(tenant_id: str = "default") -> str | None:
     if not isinstance(types, list) or name not in types:
         return None
     return name
+
+
+def claims_back_negative_support(tenant_id: str | None = "default") -> bool:
+    """True when this company claims support below zero back. Used by ``services/cpor/pivot.py`` only."""
+    return load_tenant_profile_overrides(tenant_id or "default").get("claim_back_negative_support") == "on"
+
+
+def tenants_claiming_back_negative_support() -> list[str]:
+    """The same answer for SQL that reads several tenants: the profile file name of each such tenant
+    (``stored_profile_name`` gives that name for a tenant id)."""
+    return sorted(p.stem for p in _tenant_profiles_dir().glob("*.json") if claims_back_negative_support(p.stem))
+
+
+def stored_profile_name(tenant_column: Any) -> Any:
+    """``_tenant_profile_override_path``'s file name as SQL."""
+    from sqlalchemy import func
+
+    safe = func.regexp_replace(tenant_column, _TENANT_ID_SAFE_RE.pattern, "", "g")
+    return func.coalesce(func.nullif(safe, ""), "default")
 
 
 def sales_value_vat_basis(tenant_id: str = "default") -> str:

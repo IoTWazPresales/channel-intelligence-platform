@@ -21,6 +21,7 @@ import { Panel } from '@/features/workbench-ui/Panel';
 import { StatusChip } from '@/features/workbench-ui/controls';
 
 import { NOT_AVAILABLE_YET } from './PlannerKpiCard';
+import { caseSupportNote } from '@/features/promotions-funding/noSupportDue';
 
 type SectionState = 'ready' | 'unavailable' | 'unknown';
 
@@ -238,7 +239,7 @@ export function PlannerDetailPanel({
           <Section id="support" title="Support">
             <Typography variant="body2">{support.local}</Typography>
             <Typography variant="caption" color="text.secondary">
-              {support.usdLine}
+              {[support.usdLine, caseSupportNote(row, row.currency_code)].filter(Boolean).join(' · ')}
             </Typography>
           </Section>
           <Section id="units" title="Expected units">

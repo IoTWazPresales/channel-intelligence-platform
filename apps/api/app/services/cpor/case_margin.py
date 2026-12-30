@@ -10,7 +10,8 @@ definition lineup profitability reads (``app.services.profit_definition``):
     margin total  = margin / unit * units (result qty when recorded, else estimate qty)
 
 DAP and landed cost are returned beside the margin and never folded into it. Read-only: no
-case line is written. Missing inputs are flagged (FLAG != BLOCK), never filled with zero.
+case line is written. Missing inputs are flagged (FLAG != BLOCK), never filled with zero. Support
+below zero counts as zero (``pivot.py``): it is not extra margin.
 """
 
 from __future__ import annotations
@@ -30,7 +31,8 @@ from app.services.commercial_planner.lineup_pricing import LineupPricingInputs, 
 from app.services.commercial_planner.quarter_values import ProductValues, load_values
 from app.services.cpor.case_customers import case_customer_ids, line_customer_id, promotion_quarter
 from app.services.cpor.line_file_values import line_margin, line_rate, line_srp, not_in_file_flags
-from app.services.cpor.pivot import is_voided_line
+from app.services.commercial_tenant_profile import claims_back_negative_support
+from app.services.cpor.pivot import counted_support, is_voided_line, no_support_due
 from app.services.profit_definition import FIGURE_LABELS, HEADLINE_COST_BASIS, compute_profit, profit_payload
 
 MARGIN_CURRENCY = "USD"
@@ -52,6 +54,7 @@ def _line_margin(
     sku: ProductValues | None,
     rebate_pct: float | None,
     distributor_margin_pct: float | None,
+    claims_back: bool,
 ) -> dict[str, Any]:
     flags: list[str] = []
     if rebate_pct is None:
@@ -103,13 +106,15 @@ def _line_margin(
         pm_controlled_cost=pm_cost,
         landed_cost=landed,
         units=units,
-        support_per_unit=_f(line.support_usd),
+        support_per_unit=_f(counted_support(line, "support_usd", claims_back=claims_back)),
         currency=MARGIN_CURRENCY,
     )
     payload = profit_payload(fig)
     payload["flags"] = list(dict.fromkeys(flags + payload["flags"]))
     payload["line_id"] = line.id
     payload["product_id"] = line.product_id
+    payload["no_support_due"] = no_support_due(line, claims_back=claims_back)
+    payload["calculated_support_per_unit"] = _f(line.support_usd)
     payload["units_source"] = "result_qty" if result_qty is not None else "estimate_qty"
     return payload
 
@@ -141,6 +146,7 @@ def build_case_margin(session: Session, case: CporCase) -> dict[str, Any]:
         )
     }
     roe = _f(case.roe_snapshot)
+    claims_back = claims_back_negative_support(getattr(case, "tenant_id", None))
 
     out_lines: list[dict[str, Any]] = []
     margin_total = 0.0
@@ -154,6 +160,7 @@ def build_case_margin(session: Session, case: CporCase) -> dict[str, Any]:
             sku=book.get(ln.product_id, promotion_quarter(ln, case), line_customer_id(ln, case)),
             rebate_pct=rebates.get(line_customer_id(ln, case) or 0),
             distributor_margin_pct=_f(dt.distributor_margin_pct) if dt is not None else None,
+            claims_back=claims_back,
         )
         prod = products.get(int(ln.product_id))
         row["customer_id"] = line_customer_id(ln, case)

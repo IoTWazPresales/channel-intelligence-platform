@@ -2,7 +2,7 @@
 
 CPOR-owned (not Plan vs Executed). Planned reservation is derived_from_profit:
 SKU ``reserve_total_pct`` × sell-in economics on case ``estimate_qty`` (campaign split).
-Actual = Σ non-voided ``ttl_support_usd`` on the **same lines** that contribute planned
+Actual = Σ non-voided ``ttl_support_usd`` (support below zero as zero, ``pivot.py``) on the **same lines** that contribute planned
 reservation. The reserve, promotion share, VAT and exchange rate are the product's values for the
 line's own customer in the quarter the promotion starts; the cost is not needed. Lines missing one are flagged, not fabricated as zero planned, and
 are excluded from both sides of the ratio (mixed-denominator 391% was a bug).
@@ -36,7 +36,12 @@ from app.services.cpor.case_customers import (
     promotion_quarter,
 )
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
-from app.services.cpor.pivot import _line_ttl_support_usd, is_voided_line
+from app.services.cpor.pivot import (
+    SUPPORT_RULE_FIELDS,
+    claims_back_by_tenant,
+    counted_ttl_support_usd,
+    is_voided_line,
+)
 
 
 def _f(v: Any, default: float | None = None) -> float | None:
@@ -182,11 +187,9 @@ def build_support_bias(
                 CporCaseLine.product_id,
                 CporCaseLine.distributor_id,
                 CporCaseLine.window_start,
-                CporCaseLine.estimate_qty,
                 CporCaseLine.remark,
                 CporCaseLine.voided_at,
-                CporCaseLine.ttl_support_usd,
-                CporCaseLine.support_usd,
+                *(getattr(CporCaseLine, name) for name in SUPPORT_RULE_FIELDS),
                 CporCaseLine.srp,
                 CporCaseLine.dealer_margin_pct,
                 CporCaseLine.not_in_file,
@@ -273,8 +276,10 @@ def build_support_bias(
     planned_lines = 0
     missing_sku_lines = 0
     any_planned = False
+    claims_back_of = claims_back_by_tenant()
 
     for case in cases:
+        claims_back = claims_back_of(getattr(case, "tenant_id", None))
         actual = 0.0
         planned = 0.0
         case_flags: set[str] = set()
@@ -289,7 +294,7 @@ def build_support_bias(
             est = _f(line.estimate_qty, 0.0) or 0.0
             if est <= 0:
                 continue
-            usd = _line_ttl_support_usd(line)
+            usd = counted_ttl_support_usd(line, claims_back=claims_back)
             sku = book.get(line.product_id, promotion_quarter(line, case), line_customer_id(line, case))
             tenant = str(case.tenant_id or "default")
             plan = _planned_campaign_reserve_for_line(

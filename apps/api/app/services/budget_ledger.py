@@ -1,7 +1,8 @@
 """Append-only budget ledger.
 
 Nobody types a pot. A lineup approval writes a campaign reserve and a non-campaign reserve. The campaign view is the budget. A case
-approval commits. Settlement consumes and releases the unused commitment.
+approval commits. Settlement consumes and releases the unused commitment. Support below zero is no
+claim and no credit: it commits, consumes and waits as zero (``cpor/pivot.py``).
 Payment is a separate paid row. Draft and cancelled cases are not left as
 open commitment. Caps flag and never block.
 """
@@ -22,7 +23,9 @@ from app.models.budget_ledger import ENTRY_TYPES, BudgetLedgerEntry
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer, DimProduct
 from app.services.cpor.case_customers import line_customer_id
+from app.services.commercial_tenant_profile import claims_back_negative_support
 from app.services.cpor.lifecycle import assert_support_step_allowed
+from app.services.cpor.pivot import claims_back_by_tenant, counted_support, counted_support_sql
 
 # Row kinds that ``balances_from_amounts`` turns into draw (open commitment + consumed).
 # Reserve, transfer and paid rows add no draw; cap rows are filtered out before the sum.
@@ -338,6 +341,10 @@ def plan_transfer(
     }
 
 
+def _pending_usd() -> Any:
+    return counted_support_sql(CporCaseLine, "ttl_support_usd", tenant=CporCase.tenant_id)
+
+
 def proposed_pending(session: Session) -> list[tuple[str, str, float]]:
     """Support on proposed cases, by product line and landed quarter.
 
@@ -346,7 +353,7 @@ def proposed_pending(session: Session) -> list[tuple[str, str, float]]:
     line_expr = func.coalesce(DimProduct.product_line, "")
     quarter_expr = func.coalesce(CporCaseLine.pod_quarter, "")
     stmt = (
-        select(line_expr, quarter_expr, func.coalesce(func.sum(CporCaseLine.ttl_support_usd), 0))
+        select(line_expr, quarter_expr, func.coalesce(func.sum(_pending_usd()), 0))
         .select_from(CporCaseLine)
         .join(CporCase, CporCase.id == CporCaseLine.case_id)
         .outerjoin(DimProduct, DimProduct.id == CporCaseLine.product_id)
@@ -466,7 +473,7 @@ def proposed_pending_by_customer(session: Session) -> list[tuple[int | None, str
     """Proposed-case support by customer and landed quarter. Draft and cancelled are excluded."""
     quarter_expr = func.coalesce(CporCaseLine.pod_quarter, "")
     stmt = (
-        select(CporCaseLine.customer_id, quarter_expr, func.coalesce(func.sum(CporCaseLine.ttl_support_usd), 0))
+        select(CporCaseLine.customer_id, quarter_expr, func.coalesce(func.sum(_pending_usd()), 0))
         .select_from(CporCaseLine)
         .join(CporCase, CporCase.id == CporCaseLine.case_id)
         .where(CporCase.status == "proposed", CporCaseLine.ttl_support_usd.is_not(None))
@@ -656,6 +663,7 @@ def apply_case_transition(session: Session, case: CporCase, action: str, *, acto
     assert_support_step_allowed(case, action)
     lines = list(session.scalars(select(CporCaseLine).where(CporCaseLine.case_id == int(case.id))).all())
     written = 0
+    claims_back = claims_back_negative_support(getattr(case, "tenant_id", None))
     for line in lines:
         product_line = _product_line(session, line.product_id)
         common = {
@@ -670,7 +678,7 @@ def apply_case_transition(session: Session, case: CporCase, action: str, *, acto
             "fx_rate": float(case.roe_snapshot) if getattr(case, "roe_snapshot", None) is not None else None,
         }
         if action == "approve":
-            amount = float(line.ttl_support_usd or 0)
+            amount = float(counted_support(line, "ttl_support_usd", claims_back=claims_back) or 0)
             if amount == 0:
                 continue
             add_entry(session, entry_type="commit", amount_usd=amount, source_event_id=f"approve:{case.id}", **common)
@@ -695,7 +703,7 @@ def apply_case_transition(session: Session, case: CporCase, action: str, *, acto
             committed, last_id = _net_for_line(session, int(line.id), {"commit", "commit_adjust"})
             released, _ = _net_for_line(session, int(line.id), {"release"})
             consumed, _ = _net_for_line(session, int(line.id), {"consume"})
-            result = float(line.ttl_result_usd or 0)
+            result = float(counted_support(line, "ttl_result_usd", claims_back=claims_back) or 0)
             already = consumed
             consume_delta = result - already
             if consume_delta > 0:
@@ -793,11 +801,13 @@ def load_historical_settled(session: Session, *, actor: str = "historical_import
     written = 0
     skipped_present = 0
     skipped_no_result = 0
+    claims_back_of = claims_back_by_tenant()
     for case, line in rows:
         if int(line.id) in existing:
             skipped_present += 1
             continue
-        if line.ttl_result_usd is None:
+        result = counted_support(line, "ttl_result_usd", claims_back=claims_back_of(case.tenant_id))
+        if result is None:
             skipped_no_result += 1
             continue
         add_entry(
@@ -808,7 +818,7 @@ def load_historical_settled(session: Session, *, actor: str = "historical_import
             customer_id=line_customer_id(line, case),
             product_id=line.product_id,
             landed_quarter=line.pod_quarter or "",
-            amount_usd=float(line.ttl_result_usd),
+            amount_usd=float(result),
             case_id=case.id,
             case_line_id=line.id,
             actor=actor,

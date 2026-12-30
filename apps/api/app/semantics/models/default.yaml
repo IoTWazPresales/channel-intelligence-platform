@@ -234,7 +234,7 @@ models:
         label: Support ZAR (window start in period)
         unit: zar
         agg: sum
-        column: ttl_support
+        rule: cpor_line_support_zar
         additivity: additive
       lines:
         label: Promotion lines

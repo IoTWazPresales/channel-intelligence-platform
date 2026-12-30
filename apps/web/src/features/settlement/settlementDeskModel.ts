@@ -64,6 +64,8 @@ export type SettlementDeskLine = {
   cipQty: number | null;
   customerQty: number | null;
   supportUnit: number | null;
+  /** "No support due" or "Cost missing": the figure above is calculated and is not in the amounts. */
+  supportNote?: string | null;
   corroboration: Corroboration;
   corroborationReason: string;
   includeInCredit: boolean;

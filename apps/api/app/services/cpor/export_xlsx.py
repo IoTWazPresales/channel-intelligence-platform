@@ -1,6 +1,8 @@
 """CPOR case XLSX builder — Reseller layout + USD pivot (spec §5).
 
-Renders stored computed columns only — no waterfall arithmetic.
+Renders stored computed columns only — no waterfall arithmetic. Support per unit is the calculated
+figure. The totals are what the line counts for, so they add up to the pivot: a line with support
+below zero has total 0 and the flag ``no_support_due``.
 """
 
 from __future__ import annotations
@@ -18,7 +20,8 @@ from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
 from app.services.cpor.case_customers import case_customer_ids, line_customer_id
 from app.services.cpor.line_file_values import line_margin, line_rate, line_srp, not_in_file_flags
-from app.services.cpor.pivot import build_case_pivot, is_voided_line
+from app.services.commercial_tenant_profile import claims_back_negative_support
+from app.services.cpor.pivot import build_case_pivot, counted_support, is_voided_line, no_support_due
 
 # Presentation contract (Warren-confirmed 2026-07-09) — Reseller sheet header row
 RESELLER_HEADERS: tuple[str, ...] = (
@@ -110,6 +113,7 @@ def build_cpor_case_workbook_bytes(session: Session, case_id: int) -> tuple[byte
         cell.font = Font(bold=True)
     ws.freeze_panes = "A2"
 
+    claims_back = claims_back_negative_support(getattr(case, "tenant_id", None))
     all_flags: list[str] = []
     if case.roe_snapshot is None:
         all_flags.append("missing_roe")
@@ -125,6 +129,8 @@ def build_cpor_case_workbook_bytes(session: Session, case_id: int) -> tuple[byte
         prod = products.get(int(line.product_id))
         dist = dists.get(int(line.distributor_id)) if line.distributor_id else None
         flags = _line_flags(line)
+        if no_support_due(line, claims_back=claims_back):
+            flags.append("no_support_due")
         all_flags.extend(flags)
         dist_label = ""
         if dist:
@@ -157,12 +163,12 @@ def build_cpor_case_workbook_bytes(session: Session, case_id: int) -> tuple[byte
                 _f(line.support_unit),
                 _f(line.estimate_qty),
                 _f(line.cap_qty),
-                _f(line.ttl_support),
+                _f(counted_support(line, "ttl_support", claims_back=claims_back)),
                 _f(line.support_usd),
-                _f(line.ttl_support_usd),
+                _f(counted_support(line, "ttl_support_usd", claims_back=claims_back)),
                 _f(line.result_qty),
-                _f(line.ttl_result),
-                _f(line.ttl_result_usd),
+                _f(counted_support(line, "ttl_result", claims_back=claims_back)),
+                _f(counted_support(line, "ttl_result_usd", claims_back=claims_back)),
                 line.remark,
                 ", ".join(flags),
             ]

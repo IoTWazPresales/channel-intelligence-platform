@@ -211,7 +211,7 @@ metrics:
     label: Support spend by customer / BU / promo type
     status: implemented
     owner_surface: cpor-cases
-    formula: "Σ ttl_support_usd (compute) + Σ ttl_support ZAR (display); voided excluded"
+    formula: "Σ ttl_support_usd (compute) + Σ ttl_support ZAR (display); voided excluded; support below zero counts as 0"
     source_facts: [cpor_case_line]
     # Audit 2026-10-20: the portfolio service is all-time and has no cross-tabs; only the grains it
     # serves are offered (period and two-way splits returned unrelated rows).
@@ -248,7 +248,7 @@ metrics:
     label: Support norms
     status: implemented
     owner_surface: cpor-cases
-    formula: "Trailing 4Q absolute support USD+ZAR; % = mean(support_unit / srp)"
+    formula: "Trailing 4Q absolute support USD+ZAR; % = mean(support_unit / srp); support below zero counts as 0"
     source_facts: [cpor_case_line]
     allowed_grains:
       - [customer]
@@ -277,7 +277,7 @@ metrics:
     label: Support cost per unit sold under promo
     status: implemented
     owner_surface: cpor-cases
-    formula: "Σ ttl_support_usd / Σ result_qty (result > 0); ZAR companion = Σ ttl_support / Σ result_qty"
+    formula: "Σ ttl_support_usd / Σ result_qty (result > 0); ZAR companion = Σ ttl_support / Σ result_qty; support below zero counts as 0"
     source_facts: [cpor_case_line]
     allowed_grains:
       - [customer]

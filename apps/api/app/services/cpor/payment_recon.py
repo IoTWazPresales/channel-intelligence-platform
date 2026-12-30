@@ -1,6 +1,7 @@
 """BACKLOG-092 — paid vs owed recon (distributor payment evidence vs case support).
 
-Owed (interim) = Σ non-voided line ``ttl_support`` in case currency.
+Owed (interim) = Σ non-voided line ``ttl_support`` in case currency. Support below zero counts as zero
+(``pivot.counted_support``): it never lowers what is owed.
 Paid = Σ linked ``cpor_payment_evidence.amount`` whose mapped ``payment_status``
 is paid / processed / closed.
 Never invent owed from ``result_qty × support_unit``.
@@ -26,7 +27,14 @@ from app.services.cpor.case_customers import (
     payment_visible,
     shown_customer,
 )
-from app.services.cpor.pivot import is_voided_line
+from app.services.commercial_tenant_profile import claims_back_negative_support
+from app.services.cpor.pivot import (
+    SUPPORT_RULE_FIELDS,
+    claims_back_by_tenant,
+    counted_support,
+    is_voided_line,
+    no_support_due,
+)
 
 PAID_STATUSES = frozenset({"paid", "processed", "closed"})
 INELIGIBLE_CASE_STATUSES = frozenset({"cancelled", "rejected", "superseded"})
@@ -41,11 +49,9 @@ def _f(v: Any) -> float | None:
         return None
 
 
-def _line_ttl_in_case_currency(line: Any, case_ccy: str) -> float | None:
+def _ttl_figure(case_ccy: str) -> str:
     """Stored ttl_support (case currency) or ttl_support_usd — never qty × support_unit."""
-    if case_ccy == "USD":
-        return _f(getattr(line, "ttl_support_usd", None))
-    return _f(getattr(line, "ttl_support", None))
+    return "ttl_support_usd" if case_ccy == "USD" else "ttl_support"
 
 
 def _case_ineligible_for_owed(case: Any) -> bool:
@@ -76,16 +82,20 @@ def compute_case_payment_recon(
     customer: Any | None = None,
     customer_names: dict[int, str] | None = None,
     partly_shown: bool = False,
+    claims_back: bool | None = None,
 ) -> dict[str, Any]:
     """Pure recon math. ``case`` / ``lines`` / ``evidence`` are duck-typed.
 
     ``partly_shown``: this person does not see every line or payment, so nothing is said about the
-    whole case."""
+    whole case. ``claims_back``: the tenant setting, read here when not given."""
+    if claims_back is None:
+        claims_back = claims_back_negative_support(getattr(case, "tenant_id", None))
     flags: list[str] = []
     case_ccy = str(getattr(case, "currency_code", None) or "").upper()
     if not case_ccy:
         flags.append("currency_not_configured")
 
+    figure = _ttl_figure(case_ccy)
     owed: float | None = None
     if _case_ineligible_for_owed(case):
         flags.append("owed_unknown")
@@ -96,7 +106,7 @@ def compute_case_payment_recon(
         for line in lines:
             if is_voided_line(line):
                 continue
-            ttl = _line_ttl_in_case_currency(line, case_ccy)
+            ttl = _f(counted_support(line, figure, claims_back=claims_back))
             if ttl is None:
                 missing += 1
                 continue
@@ -185,7 +195,8 @@ def compute_case_payment_recon(
             "source": "cpor_case_line.ttl_support",
             "rule": (
                 f"Sum of non-voided line ttl_support in case currency {case_ccy}. "
-                "Never result_qty × support_unit. Cancelled/rejected/superseded → owed_unknown."
+                + ("" if claims_back else "Support below zero counts as 0. ")
+                + "Never result_qty × support_unit. Cancelled/rejected/superseded → owed_unknown."
             ),
         },
         {
@@ -211,6 +222,7 @@ def compute_case_payment_recon(
             }
         )
 
+    none_due = [ln for ln in lines if not is_voided_line(ln) and no_support_due(ln, claims_back=claims_back)]
     last_iso = last_paid.isoformat() if hasattr(last_paid, "isoformat") else (str(last_paid) if last_paid else None)
     unique_cns = list(dict.fromkeys(cn_ids))
 
@@ -227,6 +239,11 @@ def compute_case_payment_recon(
         "paid_other_currency_amount": round(paid_other, 4) if paid_other else None,
         "paid_other_currencies": sorted(other_ccys),
         "outstanding_amount": outstanding,
+        # Lines with support below zero: what was calculated, in the case currency. Not part of owed.
+        "no_support_due_lines": len(none_due),
+        "no_support_due_calculated": (
+            round(sum(_f(getattr(ln, figure, None)) or 0.0 for ln in none_due), 4) if none_due else None
+        ),
         "owed_amount_file": owed_amount_file,
         "last_payment_date": last_iso,
         "credit_note_ids": unique_cns,
@@ -238,24 +255,34 @@ def compute_case_payment_recon(
         "recon_status": recon_status,
         "explanations": explanations,
         # The rows add up to the owed and paid amounts above.
-        "customers": _per_customer(case, lines, evidence, case_ccy, owed is not None, customer_names or {}),
+        "customers": _per_customer(
+            case, lines, evidence, case_ccy, owed is not None, customer_names or {}, claims_back=claims_back
+        ),
         "information": [] if partly_shown else _information(case, evidence, owed, paid_same),
     }
 
 
 def _per_customer(
-    case: Any, lines: list[Any], evidence: list[Any], case_ccy: str, owed_known: bool, names: dict[int, str]
+    case: Any,
+    lines: list[Any],
+    evidence: list[Any],
+    case_ccy: str,
+    owed_known: bool,
+    names: dict[int, str],
+    *,
+    claims_back: bool,
 ) -> list[dict[str, Any]]:
     """Owed by the customer of the line, paid by the customer of the payment. A payment never takes
     the case's customer: without one of its own it has its own row."""
-    owed: dict[int | None, float] = {}
+    owed: dict[int | None, float | None] = {}  # None: none of the customer's lines has a known amount
     on_case: set[int | None] = set()
     for line in lines:
         if is_voided_line(line):
             continue
         cid = line_customer_id(line, case)
         on_case.add(cid)
-        owed[cid] = owed.get(cid, 0.0) + (_line_ttl_in_case_currency(line, case_ccy) or 0.0)
+        amount = _f(counted_support(line, _ttl_figure(case_ccy), claims_back=claims_back))
+        owed[cid] = owed.get(cid) if amount is None else (owed.get(cid) or 0.0) + amount
     if not on_case:
         on_case.add(getattr(case, "customer_id", None))
     paid: dict[int | None, dict[str, float]] = {}
@@ -272,7 +299,8 @@ def _per_customer(
     for cid in [*owed, *(c for c in count if c not in owed)]:
         by_currency = paid.get(cid, {})
         same = round(by_currency.get(case_ccy, 0.0), 4) if case_ccy else 0.0
-        mine = round(owed.get(cid, 0.0), 4) if owed_known else None
+        due = owed.get(cid, 0.0)
+        mine = round(due, 4) if owed_known and due is not None else None
         out.append(
             {
                 "customer_id": cid,
@@ -326,7 +354,7 @@ def load_payment_recon_by_case_id(
     id_set = set(ids)
     code_to_id = {c.case_code: c.id for c in cases}
 
-    # List recon reads ttl and void markers only. Window columns stay on the model;
+    # List recon reads the support figures and void markers only. Window columns stay on the model;
     # this query does not need them, so a database that has not added them yet still loads.
     lines = list(
         session.scalars(
@@ -336,11 +364,9 @@ def load_payment_recon_by_case_id(
                     CporCaseLine.id,
                     CporCaseLine.case_id,
                     CporCaseLine.customer_id,
-                    CporCaseLine.ttl_support,
-                    CporCaseLine.ttl_support_usd,
+                    *(getattr(CporCaseLine, name) for name in SUPPORT_RULE_FIELDS),
                     CporCaseLine.remark,
                     CporCaseLine.voided_at,
-                    CporCaseLine.estimate_qty,
                 )
             )
             .where(CporCaseLine.case_id.in_(ids))
@@ -406,6 +432,7 @@ def load_payment_recon_by_case_id(
         for i, n in session.execute(select(DimCustomer.id, DimCustomer.name).where(DimCustomer.id.in_(named)))
     } if named else {}
     out: dict[int, dict[str, Any]] = {}
+    claims_back_of = claims_back_by_tenant()
     for case in cases:
         cust = cust_map.get(case.customer_id)
         out[case.id] = compute_case_payment_recon(
@@ -415,5 +442,6 @@ def load_payment_recon_by_case_id(
             customer=cust,
             customer_names=names,
             partly_shown=case.id in partly,
+            claims_back=claims_back_of(getattr(case, "tenant_id", None)),
         )
     return out

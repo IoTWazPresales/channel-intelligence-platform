@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporCaseLine
 from app.services import commercial_tenant_profile as tenant_profile
+from app.services.cpor.pivot import counted_ttl_support_usd
 
 # Statuses whose planned support counts toward the money ceiling.
 _COMMITTED_STATUSES = frozenset(
@@ -22,14 +23,13 @@ _COMMITTED_STATUSES = frozenset(
 
 
 def case_support_usd(session: Session, case_id: int) -> float:
-    """Sum planned support USD for a case's lines."""
+    """Sum planned support USD for a case's lines. Support below zero counts as zero."""
     rows = session.scalars(select(CporCaseLine).where(CporCaseLine.case_id == int(case_id))).all()
+    tenant = session.scalar(select(CporCase.tenant_id).where(CporCase.id == int(case_id)))
+    claims_back = tenant_profile.claims_back_negative_support(tenant)
     total = 0.0
     for line in rows:
-        if line.ttl_support_usd is not None:
-            total += float(line.ttl_support_usd)
-        elif line.support_usd is not None and line.estimate_qty is not None:
-            total += float(line.support_usd) * float(line.estimate_qty)
+        total += counted_ttl_support_usd(line, claims_back=claims_back) or 0.0
     return total
 
 

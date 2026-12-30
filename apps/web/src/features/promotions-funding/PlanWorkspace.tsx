@@ -67,6 +67,8 @@ import { HeadlineFigure, HeadlineStrip } from '@/features/workbench-ui/HeadlineF
 import { LifecycleRail } from '@/features/workbench-ui/LifecycleRail';
 import { Panel, PanelRow } from '@/features/workbench-ui/Panel';
 import { StatusChip } from '@/features/workbench-ui/controls';
+import { lineSupport, lineSupportNote, lineSupportText, NO_SUPPORT_DUE } from '@/features/promotions-funding/noSupportDue';
+import { NotedAmount } from '@/features/promotions-funding/NotedAmount';
 
 /** The imported file had no value here. The stored 0 is not a price or a margin. */
 function notInFile(line: CporCaseLine | undefined, field: string): string | null {
@@ -380,11 +382,19 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
         cellClass: editable ? 'lab-editable' : undefined,
       },
       {
-        field: 'ttl_support',
+        colId: 'ttl_support',
         headerName: 'Line support',
         type: 'rightAligned',
-        width: 125,
-        valueFormatter: (p) => fmtCompact(p.value as number | null, ccy),
+        width: 230,
+        valueGetter: (p) => (p.data ? lineSupport(p.data) : null),
+        valueFormatter: (p) => (p.data ? lineSupportText(p.data, ccy) : ''),
+        cellRenderer: (p: { data?: CporCaseLine }) =>
+          p.data ? (
+            <NotedAmount
+              amount={fmtCompact(p.data.no_support_due ? 0 : lineSupport(p.data), ccy)}
+              note={lineSupportNote(p.data, ccy)}
+            />
+          ) : null,
       },
       {
         field: 'flags',
@@ -734,7 +744,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
                         Units <b>{fmtInt(l.estimate_qty)}</b>
                       </Typography>
                       <Typography variant="caption">
-                        Line <b>{fmtCompact(l.ttl_support, ccy)}</b>
+                        Line <b>{lineSupportText(l, ccy)}</b>
                       </Typography>
                     </Stack>
                   </CardContent>
@@ -1130,9 +1140,9 @@ function LineEvidencePanel({
             <HeadlineFigure label="Dealer price" value={fmtMoney(line.dealer_price, currency)} dense />
             <HeadlineFigure
               label="Line support"
-              value={fmtCompact(line.ttl_support, currency)}
+              value={fmtCompact(lineSupport(line), currency)}
               dense
-              caption={`${fmtInt(line.estimate_qty)} units`}
+              caption={[`${fmtInt(line.estimate_qty)} units`, lineSupportNote(line, currency)].filter(Boolean).join(' · ')}
             />
           </HeadlineStrip>
         ) : null
@@ -1178,6 +1188,9 @@ function LineEvidencePanel({
                 { k: 'Dealer price', v: fmtMoney(line.dealer_price, currency) },
                 { k: 'Cost basis', v: `${fmtMoney(line.cost_basis, currency)} · ${line.cost_source ?? '—'}` },
                 { k: 'Support / unit', v: <b>{fmtMoney(line.support_unit, currency)}</b> },
+                ...(line.no_support_due
+                  ? [{ k: NO_SUPPORT_DUE, v: 'The cost is already lower than the dealer price, so this line counts as 0.' }]
+                  : []),
               ]}
             />
           </Box>

@@ -405,7 +405,7 @@ def test_missing_srp_and_margin_are_not_zero(env):
     _row(env, 1, srp=None, dealer_margin_pct=None)
     _apply(env)
     line = _lines(env)[0]
-    shown = cases_api._line_json(line)
+    shown = cases_api._line_json(line, claims_back=False)
     assert (shown["srp"], shown["dealer_margin_pct"]) == (None, None)
     assert shown["not_in_file"] == ["dealer_margin_pct", "srp"]
     assert _spec_from_seed_line(line)["srp"] is None
@@ -418,7 +418,7 @@ def test_missing_srp_and_margin_are_not_zero(env):
 def test_a_real_zero_margin_stays_zero(env):
     _row(env, 1, dealer_margin_pct=0)
     _apply(env)
-    assert cases_api._line_json(_lines(env)[0])["dealer_margin_pct"] == 0
+    assert cases_api._line_json(_lines(env)[0], claims_back=False)["dealer_margin_pct"] == 0
 
 
 def test_a_person_can_fill_a_missing_srp(env):

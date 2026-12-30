@@ -10,6 +10,7 @@ import {
   DialogTitle,
   Divider,
   FormControl,
+  FormHelperText,
   InputLabel,
   MenuItem,
   Paper,
@@ -59,6 +60,8 @@ type ReportingCadence =
   | 'weekly_sunday'
   | 'daily';
 
+type ClaimBack = 'off' | 'on';
+
 type TenantCommercialProfile = {
   tenant_id: string;
   constraint_axis: ConstraintAxis;
@@ -71,6 +74,7 @@ type TenantCommercialProfile = {
   lineup_export_sheets?: { net_requirement: string; draft_lineup: string };
   lineup_export_columns?: LineupExportColumn[];
   overrides_present: string[];
+  claim_back_negative_support?: ClaimBack;
   vat_rate_pct?: number | null;
   below_srp_tolerance?: number | null;
   planner_margin_floor_pct?: number | null;
@@ -168,6 +172,7 @@ export default function SettingsPage() {
   const [overBudgetAction, setOverBudgetAction] = useState<OverBudgetAction>('require_reapproval');
   const [reservationSource, setReservationSource] = useState<ReservationSource>('derived_from_profit');
   const [pmAttributionMode, setPmAttributionMode] = useState<PmAttributionMode>('business_line');
+  const [claimBack, setClaimBack] = useState<ClaimBack>('off');
   const [lineIdentifierPreference, setLineIdentifierPreference] =
     useState<LineIdentifierPreference>('sku');
   const [reportingCadence, setReportingCadence] = useState<ReportingCadence>('weekly_monday');
@@ -198,6 +203,7 @@ export default function SettingsPage() {
     setOverBudgetAction(tenantProfileQuery.data.over_budget_action);
     setReservationSource(tenantProfileQuery.data.reservation_source);
     setPmAttributionMode(tenantProfileQuery.data.pm_attribution_mode);
+    setClaimBack(tenantProfileQuery.data.claim_back_negative_support ?? 'off');
     if (tenantProfileQuery.data.line_identifier_preference) {
       setLineIdentifierPreference(tenantProfileQuery.data.line_identifier_preference);
     }
@@ -259,6 +265,7 @@ export default function SettingsPage() {
         reservation_source: reservationSource,
         pm_attribution_mode: pmAttributionMode,
         line_identifier_preference: lineIdentifierPreference,
+        claim_back_negative_support: claimBack,
         reporting_cadence: reportingCadence,
         woc_min_velocity_days: wocMinVelocityDays,
         vat_rate_pct: vatRatePct.trim() ? Number(vatRatePct) : undefined,
@@ -452,6 +459,23 @@ export default function SettingsPage() {
               >
                 {OVER_BUDGET_ACTION_OPTIONS.map((v) => <MenuItem key={v} value={v}>{v}</MenuItem>)}
               </Select>
+            </FormControl>
+            <FormControl fullWidth disabled={!isAdmin}>
+              <InputLabel id="tenant-profile-claim-back-label">Claim back support below zero</InputLabel>
+              <Select
+                labelId="tenant-profile-claim-back-label"
+                label="Claim back support below zero"
+                value={claimBack}
+                onChange={(ev) => setClaimBack(ev.target.value as ClaimBack)}
+                inputProps={{ 'data-testid': 'tenant-profile-claim-back' }}
+              >
+                <MenuItem value="off">Off</MenuItem>
+                <MenuItem value="on">On</MenuItem>
+              </Select>
+              <FormHelperText>
+                Turn this on only if your company claims the money back when the support on a promotion line comes out below
+                zero; otherwise such a line counts as 0.
+              </FormHelperText>
             </FormControl>
             <FormControl fullWidth disabled={!isAdmin}>
               <InputLabel id="tenant-profile-reservation-source-label">Reservation source</InputLabel>

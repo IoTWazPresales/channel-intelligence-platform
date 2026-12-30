@@ -33,8 +33,13 @@ from app.services.cpor.evidence_basis import (
     load_evidence_basis_by_case,
     unmatched_file_evidence_rows,
 )
-from app.services.cpor.pivot import _line_ttl_support_usd, is_voided_line
-from app.services.cpor.portfolio_intelligence import _line_ttl_support_zar
+from app.services.cpor.pivot import (
+    SUPPORT_RULE_FIELDS,
+    claims_back_by_tenant,
+    counted_support,
+    counted_ttl_support_usd,
+    is_voided_line,
+)
 
 _Q_RE = re.compile(r"^(?:20)?(\d{2})Q([1-4])$", re.IGNORECASE)
 
@@ -123,16 +128,11 @@ def _load_cases(session: Session) -> list[CporCase]:
                     CporCaseLine.case_id,
                     CporCaseLine.customer_id,
                     CporCaseLine.product_id,
-                    CporCaseLine.estimate_qty,
                     CporCaseLine.remark,
                     CporCaseLine.voided_at,
                     CporCaseLine.pod_quarter,
-                    CporCaseLine.result_qty,
                     CporCaseLine.srp,
-                    CporCaseLine.support_unit,
-                    CporCaseLine.ttl_support,
-                    CporCaseLine.ttl_support_usd,
-                    CporCaseLine.support_usd,
+                    *(getattr(CporCaseLine, name) for name in SUPPORT_RULE_FIELDS),
                 )
             )
         )
@@ -179,8 +179,10 @@ def build_support_norms(
         }
     )
     all_quarters: set[str] = set()
+    claims_back_of = claims_back_by_tenant()
 
     for case in cases:
+        claims_back = claims_back_of(getattr(case, "tenant_id", None))
         for line in case.lines or []:
             if is_voided_line(line):
                 continue
@@ -198,8 +200,9 @@ def build_support_norms(
             if not q_label:
                 continue
             all_quarters.add(q_label)
-            usd = _line_ttl_support_usd(line)
-            zar = _line_ttl_support_zar(line)
+            usd = counted_ttl_support_usd(line, claims_back=claims_back)
+            local = counted_support(line, "ttl_support", claims_back=claims_back)
+            zar = None if local is None else float(local)
             bucket = cq[(cid, q_label)]
             bucket["support_usd"] += float(usd) if usd is not None else 0.0
             bucket["support_zar"] += float(zar) if zar is not None else 0.0
@@ -208,7 +211,10 @@ def build_support_norms(
                 bucket["result_qty"] += float(line.result_qty)
             try:
                 srp = float(line.srp or 0)
-                su = float(line.support_unit) if line.support_unit is not None else None
+                # No support due is 0% of the price, as it is on a line made in CIP. It is not left out:
+                # that would make the usual support of a customer look higher than it was.
+                unit = counted_support(line, "support_unit", claims_back=claims_back)
+                su = None if unit is None else float(unit)
             except (TypeError, ValueError):
                 srp, su = 0.0, None
             if su is not None and srp > 0:
@@ -310,7 +316,7 @@ def build_support_norms(
         "currency_compute": "USD",
         "currency_display_secondary": tenant_currency_code(),
         "pct_definition": (
-            "mean(support_unit / srp) over non-voided lines with srp > 0 "
+            "mean(support_unit / srp) over non-voided lines with srp > 0, a line with no support due as 0 "
             "(§4.3 case-value % = unit support vs SRP)"
         ),
         "absolute_definition": (

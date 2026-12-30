@@ -37,6 +37,7 @@ from app.services.commercial_planner.quarter_values import (
     products_with_values,
     quarter_of,
 )
+from app.services.cpor.pivot import counted_support_sql
 from app.services.customer_reporting import reporting_customer_ids_select
 from app.services.lineup import reservation_terms as terms
 from app.services.lineup.reporting_gate import reporting_plan_items_clause
@@ -286,8 +287,8 @@ async def build_budget_position(
     drawn_source = "case_lines"
     try:
         stmt = select(
-            func.coalesce(func.sum(CporCaseLine.ttl_support_usd), 0),
-            func.coalesce(func.sum(CporCaseLine.ttl_support), 0),
+            func.coalesce(func.sum(counted_support_sql(CporCaseLine, "ttl_support_usd")), 0),
+            func.coalesce(func.sum(counted_support_sql(CporCaseLine, "ttl_support")), 0),
             func.count(CporCaseLine.id),
         )
         if period_label:
@@ -383,7 +384,7 @@ async def build_budget_position(
         if cpor_ok and drawn_source == "budget_ledger"
         else (
             "planned=fact_lineup_plan_item×SKU economics×lineup SRP evidence (Q-002); "
-            "drawn=cpor_case_line.ttl_support_usd filtered by pod_quarter≈period_label"
+            "drawn=cpor_case_line.ttl_support_usd (support below zero as zero) filtered by pod_quarter≈period_label"
         ),
         "reservation_source": tenant_profile.RESERVATION_SOURCE,
         "q002_reservation_source": tenant_profile.RESERVATION_SOURCE,

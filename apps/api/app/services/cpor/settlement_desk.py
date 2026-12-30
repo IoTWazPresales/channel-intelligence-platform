@@ -46,15 +46,22 @@ def line_amount(qty: float | None, support_unit: float | None) -> float | None:
     return float(qty) * float(support_unit)
 
 
+def _counted_unit(row: dict[str, Any]) -> float | None:
+    """What the support per unit counts for (``pivot.support_fields``), not what was calculated."""
+    return (row.get("counted") or row).get("support_unit")
+
+
 def cip_amount_product_grain(lines: list[dict[str, Any]]) -> float | None:
-    """CST is per customer and product_id. Summing the same CST across duplicate case lines would double-count."""
+    """CST is per customer and product_id. Summing the same CST across duplicate case lines would double-count.
+
+    A product on several lines takes a line that has support due before one that has none."""
     seen: set[tuple[Any, int]] = set()
     total = 0.0
     any_cip = False
-    for row in lines:
+    for row in sorted(lines, key=lambda r: bool(r.get("no_support_due"))):
         pid = row.get("product_id")
         cip = row.get("cip_qty")
-        support = row.get("support_unit")
+        support = _counted_unit(row)
         if pid is None or cip is None or support is None:
             continue
         key = (row.get("customer_id"), int(pid))
@@ -70,7 +77,7 @@ def customer_amount_line_grain(lines: list[dict[str, Any]]) -> float | None:
     total = 0.0
     any_cust = False
     for row in lines:
-        amt = line_amount(row.get("customer_qty"), row.get("support_unit"))
+        amt = line_amount(row.get("customer_qty"), _counted_unit(row))
         if amt is None:
             continue
         total += amt

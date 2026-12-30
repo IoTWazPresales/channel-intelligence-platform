@@ -101,13 +101,15 @@ def public_summary(
             or row.get("product_sku")
             or "Product"
         )
+        # The customer sees what is due to them. A calculated figure below zero is for the company only.
+        counted = row.get("counted") or row
         lines.append(
             {
                 "product": product,
                 "estimate_qty": row.get("estimate_qty"),
                 "result_qty": row.get("result_qty"),
-                "support_per_unit": row.get("support_unit"),
-                "support_total": row.get("ttl_result"),
+                "support_per_unit": counted.get("support_unit"),
+                "support_total": counted.get("ttl_result"),
             }
         )
     desk = consolidation.get("desk") or {}

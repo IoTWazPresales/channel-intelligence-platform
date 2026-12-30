@@ -37,6 +37,7 @@ from app.services.cpor import planner_sellthrough
 from app.services.cpor.case_customers import case_customer_ids, line_customer_id
 from app.services.cpor.intake_weighted_mac import suggest_sellthrough_mac
 from app.services.cpor.line_file_values import line_srp
+from app.services.cpor.pivot import counted_support_sql
 from app.services.cpor.planner_signals.compose import (
     Plan,
     PriceEndings,
@@ -908,7 +909,7 @@ def build_promo_plan_draft(
             planned_rev = derived["planned_revenue_usd"]
 
     drawn_stmt = select(
-        func.coalesce(func.sum(CporCaseLine.ttl_support_usd), 0),
+        func.coalesce(func.sum(counted_support_sql(CporCaseLine, "ttl_support_usd")), 0),
         func.count(CporCaseLine.id),
     )
     if period_label:

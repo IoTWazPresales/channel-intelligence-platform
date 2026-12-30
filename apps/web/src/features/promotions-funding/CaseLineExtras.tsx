@@ -22,6 +22,7 @@ import { useState } from 'react';
 
 import { invalidateAfterCaseWrite } from '@/features/promotions-funding/calendarClashKeys';
 import { fmtInt, fmtMoney } from '@/features/promotions-funding/format';
+import { caseSupportNote, lineSupportNote } from '@/features/promotions-funding/noSupportDue';
 import { customerNames, type TimelineCase } from '@/features/promotions-funding/plannerLayout/timelineModel';
 import type { CaseCustomerShare, CporCaseLine, CporVoidedLine } from '@/features/promotions-funding/types';
 import { userFacingError } from '@/features/workbench-ui/TenantConfigNotice';
@@ -47,11 +48,11 @@ export function CaseCustomersPanel({ customers, currency }: { customers?: CaseCu
   const rows = [
     ...customers.map((c) => ({
       key: String(c.customer_id), name: c.customer_name ?? '—', lines: c.line_count, planned: c.estimate_qty ?? 0,
-      result: c.result_qty, support: c.ttl_support_zar, amount: c.ttl_result,
+      result: c.result_qty, support: c.ttl_support_zar, amount: c.ttl_result, note: caseSupportNote(c, currency),
     })),
     {
       key: 'case', name: 'Whole case', lines: sum((c) => c.line_count), planned: sum((c) => c.estimate_qty),
-      result: sum((c) => c.result_qty), support: sum((c) => c.ttl_support_zar), amount: sum((c) => c.ttl_result),
+      result: sum((c) => c.result_qty), support: sum((c) => c.ttl_support_zar), amount: sum((c) => c.ttl_result), note: null,
     },
   ];
   return (
@@ -73,7 +74,10 @@ export function CaseCustomersPanel({ customers, currency }: { customers?: CaseCu
                 <TableCell align="right">{fmtInt(r.lines)}</TableCell>
                 <TableCell align="right">{fmtInt(r.planned)}</TableCell>
                 <TableCell align="right">{r.result == null ? '—' : fmtInt(r.result)}</TableCell>
-                <TableCell align="right">{fmtMoney(r.support, currency)}</TableCell>
+                <TableCell align="right">
+                  {fmtMoney(r.support, currency)}
+                  {r.note ? <Typography variant="caption" color="text.secondary" component="div">{r.note}</Typography> : null}
+                </TableCell>
                 <TableCell align="right">{fmtMoney(r.amount, currency)}</TableCell>
               </TableRow>
             ))}
@@ -130,7 +134,7 @@ export function VoidedLinesPanel({
               <Typography variant="body2">
                 {l.product_name ?? l.product_sku ?? `Line ${l.id}`}
                 {showCustomer && l.customer_name ? ` · ${l.customer_name}` : ''} · {fmtInt(l.estimate_qty)} units ·{' '}
-                {fmtMoney(l.ttl_support, currency)}
+                {[fmtMoney(l.ttl_support, currency), lineSupportNote({ ...l, ttl_support: null }, currency)].filter(Boolean).join(' · ')}
               </Typography>
               <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
                 Voided by {l.voided_by ?? '—'}

@@ -117,6 +117,26 @@ describe('SettingsPage semantic overlay gate', () => {
     expect(await screen.findByTestId('shipping-mailer-recipients-heading')).toBeInTheDocument();
   });
 
+  it('has claiming back support below zero off by default, explains it and saves it', async () => {
+    const first = wrap();
+    expect(await screen.findByTestId('tenant-profile-claim-back')).toHaveValue('off');
+    expect(screen.getByText(/only if your company claims the money back/)).toBeInTheDocument();
+    first.unmount();
+
+    const usual = apiGet.getMockImplementation()!;
+    apiGet.mockImplementation(async (path: string) =>
+      String(path).includes('tenant-commercial-profile') ? { ...PROFILE, claim_back_negative_support: 'on' } : usual(path),
+    );
+    apiPut.mockClear();
+    wrap();
+    const setting = await screen.findByTestId('tenant-profile-claim-back');
+    await waitFor(() => expect(setting).toHaveValue('on'));
+    fireEvent.click(screen.getByTestId('tenant-profile-save'));
+    await waitFor(() => expect(apiPut).toHaveBeenCalled());
+    expect(apiPut.mock.calls[0][1]).toMatchObject({ claim_back_negative_support: 'on' });
+    apiPut.mockClear();
+  });
+
   it('leaves the VAT rate empty until the tenant sets one (Opus R-05)', async () => {
     roleState.current = 'admin';
     wrap();

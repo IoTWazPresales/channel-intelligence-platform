@@ -7,6 +7,7 @@ import { fmtInt, fmtMoney, fmtPct } from '@/features/promotions-funding/format';
 import { HeadlineFigure, HeadlineStrip } from '@/features/workbench-ui/HeadlineFigure';
 import { Panel } from '@/features/workbench-ui/Panel';
 import { apiGet } from '@/lib/api';
+import { NO_SUPPORT_DUE } from '@/features/promotions-funding/noSupportDue';
 
 export type CaseMarginLine = {
   line_id: number;
@@ -22,6 +23,8 @@ export type CaseMarginLine = {
   pm_controlled_cost_per_unit: number | null;
   landed_cost_per_unit: number | null;
   support_per_unit: number | null;
+  no_support_due?: boolean;
+  calculated_support_per_unit?: number | null;
   flags: string[];
 };
 
@@ -150,7 +153,14 @@ export function CaseMarginPanel({ caseId }: { caseId: number }) {
                       </TableCell>
                       <TableCell align="right">{fmtMoney(l.dap_per_unit, ccy)}</TableCell>
                       <TableCell align="right">{fmtMoney(l.pm_controlled_cost_per_unit, ccy)}</TableCell>
-                      <TableCell align="right">{fmtMoney(l.support_per_unit, ccy)}</TableCell>
+                      <TableCell align="right">
+                        {fmtMoney(l.support_per_unit, ccy)}
+                        {l.no_support_due ? (
+                          <Typography variant="caption" color="text.secondary" component="div">
+                            {NO_SUPPORT_DUE} (calculated {fmtMoney(l.calculated_support_per_unit, ccy)})
+                          </Typography>
+                        ) : null}
+                      </TableCell>
                       <TableCell align="right">
                         {fmtMoney(l.margin_per_unit, ccy)}
                         {l.margin_pct != null ? (

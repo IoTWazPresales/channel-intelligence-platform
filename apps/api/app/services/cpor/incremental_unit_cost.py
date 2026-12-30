@@ -2,6 +2,7 @@
 
 Formula (when baseline PASS):
   cost_per_incremental_unit_usd = support_usd / max(0, result_qty − baseline_qty)
+Support below zero counts as zero (``pivot.py``); the units of that line stay in the lift.
 
 Never invent lift: weak/insufficient baseline → null metric + FLAG status.
 A2-06 (support ÷ result_qty) remains a separate metric.
@@ -17,9 +18,10 @@ from sqlalchemy.orm import Session
 
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough
-from app.services.commercial_tenant_profile import incremental_baseline_config
+from app.services.commercial_tenant_profile import claims_back_negative_support, incremental_baseline_config
 from app.services.cpor.case_customers import line_customer_id
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
+from app.services.cpor.pivot import counted_support
 
 
 def _case_window_days(case: CporCase) -> int:
@@ -121,8 +123,11 @@ def evaluate_case_incremental_cost(
     lines = list(
         session.scalars(select(CporCaseLine).where(CporCaseLine.case_id == int(case.id))).all()
     )
-    support_usd = sum(float(ln.ttl_support_usd or 0) for ln in lines)
-    support_zar = sum(float(ln.ttl_support or 0) for ln in lines)
+    claims_back = claims_back_negative_support(getattr(case, "tenant_id", None))
+    support_usd, support_zar = (
+        sum(float(counted_support(ln, name, claims_back=claims_back) or 0) for ln in lines)
+        for name in ("ttl_support_usd", "ttl_support")
+    )
     result_qty = sum(float(ln.result_qty or 0) for ln in lines)
 
     out: dict[str, Any] = {

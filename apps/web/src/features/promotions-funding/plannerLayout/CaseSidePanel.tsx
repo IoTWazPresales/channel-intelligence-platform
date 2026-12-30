@@ -12,6 +12,7 @@ import { Panel } from '@/features/workbench-ui/Panel';
 import { StatusChip } from '@/features/workbench-ui/controls';
 
 import type { ActionItem } from './actionQueue';
+import { caseSupportNote } from '@/features/promotions-funding/noSupportDue';
 
 function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -102,7 +103,7 @@ export function CaseSidePanel({
           {support.local}
           <Box component="span" sx={{ display: 'block' }}>
             <Typography variant="caption" color="text.secondary">
-              {support.usdLine}
+              {[support.usdLine, caseSupportNote(row, row.currency_code)].filter(Boolean).join(' · ')}
             </Typography>
           </Box>
         </Fact>

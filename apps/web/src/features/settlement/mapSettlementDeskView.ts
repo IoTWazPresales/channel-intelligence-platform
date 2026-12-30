@@ -11,6 +11,7 @@ import {
   type SettlementDeskLine,
   type SettlementDeskView,
 } from './settlementDeskModel';
+import { COST_MISSING, NO_SUPPORT_DUE } from '@/features/promotions-funding/noSupportDue';
 
 export type SettlementDeskCase = Pick<CporCaseDetail, 'customers' | 'voided_lines' | 'can_void_lines'> & {
   id: number;
@@ -56,6 +57,8 @@ export type SettlementDeskApiLine = {
   corroboration_reason?: string;
   include_in_credit?: boolean;
   support_unit: number | null;
+  no_support_due?: boolean;
+  cost_missing?: boolean;
 };
 
 export type SettlementDeskApi = {
@@ -110,6 +113,7 @@ export function mapSettlementDeskView(
       cipQty: row.cip_qty ?? null,
       customerQty: row.customer_qty ?? null,
       supportUnit: row.support_unit,
+      supportNote: row.no_support_due ? NO_SUPPORT_DUE : row.cost_missing ? COST_MISSING : null,
       corroboration: corr,
       corroborationReason: row.corroboration_reason || CORROBORATION_REASON[corr],
       includeInCredit: Boolean(row.include_in_credit),

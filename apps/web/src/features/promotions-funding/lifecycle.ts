@@ -1,3 +1,5 @@
+import { lineSupport } from './noSupportDue';
+
 export const LIFECYCLE_STAGES = ['draft', 'proposed', 'approved', 'active', 'ended', 'settled'] as const;
 export type PlanStage = (typeof LIFECYCLE_STAGES)[number] | 'cancelled' | 'rejected';
 
@@ -37,12 +39,13 @@ export function countPlanning(counts: Record<string, number> | undefined): numbe
 }
 
 /**
- * Support shown on the list and the workspace must be the same grain: sum of line `ttl_support`.
+ * Support shown on the list and the workspace must be the same grain: sum of line `ttl_support`,
+ * as each line counts (`noSupportDue.ts`).
  * Never mix payment-recon owed into this figure (I1).
  */
-export function supportFromLines(lines: { ttl_support?: number | null }[] | undefined): number {
+export function supportFromLines(lines: Parameters<typeof lineSupport>[0][] | undefined): number {
   if (!lines?.length) return 0;
-  return lines.reduce((n, l) => n + (Number(l.ttl_support) || 0), 0);
+  return lines.reduce((n, l) => n + (Number(lineSupport(l)) || 0), 0);
 }
 
 export function estimateQtyFromLines(lines: { estimate_qty?: number | null }[] | undefined): number {

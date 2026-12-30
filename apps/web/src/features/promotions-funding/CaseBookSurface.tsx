@@ -32,6 +32,8 @@ import { formatDualMoneyLine } from '@/features/cpor/fxDisplay';
 import { invalidateClashSummary } from '@/features/promotions-funding/calendarClashKeys';
 import { CaseCustomerCell } from '@/features/promotions-funding/CaseLineExtras';
 import { fmtCompact, fmtInt } from '@/features/promotions-funding/format';
+import { caseSupportNote } from '@/features/promotions-funding/noSupportDue';
+import { NotedAmount } from '@/features/promotions-funding/NotedAmount';
 import { PaymentEvidenceOverlayPanel } from '@/features/promotions-funding/PaymentEvidenceOverlay';
 import { PortfolioReadPanel } from '@/features/promotions-funding/PortfolioReadPanel';
 import { CaseScopeFilters } from '@/features/promotions-funding/CaseScopeFilters';
@@ -154,6 +156,9 @@ function outstandingAxisTitle(ccy: string | null): string {
   }
 }
 
+const BELOW_ZERO =
+  'Outstanding is below zero: more was paid than is owed, or a return or support below zero that is claimed back lowers the case. It is not a missing exchange rate.';
+
 export function CaseBookSurface() {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'), { noSsr: true });
@@ -224,7 +229,8 @@ export function CaseBookSurface() {
   const fxBlockedPositive = fxBlockedRows.filter(
     (r) => isOpenBookStatus(r.status) && (Number(r.outstanding_amount) || 0) > 0,
   );
-  const negativeSupport = allItems.filter(
+  const noSupportDue = allItems.filter((r) => isOpenBookStatus(r.status) && (r.no_support_due_lines ?? 0) > 0);
+  const belowZero = allItems.filter(
     (r) => isOpenBookStatus(r.status) && (Number(r.outstanding_amount) || 0) < -0.005,
   );
   const rateNoModeRows = allItems.filter(
@@ -346,16 +352,29 @@ export function CaseBookSurface() {
         field: 'owed_amount',
         headerName: 'Owed',
         type: 'rightAligned',
-        width: 168,
-        wrapText: true,
-        autoHeight: true,
+        width: 280,
+        cellRenderer: (p: { data?: CporCaseListRow }) => {
+          if (!p.data) return null;
+          const dual = formatDualMoneyLine(p.data.owed_amount, {
+            currencyCode: p.data.currency_code ?? ccy,
+            roeSnapshot: p.data.roe_snapshot,
+            missingRoe: Boolean(p.data.missing_roe) || p.data.fx_booked === false,
+          });
+          return (
+            <NotedAmount
+              amount={[dual.local, dual.usdLine].filter(Boolean).join(' · ')}
+              note={caseSupportNote(p.data, p.data.currency_code ?? ccy)}
+            />
+          );
+        },
         valueFormatter: (p) => {
           const dual = formatDualMoneyLine(p.value as number | null, {
             currencyCode: p.data?.currency_code ?? ccy,
             roeSnapshot: p.data?.roe_snapshot,
             missingRoe: Boolean(p.data?.missing_roe) || p.data?.fx_booked === false,
           });
-          return `${dual.local} · ${dual.usdLine}`;
+          const note = p.data ? caseSupportNote(p.data, p.data.currency_code ?? ccy) : null;
+          return [dual.local, dual.usdLine, note].filter(Boolean).join(' · ');
         },
       },
       {
@@ -474,7 +493,7 @@ export function CaseBookSurface() {
             />
           }
           compact
-          caption={`${book?.open_case_count ?? '—'} open cases (draft and ended; settled and cancelled are out). Owed is the sum of line support. Mix: claim ${book?.by_evidence_basis?.claim_evidenced?.case_count ?? 0} · attested ${book?.by_evidence_basis?.source_attested?.case_count ?? 0} · none ${book?.by_evidence_basis?.none?.case_count ?? 0}. Dollar totals add each case at its own booked rate.`}
+          caption={`${book?.open_case_count ?? '—'} open cases (draft and ended; settled and cancelled are out). Owed is the sum of line support; a line with no support due counts as 0. Mix: claim ${book?.by_evidence_basis?.claim_evidenced?.case_count ?? 0} · attested ${book?.by_evidence_basis?.source_attested?.case_count ?? 0} · none ${book?.by_evidence_basis?.none?.case_count ?? 0}. Dollar totals add each case at its own booked rate.`}
         />
         <HeadlineFigure
           label="Paid on the open book"
@@ -515,7 +534,7 @@ export function CaseBookSurface() {
           unit="cases"
           compact
           severity="bad"
-          caption={`${fmtCompact(book?.blocked_amount, ccy)} positive outstanding on the open book (excludes settled and negative-support cases)`}
+          caption={`${fmtCompact(book?.blocked_amount, ccy)} positive outstanding on the open book (excludes settled cases)`}
           onClick={() => setParams({ status: 'blocked' })}
         />
         <HeadlineFigure
@@ -611,6 +630,11 @@ export function CaseBookSurface() {
                         Outstanding <b>{fmtCompact(c.outstanding_amount, c.currency_code)}</b>
                       </Typography>
                     </Stack>
+                    {caseSupportNote(c, c.currency_code ?? ccy) ? (
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
+                        {caseSupportNote(c, c.currency_code ?? ccy)}
+                      </Typography>
+                    ) : null}
                     {fxBlockedReason(c) ? (
                       <Typography variant="caption" color="error.main" sx={{ display: 'block', mt: 0.5 }}>
                         {fxBlockedReason(c)}
@@ -730,12 +754,22 @@ export function CaseBookSurface() {
                   }`}
                 />
               ))}
-            {negativeSupport.map((c) => (
+            {noSupportDue.map((c) => (
               <PanelRow
-                key={`neg-${c.id}`}
+                key={`none-due-${c.id}`}
+                severity="info"
+                primary={`${c.case_code} · ${c.customer_name}`}
+                secondary={`${caseSupportNote(c, c.currency_code ?? ccy)}. The cost is already lower than the promotion price needs, so this part counts as 0 and nothing waits on it.`}
+                figure={fmtCompact(c.owed_amount, c.currency_code ?? ccy)}
+                onClick={() => setParams({ case: String(c.id) })}
+              />
+            ))}
+            {belowZero.map((c) => (
+              <PanelRow
+                key={`below-${c.id}`}
                 severity="warning"
                 primary={`${c.case_code} · ${c.customer_name}`}
-                secondary="A stored credit on the line, not a missing exchange rate. This is why the blocked positive outstanding is larger than the open book."
+                secondary={BELOW_ZERO}
                 figure={fmtCompact(c.outstanding_amount, c.currency_code ?? ccy)}
                 onClick={() => setParams({ case: String(c.id) })}
               />
@@ -750,7 +784,7 @@ export function CaseBookSurface() {
                 onClick={() => setParams({ case: String(c.id) })}
               />
             ))}
-            {!fxBlockedPositive.length && !negativeSupport.length ? (
+            {!fxBlockedPositive.length && !noSupportDue.length && !belowZero.length ? (
               <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 1 }}>
                 No FX-blocked cases in this page.
               </Typography>
@@ -891,8 +925,7 @@ export function CaseBookSurface() {
             ) : null}
             {(Number(selected.outstanding_amount) || 0) < -0.005 ? (
               <Alert severity="warning" variant="outlined">
-                Outstanding is negative because the stored line support sums below zero.
-                That is a stored credit, not exchange-rate rounding.
+                {BELOW_ZERO}
               </Alert>
             ) : null}
             <Box>
@@ -917,7 +950,15 @@ export function CaseBookSurface() {
               items={[
                 { k: 'Type', v: selected.promotion_type },
                 { k: 'Est. units', v: fmtInt(selected.estimate_qty_sum) },
-                { k: 'Owed (line support)', v: fmtCompact(selected.owed_amount, selected.currency_code) },
+                {
+                  k: 'Owed (line support)',
+                  v: [
+                    fmtCompact(selected.owed_amount, selected.currency_code),
+                    caseSupportNote(selected, selected.currency_code ?? ccy),
+                  ]
+                    .filter(Boolean)
+                    .join(' · '),
+                },
                 { k: 'Paid', v: fmtCompact(selected.paid_amount_sum, selected.currency_code) },
                 { k: 'Window', v: `${selected.window_start ?? '—'} → ${selected.window_end ?? '—'}` },
               ]}
