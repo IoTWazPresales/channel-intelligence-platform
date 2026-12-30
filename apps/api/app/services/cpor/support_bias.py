@@ -203,7 +203,8 @@ def build_support_bias(
         q = q.where(where_commercial_intelligence())
     if customer_id is not None:
         q = q.where(case_of_customer(customer_id))
-    cases = list(session.scalars(q).unique().all())
+    # Ordered, so that the limit below keeps the same cases every time.
+    cases = list(session.scalars(q.order_by(CporCase.id)).unique().all())
     cases = [c for c in cases if _case_in_period(c, period_start, period_end)]
     cases = cases[: max(1, min(int(limit_cases), 500))]
 
@@ -286,7 +287,8 @@ def build_support_bias(
         line_details: list[dict[str, Any]] = []
         case_planned_ok = False
 
-        for line in case.lines or []:
+        # In a fixed order, as the margin lists them: the database gives the lines in any order.
+        for line in sorted(case.lines or [], key=lambda x: int(x.id)):
             if is_voided_line(line):
                 continue
             if customer_id is not None and line_customer_id(line, case) != int(customer_id):

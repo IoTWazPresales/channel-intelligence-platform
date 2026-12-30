@@ -444,6 +444,17 @@ def test_averages_count_such_a_line_as_zero(env):
     assert [x["actual_usd"] for x in shown["lines"]] == [50, 0]
 
 
+def test_the_support_bias_lists_the_lines_in_a_fixed_order(env):
+    """A line that is saved again moves in the table. It keeps its place on the screen."""
+    case = _load(env, {}, {**BELOW, "srp": 1000})
+    first = min(line.id for line in _lines(env))
+    env.db.execute(CporCaseLine.__table__.update().where(CporCaseLine.id == first).values(remark="saved again"))
+    env.db.commit()
+    env.db.expire_all()
+    (shown,) = build_support_bias(env.db, case_id=case.id)["cases"]
+    assert [x["line_id"] for x in shown["lines"]] == sorted(line.id for line in _lines(env))
+
+
 def test_an_average_leaves_out_what_is_not_known(env):
     """Without a cost nobody can say what is owed: neither the support nor the units count in an average."""
     case = _load(env, {}, {**BELOW, "cost_basis": None})
