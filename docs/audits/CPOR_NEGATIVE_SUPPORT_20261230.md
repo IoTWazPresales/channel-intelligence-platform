@@ -32,8 +32,10 @@ Search: `support_unit`, `support_usd`, `ttl_support`, `ttl_support_usd`, `ttl_re
 | `services/cpor/promo_plan_builder.py` | Money already drawn, when the ledger has no figure |
 | `services/cpor/export_xlsx.py` | Totals of the case export (the flag `no_support_due` marks the line) |
 | `query/model/rules.py`, `query/model/loader.py`, `semantics/models/default.yaml`, `semantics/catalog/default.yaml` | Report builder and dashboards: CPOR support in USD and local |
-| `query/handlers/a2_cpor.py`, `services/dashboard_templates.py` | Through the portfolio and the query model |
-| `services/cpor/recompute.py` | A recompute without a changed input keeps the stored figure below zero. With a changed input it stores the newly calculated figure, also below zero, and the rule applies when it is read |
+| `query/handlers/a2_cpor.py`, `services/dashboard_templates.py`, `apps/api/scripts/n0115_parity.py` | Through the portfolio and the query model |
+| `query/cache.py`, `query/shared_reads.py` | The tenant setting is part of every key, so a saved result of the other setting is never served |
+| `api/v1/endpoints/cpor_fx.py` | A case where no line has support due gets no exchange rate suggestion |
+| `services/cpor/recompute.py` | A line below zero keeps every stored figure when nothing changed. The caller names what changed: a quantity moves its own total, the exchange rate moves the USD figures, and a new price, margin, VAT or cost is calculated again, also below zero |
 
 Web (`apps/web/src`): `features/promotions-funding/` `CaseBookSurface`, `PlanWorkspace`, `CaseLineExtras`, `CaseMarginPanel`, `PromotionPlannerSurface`, `planner/PlannerDetailPanel`, `plannerLayout/CaseSidePanel`, `lifecycle.ts`, `PortfolioReadPanel` (through the API); `features/settlement/`; `cpor-cases/[id]/CporPaymentEvidencePanel`; `app/case-approval/page.tsx` (through the API).
 
@@ -47,7 +49,7 @@ Web (`apps/web/src`): `features/promotions-funding/` `CaseBookSurface`, `PlanWor
 | Stored fields of a line, and voided lines, in `cpor_cases.py` | The calculated figure must stay visible; a voided line counts nowhere |
 | `services/cpor/settlement.py`, check `ttl_result_mismatch` | Checks that the stored total equals unit times quantity |
 | `services/cpor/promo_load_recon.py` | Returns the support per unit of the line; no screen shows it |
-| `scripts/ops/probe_promo_plan_evidence.py`, `rehearse_cpor_historical_apply.py`, `void_cpor_copied_lines.py` | Tools that compare stored rows |
+| `scripts/ops/cpor_ic_cip_test_planner_case.py`, `probe_promo_plan_evidence.py`, `rehearse_cpor_historical_apply.py`, `void_cpor_copied_lines.py` | Tools that compare stored rows |
 
 ### Not affected
 
@@ -55,7 +57,15 @@ Web (`apps/web/src`): `features/promotions-funding/` `CaseBookSurface`, `PlanWor
 
 ## Averages: zero, not left out
 
-A line with no support due counts as 0 in every average: support as % of price, support per unit sold, support per extra unit, reserved against actual, margin. A line made in CIP in the same situation is stored as 0 and already counts as 0. Leaving the imported ones out would make a customer's usual support look higher than it was. Its units stay in. A line without a cost whose support is below zero is unknown and is left out.
+A line with no support due counts as 0 in every average: support as % of price, support per unit sold, support per extra unit, reserved against actual, margin. A line made in CIP in the same situation is stored as 0 and already counts as 0. Leaving the imported ones out would make a customer's usual support look higher than it was. Its units stay in. A line without a cost whose support is below zero is unknown: it is left out together with its units, in support per unit sold, support per extra unit, support as % of price, reserved against actual, and the margin of the line. `cip` has no such line today.
+
+## A case where no line has support due
+
+It keeps its status. It is not in "Awaiting approval" (Case book, planner card, planner queue), not in the exchange rate suggestions and not in the blocked list. The Case book has its own list and filter "No support due" for it, and the planner card says how many there are. On `cip` these are C24447247 (ended), C24448730 and C25551501 (cancelled); none is proposed today. "Declare booked FX mode" still counts such a case: the mode is needed to settle it, whatever the amount.
+
+## Open: a planned quantity below zero
+
+What is owed counts a line with a negative planned quantity, so a return lowers it. These readers leave out every line with a planned quantity of zero or less, as they did before: the portfolio, the report builder and dashboards (`cpor_line_positive_estimate`), the usual support per customer (`norms_and_comparable.py`) and reserved against actual (`support_bias.py`). They would show such a return nowhere. **On `cip` no live line has a negative planned quantity, so today they show the same figures with or without it.** The one return, C25120421 line 5891, has a planned quantity of 12 and a result of -2 (97.3235 a unit; result USD -10.4089): it is in all of them, and the result total is lowered.
 
 ## Kept as today: the line does not agree with itself
 
@@ -82,7 +92,10 @@ Five settled lines ("Sell-Through PP") have a planned total and a positive suppo
 | Line-up support drawn, ZAR | 483,654,771.54 | 487,315,506.18 | All 124 lines, per quarter |
 
 - **No other case changed.** The other 1,283 of 1,324 cases are identical in every read: detail, pivot, owed and paid, settlement, margin, customer page, exports, bias. No status and no status count changed.
+- **Each group on its own.** Every customer, product line, promotion type, status, quarter and case, and every customer and quarter in the norms, changed by exactly its own lines, in ZAR and USD. Errors cannot cancel each other.
+- **Every other line counts for its stored figure:** checked for all 19,157 live lines, in the case and in the settlement.
+- **The last cent of the open book.** The book adds up the cases at four decimals and rounds once: 35,109,454.1057 becomes .11 and 36,175,506.3730 becomes .37. The rounded figures differ by 1,066,052.26; before rounding the difference is 1,066,052.2673, exactly the 19 lines.
 - **Ageing goes up** because these lines no longer lower the total of the other cases.
 - **Budget ledger:** no row has a negative amount, so there is nothing to correct. Available, committed and drawn USD per quarter are the same.
-- **Payments:** 28 cases with such a line have a USD payment. Against the result total: the same for 22; the new total fits better for 4 (C25444508, C25551499, C25979959, C25980399: difference 262.07, 918.11, 0.03 and 0.75, now 0.00); the old total fits better for 2, both by a cent or less (C25116831, C25B03985).
+- **Payments:** 28 cases with such a line have a USD payment. Against the result total at four decimals: the same distance for 20; the new total fits better for 4 (C25444508, C25551499, C25979959, C25980399: off by 262.0699, 918.1053, 0.0322 and 0.7523, now 0.0006, 0.0010, 0.0013 and 0.0000); the old total fits better for 4, each by one cent or less (C25116831 0.0007, now 0.0102; C25B03985 0.0032, now 0.0049; C25B02525 0.0032, now 0.0070; C26332059 0.0073, now 0.0076).
 - **Norms:** the lines of some customers are read in no fixed order, so the last digit of an average can differ between two runs of the same code. Old and new were therefore measured one after the other.
