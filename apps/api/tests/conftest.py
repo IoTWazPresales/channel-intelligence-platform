@@ -12,9 +12,10 @@ Guard posture (deny-by-default), unless `ALLOW_TESTS_ON_DEV_DB=1` or the module 
 2. Connect: refuse every SQLAlchemy connection to a database named `cip`, whatever path opened
    it (app services, helpers, a module the scan missed), before any SQL is sent.
 
-3. Files: refuse every change to the settings folder of a checkout (`apps/api/storage/uploads/
-   tenant_profiles`), whatever Python call makes it, before the file is touched. There is no way
-   round it: a test that saves settings uses a folder of its own.
+3. Files: refuse every change to the settings folder and the upload folders of a checkout (`apps/api/
+   storage/uploads/tenant_profiles`, `imports`, `exports`), whatever Python call makes it, before the
+   file is touched. There is no way round it: uploads of a test go to a temporary folder of the run,
+   and a test that saves settings uses a folder of its own.
 
 There is no hand-kept list of write-capable modules: the 2026-10 leak (Import Center jobs
 1672-1675 from test_dsi_customer_ignore_revalidate.py) came from modules missing from one.
@@ -25,7 +26,9 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -35,6 +38,9 @@ import pytest
 # Do not edit .env or the config.py default. An explicit process CIP_AUTH_MODE
 # (e.g. session for R1d e2e) wins; otherwise tests pin stub so a run is
 # reproducible without ambient .env.
+_UPLOADS_OF_THIS_RUN = pytest.StashKey[str]()
+
+
 def pytest_configure(config) -> None:  # type: ignore[no-untyped-def]
     os.environ.setdefault("CIP_AUTH_MODE", "stub")
     # Same for live page fetching: off unless the process or a test turns it on. Tests also delete
@@ -51,8 +57,21 @@ def pytest_configure(config) -> None:  # type: ignore[no-untyped-def]
     from app.core.config import get_settings
 
     get_settings.cache_clear()
+    # Uploads of the tests go to a folder of this run, never to apps/api/storage/uploads. It starts
+    # with a copy of the settings, so a test reads the same settings as before.
+    settings_folder = Path(get_settings().local_storage_path) / "tenant_profiles"
+    config.stash[_UPLOADS_OF_THIS_RUN] = os.environ["LOCAL_STORAGE_PATH"] = tempfile.mkdtemp(prefix="cip-test-uploads-")
+    if settings_folder.is_dir():
+        shutil.copytree(settings_folder, Path(os.environ["LOCAL_STORAGE_PATH"]) / "tenant_profiles")
+    get_settings.cache_clear()
     _install_cip_connect_veto()
     sys.addaudithook(_refuse_live_settings_write)
+
+
+def pytest_unconfigure(config) -> None:  # type: ignore[no-untyped-def]
+    folder = config.stash.get(_UPLOADS_OF_THIS_RUN, None)
+    if folder:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _ignore_in_env_file(field: str) -> None:
@@ -162,6 +181,8 @@ class LiveSettingsRefused(pytest.fail.Exception):  # type: ignore[misc,name-defi
 
 
 _LIVE_SETTINGS = "/apps/api/storage/uploads/tenant_profiles"
+#: Files people uploaded, and exports they made. In the main folder that is live data too.
+_LIVE_UPLOADS = ("/apps/api/storage/uploads/imports", "/apps/api/storage/uploads/exports")
 #: Old temp folders that pytest itself deletes; the tests of this guard leave a folder of that shape there.
 _PYTEST_GARBAGE = re.compile(r"/pytest-of-[^/]+/garbage-[0-9a-f-]{36}/")
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
@@ -173,9 +194,9 @@ _FILE_CHANGES = {
 }
 
 
-def _holds_live_settings(folder: str) -> bool:
-    """Whether a folder above the settings (uploads, storage, api, apps, the checkout) is moved or deleted."""
-    parts = _LIVE_SETTINGS.strip("/").split("/")
+def _holds(folder: str, live: str) -> bool:
+    """Whether a folder above ``live`` (uploads, storage, api, apps, the checkout) is moved or deleted."""
+    parts = live.strip("/").split("/")
     return any(
         folder.endswith("/" + "".join(f"{p}/" for p in parts[:n])) and os.path.isdir(folder + "/".join(parts[n:]))
         for n in range(len(parts))
@@ -186,6 +207,8 @@ def _refuse_live_settings_write(event: str, args: tuple) -> None:
     if event == "open":
         if not (isinstance(args[2], int) and args[2] & _WRITE_FLAGS):
             return
+        changed = args[:1]
+    elif event == "os.mkdir":
         changed = args[:1]
     elif event in _FILE_CHANGES:
         changed = tuple(args[i] for i in _FILE_CHANGES[event])
@@ -198,7 +221,17 @@ def _refuse_live_settings_write(event: str, args: tuple) -> None:
         path = os.path.realpath(os.fsdecode(target)).replace("\\", "/").lower() + "/"
         if _PYTEST_GARBAGE.search(path):
             continue
-        if f"{_LIVE_SETTINGS}/" in path or (event != "open" and _holds_live_settings(path)):
+        # Making the settings folder is part of reading the settings; a new upload folder is an upload.
+        moves = event not in ("open", "os.mkdir")
+        if any(f"{live}/" in path or (moves and _holds(path, live)) for live in _LIVE_UPLOADS):
+            raise LiveSettingsRefused(
+                f"Refusing a test change to the upload folder of a checkout: {os.fsdecode(target)}. In the main "
+                "folder that is live data. Use get_storage_backend() or tmp_path.",
+                pytrace=False,
+            )
+        if event == "os.mkdir":
+            continue
+        if f"{_LIVE_SETTINGS}/" in path or (moves and _holds(path, _LIVE_SETTINGS)):
             raise LiveSettingsRefused(
                 f"Refusing a test change to the settings folder of a checkout: {os.fsdecode(target)}. In the main "
                 "folder that is live data. Point _tenant_profiles_dir or LOCAL_STORAGE_PATH at tmp_path.",
