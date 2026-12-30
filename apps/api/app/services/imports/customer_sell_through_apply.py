@@ -70,6 +70,21 @@ _CONFLICT_SET = {
     "updated_at": text("EXCLUDED.updated_at"),
 }
 
+# The stored row already holds a figure of a newer load: this older load writes only the figures it was
+# left with (``withhold_newer_figures``). Prices fill a gap; whose row it is does not change.
+_CONFLICT_SET_BEHIND_NEWER = {
+    **{
+        col: _CONFLICT_SET[col]
+        for col in ("units_sold", "is_mtd_estimate", "reported_soh", "in_transit_units", "on_order_units",
+                    "figure_import_jobs", "updated_at")
+    },
+    **{
+        col: text(f"COALESCE({_T}.{col}, EXCLUDED.{col})")
+        for col in ("raw_mtd_units", "unit_sell_price", "unit_cost", "unit_mac", "unit_promo_price",
+                    "realised_unit_price", "on_promo")
+    },
+}
+
 _APPLY_CHUNK_SIZE = 500
 
 # N-0118 review NB1: psycopg3 sends at most 65,535 bind parameters in one statement, and an
@@ -249,8 +264,13 @@ def group_cst_fact_rows(
     uploaded_on: Any,
     summary: ApplySummary,
     resolved_product_ids: dict[int, int] | None = None,
+    stored_keys: dict[int, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Group eligible staging lines for apply or a read-only residual preview."""
+    """Group eligible staging lines for apply or a read-only residual preview.
+
+    ``stored_keys``: the key a loaded line's figures are stored under, by line id. It counts there,
+    whatever key it would get today (a line that names a site can sit on a chain-level row).
+    """
     from app.services.imports.customer_sell_through import customer_sellthrough_source_key
 
     now = datetime.now(timezone.utc)
@@ -259,7 +279,9 @@ def group_cst_fact_rows(
     grouped: dict[str, dict[str, Any]] = {}
     for line in lines:
         product_id = (
-            line.resolved_product_id if resolved_product_ids is None else resolved_product_ids[line.id]
+            line.resolved_product_id
+            if resolved_product_ids is None
+            else resolved_product_ids.get(line.id, line.resolved_product_id)
         )
         if (
             line.resolved_customer_id is None
@@ -285,6 +307,9 @@ def group_cst_fact_rows(
             period_start_date=period,
             site_label=site_label,
         )
+        stored_key = (stored_keys or {}).get(line.id)
+        if stored_key is not None and stored_key != sk:
+            sk, loc_id, site_label = stored_key, None, None
         values = {
             "source_key": sk,
             "customer_id": cust_id,
@@ -333,6 +358,76 @@ def group_cst_fact_rows(
                 "stock": {k: [values[k]] for k in _STOCK_FIELDS},
             }
     return grouped
+
+
+def group_with_loaded_lines(
+    db: Session,
+    lines: list[ImportCustomerSellthroughStagingLine],
+    *,
+    job_id: int,
+    tid: str,
+    uploaded_on: Any,
+    summary: ApplySummary,
+    resolved_product_ids: dict[int, int] | None = None,
+) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """Group ``lines`` together with the lines this job already loaded onto the same keys.
+
+    The upsert replaces a figure, so a figure must always be the sum of every line of the file that
+    belongs to its key: also when one code was matched and applied first and another code of the same
+    product later. The result is the same in whatever order the codes are matched. Figures a newer load
+    reports are then taken out (``withhold_newer_figures``). Returns the groups and the keys whose
+    stored row holds a newer figure.
+    """
+    from app.services.imports.customer_sell_through_supersede import withhold_newer_figures
+
+    grouped = group_cst_fact_rows(
+        lines, job_id=job_id, tid=tid, uploaded_on=uploaded_on, summary=summary,
+        resolved_product_ids=resolved_product_ids,
+    )
+    loaded, stored_keys = _loaded_lines_on(db, job_id=job_id, grouped=grouped, selected={int(ln.id) for ln in lines})
+    if loaded:
+        together = group_cst_fact_rows(
+            sorted([*lines, *loaded], key=lambda ln: (ln.source_row_number, ln.id)),
+            job_id=job_id, tid=tid, uploaded_on=uploaded_on, summary=ApplySummary(),
+            resolved_product_ids=resolved_product_ids, stored_keys=stored_keys,
+        )
+        grouped = {key: together[key] for key in grouped}
+    behind = withhold_newer_figures(db, job_id=int(job_id), tenant_id=tid, groups=grouped)
+    return grouped, behind
+
+
+def _loaded_lines_on(
+    db: Session, *, job_id: int, grouped: dict[str, dict[str, Any]], selected: set[int]
+) -> tuple[list[ImportCustomerSellthroughStagingLine], dict[int, str]]:
+    """This job's loaded lines whose figures belong to the keys in ``grouped``, and the key each is on."""
+    stg = ImportCustomerSellthroughStagingLine
+    fact = FactCustomerSellthrough
+    loaded = (stg.import_job_id == int(job_id), stg.apply_status.in_(("applied", "duplicate")))
+    # Cheap count first: a first apply has nothing loaded yet.
+    if not grouped or not int(db.scalar(select(func.count()).select_from(stg).where(*loaded)) or 0):
+        return [], {}
+    found: dict[int, ImportCustomerSellthroughStagingLine] = {}
+    stored_keys: dict[int, str] = {}
+    for chunk in _chunks(grouped):
+        for line, key in db.execute(
+            select(stg, fact.source_key)
+            .join(fact, fact.id == stg.fact_sellthrough_row_id)
+            .where(*loaded, fact.source_key.in_(chunk))
+        ):
+            found[int(line.id)], stored_keys[int(line.id)] = line, key
+    # A newer load moved the row aside: the line still belongs to its own key.
+    customers = sorted({int(g["values"]["customer_id"]) for g in grouped.values()})
+    products = sorted({int(g["values"]["product_id"]) for g in grouped.values()})
+    for line in db.scalars(
+        select(stg).where(
+            *loaded,
+            stg.fact_sellthrough_row_id.is_(None),
+            stg.resolved_customer_id == any_(bindparam("cst_loaded_customers", value=customers, type_=ARRAY(Integer))),
+            stg.resolved_product_id == any_(bindparam("cst_loaded_products", value=products, type_=ARRAY(Integer))),
+        )
+    ):
+        found[int(line.id)] = line
+    return [line for lid, line in found.items() if lid not in selected], stored_keys
 
 
 def _retire_rewritten_chain_facts(
@@ -428,6 +523,9 @@ def apply_customer_sellthrough_staging(
     Source rows sharing one key (N-0110, D-0091): rows that differ are separate lines and their
     units are summed; a row identical in every source column to one already counted is kept once
     and its copies are marked ``apply_status = "duplicate"`` (see ``_merge_into``).
+
+    A line matched after an earlier apply is added to the lines this job already loaded onto the same
+    key (``group_with_loaded_lines``); a figure a newer load reports is left as it is.
 
     A newer load supersedes the figures it carries in older rows for the same customer, product
     and period, whatever their site or day grain (N-0110 D-0090, N-0111; see
@@ -621,10 +719,11 @@ def apply_customer_sellthrough_staging(
         or 0
     )
 
-    grouped = group_cst_fact_rows(
-        lines, job_id=job_id, tid=tid, uploaded_on=uploaded_on, summary=summary
+    grouped, behind_newer = group_with_loaded_lines(
+        db, lines, job_id=int(job_id), tid=tid, uploaded_on=uploaded_on, summary=summary
     )
     order = list(grouped)
+    selected_ids = {int(line.id) for line in lines}
 
     def _row_for_insert(values: dict[str, Any]) -> dict[str, Any]:
         # N-0111: the figures this row carries, and which load set them. Units not carried are
@@ -640,28 +739,39 @@ def apply_customer_sellthrough_staging(
     rewritten_line_ids: set[int] = set()
     for start in range(0, total, chunk_size):
         chunk_sks = order[start : start + chunk_size]
-        rows = [_row_for_insert(grouped[sk]["values"]) for sk in chunk_sks]
+        rows = {sk: _row_for_insert(grouped[sk]["values"]) for sk in chunk_sks}
         try:
             # The kept copies of replaced figures and the upsert land together or not at all.
             with db.begin_nested():
                 kept = record_same_key_replacements(
                     db, job_id=int(job_id), incoming={sk: grouped[sk]["values"] for sk in chunk_sks}
                 )
-                stmt = (
-                    pg_insert(tbl)
-                    .values(rows)
-                    .on_conflict_do_update(
-                        constraint="uq_fact_customer_sellthrough_source_key",
-                        set_=_CONFLICT_SET,
+                id_by_sk: dict[str, int] = {}
+                # A row with no figure left (a newer load reports them all) is not written.
+                for behind, conflict_set in ((False, _CONFLICT_SET), (True, _CONFLICT_SET_BEHIND_NEWER)):
+                    batch = [r for sk, r in rows.items() if r["figure_import_jobs"] and (sk in behind_newer) == behind]
+                    if not batch:
+                        continue
+                    stmt = (
+                        pg_insert(tbl)
+                        .values(batch)
+                        .on_conflict_do_update(
+                            constraint="uq_fact_customer_sellthrough_source_key",
+                            set_=conflict_set,
+                        )
+                        .returning(tbl.c.id, tbl.c.source_key)
                     )
-                    .returning(tbl.c.id, tbl.c.source_key)
-                )
-                returned = db.execute(stmt).all()
+                    id_by_sk.update({r.source_key: int(r.id) for r in db.execute(stmt).all()})
+                unwritten = [sk for sk in chunk_sks if not rows[sk]["figure_import_jobs"]]
+                if unwritten:
+                    stored = db.execute(select(tbl.c.source_key, tbl.c.id).where(tbl.c.source_key.in_(unwritten)))
+                    kept_ids = {key: int(fid) for key, fid in stored}
             summary.superseded_partial_rows += kept.partial_rows
             for fig, n in kept.figures.items():
                 summary.superseded_figures[fig] = summary.superseded_figures.get(fig, 0) + n
-            id_by_sk = {r.source_key: int(r.id) for r in returned}
             written_keys.update(id_by_sk)
+            if unwritten:
+                id_by_sk.update(kept_ids)
             for sk in chunk_sks:
                 fid = id_by_sk.get(sk)
                 for line in grouped[sk]["lines"]:
@@ -669,15 +779,17 @@ def apply_customer_sellthrough_staging(
                     if fid is not None:
                         line.fact_sellthrough_row_id = fid
                     db.add(line)
-                    rewritten_line_ids.add(int(line.id))
-                    summary.applied += 1
+                    if int(line.id) in selected_ids:
+                        rewritten_line_ids.add(int(line.id))
+                        summary.applied += 1
                 for line in grouped[sk]["duplicates"]:
                     line.apply_status = "duplicate"
                     if fid is not None:
                         line.fact_sellthrough_row_id = fid
                     db.add(line)
-                    rewritten_line_ids.add(int(line.id))
-                    summary.duplicate_lines += 1
+                    if int(line.id) in selected_ids:
+                        rewritten_line_ids.add(int(line.id))
+                        summary.duplicate_lines += 1
         except Exception as exc:  # noqa: BLE001
             for sk in chunk_sks:
                 for line in grouped[sk]["lines"]:

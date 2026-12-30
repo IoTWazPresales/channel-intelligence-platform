@@ -40,10 +40,11 @@ from app.services.imports.customer_sell_through_apply import (
     ApplySummary,
     _chunks,
     apply_customer_sellthrough_staging,
-    group_cst_fact_rows,
+    group_with_loaded_lines,
 )
 from app.services.imports.customer_sell_through_supersede import (
     FIGURES,
+    carried_figures,
     figure_jobs,
     plan_restated_rows,
 )
@@ -97,7 +98,8 @@ def _canonical_preview_value(value: Any) -> Any:
 
 
 def _fact_changes(
-    db: Session, job: ImportJob, tenant_id: str, groups: dict[str, dict[str, Any]]
+    db: Session, job: ImportJob, tenant_id: str, groups: dict[str, dict[str, Any]], behind_newer: set[str],
+    chosen: set[int],
 ) -> tuple[list[dict[str, Any]], dict[str, Fact], set[str]]:
     current = {
         f.source_key: f
@@ -106,32 +108,28 @@ def _fact_changes(
             select(Fact).where(Fact.tenant_id == tenant_id, Fact.source_key.in_(chunk))
         )
     }
-    blocking_job_ids = {
-        jid for f in current.values() for jid in {f.import_job_id, *figure_jobs(f).values()} if jid
-    }
-    newer_jobs = {
-        jid
-        for chunk in _chunks(blocking_job_ids)
-        for jid in db.scalars(
-            select(ImportJob.id).where(
-                ImportJob.id.in_(chunk), ImportJob.created_at >= job.created_at
-            )
-        )
-    }
-    # An already-loaded key on this job may have other source lines contributing to its total.
-    # A held-row-only load also must not replace any figures from a newer job.
-    blocked = {
-        key
-        for key, f in current.items()
-        if f.import_job_id in newer_jobs or newer_jobs.intersection(figure_jobs(f).values())
-    }
+    # Held back: a row of which a newer load reports every figure, and a row this job wrote whose
+    # loaded source lines are not known (its total may hold lines this re-check cannot see).
+    blocked = {key for key, group in groups.items() if not carried_figures(group["values"])}
+    for key, f in current.items():
+        own = job.id in {f.import_job_id, *figure_jobs(f).values()}
+        if own and all(line.id in chosen for line in (*groups[key]["lines"], *groups[key]["duplicates"])):
+            blocked.add(key)
     changes: list[dict[str, Any]] = []
     incoming = {key: group["values"] for key, group in groups.items() if key not in blocked}
     for key, values in incoming.items():
         previous = current.get(key)
         before = {k: getattr(previous, k) for k in _PREVIEW_FIELDS} if previous else None
+        # A stored row that holds a newer load's figure keeps its own prices.
+        keep = before if before and key in behind_newer else {}
         after = {
-            k: values[k] if values[k] is not None else before[k] if before else None
+            k: keep[k]
+            if k not in FIGURES and keep.get(k) is not None
+            else values[k]
+            if values[k] is not None
+            else before[k]
+            if before
+            else None
             for k in _PREVIEW_FIELDS
         }
         if after["units_sold"] is None:
@@ -146,7 +144,7 @@ def _fact_changes(
                 "site": values["site_label"],
                 "week": values["period_start_date"],
                 "previous_vat_basis": previous.vat_basis if previous else None,
-                "vat_basis": values["vat_basis"],
+                "vat_basis": previous.vat_basis if previous and key in behind_newer else values["vat_basis"],
                 "before": before,
                 "after": after,
             }
@@ -298,20 +296,22 @@ def build_cst_residual_preview(db: Session, job: ImportJob) -> ResidualRecheck:
         )
         if product is not None:
             matches[line.id] = (line, product, tier, evidence)
-    groups = group_cst_fact_rows(
-        (m[0] for m in matches.values()),
+    groups, behind_newer = group_with_loaded_lines(
+        db,
+        [m[0] for m in matches.values()],
         job_id=job.id,
         tid=tid,
         uploaded_on=cutoff,
         summary=ApplySummary(),
         resolved_product_ids={key: m[1] for key, m in matches.items()},
     )
-    changes, current, blocked = _fact_changes(db, job, tid, groups)
+    changes, current, blocked = _fact_changes(db, job, tid, groups, behind_newer, set(matches))
     selected = {
         line.id
         for key, group in groups.items()
         if key not in blocked
         for line in (*group["lines"], *group["duplicates"])
+        if line.id in matches
     }
     accepted = {key: match for key, match in matches.items() if key in selected}
     by_token = Counter(
@@ -361,7 +361,7 @@ def build_cst_residual_preview(db: Session, job: ImportJob) -> ResidualRecheck:
             if key not in blocked
         ],
         changes,
-        sorted((key, current[key].updated_at) for key in blocked),
+        sorted((key, current[key].updated_at if key in current else None) for key in blocked),
         sorted(by_token.items()),
         ignored_count,
         previous_date,

@@ -28,15 +28,18 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Iterable
 
-from sqlalchemy import bindparam, select, text
+from sqlalchemy import Integer, any_, bindparam, func, select, text
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 
 from app.models.fact_customer_sellthrough import FactCustomerSellthrough
+from app.models.import_customer_sellthrough_staging import ImportCustomerSellthroughStagingLine
 from app.models.ingestion import ImportJob
 from app.services.imports.parsers.customer_sell_through_grain import period_end
+from app.services.imports.upload_date_rule import upload_day
 
 logger = logging.getLogger(__name__)
 
@@ -259,6 +262,119 @@ def record_same_key_replacements(
     return summary
 
 
+def reported_spans(
+    db: Session, jobs: Iterable[ImportJob], customer_ids: Iterable[int]
+) -> dict[tuple[int, int], tuple[date, date]]:
+    """First and last day each load reports, by (load, customer), from its staged rows.
+
+    Rows dated after the upload day are left out, as the apply leaves them out.
+    """
+    line = ImportCustomerSellthroughStagingLine
+    customers = sorted({int(c) for c in customer_ids})
+    out: dict[tuple[int, int], tuple[date, date]] = {}
+    for job in jobs:
+        query = (
+            select(
+                line.resolved_customer_id, line.period_grain, line.period_type,
+                func.min(line.period_start_date), func.max(line.period_start_date),
+            )
+            .where(line.import_job_id == job.id, line.resolved_customer_id == any_(_int_array(customers)))
+            .group_by(line.resolved_customer_id, line.period_grain, line.period_type)
+        )
+        cutoff = upload_day(job)
+        if cutoff is not None:
+            query = query.where(line.period_start_date <= cutoff)
+        for cust, grain, kind, first, last in db.execute(query):
+            if first is None:
+                continue
+            end = period_end(last, _grain(grain, kind))
+            lo, hi = out.get((int(job.id), int(cust)), (first, end))
+            out[(int(job.id), int(cust))] = (min(lo, first), max(hi, end))
+    return out
+
+
+def _int_array(values: Iterable[int]) -> Any:
+    """One array parameter, however many ids (NB-a)."""
+    return bindparam(None, value=list(values), type_=ARRAY(Integer), unique=True)
+
+
+def withhold_newer_figures(
+    db: Session, *, job_id: int, tenant_id: str, groups: dict[str, dict[str, Any]]
+) -> set[str]:
+    """Take out of ``groups`` every figure a newer load already reports; an older load never replaces it.
+
+    The mirror of ``plan_restated_rows``, for a load that is applied, or gets a code matched, after a
+    newer one. Per figure: held by a newer load on the same key, or on another key of the same customer
+    and product whose period overlaps this row, when this row lies inside the span the newer load
+    reports (its staged rows say so; without them nothing is withheld). Returns the keys whose stored row holds a newer figure: the rest of that row stays too.
+    """
+    this_job = db.get(ImportJob, int(job_id))
+    if not groups or this_job is None or this_job.created_at is None:
+        return set()
+    newer = {
+        int(job.id): job
+        for job in db.scalars(
+            select(ImportJob).where(
+                ImportJob.tenant_id == this_job.tenant_id,
+                ImportJob.template_slug == this_job.template_slug,
+                ImportJob.created_at > this_job.created_at,
+            )
+        )
+    }
+    if not newer:
+        return set()
+
+    f = FactCustomerSellthrough
+    by_product: dict[tuple[int, int], list[str]] = defaultdict(list)
+    bounds: dict[int, tuple[date, date]] = {}
+    for key, group in groups.items():
+        values = group["values"]
+        start, end = _range(values)
+        cust = int(values["customer_id"])
+        by_product[(cust, int(values["product_id"]))].append(key)
+        lo, hi = bounds.get(cust, (start, end))
+        bounds[cust] = (min(lo, start), max(hi, end))
+    held: list[tuple[Any, dict[str, int]]] = []
+    for cust, (lo, hi) in bounds.items():
+        products = sorted({prod for c, prod in by_product if c == cust})
+        for row in db.execute(
+            select(
+                f.source_key, f.customer_id, f.product_id, f.period_start_date, f.period_grain, f.period_type,
+                f.import_job_id, f.figure_import_jobs, *[getattr(f, x) for x in FIGURES],
+            ).where(
+                f.tenant_id == tenant_id, f.customer_id == cust, f.product_id == any_(_int_array(products)),
+                # A longer period that began earlier can still cover the first row.
+                f.period_start_date >= lo - timedelta(days=31), f.period_start_date <= hi,
+            )
+        ):
+            figures = {fig: jid for fig, jid in figure_jobs(row._mapping).items() if jid in newer}
+            if figures:
+                held.append((row, figures))
+    if not held:
+        return set()
+
+    spans = reported_spans(db, [newer[j] for j in {j for _, figs in held for j in figs.values()}], bounds)
+    behind: set[str] = set()
+    for row, figures in held:
+        first, last = _range(row._mapping)
+        cust = int(row.customer_id)
+        for key in by_product[(cust, int(row.product_id))]:
+            values = groups[key]["values"]
+            start, end = _range(values)
+            same_key = key == row.source_key
+            if same_key:
+                behind.add(key)
+            elif first > end or start > last:
+                continue
+            for fig, jid in figures.items():
+                span = spans.get((jid, cust))
+                if same_key or (span is not None and span[0] <= start and end <= span[1]):
+                    values[fig] = None
+                    if fig == "units_sold":
+                        values["raw_mtd_units"] = None
+    return behind
+
+
 def plan_restated_rows(
     db: Session,
     *,
@@ -289,6 +405,11 @@ def plan_restated_rows(
         products[cust].add(prod)
         lo, hi = span.get(cust, (start, end))
         span[cust] = (min(lo, start), max(hi, end))
+
+    # The span is what the file reports for the customer, not what this run happened to write: codes
+    # matched one by one supersede the same older rows as codes matched together.
+    for (_job, cust), (lo, hi) in reported_spans(db, [this_job] if this_job else [], span).items():
+        span[cust] = (min(lo, span[cust][0]), max(hi, span[cust][1]))
 
     f = FactCustomerSellthrough
     candidates: list[Any] = []
