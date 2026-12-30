@@ -33,11 +33,7 @@ RULES: dict[str, dict] = {
             ("app.services.imports.distributor_sales_inventory", "_resolve_product"),
             ("app.services.imports.distributor_sales_inventory", "_shipment_disambiguate_product_id"),
             ("app.services.imports.product_resolution_standard", "resolve_product_id_single_match"),
-            ("app.services.imports.shipment_evidence_import", "resolve_product_for_evidence"),
-            ("app.services.cpor.claim_evidence", "resolve_claim_product_id"),
             ("app.services.cpor.historical_import.resolve", "suggest_product_token"),
-            ("app.services.commercial_planner.sku_economics_import", "resolve_product_id"),
-            ("app.services.commercial_planner.lineup_bulk_backfill_preview", "_resolve_rows_products"),
         },
     },
 }
@@ -45,18 +41,11 @@ RULES: dict[str, dict] = {
 # (caller path relative to app/, module, symbol) -> allowed import sites. 13 Dec 2026.
 # Retire an entry when its swap lands (IMPORT_SYSTEM_MAP.md §5 "Ordered call-site swaps").
 ALLOWED: dict[tuple[str, str, str], int] = {
-    ("services/cpor/claim_evidence_apply.py", "app.services.cpor.claim_evidence", "resolve_claim_product_id"): 1,
-    ("services/imports/cst_alias_era_derive.py",
-     "app.services.imports.product_resolution_standard", "resolve_product_id_single_match"): 1,
-    ("services/imports/cst_article_alias_import.py",
-     "app.services.imports.product_resolution_standard", "resolve_product_id_single_match"): 1,
     ("services/imports/dsi_distributor_receipt_disambiguation.py",
      "app.services.imports.distributor_sales_inventory", "_resolve_product"): 2,
     ("services/imports/dsi_product_shipment_tiebreak.py",
      "app.services.imports.distributor_sales_inventory", "_shipment_disambiguate_product_id"): 1,
     ("services/imports/dsi_resolution_plan.py", "app.services.imports.distributor_sales_inventory", "_resolve_product"): 1,
-    ("services/imports/product_master_gap_resolve.py",
-     "app.services.imports.product_resolution_standard", "resolve_product_id_single_match"): 1,
 }
 
 
@@ -187,8 +176,8 @@ def test_guard_catches_every_import_form() -> None:
     assert _hits("from ..distributor_sales_inventory import _resolve_product", "app.services.imports.x.y") == [
         (DSI, "_resolve_product")
     ]
-    assert _hits("from .claim_evidence import resolve_claim_product_id", "app.services.cpor.something") == [
-        ("app.services.cpor.claim_evidence", "resolve_claim_product_id")
+    assert _hits("from .resolve import suggest_product_token", "app.services.cpor.historical_import.something") == [
+        ("app.services.cpor.historical_import.resolve", "suggest_product_token")
     ]
 
 

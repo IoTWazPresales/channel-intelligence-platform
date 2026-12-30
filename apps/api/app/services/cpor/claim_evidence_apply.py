@@ -155,7 +155,7 @@ def apply_claim_evidence_to_case(
             "rows_upserted": 0,
         }
 
-    index = load_product_resolution_index(session)
+    index = load_product_resolution_index(session, tenant_id=case.tenant_id)
     window_start = case.window_start
     window_end = case.window_end
 
@@ -180,11 +180,11 @@ def apply_claim_evidence_to_case(
         else:
             in_window += 1
 
-        pid, _tok, status = resolve_claim_product_id(
+        pid, _tok, status, note = resolve_claim_product_id(
             index,
             item_code=row["source_model_token"],
             ean=row.get("ean"),
-            sales_model=row["source_model_token"],
+            as_of=sale_d,
         )
         if status == "unresolved":
             unresolved += 1
@@ -195,6 +195,7 @@ def apply_claim_evidence_to_case(
         raw["_cpor_flags"] = {
             "out_of_window": not in_win,
             "product_status": status,
+            "product_note": note,
             "include_out_of_window_override": bool(include_out_of_window and not in_win),
         }
 

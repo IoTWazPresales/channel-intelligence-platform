@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from app.core.tenant_scope import request_tenant_id
 from app.db.session_sync import SessionLocal
 from app.models.dimensions import DimCustomer, DimDistributor
 from app.services.commercial_planner.lineup_case_parser import _parse_file_to_row_dicts
@@ -44,7 +45,7 @@ def row_match_key(row: dict[str, Any]) -> tuple[str | None, str | None, str | No
 
 def load_lineup_parser_context_sync() -> dict[str, Any]:
     with SessionLocal() as session:
-        product_index = get_product_resolution_index(session)
+        product_index = get_product_resolution_index(session, tenant_id=request_tenant_id.get())
         customers = list(session.scalars(select(DimCustomer)).all())
         distributors = list(session.scalars(select(DimDistributor)).all())
         customer_alias_map = load_approved_customer_alias_id_by_token_sync(session)

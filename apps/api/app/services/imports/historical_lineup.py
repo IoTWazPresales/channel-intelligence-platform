@@ -496,9 +496,9 @@ def process_historical_lineup_import(db: Session, job: ImportJob, filename: str,
         PRODUCT_MATCH_KEY,
         lineup_row_product,
     )
-    from app.services.imports.product_resolution_index_cache import get_product_resolution_index
+    from app.services.imports.product_code_lookup import load_catalogue
 
-    product_resolution_index = get_product_resolution_index(db, force_refresh=True)
+    product_resolution_index = load_catalogue(db, job.tenant_id)
 
     for sheet in parsed_sheets:
         accepted_rows = [r for r in sheet.rows if r.status != "dropped"]

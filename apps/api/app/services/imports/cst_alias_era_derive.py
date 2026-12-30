@@ -23,9 +23,9 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.models.customer_article_alias import CustomerArticleAlias
+from app.services.imports.cst_article_alias_import import alias_model_product
 from app.services.imports.cst_d1 import is_alias_barred, normalize_article_token
 from app.services.imports.distributor_sales_inventory import _load_product_resolution_index
-from app.services.imports.product_resolution_standard import resolve_product_id_single_match
 from app.utils.json_safe import to_jsonable
 
 
@@ -145,7 +145,7 @@ def derive_alias_eras_from_shipping(
 
         candidates: list[dict[str, Any]] = []
         for model in models:
-            pid = resolve_product_id_single_match(idx, model)
+            pid = alias_model_product(idx, model).product_id
             if pid is None:
                 summary.model_unresolved += 1
                 continue

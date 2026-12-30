@@ -8,6 +8,15 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
+from app.services.imports.product_resolution_standard import (
+    RESULT_UNMATCHED,
+    SLOT_ANY,
+    SLOT_BARCODE,
+    SLOT_SALES_MODEL,
+    deciding_token,
+    match_note,
+    resolve_product_by_identifiers,
+)
 
 
 def claim_evidence_source_key(
@@ -31,48 +40,26 @@ def resolve_claim_product_id(
     item_code: str | None = None,
     ean: str | None = None,
     sales_model: str | None = None,
-) -> tuple[int | None, str | None, str]:
-    """Spec §3 tier order for claims: item → EAN → sales model. Never auto-create.
+    as_of: date | None = None,
+) -> tuple[int | None, str | None, str, str | None]:
+    """The product of one claim row, from the one product matcher (D-068). Never auto-create.
 
-    Returns (product_id|None, matched_token, status) where status is
-    resolved | unresolved | ambiguous.
+    ``item_code`` is the file's one product column, which may hold a SKU, a part number or a model.
+    Returns (product_id|None, matched_token, status, note) where status is
+    resolved | unresolved | ambiguous and ``note`` is what a person should know, in plain words.
     """
-    from app.services.imports.distributor_sales_inventory import _product_token_key
-
-    sku = (item_code or "").strip()
-    if sku:
-        key = _product_token_key(sku)
-        if key in index.sku_to_id:
-            return int(index.sku_to_id[key]), sku, "resolved"
-        part_ids = index.part_number_to_ids.get(key) or []
-        if len(part_ids) == 1:
-            return int(part_ids[0]), sku, "resolved"
-        if len(part_ids) > 1:
-            return None, sku, "ambiguous"
-
-    ean_s = (ean or "").strip()
-    if ean_s:
-        key = _product_token_key(ean_s)
-        ids = index.ean_to_ids.get(key) or []
-        if len(ids) == 1:
-            return int(ids[0]), ean_s, "resolved"
-        if len(ids) > 1:
-            return None, ean_s, "ambiguous"
-
-    sm = (sales_model or "").strip()
-    if sm:
-        key = _product_token_key(sm)
-        ids = index.sales_model_name_to_ids.get(key) or []
-        if len(ids) == 1:
-            return int(ids[0]), sm, "resolved"
-        if len(ids) > 1:
-            return None, sm, "ambiguous"
-
-    token = sku or ean_s or sm or ""
-    return None, token or None, "unresolved"
+    match = resolve_product_by_identifiers(
+        index, [(SLOT_ANY, item_code), (SLOT_BARCODE, ean), (SLOT_SALES_MODEL, sales_model)], as_of=as_of
+    )
+    note = match_note(match, index)
+    if match.product_id is not None:
+        return int(match.product_id), deciding_token(match), "resolved", note
+    if match.result == RESULT_UNMATCHED:
+        return None, next((o.token for o in match.outcomes), None), "unresolved", note
+    return None, deciding_token(match), "ambiguous", note
 
 
-def load_product_resolution_index(session: Session) -> ProductResolutionIndex:
+def load_product_resolution_index(session: Session, *, tenant_id: str | None = None) -> ProductResolutionIndex:
     from app.services.imports.product_resolution_index_cache import get_product_resolution_index
 
-    return get_product_resolution_index(session)
+    return get_product_resolution_index(session, tenant_id=tenant_id)

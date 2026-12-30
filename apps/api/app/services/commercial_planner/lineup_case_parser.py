@@ -55,7 +55,7 @@ from app.services.commercial_planner.lineup_case_supersession import (
     soft_supersede_lineup_case,
 )
 from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
-from app.services.imports.product_resolution_index_cache import get_product_resolution_index
+from app.services.imports.product_code_lookup import load_catalogue_async
 from app.services.imports.product_resolution_standard import FLAG_PART_NUMBER_OVER_MODEL, match_note
 from app.services.lineup.new_customer_proposal import reporting_customer_ids
 from app.services.lineup.reporting_gate import (
@@ -250,9 +250,8 @@ def _resolve_pricing_for_row_dict(
     )
 
 
-async def _load_product_index(db: AsyncSession) -> ProductResolutionIndex:
-    """The catalogue as it is now: a product added a moment ago counts."""
-    return await db.run_sync(lambda session: get_product_resolution_index(session, force_refresh=True))
+async def _load_product_index(db: AsyncSession, tenant_id: str | None = None) -> ProductResolutionIndex:
+    return await load_catalogue_async(db, tenant_id)
 
 
 def _parse_file_to_row_dicts(
@@ -597,7 +596,7 @@ async def parse_current_lineup_file(
     try:
         customers = (await db.execute(select(DimCustomer))).scalars().all()
         distributors = (await db.execute(select(DimDistributor))).scalars().all()
-        product_index = await _load_product_index(db)
+        product_index = await _load_product_index(db, getattr(job, "tenant_id", None))
         customer_map = _build_customer_map(list(customers))
         customers_by_id = {int(c.id): c for c in customers}
         customer_alias_map = await load_approved_customer_alias_id_by_token_async(db)

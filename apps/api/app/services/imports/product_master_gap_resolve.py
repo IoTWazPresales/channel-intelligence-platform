@@ -30,7 +30,13 @@ from app.services.imports.product_resolution_index_cache import (
     get_product_resolution_index,
     invalidate_product_resolution_index_cache,
 )
-from app.services.imports.product_resolution_standard import resolve_product_id_single_match
+from app.services.imports.product_resolution_standard import (
+    DECIDED_SAVED_LINK,
+    RESULT_UNMATCHED,
+    SLOT_ANY,
+    match_note,
+    resolve_product_by_identifiers,
+)
 from app.services.imports.tenant_mapping_scope import effective_tenant_id, tenant_scope_predicate
 from app.utils.json_safe import to_jsonable
 
@@ -51,7 +57,7 @@ def match_token_to_product(
     *,
     tenant_id: str | None = None,
 ) -> dict[str, Any]:
-    """Exact-tier match only. Never auto-creates dim_product."""
+    """The product a token names, from the one product matcher (D-068). Never auto-creates dim_product."""
     display = _norm_token(token)
     key = _product_token_key(token)
     if not key:
@@ -59,34 +65,16 @@ def match_token_to_product(
 
     idx = get_product_resolution_index(session, tenant_id=tenant_id)
 
-    steward = idx.steward_alias_by_key.get(key)
-    if steward is not None:
-        return {
-            "token": display,
-            "matched": True,
-            "product_id": int(steward),
-            "match_tier": "steward_alias",
-        }
-
-    alias_ids = idx.alias_value_to_ids.get(key) or ()
-    if len(alias_ids) == 1:
-        return {
-            "token": display,
-            "matched": True,
-            "product_id": int(alias_ids[0]),
-            "match_tier": "alias",
-        }
-    if len(alias_ids) > 1:
-        return {"token": display, "matched": False, "reason": "ambiguous_alias"}
-
-    pid = resolve_product_id_single_match(idx, token)
-    if pid is None:
-        return {"token": display, "matched": False, "reason": "no_tier_match"}
+    match = resolve_product_by_identifiers(idx, [(SLOT_ANY, token)])
+    if match.product_id is None:
+        reason = "no_tier_match" if match.result == RESULT_UNMATCHED else "several_products"
+        return {"token": display, "matched": False, "reason": reason, "note": match_note(match, idx)}
     return {
         "token": display,
         "matched": True,
-        "product_id": int(pid),
-        "match_tier": "pm_tier",
+        "product_id": int(match.product_id),
+        "match_tier": "steward_alias" if match.decided_by == DECIDED_SAVED_LINK else "pm_tier",
+        "note": match_note(match, idx),
     }
 
 

@@ -58,19 +58,19 @@ def test_resolve_item_then_ean_then_sales_model() -> None:
         ean_to_ids={"600123": (20,)},
         sales_model_name_to_ids={"model-x": (30,)},
     )
-    pid, tok, st = resolve_claim_product_id(idx, item_code="SKU-A")
+    pid, tok, st, _note = resolve_claim_product_id(idx, item_code="SKU-A")
     assert (pid, st) == (10, "resolved")
-    pid, tok, st = resolve_claim_product_id(idx, ean="600123")
+    pid, tok, st, _note = resolve_claim_product_id(idx, ean="600123")
     assert (pid, st) == (20, "resolved")
-    pid, tok, st = resolve_claim_product_id(idx, sales_model="MODEL-X")
+    pid, tok, st, _note = resolve_claim_product_id(idx, sales_model="MODEL-X")
     assert (pid, st) == (30, "resolved")
-    pid, tok, st = resolve_claim_product_id(idx, item_code="NOPE")
+    pid, tok, st, _note = resolve_claim_product_id(idx, item_code="NOPE")
     assert st == "unresolved" and pid is None
 
 
 def test_ambiguous_ean_flags() -> None:
     idx = _idx(ean_to_ids={"600123": (1, 2)})
-    pid, _, st = resolve_claim_product_id(idx, ean="600123")
+    pid, _, st, _note = resolve_claim_product_id(idx, ean="600123")
     assert pid is None and st == "ambiguous"
 
 

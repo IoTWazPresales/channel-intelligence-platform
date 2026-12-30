@@ -59,10 +59,48 @@ def _lineup_bulk_preview(part, barcode, model, day):
     return resolve_row_product_id(IDX, LineupRowProductTokens(None, part, model), as_of=day)
 
 
+def _claim_file(part, barcode, model, day):
+    from app.services.cpor.claim_evidence import resolve_claim_product_id
+
+    return resolve_claim_product_id(IDX, item_code=part, ean=barcode, sales_model=model, as_of=day)[0]
+
+
+def _costs(part, barcode, model, day):
+    from app.services.commercial_planner.sku_economics_import import resolve_product_id
+
+    return resolve_product_id({"sku": "", "part_number": part or "", "sales_model": model or ""}, IDX)[0]
+
+
+def _article_list(part, barcode, model, day):
+    from app.services.imports.cst_article_alias_import import alias_model_product
+
+    return alias_model_product(IDX, model).product_id
+
+
+def _catalogue_gap(part, barcode, model, day):
+    from unittest.mock import MagicMock, patch
+
+    from app.services.imports import product_master_gap_resolve as gap
+
+    with patch.object(gap, "get_product_resolution_index", return_value=IDX):
+        return gap.match_token_to_product(MagicMock(), part or barcode or model).get("product_id")
+
+
+def _sku_only(part, barcode, model, day):
+    from app.services.imports.product_code_lookup import product_id_for_code
+
+    return product_id_for_code(IDX, part or barcode or model)[0]
+
+
 IMPORTERS: dict[str, tuple[set[str], Match]] = {
     "shipments": ({"part", "barcode", "model", "date"}, _shipments),
     "line-ups (file and saved rows)": ({"part", "model", "date"}, _lineup_file),
     "line-ups (bulk preview)": ({"part", "model", "date"}, _lineup_bulk_preview),
+    "customer claim files": ({"part", "barcode", "model", "date"}, _claim_file),
+    "costs": ({"part", "model"}, _costs),
+    "article links and periods": ({"model"}, _article_list),
+    "catalogue gaps": ({"one code"}, _catalogue_gap),
+    "SKU-only uploads and hand entry": ({"one code"}, _sku_only),
 }
 
 #: (what it shows, needs, part, barcode, model, product)
@@ -89,7 +127,8 @@ ROWS = [
 
 @pytest.mark.parametrize(
     ("importer", "row"),
-    [(name, row) for name, (can, _f) in IMPORTERS.items() for row in ROWS if row[1] <= can],
+    [(name, row) for name, (can, _f) in IMPORTERS.items() for row in ROWS
+     if row[1] <= can or (can == {"one code"} and len(row[1]) == 1)],
     ids=lambda v: v if isinstance(v, str) else v[0],
 )
 def test_every_importer_gives_the_product_of_the_one_matcher(importer: str, row) -> None:

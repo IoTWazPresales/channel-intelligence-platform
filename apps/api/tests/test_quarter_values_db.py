@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 from app.core.product_line_scope import request_editable_product_lines
+from app.core.tenant_scope import request_tenant_id
 from app.models.commercial_planner import CommercialSkuAssumption
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.dimensions import DimCustomer, DimProduct
@@ -132,7 +133,10 @@ def full(product: DimProduct, **over: str) -> dict[str, str]:
 @pytest.fixture
 async def world():
     async with rolled_back_async_session() as db:
-        yield Values(db)
+        values = Values(db)
+        token = request_tenant_id.set(values.tag)  # the uploads come from this tenant
+        yield values
+        request_tenant_id.reset(token)
 
 
 @pytest.fixture

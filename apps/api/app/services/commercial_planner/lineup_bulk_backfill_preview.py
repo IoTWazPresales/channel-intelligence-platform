@@ -167,10 +167,10 @@ def _rows_to_product_tokens(rows: list[dict[str, Any]]) -> list[LineupRowProduct
 
 def _load_product_index_sync() -> ProductResolutionIndex:
     from app.db.session_sync import SessionLocal
-    from app.services.imports.product_resolution_index_cache import get_product_resolution_index
+    from app.services.imports.product_code_lookup import load_catalogue
 
     with SessionLocal() as session:
-        return get_product_resolution_index(session, force_refresh=True)
+        return load_catalogue(session)
 
 
 def _resolve_rows_products(

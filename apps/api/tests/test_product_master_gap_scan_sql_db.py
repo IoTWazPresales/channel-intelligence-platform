@@ -439,6 +439,8 @@ def _seed(db) -> dict[str, Any]:
 def _index_matching(tokens: list[str], ids: list[int] | None = None) -> ProductResolutionIndex:
     if ids is None:
         ids = [900_000 + i for i in range(len(tokens))]
+    # Links a person saved: the only links the one product matcher follows.
+    links = {_product_token_key(t): pid for t, pid in zip(tokens, ids, strict=True)}
     return ProductResolutionIndex(
         sku_to_id={},
         part_number_to_ids={},
@@ -447,10 +449,8 @@ def _index_matching(tokens: list[str], ids: list[int] | None = None) -> ProductR
         marketing_name_to_ids={},
         ean_to_ids={},
         upc_to_ids={},
-        alias_value_to_ids={
-            _product_token_key(t): (pid,) for t, pid in zip(tokens, ids, strict=True)
-        },
-        steward_alias_by_key={},
+        alias_value_to_ids={k: (pid,) for k, pid in links.items()},
+        steward_alias_by_key=links,
         products_by_id={},
     )
 

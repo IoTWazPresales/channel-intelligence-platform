@@ -153,6 +153,7 @@ from app.services.commercial_planner.lineup_case_parser import (
 from app.services.commercial_planner.lineup_case_product_line import ensure_case_product_line_from_catalogue
 from app.services.commercial_planner.lineup_header_mapping import lineup_evidence_from_uploaded
 from app.services.commercial_planner.lineup_business_unit_resolution import PRODUCT_MATCH_KEY
+from app.services.imports.product_resolution_standard import FLAG_PART_NUMBER_OVER_MODEL
 from app.services.commercial_planner.lineup_open_channel import (
     CHANNEL_ROUTE_UPLOADED_CELL_KEY,
     STAGING_OPEN_CHANNEL_KEY,
@@ -1885,7 +1886,7 @@ async def delete_sku_assumption(
 # Diagnostic codes that are informational-only and do not constitute a commercial
 # warning in the Lineup Coverage view.
 _COVERAGE_NON_WARNING_CODES: frozenset[str] = frozenset(
-    {"historical_lineup_processed", "historical_lineup_sheet_summary"}
+    {"historical_lineup_processed", "historical_lineup_sheet_summary", FLAG_PART_NUMBER_OVER_MODEL}
 )
 
 # Included verbatim in lineup-product-gaps responses.  DAP is NOT equivalent to SKU controlled cost.

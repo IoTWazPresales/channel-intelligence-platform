@@ -13,13 +13,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections import defaultdict
-from collections.abc import Iterable
-from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import String, any_, func, literal, or_, select
+from sqlalchemy import Integer, any_, literal, select
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 
@@ -42,6 +39,15 @@ from app.services.commercial_planner.quarter_values_file import (
     read_file,
 )
 from app.services.commercial_planner.sku_assumption_gaps import FIELD_NAMES
+from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
+from app.services.imports.product_code_lookup import load_catalogue
+from app.services.imports.product_resolution_standard import (
+    RESULT_UNMATCHED,
+    SLOT_PART_NUMBER,
+    SLOT_SALES_MODEL,
+    match_note,
+    resolve_product_by_identifiers,
+)
 
 NEW, CHANGED, UNCHANGED, EMPTY, REJECTED = "new", "changed", "unchanged", "empty", "rejected"
 STATUSES = (NEW, CHANGED, UNCHANGED, EMPTY, REJECTED)
@@ -55,65 +61,28 @@ class PreviewOutdated(ValueError):
     """What would be saved now is not what was previewed."""
 
 
-@dataclass
-class ProductIndex:
-    by_sku_lower: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
-    by_part_lower: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
-    by_model_pair: dict[tuple[str, str], set[int]] = field(default_factory=lambda: defaultdict(set))
-
-
 def _key(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
-def build_product_index(products: Iterable[Any]) -> ProductIndex:
-    idx = ProductIndex()
-    for p in products:
-        if _key(p.sku):
-            idx.by_sku_lower[_key(p.sku)].add(p.id)
-        if _key(p.part_number):
-            idx.by_part_lower[_key(p.part_number)].add(p.id)
-        if _key(p.sales_model_name) and _key(p.model_name):
-            idx.by_model_pair[(_key(p.sales_model_name), _key(p.model_name))].add(p.id)
-    return idx
-
-
-def resolve_product_id(row: dict[str, str], idx: ProductIndex) -> tuple[int | None, str | None]:
-    """(product id, None) or (None, why not). By SKU, else part number, else both model names."""
-    sku, part = _key(row.get("sku")), _key(row.get("part_number"))
-    pair = (_key(row.get("sales_model")), _key(row.get("model_name")))
-    if sku:
-        found, by = idx.by_sku_lower.get(sku, set()), f"SKU {row['sku'].strip()}"
-    elif part:
-        found, by = idx.by_part_lower.get(part, set()), f"part number {row['part_number'].strip()}"
-    elif all(pair):
-        found, by = idx.by_model_pair.get(pair, set()), "this sales model and model"
-    else:
-        return None, "The row has no SKU, part number, or sales model with model."
-    if not found:
-        return None, f"No product with {by}."
-    if len(found) > 1:
-        return None, f"More than one product with {by}. Use the {'part number' if sku else 'SKU'}."
-    return next(iter(found)), None
-
-
-def _products_in_file(session: Session, rows: list[tuple[int, dict[str, str]]]) -> list[DimProduct]:
-    """Only the products the file names, not the whole catalogue."""
-
-    def listed(name: str) -> Any:
-        return any_(literal(sorted({_key(r.get(name)) for _n, r in rows} - {""}), ARRAY(String)))
-
-    return list(
-        session.scalars(
-            select(DimProduct).where(
-                or_(
-                    func.lower(func.trim(DimProduct.sku)) == listed("sku"),
-                    func.lower(func.trim(DimProduct.part_number)) == listed("part_number"),
-                    func.lower(func.trim(DimProduct.sales_model_name)) == listed("sales_model"),
-                )
-            )
-        ).all()
+def resolve_product_id(row: dict[str, str], idx: ProductResolutionIndex) -> tuple[int | None, str | None]:
+    """(product id, None) or (None, why not), from the one product matcher (D-068)."""
+    match = resolve_product_by_identifiers(
+        idx,
+        [
+            (SLOT_PART_NUMBER, row.get("sku")),
+            (SLOT_PART_NUMBER, row.get("part_number")),
+            (SLOT_SALES_MODEL, row.get("sales_model")),
+            (SLOT_SALES_MODEL, row.get("model_name")),
+        ],
     )
+    if match.product_id is not None:
+        return int(match.product_id), None
+    if not match.outcomes:
+        return None, "The row has no SKU, part number or model."
+    if match.result == RESULT_UNMATCHED:
+        return None, f"No product with {match.outcomes[0].token}."
+    return None, f"{match_note(match, idx)} Use the SKU of one product."
 
 
 def _wrong_file(
@@ -261,10 +230,10 @@ def preview_upload(
     if problem:
         return refused(problem)
 
-    products = _products_in_file(session, rows)
-    by_id = {p.id: p for p in products}
-    index = build_product_index(products)
+    index = load_catalogue(session)
     found = {n: resolve_product_id(row, index) for n, row in rows}
+    ids = sorted({pid for pid, _why in found.values() if pid})
+    by_id = {p.id: p for p in session.scalars(select(DimProduct).where(DimProduct.id == any_(literal(ids, ARRAY(Integer))))).all()}
     book = load_values(session, {pid for pid, _why in found.values() if pid}, customer_ids=[customer_id])
 
     shown: list[dict[str, Any]] = []

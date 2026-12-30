@@ -3,7 +3,7 @@
 Column contract (synonyms accepted):
   Customer | Article code | Sales Model name
 
-Resolves sales model → dim_product via single-match PM tiers, then stores
+Resolves sales model → dim_product with the one product matcher (D-068), then stores
 (customer_id, article) → product_id. Collisions (same customer+article →
 multiple sales models) are reported and never auto-written. Confirmed aliases
 are not overwritten. FLAG ≠ BLOCK — misses stay out of the table.
@@ -25,10 +25,15 @@ from app.models.dimensions import DimCustomer
 from app.models.import_distributor_si import CustomerSourceTokenAlias
 from app.services.imports.cst_d1 import is_alias_barred, normalize_article_token
 from app.services.imports.distributor_sales_inventory import (
+    ProductResolutionIndex,
     _load_product_resolution_index,
     _norm_key,
 )
-from app.services.imports.product_resolution_standard import resolve_product_id_single_match
+from app.services.imports.product_resolution_standard import (
+    SLOT_SALES_MODEL,
+    ProductIdentifierMatch,
+    resolve_product_by_identifiers,
+)
 from app.services.imports.tenant_mapping_scope import effective_tenant_id, tenant_scope_predicate
 from app.utils.json_safe import to_jsonable
 
@@ -194,6 +199,11 @@ def _resolve_customer_id(
     return build_unique_approved_customer_alias_id_by_token(kept, redirect=redirect).get(nt)
 
 
+def alias_model_product(idx: ProductResolutionIndex, model: str) -> ProductIdentifierMatch:
+    """The product a sales model names in an article list, from the one product matcher (D-068)."""
+    return resolve_product_by_identifiers(idx, [(SLOT_SALES_MODEL, model)])
+
+
 def import_article_alias_rows(
     session: Session,
     rows: list[dict[str, str]],
@@ -268,15 +278,15 @@ def import_article_alias_rows(
             continue
 
         model = next(iter(models))
-        pid = resolve_product_id_single_match(idx, model)
+        match = alias_model_product(idx, model)
+        pid = match.product_id
         twin_pick = None
         if pid is None:
             from app.services.imports.cst_sku_twin_disambiguate import disambiguate_sales_model_sku_twins
-            from app.services.imports.distributor_sales_inventory import _product_token_key
 
-            mk = _product_token_key(model)
-            sm_ids = list(idx.sales_model_name_to_ids.get(mk) or ())
+            sm_ids = list(match.suggested_product_ids)
             if len(sm_ids) > 1:
+                # Ranks the products the matcher left, for a proposed link a person confirms.
                 twin_pick = disambiguate_sales_model_sku_twins(
                     session,
                     product_ids=sm_ids,

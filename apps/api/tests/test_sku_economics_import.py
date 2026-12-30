@@ -8,7 +8,8 @@ from fastapi.testclient import TestClient
 
 from app.api.deps import get_db
 from app.main import app
-from app.services.commercial_planner.sku_economics_import import build_product_index, resolve_product_id
+from app.services.commercial_planner.sku_economics_import import resolve_product_id
+from tests.test_product_resolution_d068 import _index, _row
 
 client = TestClient(app)
 
@@ -20,8 +21,7 @@ def clear_overrides():
 
 
 def test_resolve_prefers_sku_over_part_number():
-    p1 = SimpleNamespace(id=1, sku="A", part_number="PN1", sales_model_name="S", model_name="M")
-    idx = build_product_index([p1])
+    idx = _index([_row(1, sku="A", part_number="PN1", sales_model_name="S", model_name="M")])
     pid, err = resolve_product_id(
         {"sku": "A", "part_number": "WRONG", "sales_model": "", "model_name": ""},
         idx,
@@ -31,14 +31,31 @@ def test_resolve_prefers_sku_over_part_number():
 
 
 def test_resolve_unique_sales_model_pair():
-    p1 = SimpleNamespace(id=2, sku="", part_number="", sales_model_name="SM1", model_name="MN1")
-    idx = build_product_index([p1])
+    idx = _index([_row(2, sku="X2", sales_model_name="SM1", model_name="MN1")])
     pid, err = resolve_product_id(
         {"sku": "", "part_number": "", "sales_model": "SM1", "model_name": "MN1"},
         idx,
     )
     assert err is None
     assert pid == 2
+
+
+def test_a_cost_row_says_why_it_has_no_product():
+    idx = _index([
+        _row(1, sku="A", part_number="PN1", sales_model_name="SAME"),
+        _row(2, sku="B", part_number="PN2", sales_model_name="SAME"),
+    ])
+    none = {"sku": "", "part_number": "", "sales_model": "", "model_name": ""}
+    assert resolve_product_id(none, idx) == (None, "The row has no SKU, part number or model.")
+    assert resolve_product_id({**none, "sku": "NOPE"}, idx) == (None, "No product with NOPE.")
+    assert resolve_product_id({**none, "sales_model": "SAME"}, idx) == (
+        None, "Several products fit: PN1, PN2. Use the SKU of one product."
+    )
+    assert resolve_product_id({**none, "sku": "A", "part_number": "PN2"}, idx) == (
+        None, "The codes of this row name different products. Use the SKU of one product."
+    )
+    # The SKU of the template decides over a model name that several products share.
+    assert resolve_product_id({**none, "sku": "B", "sales_model": "SAME"}, idx) == (2, None)
 
 
 def test_patch_plan_currency_persisted_in_response():

@@ -30,6 +30,7 @@ from app.services.imports.cst_article_alias_import import (
     parse_article_alias_workbook,
 )
 from app.services.merge_redirect import follow_customer_merge_redirect_sync
+from tests.test_product_resolution_d068 import _index, _row
 
 
 def _xlsx_bytes(rows: list[tuple]) -> bytes:
@@ -77,8 +78,8 @@ def test_import_skips_collision_same_article_two_models():
         "app.services.imports.cst_article_alias_import._resolve_customer_id",
         return_value=9001,
     ), patch(
-        "app.services.imports.cst_article_alias_import.resolve_product_id_single_match",
-        return_value=1,
+        "app.services.imports.cst_article_alias_import.alias_model_product",
+        return_value=MagicMock(product_id=1),
     ):
         summary = import_article_alias_rows(session, rows, source="scm_upload")
 
@@ -121,8 +122,6 @@ def test_import_proposes_sku_twin_instead_of_skipping():
     session.add.side_effect = _add
     session.flush.return_value = None
 
-    idx = MagicMock()
-    idx.sales_model_name_to_ids = {"model-x": (10, 11)}
     pick = MagicMock()
     pick.product_id = 10
     pick.as_evidence.return_value = {
@@ -135,13 +134,12 @@ def test_import_proposes_sku_twin_instead_of_skipping():
     rows = [{"customer": "Retailer Beta", "article": "B08H8NH4XG", "sales_model": "MODEL-X"}]
     with patch(
         "app.services.imports.cst_article_alias_import._load_product_resolution_index",
-        return_value=idx,
+        return_value=_index(
+            [_row(10, sku="S10", sales_model_name="MODEL-X"), _row(11, sku="S11", sales_model_name="MODEL-X")]
+        ),
     ), patch(
         "app.services.imports.cst_article_alias_import._resolve_customer_id",
         return_value=9002,
-    ), patch(
-        "app.services.imports.cst_article_alias_import.resolve_product_id_single_match",
-        return_value=None,
     ), patch(
         "app.services.imports.cst_sku_twin_disambiguate.disambiguate_sales_model_sku_twins",
         return_value=pick,
