@@ -132,6 +132,7 @@ async def test_file_parser_writes_reporting_rows_and_reports_refused_rows(sessio
         f"{product.sku},7,{no_config.code}\n"
     ).encode()
 
+    token = request_tenant_id.set(product.tenant_id)  # the parse reads the customers of the tenant that asks
     result = await parse_current_lineup_file(
         session,
         case.id,
@@ -140,6 +141,7 @@ async def test_file_parser_writes_reporting_rows_and_reports_refused_rows(sessio
         template_slug="unified_lineup",
         source_code="unified_lineup_system",
     )
+    request_tenant_id.reset(token)
     session.info["fixture"]["job_ids"].append(result.import_job_id)
     assert result.line_count == 1 and result.refused_count == 2
     assert {r["reason"] for r in result.refused_rows} == {"customer_not_reporting"}
