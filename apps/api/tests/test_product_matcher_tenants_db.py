@@ -232,3 +232,51 @@ def test_an_ai_answer_without_a_product_leaves_the_historical_row_open(world, mo
     (row,) = _historical_job(world, world.tenants[0], [{"Model name": f"NOBODY-{world.tag}", "Qty": 1}])
     assert row.product_id is None and "unknown_product" in row.diagnostic_codes
     assert "ai_suggested_product_id" not in row.raw_row_payload["product_match"]
+
+
+def _code_lookup(index, model: str) -> int | None:
+    from app.services.imports.product_code_lookup import product_id_for_code
+
+    return product_id_for_code(index, model)[0]
+
+
+def _cost_row(index, model: str) -> int | None:
+    from app.services.commercial_planner.sku_economics_import import resolve_product_id
+
+    return resolve_product_id({"sales_model": model}, index)[0]
+
+
+def _line_up_row(index, model: str) -> int | None:
+    from app.services.commercial_planner.lineup_case_parser import lineup_row_product
+
+    return lineup_row_product(index, sku=None, part_number=None, model=model, as_of=None).product_id
+
+
+@pytest.mark.parametrize("ask", [_code_lookup, _cost_row, _line_up_row])
+def test_a_request_reads_the_catalogue_of_its_own_tenant(world, ask) -> None:
+    """The screens of costs, SKU-only uploads, plan items and line-ups: the tenant comes with the request."""
+    from app.services.imports.product_code_lookup import load_catalogue
+
+    for tenant in world.tenants:
+        token = request_tenant_id.set(tenant)
+        try:
+            assert ask(load_catalogue(world.db), world.model) == world.products[tenant].id
+        finally:
+            request_tenant_id.reset(token)
+
+
+def test_a_claim_file_reads_the_catalogue_of_the_tenant_of_its_case(world) -> None:
+    from app.services.cpor.claim_evidence_apply import apply_claim_evidence_to_case
+
+    for n, tenant in enumerate(world.tenants):
+        case = CporCase(
+            channel="reseller", currency_code="ZAR", tenant_id=tenant, case_code=f"PM{n}-{world.tag}",
+            customer_id=world.customers[tenant].id, promotion_type="Fixture promo",
+            window_start=date(2026, 1, 1), window_end=date(2026, 1, 31),
+        )
+        world.db.add(case)
+        world.db.flush()
+        content = f"Sales Model,Date,Qty\n{world.model},2026-01-05,1\n".encode()
+        assert apply_claim_evidence_to_case(world.db, case_id=case.id, filename="claim.csv", raw_bytes=content)["ok"]
+        saved = select(CporClaimEvidenceLine.product_id).where(CporClaimEvidenceLine.case_id == case.id)
+        assert world.db.scalars(saved).all() == [world.products[tenant].id]
