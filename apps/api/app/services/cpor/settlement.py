@@ -33,6 +33,7 @@ from app.services.cpor.settlement_desk import (
     cip_amount_product_grain,
     classify_corroboration,
     customer_amount_line_grain,
+    support_not_known,
 )
 from app.services.cpor.waterfall import compute_ttl_result
 
@@ -402,7 +403,9 @@ def build_settlement_consolidation(session: Session, case_id: int) -> dict[str, 
     customer_amount = customer_amount_line_grain(items)
     matched = [row for row in items if row["corroboration"] == "match"]
     open_lines = [row for row in items if row["corroboration"] != "match"]
-    credit_amount = customer_amount_line_grain(matched) or 0.0
+    credit_amount = customer_amount_line_grain(matched)
+    if credit_amount is None and not any(support_not_known(row) for row in matched):
+        credit_amount = 0.0
     agreed_amount = customer_amount if case.status == "settled" else None
 
     return {

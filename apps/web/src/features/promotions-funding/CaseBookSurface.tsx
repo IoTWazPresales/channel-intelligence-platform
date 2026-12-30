@@ -764,16 +764,6 @@ export function CaseBookSurface() {
                   }`}
                 />
               ))}
-            {belowZero.map((c) => (
-              <PanelRow
-                key={`below-${c.id}`}
-                severity="warning"
-                primary={`${c.case_code} · ${c.customer_name}`}
-                secondary={BELOW_ZERO}
-                figure={fmtCompact(c.outstanding_amount, c.currency_code ?? ccy)}
-                onClick={() => setParams({ case: String(c.id) })}
-              />
-            ))}
             {fxBlockedPositive.slice(0, 6).map((c) => (
               <PanelRow
                 key={c.id}
@@ -784,7 +774,7 @@ export function CaseBookSurface() {
                 onClick={() => setParams({ case: String(c.id) })}
               />
             ))}
-            {!fxBlockedPositive.length && !belowZero.length ? (
+            {!fxBlockedPositive.length ? (
               <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 1 }}>
                 No FX-blocked cases in this page.
               </Typography>
@@ -792,6 +782,23 @@ export function CaseBookSurface() {
           </Stack>
         </Panel>
       </Box>
+
+      {belowZero.length ? (
+        <Panel title={`Outstanding below zero · ${belowZero.length}`} subtitle={BELOW_ZERO}>
+          <Stack spacing={0} data-testid="case-book-below-zero">
+            {belowZero.map((c) => (
+              <PanelRow
+                key={c.id}
+                severity="warning"
+                primary={`${c.case_code} · ${c.customer_name}`}
+                secondary={`Owed ${fmtCompact(c.owed_amount, c.currency_code ?? ccy)} · paid ${fmtCompact(c.paid_amount_sum, c.currency_code ?? ccy)}`}
+                figure={fmtCompact(c.outstanding_amount, c.currency_code ?? ccy)}
+                onClick={() => setParams({ case: String(c.id) })}
+              />
+            ))}
+          </Stack>
+        </Panel>
+      ) : null}
 
       {noSupportDue.length ? (
         <Panel

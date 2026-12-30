@@ -15,7 +15,7 @@ import pytest
 from app.api.v1.endpoints import cpor_cases as cases_api
 from app.core.tenant_scope import request_tenant_id
 from app.models.budget_ledger import BudgetLedgerEntry
-from app.models.cpor import CporCase, CporCaseLine
+from app.models.cpor import CporCase, CporCaseLine, CporClaimEvidenceLine
 from app.models.cpor_payment import CporPaymentEvidence
 from app.services import budget_ledger
 from app.services import commercial_tenant_profile as profile
@@ -320,6 +320,18 @@ def test_a_case_with_only_no_support_due_waits_for_nobody(env, monkeypatch):
     shown = page["no_support_due_counts"]["proposed"]
     with env.session() as db:
         queue = cases_api._review_queue_count(db, USER)
+    # The money ceiling can flag it too. It still owes nothing; a case that owes is counted.
+    nothing.needs_reapproval, nothing.status = True, "approved"
+    env.db.commit()
+    with env.session() as db:
+        assert cases_api._review_queue_count(db, USER) == queue
+    mixed.needs_reapproval, mixed.status = True, "approved"
+    env.db.commit()
+    with env.session() as db:
+        assert cases_api._review_queue_count(db, USER) == queue
+    for case in (mixed, nothing):
+        case.needs_reapproval, case.status = False, "proposed"
+    env.db.commit()
     _claim_back()
     page, counts, waiting = seen()
     assert counts["no_support_due_current"] == 0 and nothing.case_code in waiting
@@ -381,6 +393,26 @@ def test_settlement_and_the_customers_page(env):
     assert good["counted"]["ttl_result"] == 800
 
 
+def test_the_credit_of_matched_lines_is_not_zero_when_it_is_not_known(env, monkeypatch):
+    from app.services.cpor import settlement as settlement_module
+
+    monkeypatch.setattr(settlement_module, "classify_corroboration", lambda **k: "match")
+    case = _load(env, {}, {**BELOW, "cost_basis": None})
+    for n, product in enumerate(env.products[:2]):  # the customer reported both products
+        env.db.add(CporClaimEvidenceLine(case_id=case.id, product_id=product, sale_date=D(2025, 1, 10), units=8, source_key=f"{env.code}-{n}"))
+    env.db.commit()
+    credit = lambda: build_settlement_consolidation(env.db, case.id)["desk"]["hq_credit_amount"]  # noqa: E731
+    assert credit() == 800
+    with SimpleSession(env):
+        cases_api.void_case_line(case.id, _lines(env)[0].id, cases_api.VoidLineBody(reason="Wrong"), user=USER)
+    env.db.expire_all()
+    assert credit() is None
+    env.db.execute(CporCaseLine.__table__.update().where(CporCaseLine.case_id == case.id).values(cost_basis=750))
+    env.db.commit()
+    env.db.expire_all()
+    assert credit() == 0
+
+
 def test_the_budget_waits_commits_and_consumes_zero(env):
     case = _load(env, {}, BELOW)
     mine = (env.customers[0],)
@@ -416,7 +448,9 @@ def test_an_average_leaves_out_what_is_not_known(env):
     """Without a cost nobody can say what is owed: neither the support nor the units count in an average."""
     case = _load(env, {}, {**BELOW, "cost_basis": None})
     _only_case(env, case)
-    totals = build_portfolio_intelligence(env.db)["totals"]
+    portfolio = build_portfolio_intelligence(env.db)
+    totals = portfolio["totals"]
+    assert (totals["support_zar"], totals["support_usd"], portfolio["by_customer"][0]["support_zar"]) == (1000, 50, 1000)
     assert (totals["result_qty"], totals["support_per_unit_sold_zar"], totals["support_per_unit_sold_usd"]) == (16, 125, 6.25)
     (norm,) = build_support_norms(env.db, trailing_quarters=200)["by_customer"]
     assert norm["support_pct_of_srp_avg"] == pytest.approx(0.1)
@@ -430,7 +464,11 @@ def test_an_average_leaves_out_what_is_not_known(env):
 def test_only_unknown_lines_give_no_average_and_no_zero(env):
     case = _load(env, {**BELOW, "cost_basis": None})
     _only_case(env, case)
-    assert build_portfolio_intelligence(env.db)["totals"]["support_per_unit_sold_zar"] is None
+    portfolio = build_portfolio_intelligence(env.db)
+    for shown in (portfolio["totals"], *(portfolio[k][0] for k in ("by_customer", "by_bu", "by_promotion_type"))):
+        assert [shown[k] for k in ("support_usd", "support_zar", "support_per_unit_sold_zar")] == [None, None, None]
+        assert shown["result_qty"] == 8
+    assert portfolio["claim_evidenced_only"]["support_zar"] == 0  # no line at all is not "not known"
     assert build_support_norms(env.db, trailing_quarters=200)["by_customer"] == []
     cost = evaluate_case_incremental_cost(env.db, case)
     assert (cost["support_usd"], cost["support_zar"], cost["cost_per_incremental_unit_usd"]) == (None, None, None)
@@ -507,6 +545,38 @@ def test_only_the_figures_of_a_changed_input_follow(env, change, follows):
     recompute_case_line(env.db, line, case=case, changed_input=changed)
     env.db.commit()
     assert _exact_now(env, line) == pytest.approx({**EXACT, **change, **follows})
+
+
+@pytest.mark.parametrize(
+    ("change", "follows"),
+    [
+        ({"estimate_qty": -2}, {"ttl_support_usd": 5, "ttl_support": 100}),
+        ({"result_qty": 4}, {"ttl_result_usd": -10, "ttl_result": -200}),
+        ({"result_qty": None}, {"ttl_result_usd": None, "ttl_result": None}),
+    ],
+)
+def test_a_line_with_usd_only_follows_its_quantity(env, change, follows):
+    """The file gave the support per unit in USD only. A total left from the old quantity would lower the case."""
+    case = _load(env, {}, {**BELOW, "support_unit": None})
+    line = _lines(env)[1]
+    before = _stored(env)[1]
+    changed = changed_inputs(line, change)
+    for name, value in change.items():
+        setattr(line, name, value)
+    recompute_case_line(env.db, line, case=case, changed_input=changed)
+    env.db.commit()
+    assert _stored(env)[1] == [follows.get(f, v) for f, v in zip(FIGURES, before)]
+    assert _recon(env, case)["owed_amount"] == 1000 and case_support_usd(env.db, case.id) == 50
+
+
+def test_a_new_price_is_multiplied_before_it_is_rounded(env):
+    case = _load(env, {**BELOW, "estimate_qty": 10000})
+    (line,) = _lines(env)
+    changed = changed_inputs(line, {"cost_basis": 700})
+    line.cost_basis = 700
+    recompute_case_line(env.db, line, case=case, changed_input=changed)
+    env.db.commit()
+    assert _stored(env) == [[-82.6087, -4.1304, -826086.9565, -41304.3478, -660.8696, -33.0435]]
 
 
 def test_another_rate_moves_only_the_usd_figures(env):

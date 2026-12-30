@@ -279,4 +279,54 @@ describe('CaseBookSurface', () => {
     expect(screen.queryByText(/Support bias/i)).toBeNull();
     expect(screen.queryByText(/claim-evidenced only/i)).toBeNull();
   });
+
+  it('lists a case that was paid more than it owes by itself, not under the blocked cases', async () => {
+    const overpaid = {
+      ...listPayload.items[0],
+      id: 20,
+      case_code: 'COVERPAID',
+      paid_amount_sum: 100,
+      outstanding_amount: -100,
+    };
+    const usual = apiGetMock.getMockImplementation();
+    apiGetMock.mockImplementation((url: string) =>
+      url.includes('/cpor/cases') ? Promise.resolve({ ...listPayload, items: [overpaid], total: 1 }) : usual!(url),
+    );
+    renderWithProviders(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <CaseBookSurface />
+      </QueryClientProvider>,
+    );
+    const own = await screen.findByTestId('case-book-below-zero');
+    apiGetMock.mockImplementation(usual!);
+    expect(own).toHaveTextContent(/COVERPAID.*Owed R\s?0.*paid R\s?100/);
+    expect(screen.getByText('Outstanding below zero · 1')).toBeInTheDocument();
+    expect(screen.getByText('No FX-blocked cases in this page.')).toBeInTheDocument();
+  });
+
+  it('shows support that is not known as a dash, never as 0', async () => {
+    const usual = apiGetMock.getMockImplementation();
+    const none = { support_usd: null, support_zar: null, support_per_unit_sold_usd: null, support_per_unit_sold_zar: null };
+    apiGetMock.mockImplementation((url: string) =>
+      url.includes('/intelligence/portfolio')
+        ? Promise.resolve({
+            ...portfolioPayload,
+            totals: { ...portfolioPayload.totals, ...none },
+            by_bu: [{ bu: 'NB', ...none }],
+            by_promotion_type: [],
+          })
+        : usual!(url),
+    );
+    renderWithProviders(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <CaseBookSurface />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('case-book-portfolio-toggle'));
+    expect(await screen.findByTestId('portfolio-support')).toHaveTextContent(/^—Cost missing$/);
+    apiGetMock.mockImplementation(usual!);
+    expect(screen.getByTestId('portfolio-per-unit')).toHaveTextContent(/^—Cost missing$/);
+    expect(screen.getByTestId('portfolio-top-bu')).toHaveTextContent(/^—Cost missing$/);
+    expect(screen.getByText('Cost missing: the support is not known')).toBeInTheDocument();
+  });
 });

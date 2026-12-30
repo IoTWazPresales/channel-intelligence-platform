@@ -7,6 +7,7 @@ import { useId, useState } from 'react';
 import { ModuleDataSection } from '@/components/ModuleDataSection';
 import { DualMoney } from '@/features/cpor/DualMoney';
 import { fmtInt } from '@/features/promotions-funding/format';
+import { COST_MISSING } from '@/features/promotions-funding/noSupportDue';
 import { HeadlineFigure, HeadlineStrip } from '@/features/workbench-ui/HeadlineFigure';
 import { Panel, PanelRow } from '@/features/workbench-ui/Panel';
 import { apiGet } from '@/lib/api';
@@ -17,8 +18,9 @@ export type PortfolioIntelligence = {
   lines_included: number;
   evidence_basis_mix?: { claim_evidenced?: number; source_attested?: number; none?: number };
   totals: {
-    support_usd: number;
-    support_zar: number;
+    /** Null when the cost is missing on every line, so the support is not known. */
+    support_usd: number | null;
+    support_zar: number | null;
     estimate_qty: number;
     result_qty: number;
     delivery_rate: number | null;
@@ -26,8 +28,8 @@ export type PortfolioIntelligence = {
     support_per_unit_sold_zar: number | null;
   };
   claim_evidenced_only?: { cases_in_scope: number; delivery_rate: number | null };
-  by_bu: Array<{ bu: string; support_usd: number; support_zar: number }>;
-  by_promotion_type: Array<{ promotion_type: string; support_usd: number; support_zar: number }>;
+  by_bu: Array<{ bu: string; support_usd: number | null; support_zar: number | null }>;
+  by_promotion_type: Array<{ promotion_type: string; support_usd: number | null; support_zar: number | null }>;
 };
 
 type NormsPayload = {
@@ -99,6 +101,7 @@ function PortfolioReadBody({ currencyCode }: { currencyCode: string | null }) {
   });
   const data = q.data;
   const t = data?.totals;
+  const unknown = t != null && t.support_zar == null;
   const mix = data?.evidence_basis_mix;
   const claimOnly = data?.claim_evidenced_only;
   const topBu = data?.by_bu?.[0];
@@ -128,13 +131,17 @@ function PortfolioReadBody({ currencyCode }: { currencyCode: string | null }) {
                   amount={t?.support_zar}
                   currencyCode={currencyCode}
                   usdAmount={t?.support_usd ?? null}
-                  usdNote={t?.support_usd != null ? 'Σ per-line booked USD' : undefined}
+                  usdNote={t?.support_usd != null ? 'Σ per-line booked USD' : unknown ? COST_MISSING : undefined}
                   missingRoe={t?.support_usd == null}
                   testId="portfolio-support"
                 />
               }
               compact
-              caption="Sum of line support across every stage"
+              caption={
+                unknown
+                  ? `${COST_MISSING}: the support is not known`
+                  : 'Sum of line support across every stage'
+              }
             />
             <HeadlineFigure
               label="Delivery rate"
@@ -153,7 +160,9 @@ function PortfolioReadBody({ currencyCode }: { currencyCode: string | null }) {
                   amount={t?.support_per_unit_sold_zar}
                   currencyCode={currencyCode}
                   usdAmount={t?.support_per_unit_sold_usd ?? null}
-                  usdNote={t?.support_per_unit_sold_usd != null ? 'booked USD per unit sold' : undefined}
+                  usdNote={
+                    t?.support_per_unit_sold_usd != null ? 'booked USD per unit sold' : unknown ? COST_MISSING : undefined
+                  }
                   missingRoe={t?.support_per_unit_sold_usd == null}
                   testId="portfolio-per-unit"
                 />
@@ -173,7 +182,8 @@ function PortfolioReadBody({ currencyCode }: { currencyCode: string | null }) {
                       amount={topBu.support_zar}
                       currencyCode={currencyCode}
                       usdAmount={topBu.support_usd}
-                      usdNote="Σ per-line booked USD"
+                      usdNote={topBu.support_usd != null ? 'Σ per-line booked USD' : COST_MISSING}
+                      missingRoe={topBu.support_usd == null}
                       testId="portfolio-top-bu"
                     />
                   }
@@ -188,7 +198,8 @@ function PortfolioReadBody({ currencyCode }: { currencyCode: string | null }) {
                       amount={topPromo.support_zar}
                       currencyCode={currencyCode}
                       usdAmount={topPromo.support_usd}
-                      usdNote="Σ per-line booked USD"
+                      usdNote={topPromo.support_usd != null ? 'Σ per-line booked USD' : COST_MISSING}
+                      missingRoe={topPromo.support_usd == null}
                       testId="portfolio-top-promo"
                     />
                   }

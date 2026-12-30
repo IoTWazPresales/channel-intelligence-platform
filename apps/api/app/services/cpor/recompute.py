@@ -45,6 +45,7 @@ _FIGURES = (
     "ttl_support_usd",
     "ttl_result_usd",
 )
+_TOTALS = (("ttl_support_usd", "ttl_support", "estimate_qty"), ("ttl_result_usd", "ttl_result", "result_qty"))
 
 
 def changed_inputs(line: CporCaseLine, new: dict[str, Any]) -> frozenset[str]:
@@ -57,17 +58,14 @@ def changed_inputs(line: CporCaseLine, new: dict[str, Any]) -> frozenset[str]:
     return frozenset(name for name in LINE_INPUTS & set(new) if differs(name))
 
 
-def _calculated_below_zero(line: CporCaseLine, channel: str) -> bool:
-    """New inputs on a line with support below zero. The new dealer price and, when the cost is still
-    lower, the new figure below zero go on the line. False: support is due now, use the waterfall."""
+def _calculated_below_zero(line: CporCaseLine, channel: str) -> tuple[Decimal, Decimal] | None:
+    """New inputs on a line with support below zero: the new dealer price and support per unit, not
+    rounded, when the cost is still lower. None: support is due now, use the waterfall."""
     if line.cost_basis is None:
-        return False
+        return None
     price = compute_dealer_price(line.srp, line.vat_rate, line.dealer_margin_pct, channel=channel)
     raw = Decimal(str(line.cost_basis)) - price
-    if raw >= 0:
-        return False
-    line.dealer_price, line.support_unit = _q(price), _q(raw)
-    return True
+    return (price, raw) if raw < 0 else None
 
 
 def _from_file_support(line: CporCaseLine, rate: Any, flags: list[str]) -> dict[str, Any]:
@@ -90,13 +88,28 @@ def _from_file_support(line: CporCaseLine, rate: Any, flags: list[str]) -> dict[
     return {**out, "flags": flags}
 
 
-def _below_zero_figures(line: CporCaseLine, rate: Any, flags: list[str], changed: frozenset[str]) -> dict[str, Any]:
+def _below_zero_figures(
+    line: CporCaseLine,
+    rate: Any,
+    flags: list[str],
+    changed: frozenset[str],
+    calculated: tuple[Decimal, Decimal] | None = None,
+) -> dict[str, Any]:
     """The stored figures of a line below zero, as they are. A file's totals are more exact than its
     support per unit, so working one out again would change it. Only a figure whose own input changed
-    follows. A USD figure that is empty is filled when there is a rate."""
+    follows. A USD figure that is empty is filled when there is a rate. ``calculated``: a new dealer
+    price and support per unit; like the waterfall, only the stored figures are rounded."""
     out: dict[str, Any] = {name: getattr(line, name) for name in _FIGURES}
-    unit = line.support_unit
-    if unit is None:
+    if calculated:
+        out["dealer_price"], out["support_unit"] = calculated
+    unit = out["support_unit"]
+    if unit is None:  # the file gave USD only: the USD total follows its quantity, a local total follows that
+        for usd, local, quantity in _TOTALS:
+            if quantity in changed and out["support_usd"] is not None:
+                value = getattr(line, quantity)
+                out[usd] = None if value is None else Decimal(str(out["support_usd"])) * Decimal(str(value))
+                if out[local] is not None and rate:
+                    out[local] = None if value is None else out[usd] * Decimal(str(rate))
         return {**out, "flags": flags}
     support_usd, rate_flags = compute_support_usd(unit, rate)
     if RATE in changed or out["support_usd"] is None:
@@ -105,10 +118,7 @@ def _below_zero_figures(line: CporCaseLine, rate: Any, flags: list[str], changed
         out["ttl_support"] = compute_ttl_support(unit, line.estimate_qty)
     if "result_qty" in changed:
         out["ttl_result"] = compute_ttl_result(unit, line.result_qty)
-    for usd, local, quantity in (
-        ("ttl_support_usd", "ttl_support", "estimate_qty"),
-        ("ttl_result_usd", "ttl_result", "result_qty"),
-    ):
+    for usd, local, quantity in _TOTALS:
         if RATE in changed or quantity in changed or out[usd] is None:
             out[usd] = compute_ttl_usd(out[local], rate)
     return {**out, "flags": [*flags, *rate_flags]}
@@ -139,12 +149,14 @@ def recompute_case_line(
     inputs = frozenset(changed_input)
     unit = line.support_unit if line.support_unit is not None else line.support_usd
     below_zero = unit is not None and float(unit) < 0
+    calculated = None
     if below_zero and inputs & PRICE_INPUTS and not missing:
-        below_zero = _calculated_below_zero(line, case.channel or "reseller")
+        calculated = _calculated_below_zero(line, case.channel or "reseller")
+        below_zero = calculated is not None
         inputs = LINE_INPUTS | {RATE}  # another support per unit: every figure follows
     keep = bool(missing) or below_zero
     if below_zero:
-        result = _below_zero_figures(line, rate, missing, inputs)
+        result = _below_zero_figures(line, rate, missing, inputs, calculated)
     elif keep:
         result = _from_file_support(line, rate, missing)
     else:

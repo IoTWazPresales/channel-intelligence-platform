@@ -50,6 +50,17 @@ describe('buildActionQueue', () => {
     });
     expect(q.map((i) => i.caseId)).toEqual([3]);
   });
+  it('leaves such a case out when the money ceiling flags it too', () => {
+    const q = buildActionQueue({
+      cases: [
+        { id: 2, case_code: 'B', status: 'approved', needs_reapproval: true, no_support_due_lines: 2, line_count: 2, ...base },
+        { id: 3, case_code: 'C', status: 'approved', needs_reapproval: true, no_support_due_lines: 1, line_count: 2, ...base },
+      ],
+      proposed: [{ id: 4, case_code: 'D', status: 'proposed', needs_reapproval: true, no_support_due_lines: 1, line_count: 1, ...base }],
+      ended: [],
+    });
+    expect(q.map((i) => [i.kind, i.caseId])).toEqual([['reapproval', 3]]);
+  });
   it('is empty when nothing waits', () => {
     expect(buildActionQueue({ cases: [], proposed: [], ended: [] })).toEqual([]);
   });

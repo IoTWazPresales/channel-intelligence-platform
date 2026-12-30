@@ -60,7 +60,7 @@ export function buildActionQueue({
   const items: ActionItem[] = [];
   const seenReapproval = new Set<number>();
   for (const p of [...cases, ...ended, ...proposed]) {
-    if (!p.needs_reapproval || seenReapproval.has(p.id)) continue;
+    if (!p.needs_reapproval || seenReapproval.has(p.id) || nothingDue(p)) continue;
     seenReapproval.add(p.id);
     items.push({
       key: `reapproval-${p.id}`,

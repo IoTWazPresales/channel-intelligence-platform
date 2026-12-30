@@ -51,6 +51,11 @@ def _counted_unit(row: dict[str, Any]) -> float | None:
     return (row.get("counted") or row).get("support_unit")
 
 
+def support_not_known(row: dict[str, Any]) -> bool:
+    """A calculated support per unit that counts for nothing known: below zero without a cost."""
+    return row.get("support_unit") is not None and _counted_unit(row) is None
+
+
 def cip_amount_product_grain(lines: list[dict[str, Any]]) -> float | None:
     """CST is per customer and product_id. Summing the same CST across duplicate case lines would double-count.
 

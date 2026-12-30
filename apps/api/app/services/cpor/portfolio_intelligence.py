@@ -30,6 +30,7 @@ from app.services.cpor.pivot import (
     counted_support,
     counted_ttl_support_usd,
     is_voided_line,
+    support_unknown,
 )
 
 
@@ -111,6 +112,7 @@ def build_portfolio_intelligence(
             "result_qty": 0.0,
             "sold_usd": 0.0,
             "sold_zar": 0.0,
+            **_NOTHING_SEEN,
         }
     )
     by_bu: dict[str, dict[str, float]] = defaultdict(
@@ -121,6 +123,7 @@ def build_portfolio_intelligence(
             "result_qty": 0.0,
             "sold_usd": 0.0,
             "sold_zar": 0.0,
+            **_NOTHING_SEEN,
         }
     )
     by_promo: dict[str, dict[str, float]] = defaultdict(
@@ -131,6 +134,7 @@ def build_portfolio_intelligence(
             "result_qty": 0.0,
             "sold_usd": 0.0,
             "sold_zar": 0.0,
+            **_NOTHING_SEEN,
         }
     )
 
@@ -147,6 +151,7 @@ def build_portfolio_intelligence(
     claim_res = 0.0
     claim_sold_usd = claim_sold_zar = 0.0
     claim_lines = 0
+    whole, claim = dict(_NOTHING_SEEN), dict(_NOTHING_SEEN)
 
     basis_by = load_evidence_basis_by_case(session, cases)
     mix = evidence_basis_counts(basis_by)
@@ -196,7 +201,13 @@ def build_portfolio_intelligence(
 
             line_bu = bu_by_product.get(int(line.product_id), "(unassigned)") if line.product_id else "(unassigned)"
 
-            for bucket in (by_customer[line_customer_id(line, case) or 0], by_bu[line_bu], by_promo[promo]):
+            buckets = (by_customer[line_customer_id(line, case) or 0], by_bu[line_bu], by_promo[promo])
+            unknown = support_unknown(line, claims_back=claims_back)
+            for seen in (*buckets, whole, *((claim,) if is_claim else ())):
+                seen["unknown"] += unknown
+                seen["known_usd"] += usd is not None
+                seen["known_zar"] += zar is not None
+            for bucket in buckets:
                 bucket["support_usd"] += usd_v
                 bucket["support_zar"] += zar_v
                 bucket["estimate_qty"] += est
@@ -228,8 +239,8 @@ def build_portfolio_intelligence(
                 "customer_id": cid,
                 "customer_code": code,
                 "customer_name": name,
-                "support_usd": round(b["support_usd"], 4),
-                "support_zar": round(b["support_zar"], 4),
+                "support_usd": _support(b["support_usd"], b, "usd"),
+                "support_zar": _support(b["support_zar"], b, "zar"),
                 "estimate_qty": round(b["estimate_qty"], 4),
                 "result_qty": round(b["result_qty"], 4),
                 "delivery_rate": _rate(b),
@@ -243,8 +254,8 @@ def build_portfolio_intelligence(
         bu_out.append(
             {
                 "bu": bu,
-                "support_usd": round(b["support_usd"], 4),
-                "support_zar": round(b["support_zar"], 4),
+                "support_usd": _support(b["support_usd"], b, "usd"),
+                "support_zar": _support(b["support_zar"], b, "zar"),
                 "estimate_qty": round(b["estimate_qty"], 4),
                 "result_qty": round(b["result_qty"], 4),
                 "delivery_rate": _rate(b),
@@ -258,8 +269,8 @@ def build_portfolio_intelligence(
         promo_out.append(
             {
                 "promotion_type": promo,
-                "support_usd": round(b["support_usd"], 4),
-                "support_zar": round(b["support_zar"], 4),
+                "support_usd": _support(b["support_usd"], b, "usd"),
+                "support_zar": _support(b["support_zar"], b, "zar"),
                 "estimate_qty": round(b["estimate_qty"], 4),
                 "result_qty": round(b["result_qty"], 4),
                 "delivery_rate": _rate(b),
@@ -295,8 +306,8 @@ def build_portfolio_intelligence(
             "is not in these support/delivery figures (those cases often have no result_qty)."
         ),
         "totals": {
-            "support_usd": round(tot_usd, 4),
-            "support_zar": round(tot_zar, 4),
+            "support_usd": _support(tot_usd, whole, "usd"),
+            "support_zar": _support(tot_zar, whole, "zar"),
             "estimate_qty": round(tot_est, 4),
             "result_qty": round(tot_res, 4),
             "delivery_rate": delivery_rate,
@@ -306,8 +317,8 @@ def build_portfolio_intelligence(
         "claim_evidenced_only": {
             "cases_in_scope": mix.get(CLAIM_EVIDENCED, 0),
             "lines_included": claim_lines,
-            "support_usd": round(claim_usd, 4),
-            "support_zar": round(claim_zar, 4),
+            "support_usd": _support(claim_usd, claim, "usd"),
+            "support_zar": _support(claim_zar, claim, "zar"),
             "estimate_qty": round(claim_est, 4),
             "result_qty": round(claim_res, 4),
             "delivery_rate": claim_delivery,
@@ -319,6 +330,15 @@ def build_portfolio_intelligence(
         "by_bu": bu_out,
         "by_promotion_type": promo_out,
     }
+
+
+# Lines without a known support because the cost is missing below zero, and lines with one.
+_NOTHING_SEEN = {"unknown": 0, "known_usd": 0, "known_zar": 0}
+
+
+def _support(total: float, seen: dict[str, float], currency: str) -> float | None:
+    """A total; None when a line without a cost is below zero and no other line gives an amount."""
+    return None if seen["unknown"] and not seen[f"known_{currency}"] else round(total, 4)
 
 
 def _empty_payload(*, cases_in_scope: int, lines_included: int, tenant_id: str | None) -> dict[str, Any]:

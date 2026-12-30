@@ -531,7 +531,7 @@ def _test_data_count(session: Session, user: dict) -> int:
 
 
 def _review_queue_count(session: Session, user: dict) -> int:
-    """Proposed cases with support due, plus any current case flagged for money-ceiling reapproval."""
+    """Proposed cases and current cases flagged for money-ceiling reapproval, when support is due on them."""
     return int(
         session.scalar(
             select(func.count())
@@ -539,12 +539,8 @@ def _review_queue_count(session: Session, user: dict) -> int:
             .where(where_tenant(CporCase.tenant_id, user))
             .where(where_commercial_intelligence())
             .where(CporCase.superseded_by_case_id.is_(None))
-            .where(
-                or_(
-                    and_(CporCase.status == "proposed", ~whole_case_no_support_due_sql()),
-                    CporCase.needs_reapproval.is_(True),
-                )
-            )
+            .where(or_(CporCase.status == "proposed", CporCase.needs_reapproval.is_(True)))
+            .where(~whole_case_no_support_due_sql())
         )
         or 0
     )
