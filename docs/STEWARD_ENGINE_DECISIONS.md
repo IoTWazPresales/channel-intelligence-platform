@@ -917,6 +917,27 @@ Warren's decisions of 11 Dec 2026:
 
 
 
+### D-068 addendum · 2026-12-29 · Part number over model name, receipts before dates, and every importer but one
+
+Warren's two decisions of 29 Dec 2026:
+1. **The part number wins over the model name.** When no barcode decides, and the part number names exactly one product while the model name points to another, the row is matched on the part number. It is flagged `part_number_over_model` with both products and is never held for this reason. A link a person saved on the model name does not override the part number; it stays and still serves rows with only the model name. A link saved on the part number itself comes first. A customer's own article link that disagrees with the part number still leaves the row to a person.
+2. **What the distributor received comes before the catalogue dates.** When several products are left and the row names a distributor. After that the dates decide, as before. This replaces rule 4 (Narrowing) of 10 Dec for such rows.
+
+**How it is built.**
+- The caller passes a tie-break to `resolve_product_by_identifiers`. The matcher itself knows no distributor.
+- An ending may be dropped before the tie-break. The row only matches when one product is left after it.
+- `decided_by` in the row's evidence says which step decided.
+- Codes inside longer text are found by asking the catalogue. The model pattern of one brand is out of the matcher.
+- An AI answer for a product is a suggestion everywhere, never a match.
+- `match_note` gives the plain words the screens show.
+
+**Which importers use it (30 Dec 2026, pushed, not deployed).** Sell-through and CPOR cases already did. Now also shipments; line-ups (file, saved rows, bulk, historical); customer claim files; costs; article links and periods; the catalogue-gap resolver; line-up plan items; forecasts; the fallback for import types without their own step; and hand-entered customer stock, which refuses an unknown SKU instead of creating a product.
+
+**Distributor sales stays on its old matcher.** Its gate allows no row with another product, and two rows have one: lines 5602598 and 5603826 (jobs 553 and 604), stock lines with quantity 0 and code P3606CCAP-U58512G0W-E. The old matcher takes 90NX0AL1-M002N0 because the other version is marked Disabled. Distributor 21 has receipts of 90NX0AL1-M00560 in that month, so decision 2 gives that one, which is also the product stored on both rows. Whether these two are accepted is open (BACKLOG-302). So decision 2 is in the matcher and tested, but no importer passes a tie-break yet. Line-ups and CPOR cases can name a distributor too; whether they should use it was not part of this work.
+
+**Commits.** `8ce5a9fb`, `03145866`, `54fbf00e`, `a1cdd2f3`, `3207a9c9`, `1103fff2`.
+
+
 ## D-069 · 2026-12-13 · Import canonical implementations
 
 Approved by Warren on 13 Dec 2026. The canonical implementation of each import stage is the §5 table of [`docs/architecture/IMPORT_SYSTEM_MAP.md`](architecture/IMPORT_SYSTEM_MAP.md#5-decisions-and-consolidation-order) (audit at source HEAD `b5a5db5c`), with the amendments below. Each §5 row's PROPOSAL is now the decision for that stage, and each "Ordered call-site swaps" item stays a separate review unit.

@@ -4415,6 +4415,9 @@ Open: planned reservation / actual support / funding gaps rebuilt on sell-throug
 
 ## BACKLOG-289 — DSI: hardcoded channel endings and an "ASUS-style" model regex in token identity
 
+**30 Dec 2026, partly done (pushed, not deployed, `8ce5a9fb`, `1103fff2`).** The model pattern of one brand is out of the product matcher (D-068), and its variant with an optional hyphen is removed. **Left:** `_SALES_MODEL_CODE_RE` and `_CHANNEL_SUFFIX_SEGMENTS` in `dsi_product_token_identity.py`. Only distributor sales reads them, and it stays on its old matcher until the two rows in BACKLOG-302 are decided.
+
+
 | Field | Detail |
 |-------|--------|
 | **Status / parked** | Deferred · 2026-12-06. Recorded only; DSI code changes are a non-goal of the CST steward parity session. |
@@ -4602,6 +4605,14 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 ## BACKLOG-302 — Switch the other product resolvers to the standard, one at a time
 
+**30 Dec 2026, done for every importer except distributor sales (pushed, not deployed, `8ce5a9fb` to `31f81471`).** See the D-068 addendum of 29 Dec for the list. `resolve_product_id_single_match` is removed. `tests/test_one_product_matcher.py` fails when an importer looks a product up itself.
+
+**Left: distributor sales.** Measured on `cip`, read only, over 241,922 rows: 210,755 the same, 30,011 without a product both ways, 1,154 newly matched, 2 with another product, 0 newly held. The gate allows none with another product. The two rows and the reason are in the addendum.
+- **To decide (Warren):** are these two rows accepted? If yes, the switch can go on.
+- **Still to build then:** use the new steps in validate, the weekly paths and the re-check after import, with tests. The re-check still runs fewer steps than the import. The measured module is a local file, `docs/.tmp/overnight/D/ready/dsi_product_match.py`; it is not in the app and not in git.
+- **Found on the way, not changed (read in code):** in validate, two earlier weekly files that disagree about a product write into `pev` as if it were a dict. When it already holds evidence that would fail.
+
+
 **14 Dec 2026, deployed through e277d5e8.** CPOR historical now uses D-068. See CURRENT for the 1714 shadow. DSI, shipment and other outstanding resolver migrations remain separate.
 
 **Idea** — D-068 makes `product_resolution_standard.resolve_product_by_identifiers` CIP's product matcher, but only sell-through uses it. DSI `_resolve_product`, shipment `resolve_product_for_evidence`, `sku_economics_import` and the CPOR resolvers keep their own logic. Move each one onto the standard in its own unit, gated on the shadow diff for its rows.
@@ -4621,6 +4632,9 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 ---
 
 ## BACKLOG-303 — Retire the hardcoded `_CHANNEL_SUFFIX_SEGMENTS`
+
+**30 Dec 2026, still open.** Only distributor sales uses the list, and it stays on its old matcher (BACKLOG-302). No other importer uses a fixed list of endings.
+
 
 **Idea** — `dsi_product_token_identity._CHANNEL_SUFFIX_SEGMENTS = {"cm", "e", "demo", "dem"}` is a fixed trailer vocabulary DSI uses to strip channel suffixes. D-068 deliberately has no vocabulary: it peels one final segment and accepts the base only on a unique full-code match, recording the ending as evidence.
 
@@ -5331,3 +5345,31 @@ Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery f
 ## BACKLOG-346 — One test file still changes shared tables while it runs (open, 30 Dec 2026)
 
 `test_customer_calendar_db.py` drops and creates its two calendar tables again inside its transaction, so other calendar tests wait for it. It passes alone and has not deadlocked. The other files of this kind work on a private copy (`tests/_private_schema.py`). **TRIGGER** — it fails or blocks next to another file.
+
+---
+
+## BACKLOG-347 — Stored rows that would get a product now (open, 30 Dec 2026)
+
+**What** — The one product matcher (D-068) decides new imports. Stored rows, facts and links were not matched again. Some stored rows without a product would get one.
+
+**How many** — Measured on `cip`, read only, 30 Dec 2026. "Would get one" compares with what is stored, so it also counts rows that the matcher before this work would already have matched.
+
+| Importer | Rows | No product stored | Would get one | Of these ignored or replaced by a later file |
+|---|---:|---:|---:|---:|
+| Customer sell-through | 1,330,369 | 216,994 | 16,936 | not marked in this count |
+| Shipments | 119,298 | 7,490 | 6,252 | 4,681 |
+| Distributor sales, old matcher (in use) | 241,922 | 33,225 | 2,312 | 2,307 |
+| Distributor sales, new matcher (not in use) | 241,922 | 33,225 | 3,460 | 3,075 |
+| CPOR cases | 46,564 | 5,104 | 7 | 0 |
+| Line-ups | 3,446 | 53 | 7 | 0 |
+| Article links | 602 | 0 | 0 | 0 |
+
+Claim files and historical line-ups have no stored rows on `cip`. Costs, plan items, forecasts and hand-entered stock had no comparable stored rows.
+
+**How it could work (not built)** — One screen per importer, preview first:
+1. The preview runs the matcher over the rows without a product and shows, per code, the product, the step that decided, rows and units, and which facts would be added. It writes nothing.
+2. A person picks codes and confirms. Only rows that still have no product change, in one step that can be undone.
+3. Rows a person matched or ignored, and rows replaced by a later file, are left out.
+4. Rows that have another product today are a separate list and are never changed here.
+
+**TRIGGER** — Warren wants the open rows filled, or a report misses units that sit in such rows.

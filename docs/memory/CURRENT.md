@@ -1,6 +1,18 @@
 # CURRENT state
 
-## 30 Dec 2026 — CPOR support below zero never lowers what is owed (newest; `7f760f55`, `9993ba23`, `1511ba4f`, deployed 30 Dec 2026, 04:06 SAST)
+## 30 Dec 2026 — One product matcher for every importer but distributor sales (newest; `8ce5a9fb` to `31f81471`, PUSHED, NOT DEPLOYED)
+
+- **Not deployed:** the live worker, API and web still run the code before this work. No migration, nothing written on `cip`.
+- **What changed:** see the D-068 addendum of 29 Dec 2026 and BACKLOG-302. Shipments, line-ups, claim files, costs, article links, catalogue gaps, uploads by SKU and hand-entered stock now decide a product the same way as sell-through and CPOR cases.
+- **Distributor sales is not switched.** Two of its 241,922 rows would get another product and its gate allows none. **Warren decides** whether they are accepted (BACKLOG-302). Its re-check after import still runs fewer steps than the import.
+- **Measured on `cip`, read only, old code against new code:** no row of a switched importer changes to another product. Newly matched: 14 CPOR rows and 5 line-up rows. Newly held: 8 line-up rows of one keyboard (part 90XB0880-BKB180 is not in the catalogue and its model has two part numbers; the first was taken).
+- **People will notice:** an unknown SKU in a hand-entered stock row is refused, no product is created. A name that only contains the text of a product no longer matches. A cost row whose SKU and part number name different products is refused.
+- **Speed (measured):** the largest shipment file, 9,503 rows: 3.8 s before, 4.1 to 5.1 s now, including loading the catalogue. All 119,298 shipment lines: 9 s before, 7 s now. So one file is slightly slower and the full set is not.
+- **Stored rows are not matched again:** BACKLOG-347.
+- **Tests and screens:** for the last step, on `cip_test`: 535 API tests passed and 241 web tests of the planner and shipment screens; `tsc` shows only the 2 known errors in `matchingActionParity.test.tsx`. Each importer has its own rows in `tests/test_one_product_matcher.py`. 20 of the 21 decision tests fail on the code before. Shipments and one line-up viewed at 1280x800 and 390x844 with a row matched on the part number; the Import Center opened on a distributor sales job at both sizes. Test data removed.
+- **Next:** deploy (worker, API, web); decide the two distributor rows.
+
+## 30 Dec 2026 — CPOR support below zero never lowers what is owed (`7f760f55`, `9993ba23`, `1511ba4f`, deployed 30 Dec 2026, 04:06 SAST)
 
 - **What changed:** see BACKLOG-307. Every reader, the averages and all figures: `docs/audits/CPOR_NEGATIVE_SUPPORT_20261230.md`. No migration, no writes to `cip`. No stored figure changes.
 - **Rule:** a line with support per unit below zero counts as 0 and lowers nothing else. It shows "No support due" with the calculated figure. Without a cost it says "Cost missing". It lives in `services/cpor/pivot.py`.
