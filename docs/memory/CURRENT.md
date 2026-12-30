@@ -1,6 +1,16 @@
 # CURRENT state
 
-## 30 Dec 2026 — Known failing tests at zero; nightly backup ready to install (newest; `901a1512`, `3f176913`, `8f66f935`, `fad38421`, deployed)
+## 30 Dec 2026 — CPOR support below zero never lowers what is owed (newest; `7f760f55`, pushed, not yet deployed)
+
+- **What changed:** see BACKLOG-307. Every reader, the averages and all figures: `docs/audits/CPOR_NEGATIVE_SUPPORT_20261230.md`. No migration, no writes to `cip`. No stored figure changes.
+- **Rule:** a line with support per unit below zero counts as 0 and lowers nothing else. It shows "No support due" with the calculated figure. Without a cost it says "Cost missing". It lives in `services/cpor/pivot.py`.
+- **Setting:** "Claim back support below zero" in Settings, off by default. On means it counts as before.
+- **On `cip`, read only, old code against new code:** open book ZAR 35,109,454.11 to 36,175,506.37, explained by C26332060, C26114583, C25A96839, C24447247 and C26B85362. Portfolio support USD 27,202,385.87 to 27,410,811.61. The other 1,283 of 1,324 cases are identical. Budget ledger unchanged, no row to correct. No status changed.
+- **Tests on `cip_test`:** 1,065 API tests of CPOR, settlement, budget, query and profile passed. 18 of the 19 new database tests fail on the code before. Web: 313 passed; `tsc` shows only the 2 known errors in `matchingActionParity.test.tsx`.
+- **Screens** viewed on `cip_test` at 1280x800 and 390x844: Case book, plan, settlement desk, Settings. The test data is removed.
+- **Not checked:** the live app in a signed-in browser.
+
+## 30 Dec 2026 — Known failing tests at zero; nightly backup ready to install (`901a1512`, `3f176913`, `8f66f935`, `fad38421`, deployed)
 
 - **What changed:** see BACKLOG-247, 303, 343, 345 and 346. No migration, no writes to `cip`.
 - **After an import:** the count of rows left on merged customers and distributors reads each table once instead of once per merged customer. On `cip_test`: about 19 minutes (3.3 s for one of 335 customers) to 3.6 to 4.5 s for all. The totals are the same, proven on two tenants with leftovers in several tables.

@@ -4686,6 +4686,14 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 ## BACKLOG-307 — CPOR Import Centre: blocked rows from the 11 Dec move (open, 11 Dec 2026)
 
+**30 Dec 2026, support below zero never lowers what is owed** (`7f760f55`, pushed, not yet deployed). No migration. Readers and figures: `docs/audits/CPOR_NEGATIVE_SUPPORT_20261230.md`.
+- **Rule:** `counted_support` and `counted_support_sql` in `services/cpor/pivot.py`. Support per unit below zero counts as 0, planned and result, local and USD, line by line. A return (negative quantity) still lowers the total. Below zero without a cost is unknown, not 0.
+- **Stored figures stay.** A recompute without a changed input keeps them. The API sends the counted figures in `counted`, beside the stored ones.
+- **Setting:** `claim_back_negative_support` in the tenant profile, off by default.
+- **Averages:** such a line counts as 0, it is not left out.
+- **Regression traps:** never add up `support_*`, `ttl_support*` or `ttl_result*` of a CPOR line directly; use `counted_support`. The importer and `profile_layout_export.py` keep the original on purpose, or the same file twice would look changed. A screen must not judge the sign itself.
+- **Open:** (v) Five settled lines have a planned total and support per unit, but an estimate of 0: C24987437 line 15589, C25222208 lines 17179 to 17182. They count as before. **TRIGGER** — (v) Warren says what the quantity should be, or that the total should not count.
+
 **29 Dec 2026, payments are matched like CPOR cases, and find their case later** (`36596e04`). No migration. Nothing was linked or changed on `cip`. Comparison: last section of `docs/audits/CPOR_IMPORT_CENTRE_DIFFERENCES_20261211.md`.
 - **One matching code:** payment rows use the CPOR cases functions through a `NameStore` (`token_surrogate.py`), with the entities customer, distributor and case. On the web the same components run with `CporImporterProvider` (`cporImporter.ts`). A new matching action is built once and serves both.
 - **Case of a payment (`payment_evidence/case_link.py`):** the exact code, or an exact part of a combined code (split on `>`). Several cases that fit go to a person. Upper and lower case letters count as different.
