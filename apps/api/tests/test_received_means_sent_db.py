@@ -1,0 +1,91 @@
+"""An order that is not sent yet does not count as received (Warren, 28 Oct and 30 Dec 2026).
+
+Every step that asks what a distributor received: the month of the row, the receipts, the stock period
+and the evidence of a product version. cip_test only, and every test rolls back.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from uuid import uuid4
+
+from app.services.imports import dsi_shipment_corroboration as corroboration
+from app.services.imports import product_version_evidence
+from app.services.imports.dsi_distributor_receipt_disambiguation import DistributorReceiptProductIndex
+from app.services.imports.dsi_product_shipment_tiebreak import product_received_in_month, try_shipment_tiebreak_product_id
+from app.services.imports.dsi_temporal_supersession import ProductShipmentWindowIndex
+from app.services.imports.received_products import ReceivedProducts
+
+from tests.test_cpor_product_versions_db import env  # noqa: F401
+from tests.test_cpor_received_versions_db import _received, own_distributor  # noqa: F401
+
+DAY = date(2026, 10, 7)
+
+
+def _ordered(env, product, planned, **more):  # noqa: F811
+    """An order with a planned ship date and no ship confirm date."""
+    line = _received(env, product, None)
+    line.schedule_ship_date = line.promise_date = planned
+    for key, value in {"line_state": "open_order", "product_resolution_status": "resolved_unique", **more}.items():
+        setattr(line, key, value)
+    env.db.flush()
+    return line
+
+
+def _sent(env, product, day):  # noqa: F811
+    line = _received(env, product, day)
+    line.product_resolution_status = "resolved_unique"
+    env.db.flush()
+    return line
+
+
+def _in_month(env, day=DAY, cache=False):  # noqa: F811
+    corr = corroboration.ShipmentCorroborationCache.load(env.db, {day.strftime("%Y-%m")}) if cache else None
+    return product_received_in_month(env.db, env.distributor, day, env.name, [env.old, env.new], corr_cache=corr)[0]
+
+
+def test_an_order_planned_for_the_month_is_not_received_in_it(env):  # noqa: F811
+    _ordered(env, env.new, date(2026, 10, 26))
+    assert (_in_month(env), _in_month(env, cache=True)) == (None, None)
+    _sent(env, env.old, date(2026, 10, 2))
+    assert (_in_month(env), _in_month(env, cache=True)) == (env.old, env.old)
+
+
+def test_the_month_is_the_one_it_was_sent_in_not_the_planned_one(env):  # noqa: F811
+    line = _sent(env, env.new, date(2026, 9, 28))
+    line.schedule_ship_date = DAY
+    env.db.flush()
+    assert (_in_month(env), _in_month(env, cache=True)) == (None, None)
+    assert _in_month(env, date(2026, 9, 30)) == _in_month(env, date(2026, 9, 30), cache=True) == env.new
+
+
+def test_a_line_called_shipped_without_a_ship_confirm_date_is_no_receipt(env):  # noqa: F811
+    _ordered(env, env.new, date(2026, 10, 1), line_state="shipped", pod_date=date(2026, 10, 3))
+    names = {env.distributor: uuid4().hex}
+    receipts = DistributorReceiptProductIndex.load(env.db, names)
+    windows = ProductShipmentWindowIndex.load(env.db, names)
+    assert receipts.receipt_product_ids(names[env.distributor], env.name.lower()) == set()
+    assert windows.distributor_window(names[env.distributor], env.new) is None
+    lines, read = product_version_evidence.load_shipments_and_receipts(env.db, env.job.tenant_id)
+    assert env.distributor not in {x[0] for x in [*lines, *read]}
+    assert env.distributor not in {x[0] for x in product_version_evidence.load_shipments(env.db, env.job.tenant_id)}
+
+
+def test_line_ups_forecasts_and_cases_choose_by_what_was_sent(env):  # noqa: F811
+    _ordered(env, env.new, date(2026, 10, 1), line_state="shipped")
+    choose = ReceivedProducts(env.db).tie_break(env.distributor, DAY)
+    assert choose((env.old, env.new), (env.name,)) is None
+    _sent(env, env.old, date(2026, 9, 2))
+    choose = ReceivedProducts(env.db).tie_break(env.distributor, DAY)
+    assert choose((env.old, env.new), (env.name,)).product_id == env.old
+
+
+def test_what_was_saved_when_an_order_still_counted_is_asked_again(env):  # noqa: F811
+    _ordered(env, env.new, date(2026, 10, 26))
+    ask = dict(
+        eligible_product_ids=[env.old, env.new], raw_token=env.name, distributor_id=env.distributor,
+        evidence_date=DAY, stored_distinct_product_ids=(env.new,),
+    )
+    assert try_shipment_tiebreak_product_id(env.db, **ask) == (None, None)
+    _sent(env, env.new, date(2026, 10, 5))
+    assert try_shipment_tiebreak_product_id(env.db, **ask) == (env.new, "stored_context")

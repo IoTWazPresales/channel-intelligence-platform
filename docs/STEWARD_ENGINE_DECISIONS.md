@@ -986,7 +986,20 @@ Warren's decisions of 30 Dec 2026:
 - **CPOR:** an answer for a group is refused when one of its rows got another suggestion in the meantime. "Received in" is said only of an arrival that is on record; otherwise it says "was sent". A name of several words that fits several products without its ending now shows them (2 open rows on `cip`).
 - **Round 2:** a saved link decides before a barcode in a column that may hold any code, and before the row's other product column. Only weekly files count as earlier weekly files. The import reads the shipment months from the dates as each row reads them. What only other distributors received is no evidence in the resolution plan. A CPOR answer is also refused when a row lost its suggestion. Rows of one line-up sheet that a changed period or unit makes one case wait for a person instead of replacing each other. An emptied business unit is worked out again.
 - **Measured again after both rounds** on `cip`, read only: no stored row of any importer gets another product because of these fixes, and the gate of distributor sales is unchanged.
-- **Open, Warren decides:** the step "received in the month" also counts orders that are planned for that month and not sent yet, as it always did. See BACKLOG-302.
+- **Open, Warren decides:** the step "received in the month" also counts orders that are planned for that month and not sent yet, as it always did. See BACKLOG-302. (Decided the same day: see the next addendum.)
+
+### D-068 addendum · 2026-12-30 (second) · Not sent is not received, and two CPOR decisions
+
+Warren's decisions of 30 Dec 2026:
+1. **An order that is not sent yet does not count as received.** In every step that asks what a distributor received, a shipment line counts only when it has a ship confirm date. This follows his rule of 28 Oct 2026: a shipment line without a ship confirm date is unshipped.
+2. **A CPOR case that is already in CIP keeps its product as the first suggestion,** also when the receipts point to another one. That is how it works; the question is closed.
+3. **Aged stock is stock at customers.** A Stock PP is a full cost drop and has nothing to do with aged stock. A promotion for aged stock at a customer is a Sell-Through PP.
+
+**How decision 1 is built.** The rule is in one place, `SENT_DAY_SQL`, `SENT_LINE_SQL` and `sent_line` in `shipment_evidence_read.py`. Read from there: the month of the row (with the file's shipments loaded, and for one row), the receipts, the stock period and the shipments behind a product version. Line-ups, forecasts and the CPOR suggestion take the same steps through `ReceivedProducts`. The day that counts is the ship confirm date, never a planned or promised one. A product saved on an open candidate when an order still counted is asked again before the plan offers it.
+- **Not touched:** which *customer* a shipment line names. An order names its customer also before it is sent.
+- **Gate** on `cip`, read only, live code against new code, 241,922 distributor rows: 0 newly held; 3 with another product, 5602598 and 5603826 (accepted) and 5958208, which gives 90NR0KS1-M00EX0. All other importers: no row changes product.
+
+**Checked for decision 3 (30 Dec 2026, no code changed).** No screen, help text or rule of the live app ties aged stock to Stock PP. The aged-stock actions write the type saved in Settings as "Stock promote type", which is "Sell-Through PP" since 30 Dec 2026. Found: one old note, `docs/memory/CURRENT-snapshot-20261121-before-coordinator.md` ("Promote is a Stock PP draft"), which is history and is now wrong; and test data that uses "Stock PP (In-Direct)" as the saved type (`test_aged_stock_regressions_20261118.py`, `test_cpor_aged_stock_propose.py`, `test_tenant_vat_and_vocab.py`), which only shows that any saved type is written. Two points for later: the label "Stock promote type" sounds like Stock PP, and *moving* or *returning* aged stock also writes this type, although neither is a promotion.
 
 
 ## D-069 · 2026-12-13 · Import canonical implementations

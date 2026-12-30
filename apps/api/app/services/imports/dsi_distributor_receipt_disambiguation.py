@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.services.imports.distributor_sales_inventory import _norm_key, _product_token_key
 from app.services.imports.provisional_entity_identity import canonical_provisional_entity_name_key
-from app.services.imports.shipment_evidence_read import shipment_evidence_read_relation
+from app.services.imports.shipment_evidence_read import SENT_DAY_SQL, SENT_LINE_SQL, shipment_evidence_read_relation
 
 REASON_SINGLE = "distributor_receipt_single"
 REASON_OVERLAP_REFINED = "distributor_receipt_overlap_refined"
@@ -31,7 +31,7 @@ STATUS_RESOLVED_OVERLAP_REFINED = "resolved_overlap_refined"
 
 
 #: What a receipt line is, and what is read of it, for every query that reads receipts.
-RECEIPT_LINE_SQL = """
+RECEIPT_LINE_SQL = f"""
     product_resolution_status IN ('resolved', 'resolved_unique')
     AND product_id IS NOT NULL
     AND distributor_id IS NOT NULL
@@ -40,13 +40,13 @@ RECEIPT_LINE_SQL = """
     AND btrim(coalesce(sales_model_name, '')) <> ''
     AND lower(btrim(coalesce(sales_model_name, ''))) NOT LIKE '%-demo'
     AND lower(btrim(coalesce(sales_model_name, ''))) NOT LIKE '%-dem'
-    AND COALESCE(ship_confirm_date, schedule_ship_date, promise_date) IS NOT NULL
+    AND {SENT_LINE_SQL}
 """
 RECEIPT_COLUMNS_SQL = (
     "distributor_id",
     "product_id",
     "lower(btrim(coalesce(sales_model_name, '')))",
-    "COALESCE(ship_confirm_date, schedule_ship_date, promise_date)::date",
+    f"{SENT_DAY_SQL}::date",
     "COALESCE(pod_date, est_pod_date)::date",
     "COALESCE(quantity, 0)::numeric",
     "pod_date IS NOT NULL",

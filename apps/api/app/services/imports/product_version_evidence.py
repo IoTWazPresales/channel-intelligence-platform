@@ -421,7 +421,10 @@ def load_shipments(db: Session, tenant_id: str) -> list[Shipment]:
 
 
 def _shipped_and_named(ship: Any) -> tuple[Any, ...]:
+    from app.services.imports.shipment_evidence_read import sent_line
+
     return (
+        sent_line(ship),
         ship.product_id.is_not(None),
         ship.line_state == "shipped",
         ship.quantity > 0,

@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.imports.shipment_evidence_read import SENT_DAY_SQL, SENT_LINE_SQL
 from app.services.imports.shipment_evidence_rows import EVIDENCE_LINES_WITH_PAYLOAD_SQL
 from app.services.imports.provisional_entity_identity import canonical_provisional_entity_name_key
 
@@ -58,8 +59,8 @@ class ProductShipmentWindowIndex:
                 SELECT
                     distributor_id,
                     product_id,
-                    MIN(COALESCE(ship_confirm_date, schedule_ship_date, promise_date))::date AS first_ship,
-                    MAX(COALESCE(ship_confirm_date, schedule_ship_date, promise_date))::date AS last_ship
+                    MIN({SENT_DAY_SQL})::date AS first_ship,
+                    MAX({SENT_DAY_SQL})::date AS last_ship
                 FROM {EVIDENCE_LINES_WITH_PAYLOAD_SQL} l
                 WHERE product_resolution_status IN ('resolved', 'resolved_unique')
                   AND product_id IS NOT NULL
@@ -69,7 +70,7 @@ class ProductShipmentWindowIndex:
                   AND btrim(coalesce(sales_model_name, '')) <> ''
                   AND lower(btrim(coalesce(sales_model_name, ''))) NOT LIKE '%-demo'
                   AND lower(btrim(coalesce(sales_model_name, ''))) NOT LIKE '%-dem'
-                  AND COALESCE(ship_confirm_date, schedule_ship_date, promise_date) IS NOT NULL
+                  AND {SENT_LINE_SQL}
                 GROUP BY distributor_id, product_id
                 """
             )

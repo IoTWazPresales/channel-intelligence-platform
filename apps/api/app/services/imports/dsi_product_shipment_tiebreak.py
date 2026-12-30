@@ -235,6 +235,16 @@ def product_received_in_month(
     return None, None
 
 
+def _received_in_any(
+    session: Session | None, corr_cache: Any, scopes: list[tuple[int, date]], raw: str | None, product_id: int
+) -> bool:
+    """Whether one of these distributors received the product in its month."""
+    return any(
+        product_received_in_month(session, dist_id, day, raw, [product_id], corr_cache=corr_cache)[0] is not None
+        for dist_id, day in scopes
+    )
+
+
 def try_shipment_tiebreak_product_id(
     session: Session | None,
     *,
@@ -255,12 +265,10 @@ def try_shipment_tiebreak_product_id(
     ``shipment_disambiguate`` (variants), ``shipment_global_identity``, or None.
     """
     pick = intersect_eligible_with_shipment_ids(eligible_product_ids, stored_distinct_product_ids)
-    if pick is not None:
-        return pick, "stored_context"
-
     if not eligible_product_ids:
         return None, None
 
+    scope_attempts: list[tuple[int, date]] = []
     if session is not None or corr_cache is not None:
         scope_attempts = build_tiebreak_scope_attempts(
             candidate_context,
@@ -272,6 +280,13 @@ def try_shipment_tiebreak_product_id(
         if not scope_attempts and distributor_id is not None and evidence_date is not None:
             scope_attempts = [(int(distributor_id), evidence_date)]
 
+    # Saved when the file was checked, when an order that was not sent yet still counted: ask again.
+    if pick is not None and (
+        not scope_attempts or _received_in_any(session, corr_cache, scope_attempts, raw_token, pick)
+    ):
+        return pick, "stored_context"
+
+    if session is not None or corr_cache is not None:
         unanimous: set[int] = set()
         last_scope: str | None = None
         scope_conflict = False

@@ -27,6 +27,7 @@ from sqlalchemy import Date, and_, func, literal, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.services.imports.shipment_evidence_observations import corroboration_evidence_relation
+from app.services.imports.shipment_evidence_read import SENT_DAY_SQL, SENT_LINE_SQL, sent_line
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,17 @@ _CUSTOMER_CORROBORATION_STATUSES = ("resolved", "resolved_unique")
 # Helpers shared by both DB-query path and in-memory cache path
 # ---------------------------------------------------------------------------
 
+def _sent_in_month_of(evidence_date: date, model: Any) -> Any:
+    """Received in the month of the row; see ``sent_line``."""
+    return and_(
+        sent_line(model),
+        func.date_trunc("month", model.ship_confirm_date)
+        == func.date_trunc("month", literal(evidence_date, type_=Date())),
+    )
+
+
 def _same_calendar_month_as_evidence(evidence_date: date, model: Any) -> Any:
+    """For the customer an order names, sent or not: that says nothing about what was received."""
     co = func.coalesce(
         model.ship_confirm_date,
         model.schedule_ship_date,
@@ -114,8 +125,7 @@ class ShipmentCorroborationCache:
                     distributor_id,
                     product_id,
                     to_char(
-                        date_trunc('month',
-                            COALESCE(ship_confirm_date, schedule_ship_date, promise_date)),
+                        date_trunc('month', {SENT_DAY_SQL}),
                         'YYYY-MM'
                     ) AS ev_month,
                     lower(btrim(coalesce(item_code,        ''))) AS item_key,
@@ -125,10 +135,9 @@ class ShipmentCorroborationCache:
                 FROM {rel}
                 WHERE product_resolution_status = 'resolved_unique'
                   AND product_id IS NOT NULL
-                  AND COALESCE(ship_confirm_date, schedule_ship_date, promise_date) IS NOT NULL
+                  AND {SENT_LINE_SQL}
                   AND to_char(
-                        date_trunc('month',
-                            COALESCE(ship_confirm_date, schedule_ship_date, promise_date)),
+                        date_trunc('month', {SENT_DAY_SQL}),
                         'YYYY-MM'
                     ) = ANY(:months)
             """),
@@ -415,7 +424,7 @@ def shipment_corroboration_for_product(
         EV.distributor_id == int(distributor_id),
         EV.product_resolution_status == "resolved_unique",
         EV.product_id.isnot(None),
-        _same_calendar_month_as_evidence(evidence_date, EV),
+        _sent_in_month_of(evidence_date, EV),
     )
     base_count = apply_active_evidence_filter(select(func.count()).select_from(EV).where(*base_where), EV)
     if resolved_product_id is not None:
@@ -481,7 +490,7 @@ def shipment_corroboration_for_product(
     cross_where = (
         EV.product_resolution_status == "resolved_unique",
         EV.product_id.isnot(None),
-        _same_calendar_month_as_evidence(evidence_date, EV),
+        _sent_in_month_of(evidence_date, EV),
         token_match,
     )
     cross_count = apply_active_evidence_filter(select(func.count()).select_from(EV).where(*cross_where), EV)
