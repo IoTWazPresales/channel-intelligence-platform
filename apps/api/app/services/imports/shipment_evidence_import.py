@@ -386,6 +386,11 @@ def coalesce_shipment_evidence_date(
     return None
 
 
+def _ai_product_suggestion_text(suggestion: Any) -> str:
+    """An AI answer on an open line: a suggestion for the steward, never a match (D-068)."""
+    return f"AI suggestion (product {suggestion.best_match_id}): {suggestion.reasoning or ''}"[:256]
+
+
 def resolve_product_for_evidence(
     idx: ProductResolutionIndex,
     *,
@@ -1072,20 +1077,15 @@ def _resolve_unresolved_shipment_lines_for_job(
                 )
 
                 raw_prod = line.item_code or line.ean_code or line.upc_code or line.sales_model_name
-                ai_id, _ai_tag, ai_suggestion = try_ai_token_resolution(
+                _ai_id, _ai_tag, ai_suggestion = try_ai_token_resolution(
                     raw_token=raw_prod,
                     token_type="product",
                     candidates=product_candidates_from_index(idx, raw_prod or ""),
                     import_type="shipment_evidence_import",
                     job_id=int(job.id),
                 )
-                if ai_id is not None:
-                    pid = ai_id
-                    pstatus = "resolved_unique"
-                    pdetail = "ai_auto_resolved"
-                elif ai_suggestion is not None:
-                    pstatus = "ai_suggested"
-                    pdetail = ai_suggestion.reasoning[:256]
+                if ai_suggestion is not None:
+                    pdetail = _ai_product_suggestion_text(ai_suggestion)
             line.product_id = pid
             line.product_resolution_status = pstatus
             line.product_resolution_token = ptoken
@@ -1410,20 +1410,15 @@ def process_shipment_evidence_import(
                     )
 
                     raw_prod = ex["item_code"] or ex["ean_code"] or ex["upc_code"] or ex["sales_model_name"]
-                    ai_id, ai_tag, ai_suggestion = try_ai_token_resolution(
+                    _ai_id, _ai_tag, ai_suggestion = try_ai_token_resolution(
                         raw_token=raw_prod,
                         token_type="product",
                         candidates=product_candidates_from_index(idx, raw_prod or ""),
                         import_type="shipment_evidence_import",
                         job_id=int(job.id),
                     )
-                    if ai_id is not None:
-                        pid = ai_id
-                        pstatus = "resolved_unique"
-                        pdetail = "ai_auto_resolved"
-                    elif ai_suggestion is not None:
-                        pstatus = "ai_suggested"
-                        pdetail = ai_suggestion.reasoning[:256]
+                    if ai_suggestion is not None:
+                        pdetail = _ai_product_suggestion_text(ai_suggestion)
                         raw_payload = stash_ai_suggestion_on_payload(
                             raw_payload, token_type="product", suggestion=ai_suggestion
                         )

@@ -264,7 +264,10 @@ def try_ai_token_resolution(
     job_id: int,
     extra_context: dict[str, Any] | None = None,
 ) -> tuple[int | None, str | None, TokenResolutionSuggestion | None]:
-    """After deterministic failure. Returns (entity_id, status_tag, suggestion)."""
+    """After deterministic failure. Returns (entity_id, status_tag, suggestion).
+
+    For a product the answer is at most a suggestion, never a match (Warren 2026-12-29, D-068).
+    """
     if not raw_token or not str(raw_token).strip():
         return None, None, None
     if not get_settings().ai_assist_enabled:
@@ -283,7 +286,8 @@ def try_ai_token_resolution(
     if suggestion is None:
         return None, None, None
 
-    if suggestion.best_match_id is not None and suggestion.confidence >= AI_AUTO_RESOLVE_THRESHOLD:
+    sure = suggestion.best_match_id is not None and suggestion.confidence >= AI_AUTO_RESOLVE_THRESHOLD
+    if sure and token_type != "product":
         return int(suggestion.best_match_id), "ai_auto_resolved", suggestion
     return None, "ai_suggested", suggestion
 

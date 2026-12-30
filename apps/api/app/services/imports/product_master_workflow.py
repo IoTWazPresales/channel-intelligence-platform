@@ -1231,7 +1231,7 @@ def _maybe_ai_remap_product_by_description(
     row: Any,
     job_id: int,
 ) -> dict[str, Any]:
-    """After deterministic identity checks: optional description-based product match (AI only)."""
+    """An unknown SKU keeps its own identity; an AI answer is logged and never applied (D-068)."""
     from app.core.config import get_settings
 
     if not get_settings().ai_assist_enabled:
@@ -1262,7 +1262,7 @@ def _maybe_ai_remap_product_by_description(
         try_ai_token_resolution,
     )
 
-    ai_id, ai_tag, _suggestion = try_ai_token_resolution(
+    _ai_id, _ai_tag, suggestion = try_ai_token_resolution(
         raw_token=description,
         token_type="product",
         candidates=product_candidates_from_db(db, description),
@@ -1270,28 +1270,12 @@ def _maybe_ai_remap_product_by_description(
         job_id=job_id,
         extra_context={"match_by": "description"},
     )
-    if ai_id is None or ai_tag != "ai_auto_resolved":
-        second_id, second_tag, _ = try_ai_token_resolution(
-            raw_token=tid,
-            token_type="product",
-            candidates=product_candidates_from_db(db, tid),
-            import_type="product_master",
-            job_id=job_id,
+    if suggestion is not None:
+        logger.info(
+            "product master job %s: %s may be product %s (AI suggestion, not applied)",
+            job_id, tid, suggestion.best_match_id,
         )
-        if second_id is not None and second_tag == "ai_auto_resolved":
-            ai_id = second_id
-
-    if ai_id is None:
-        return pl
-
-    prod = db.get(DimProduct, int(ai_id))
-    if prod is None or not prod.sku:
-        return pl
-
-    out = dict(pl)
-    out["sku"] = prod.sku
-    out["part_number"] = prod.part_number or prod.sku
-    return out
+    return pl
 
 
 def _row_payload_for_dim(row: Any, fm: dict[str, str]) -> dict[str, Any] | None:

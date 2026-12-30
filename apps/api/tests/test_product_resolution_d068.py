@@ -15,7 +15,7 @@ from app.services.imports.distributor_sales_inventory import (
 )
 from app.services.imports.dsi_product_token_identity import extract_derived_sales_model_codes
 from app.services.imports.product_identifier_keys import (
-    embedded_model_keys,
+    embedded_codes,
     exact_key,
     is_restricted_circulation_barcode,
     peeled_key,
@@ -151,8 +151,9 @@ def test_the_full_key_is_tried_before_any_peel() -> None:
 def test_model_codes_inside_long_text_are_found_with_or_without_their_hyphen() -> None:
     m = resolve_product_by_identifiers(IDX, {SLOT_SALES_MODEL: "ASUS TUF FX608JHII716512G0W 16in Grey"})
     assert (m.result, m.product_id, m.outcomes[0].match) == (RESULT_RESOLVED, 70085, MATCH_EMBEDDED)
-    assert embedded_model_keys("Asus E1504TA-N82B0W laptop") == ("e1504tan82b0w",)
-    assert embedded_model_keys("M515DA-382G3W-A-B") == ()  # one token: whole or one peel only
+    held = {"e1504tan82b0w", "m515da382g3w"}.__contains__
+    assert embedded_codes("Asus E1504TA-N82B0W laptop", held) == (("e1504tan82b0w", "e1504ta-n82b0w"),)
+    assert embedded_codes("M515DA-382G3W-A-B", held) == ()  # one token: whole or one peel only
     # DSI's extractor keeps its strict hyphenated form unless asked.
     assert extract_derived_sales_model_codes("ASUS FX608JHII716512G0W") == ()
     assert extract_derived_sales_model_codes("ASUS FX608JHII716512G0W", dash_optional=True) == ("fx608jhii716512g0w",)
@@ -273,7 +274,7 @@ def test_an_in_store_barcode_never_blocks_and_never_decides() -> None:
     assert m.flags[0]["barcode"] == "4711636287296"
     # Identifiers that disagree are still a conflict, without a catalogue-gap flag.
     c = resolve_product_by_identifiers(
-        IDX, {SLOT_BARCODE: "2050002265141", SLOT_PART_NUMBER: "90NB17I1-M00T90", SLOT_SALES_MODEL: "X1504MA-I382S0W"}
+        IDX, [(SLOT_BARCODE, "2050002265141"), (SLOT_PART_NUMBER, "90NB17I1-M00T90"), (SLOT_PART_NUMBER, "90NB17I2-M01W10")]
     )
     assert (c.result, c.flags) == (RESULT_CONFLICT, ())
 
@@ -325,8 +326,10 @@ def test_two_skus_differing_only_in_case_are_ambiguous_not_unique() -> None:
 
 
 def test_identifiers_that_disagree_with_each_other_are_a_conflict_for_the_steward() -> None:
+    # Two part numbers for two products. A part number against a model name is decided since
+    # 29 Dec 2026 (test_product_matcher_decisions.py).
     m = resolve_product_by_identifiers(
-        IDX, {SLOT_BARCODE: "4719900012345", SLOT_PART_NUMBER: "90NB17I1-M00T90", SLOT_SALES_MODEL: "X1504MA-I382S0W"}
+        IDX, [(SLOT_BARCODE, "4719900012345"), (SLOT_PART_NUMBER, "90NB17I1-M00T90"), (SLOT_PART_NUMBER, "90NB17I2-M01W10")]
     )
     assert (m.result, m.product_id) == (RESULT_CONFLICT, None)
     assert m.flags[0]["code"] == FLAG_BARCODE_MISSING

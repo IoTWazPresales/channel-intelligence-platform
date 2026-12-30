@@ -7,7 +7,8 @@ is still exact: no fuzzy or substring comparison anywhere.
 Two fallbacks exist only for a key that missed:
 - ``peeled_key``: one final segment after the last "-" or "_" taken off. No trailer vocabulary;
   the caller accepts the base only when it names exactly one product on a full-code field.
-- ``embedded_model_keys``: model codes found inside longer text (DSI extractor, hyphen optional).
+- ``embedded_codes``: whole catalogue codes written inside longer text. The catalogue says what a
+  code is; there is no pattern of one brand's model names.
 
 ``_product_token_key`` and the Product Master index maps are unchanged; DSI and shipments keep them.
 """
@@ -15,9 +16,9 @@ Two fallbacks exist only for a key that missed:
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from app.services.imports.distributor_sales_inventory import _product_token_key
-from app.services.imports.dsi_product_token_identity import extract_derived_sales_model_codes
 
 _SEPARATORS = re.compile(r"[-\s_/]+")
 
@@ -63,19 +64,44 @@ def peeled_key(raw: str | None) -> tuple[str, str] | None:
     return base, ending
 
 
-def embedded_model_keys(raw: str | None) -> tuple[str, ...]:
-    """Exact keys of model codes written inside longer text, hyphen optional (in text order).
+def peeled_code(raw: str | None) -> str | None:
+    """The code of ``peeled_key`` as written (lower-case, separators kept), or None."""
+    if peeled_key(raw) is None:
+        return None
+    token = _product_token_key(raw)
+    return token[: max(token.rfind("-"), token.rfind("_"))]
+
+
+_NOT_IN_A_CODE = re.compile(r"[^0-9a-z\-_/]+")
+#: A code inside text needs this many letters and digits, both kinds present: a short word or a
+#: plain number in a description is no evidence of a product.
+_MIN_EMBEDDED_LENGTH = 10
+
+
+def embedded_codes(raw: str | None, held: Callable[[str], bool]) -> tuple[tuple[str, str], ...]:
+    """``(exact key, as written)`` of the whole codes inside longer text, in text order.
 
     Only text of several words counts as longer text. A single token is matched whole or peeled
-    once (``peeled_key``); extracting from it would peel more than one segment.
+    once (``peeled_key``); reading codes from it would peel more than one segment. ``held`` says
+    whether the catalogue holds a key as a whole code. In each word the longest held run of
+    segments wins, and a run inside it is not read again.
     """
     if raw is None or len(str(raw).split()) < 2:
         return ()
-    seen: set[str] = set()
-    out: list[str] = []
-    for code in extract_derived_sales_model_codes(raw, dash_optional=True):
-        key = exact_key(code)
-        if key and key not in seen:
-            seen.add(key)
-            out.append(key)
-    return tuple(out)
+    out: dict[str, str] = {}
+    for word in _NOT_IN_A_CODE.split(str(raw).lower()):
+        if len(word) < _MIN_EMBEDDED_LENGTH:
+            continue
+        parts = [m.span() for m in re.finditer(r"[0-9a-z]+", word)]
+        runs = [(parts[i][0], parts[j][1]) for i in range(len(parts)) for j in range(i, len(parts))]
+        taken: list[tuple[int, int]] = []
+        for start, end in sorted(runs, key=lambda r: r[0] - r[1]):
+            code = word[start:end]
+            key = exact_key(code)
+            if len(key) < _MIN_EMBEDDED_LENGTH or key.isdigit() or key.isalpha():
+                continue
+            if any(start < b and a < end for a, b in taken) or not held(key):
+                continue
+            taken.append((start, end))
+            out.setdefault(key, code)
+    return tuple(out.items())

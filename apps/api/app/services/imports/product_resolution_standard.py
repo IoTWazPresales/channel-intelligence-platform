@@ -1,15 +1,13 @@
 """CIP's product matcher (the product resolution standard).
 
-``resolve_product_by_identifiers`` is the single matcher (Warren 2026-12-07 and 2026-12-10, D-068).
-Customer sell-through uses it for both its identifier columns and its older single column. DSI,
-shipments, the cost file, CPOR and line-ups keep their own resolvers for now and are compared with
-this one in shadow only.
+``resolve_product_by_identifiers`` is the single matcher (Warren 2026-12-07, 2026-12-10 and
+2026-12-29, D-068). ``tests/test_one_product_matcher.py`` lists who calls it and who does not yet.
 
 1. Input: every identifier on the row by slot, the row date and the row's customer (through the
    customer article alias lookup the caller passes).
 2. Exact keys on both sides (``product_identifier_keys``). A key that misses may peel one final
-   "-"/"_" segment (accepted only for exactly one product on a full-code field) or yield model codes
-   embedded in longer text. Nothing fuzzy; more than one product is ambiguous.
+   "-"/"_" segment (accepted only for exactly one product on a full-code field) or yield whole
+   catalogue codes written inside longer text. Nothing fuzzy; more than one product is ambiguous.
 3. A barcode that names exactly one product decides. Other identifiers are evidence; any that
    disagree are flagged ``identifier_disagrees_with_barcode`` and never block.
 4. A barcode that names several products (running change): the other identifiers pick among them.
@@ -19,12 +17,19 @@ this one in shadow only.
    A GS1 restricted-circulation number (EAN-13 020-029, 040-049, 200-299; UPC-A 2 and 4: a
    retailer's in-store code) is no barcode: it abstains (``abstained``), sets off no step 5 and
    is never looked up or stored as an alias (Warren 2026-12-11, D-068 addendum).
-6. Several products left: lifecycle eligibility as of the row date (DSI's rules), else a shortlist.
-   Lifecycle never rejects a single match: it resolves and is flagged. Shipment history is not
-   used here: DSI's tie-break is scoped by distributor, not by the row's customer.
+   When no barcode decides and the part number names exactly one product while the model name
+   points to another, the part number wins and the row is flagged ``part_number_over_model`` with
+   both products. A link a person saved on the model name does not change that; a link saved on
+   the part number itself does, because it is what the part number names (Warren 2026-12-29).
+6. Several products left: first the caller's ``tie_break`` when it passes one (a row that names a
+   distributor: what that distributor received), then lifecycle eligibility as of the row date,
+   else a shortlist (Warren 2026-12-29). Only the tie-break may settle a code whose ending had to be
+   dropped to find several products. Lifecycle never rejects a single match: it resolves and is
+   flagged. This module knows no distributor: the tie-break is the caller's.
 7. Steward-approved ProductAlias binds the non-barcode identifiers; the customer's dated article
    aliases come in through ``customer_code_alias``. A barcode match beats both.
-8. Every outcome carries per-identifier evidence (``to_json``).
+8. Every outcome carries per-identifier evidence and the step that decided (``to_json``,
+   ``decided_by``).
 
 All lookups are in memory: the exact-key maps are derived once per loaded index (the index and its
 cache are unchanged).
@@ -47,9 +52,10 @@ from app.services.imports.distributor_sales_inventory import (
     _product_token_key,
 )
 from app.services.imports.product_identifier_keys import (
-    embedded_model_keys,
+    embedded_codes,
     exact_key,
     is_restricted_circulation_barcode,
+    peeled_code,
     peeled_key,
 )
 
@@ -116,6 +122,15 @@ TIER_BARCODE_OVERRIDE = "barcode_override"
 TIER_BARCODE_DIFFERS = "barcode_differs"
 TIER_AGREEMENT = "identifier_agreement"
 TIER_LIFECYCLE = "lifecycle_narrowed"
+TIER_TIE_BREAK = "tie_break"
+
+#: What decided the row (``decided_by``). A tie-break records its own step name instead.
+DECIDED_BARCODE = "barcode"
+DECIDED_PART_NUMBER = "part_number_over_model"
+DECIDED_IDENTIFIERS = "identifiers"
+DECIDED_SAVED_LINK = "saved_link"
+DECIDED_CUSTOMER_LINK = "customer_link"
+DECIDED_DATES = "catalogue_dates"
 
 MATCH_EXACT = "exact"
 MATCH_PEELED = "peeled"
@@ -128,14 +143,36 @@ FLAG_DISAGREES_WITH_BARCODE = "identifier_disagrees_with_barcode"
 FLAG_BARCODE_MISSING = "barcode_missing_in_catalogue"
 FLAG_OUTSIDE_LIFECYCLE = "outside_lifecycle_dates"
 FLAG_NARROWED_BY_LIFECYCLE = "narrowed_by_lifecycle"
+FLAG_PART_NUMBER_OVER_MODEL = "part_number_over_model"
 
 SUGGEST_CATALOGUE_BARCODE_DIFFERS = "catalogue_barcode_differs"
 SUGGEST_SHORTLIST = "shortlist"
 
-#: Step 6's shipment tie-break is not applied to sell-through (recorded on every narrowing).
+#: Recorded on every narrowing whose caller passed no tie-break (sell-through: its rows name a
+#: customer, not a distributor), and when the tie-break passed could not choose.
 SHIPMENT_TIEBREAK_SKIPPED = "skipped_not_customer_scoped"
+TIEBREAK_UNDECIDED = "undecided"
 
 _BARCODE_TIERS = frozenset({"ean", "upc", "ean_upc"})
+_PART_NUMBER_FIELDS = ("sku", "part_number")
+#: What kind of code an identifier is: decided by its column, or in a mixed column by the
+#: catalogue field that holds it.
+KIND_PART_NUMBER = "part_number"
+KIND_MODEL = "model"
+
+
+@dataclass(frozen=True)
+class TieBreak:
+    """A tie-break's answer: one of the products it was given, and the step that chose it."""
+
+    product_id: int
+    step: str
+    evidence: dict[str, Any] | None = None
+
+
+#: ``(product ids left, the row's codes that name them) -> TieBreak | None``. A code whose ending
+#: was dropped is passed without it.
+TieBreaker = Callable[[tuple[int, ...], tuple[str, ...]], "TieBreak | None"]
 
 
 @dataclass(frozen=True)
@@ -150,6 +187,9 @@ class IdentifierOutcome:
     match: str | None = None
     key: str | None = None
     peeled_ending: str | None = None
+    kind: str | None = None
+    #: The codes as written that name the products, when not the whole token (ending dropped, inside text).
+    codes: tuple[str, ...] = ()
 
     @property
     def is_barcode(self) -> bool:
@@ -186,6 +226,7 @@ class ProductIdentifierMatch:
     suggested_product_ids: tuple[int, ...] = field(default_factory=tuple)
     suggestion_reason: str | None = None
     narrowing: dict[str, Any] | None = None
+    decided_by: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -194,6 +235,8 @@ class ProductIdentifierMatch:
             "tier": self.tier,
             "outcomes": [o.to_json() for o in self.outcomes],
         }
+        if self.decided_by:
+            result["decided_by"] = self.decided_by
         if self.overridden_slots:
             result["override"] = SLOT_BARCODE
             result["overridden_slots"] = [o.to_json() for o in self.overridden_slots]
@@ -287,12 +330,29 @@ def _outcome(
     names: list[str],
     match: str,
     ending: str | None = None,
+    kind: str | None = None,
+    codes: tuple[str, ...] = (),
 ) -> IdentifierOutcome:
     if not ids:
         return IdentifierOutcome(slot, token, STATUS_NO_MATCH, key=key or None)
     tier = "ean_upc" if set(names) == set(_BARCODE_FIELDS) else names[0]
     status = STATUS_UNIQUE if len(ids) == 1 else STATUS_AMBIGUOUS
-    return IdentifierOutcome(slot, token, status, tier, ids, match, key, ending)
+    return IdentifierOutcome(slot, token, status, tier, ids, match, key, ending, kind, codes)
+
+
+def _kind(maps: _ExactMaps, slot: str, key: str, tier: str | None = None) -> str | None:
+    """Part number or model name: the column says it, or the catalogue field that holds the code."""
+    if slot == SLOT_PART_NUMBER:
+        return KIND_PART_NUMBER
+    if slot == SLOT_SALES_MODEL:
+        return KIND_MODEL
+    if slot != SLOT_ANY:
+        return None
+    if tier is None or tier == MATCH_STEWARD_ALIAS:
+        tier = next((f for f in FULL_CODE_FIELDS + _FAMILY_FIELDS[SLOT_SALES_MODEL] if key in maps.by_field[f]), None)
+    if tier is None:
+        return None
+    return KIND_PART_NUMBER if tier in _PART_NUMBER_FIELDS else KIND_MODEL
 
 
 def _match_barcode(maps: _ExactMaps, slot: str, token: str) -> IdentifierOutcome:
@@ -332,6 +392,7 @@ def _match_code(
             (int(steward),),
             MATCH_STEWARD_ALIAS,
             raw,
+            kind=_kind(maps, slot, exact_key(token)),
         )
 
     # Every field this slot may name, together: an exact hit is unique only when one product holds
@@ -339,34 +400,35 @@ def _match_code(
     key = exact_key(token)
     ids, names = _found(maps, FULL_CODE_FIELDS + _FAMILY_FIELDS.get(slot, ()), key)
     if ids:
-        return _outcome(slot, token, key, ids, names, MATCH_EXACT)
+        return _outcome(slot, token, key, ids, names, MATCH_EXACT, kind=_kind(maps, slot, key, names[0]))
 
     peeled = peeled_key(token)
     if peeled is not None:
         base, ending = peeled
         ids, names = _found(maps, FULL_CODE_FIELDS, base)
         if len(ids) == 1:
-            return _outcome(slot, token, base, ids, names, MATCH_PEELED, ending)
+            return _outcome(
+                slot, token, base, ids, names, MATCH_PEELED, ending,
+                _kind(maps, slot, base, names[0]), (str(peeled_code(token)),),
+            )
 
     embedded: set[int] = set()
     embedded_names: list[str] = []
-    embedded_keys: list[str] = []
-    for code in embedded_model_keys(token):
-        if code == key:
-            continue
+    inside = embedded_codes(token, lambda code: bool(_found(maps, FULL_CODE_FIELDS, code)[0]))
+    for code, _written in inside:
         ids, names = _found(maps, FULL_CODE_FIELDS, code)
-        if ids:
-            embedded.update(ids)
-            embedded_names.extend(n for n in names if n not in embedded_names)
-            embedded_keys.append(code)
+        embedded.update(ids)
+        embedded_names.extend(n for n in names if n not in embedded_names)
     if embedded:
         return _outcome(
             slot,
             token,
-            ",".join(embedded_keys),
+            ",".join(code for code, _written in inside),
             tuple(sorted(embedded)),
             embedded_names,
             MATCH_EMBEDDED,
+            kind=KIND_PART_NUMBER if slot == SLOT_PART_NUMBER else KIND_MODEL,
+            codes=tuple(written for _code, written in inside),
         )
     return IdentifierOutcome(slot, token, STATUS_NO_MATCH, key=key or None)
 
@@ -407,6 +469,49 @@ def _deciding_barcodes(outcomes: Iterable[IdentifierOutcome]) -> list[Identifier
     return [o for o in outcomes if o.is_barcode and o.status != STATUS_ABSTAINED]
 
 
+def _part_number_winner(
+    others: list[IdentifierOutcome], among: set[int] | None = None
+) -> tuple[IdentifierOutcome, list[IdentifierOutcome]] | None:
+    """The part number that decides over the model names pointing elsewhere, and those names.
+
+    None unless the row's part numbers name exactly one product and every identifier that
+    disagrees is a model name: a customer's own article link, or a second part number that names
+    another product, still leaves the row to the steward.
+    """
+    if among is not None:
+        others = [o for o in others if set(o.product_ids) & among]
+    parts = [o for o in others if o.kind == KIND_PART_NUMBER and o.status == STATUS_UNIQUE]
+    if len({o.product_ids[0] for o in parts}) != 1:
+        return None
+    winner = parts[0].product_ids[0]
+    against = [o for o in others if o.product_ids and winner not in o.product_ids]
+    if not against or any(o.kind != KIND_MODEL for o in against):
+        return None
+    return parts[0], against
+
+
+def _part_number_flag(part: IdentifierOutcome, model: IdentifierOutcome) -> dict[str, Any]:
+    return {
+        "code": FLAG_PART_NUMBER_OVER_MODEL,
+        "product_id": part.product_ids[0],
+        "part_number": part.token,
+        "slot": model.slot,
+        "token": model.token,
+        "product_ids": list(model.product_ids),
+    }
+
+
+def _codes(outcomes: Iterable[IdentifierOutcome], ids: Iterable[int]) -> tuple[str, ...]:
+    """The row's codes that name any of ``ids``, as written, without a dropped ending."""
+    wanted = set(ids)
+    out: list[str] = []
+    for o in outcomes:
+        if not set(o.product_ids) & wanted:
+            continue
+        out.extend(o.codes or (o.token,))
+    return tuple(dict.fromkeys(out))
+
+
 def _agreement(others: list[IdentifierOutcome], among: set[int] | None = None) -> _Choice:
     """What the non-barcode identifiers agree on, optionally only among the barcode's products."""
     unique = [
@@ -445,9 +550,14 @@ def _eligible(idx: ProductResolutionIndex, pid: int, as_of: date | None) -> bool
 
 
 def _narrow(
-    idx: ProductResolutionIndex, ids: tuple[int, ...], as_of: date | None
-) -> tuple[int | None, tuple[int, ...], dict[str, Any]]:
-    """Step 6: lifecycle eligibility as of the row date; ``(winner, shortlist, evidence)``."""
+    idx: ProductResolutionIndex,
+    ids: tuple[int, ...],
+    as_of: date | None,
+    codes: tuple[str, ...] = (),
+    tie_break: TieBreaker | None = None,
+) -> tuple[int | None, tuple[int, ...], dict[str, Any], str | None]:
+    """Step 6: the caller's tie-break, then lifecycle eligibility as of the row date;
+    ``(winner, shortlist, evidence, what decided)``."""
     eligible = tuple(pid for pid in ids if _eligible(idx, pid, as_of))
     evidence = {
         "candidates": list(ids),
@@ -455,9 +565,47 @@ def _narrow(
         "lifecycle_eligible": list(eligible),
         "shipment": SHIPMENT_TIEBREAK_SKIPPED,
     }
+    pick = _ask_tie_break(tie_break, ids, codes, evidence)
+    if pick is not None:
+        return pick.product_id, (pick.product_id,), evidence, pick.step
     if len(eligible) == 1:
-        return eligible[0], eligible, evidence
-    return None, eligible or ids, evidence
+        return eligible[0], eligible, evidence, DECIDED_DATES
+    return None, eligible or ids, evidence, None
+
+
+def _ask_tie_break(
+    tie_break: TieBreaker | None, ids: tuple[int, ...], codes: tuple[str, ...], evidence: dict[str, Any]
+) -> TieBreak | None:
+    """The tie-break's pick among ``ids``; what it did goes into the narrowing evidence."""
+    if tie_break is None:
+        return None
+    pick = tie_break(ids, codes)
+    if pick is None or pick.product_id not in ids:
+        evidence["shipment"] = TIEBREAK_UNDECIDED
+        return None
+    evidence["shipment"] = pick.step
+    if pick.evidence:
+        evidence["tie_break"] = dict(pick.evidence)
+    return pick
+
+
+def _several_without_ending(
+    maps: _ExactMaps, others: list[IdentifierOutcome]
+) -> tuple[tuple[int, ...], tuple[str, ...]]:
+    """The products the row's codes share once each drops its last part, and those codes.
+
+    Only for codes the catalogue does not hold; a single product would already have matched.
+    """
+    found: list[tuple[set[int], str]] = []
+    for o in others:
+        base = peeled_key(o.token) if o.status == STATUS_NO_MATCH and o.slot != SLOT_CUSTOMER_CODE else None
+        ids = _found(maps, FULL_CODE_FIELDS, base[0])[0] if base else ()
+        if ids:
+            found.append((set(ids), str(peeled_code(o.token))))
+    if not found:
+        return (), ()
+    common = set.intersection(*(ids for ids, _code in found))
+    return tuple(sorted(common)), tuple(code for _ids, code in found)
 
 
 def _disagreement_flags(
@@ -488,6 +636,7 @@ def resolve_product_by_identifiers(
     customer_code_alias: Callable[[str], int | None] | None = None,
     as_of: date | None = None,
     use_steward_alias: bool = True,
+    tie_break: TieBreaker | None = None,
 ) -> ProductIdentifierMatch:
     """Decide a row's product from every identifier it carries (module docstring, steps 1 to 8).
 
@@ -495,6 +644,7 @@ def resolve_product_by_identifiers(
     several values. ``customer_code_alias`` resolves the customer's own code through that customer's
     dated aliases (in memory). ``as_of`` is the row date used for lifecycle eligibility.
     Historical imports can ignore undated global aliases while sharing the cached catalogue.
+    ``tie_break`` is asked when several products are left, before the catalogue dates.
     """
     maps = _exact_maps(idx)
     outcomes: list[IdentifierOutcome] = []
@@ -542,10 +692,11 @@ def resolve_product_by_identifiers(
         tier: str | None,
         *,
         flags: list[dict[str, Any]],
+        decided_by: str,
         narrowing: dict | None = None,
         overridden: list[IdentifierOutcome] | None = None,
     ) -> ProductIdentifierMatch:
-        if narrowing is None and not _eligible(idx, winner, as_of):
+        if not _eligible(idx, winner, as_of):
             flags.append(
                 {
                     "code": FLAG_OUTSIDE_LIFECYCLE,
@@ -561,7 +712,17 @@ def resolve_product_by_identifiers(
             tuple(overridden or ()),
             tuple(flags),
             narrowing=narrowing,
+            decided_by=decided_by,
         )
+
+    def by_identifiers(winner: int) -> str:
+        """A saved link when only links name the product, else the row's own codes."""
+        hits = [o for o in others if o.status == STATUS_UNIQUE and o.product_ids == (winner,)]
+        if hits and all(o.match == MATCH_STEWARD_ALIAS for o in hits):
+            return DECIDED_SAVED_LINK
+        if hits and all(o.match == MATCH_CUSTOMER_ALIAS for o in hits):
+            return DECIDED_CUSTOMER_LINK
+        return DECIDED_IDENTIFIERS
 
     def conflict(flags: list[dict[str, Any]] | None = None) -> ProductIdentifierMatch:
         return ProductIdentifierMatch(
@@ -601,6 +762,7 @@ def resolve_product_by_identifiers(
             winner,
             tier,
             flags=[_flag_disagree(o, shown_barcode) for o in overridden],
+            decided_by=DECIDED_BARCODE,
             overridden=overridden,
         )
 
@@ -614,14 +776,33 @@ def resolve_product_by_identifiers(
         flags = [_flag_disagree(o, shown_barcode) for o in overridden]
         choice = _agreement(others, among)
         if choice.kind == "conflict":
-            return conflict(flags)
-        if choice.kind == "one":
-            return finish(int(choice.product_id), choice.tier, flags=flags, overridden=overridden)
-        winner, ids, narrowing = _narrow(idx, choice.product_ids, as_of)
-        if winner is not None:
-            flags.append({"code": FLAG_NARROWED_BY_LIFECYCLE, "product_id": winner})
+            by_part = _part_number_winner(others, among)
+            if by_part is None:
+                return conflict(flags)
+            part, against = by_part
+            flags.extend(_part_number_flag(part, o) for o in against)
             return finish(
-                winner, TIER_LIFECYCLE, flags=flags, narrowing=narrowing, overridden=overridden
+                part.product_ids[0], part.tier, flags=flags, decided_by=DECIDED_PART_NUMBER, overridden=overridden
+            )
+        if choice.kind == "one":
+            winner = int(choice.product_id)
+            return finish(
+                winner, choice.tier, flags=flags, decided_by=by_identifiers(winner), overridden=overridden
+            )
+        winner, ids, narrowing, decided_by = _narrow(
+            idx, choice.product_ids, as_of, _codes(all_outcomes, choice.product_ids), tie_break
+        )
+        if winner is not None:
+            by_dates = decided_by == DECIDED_DATES
+            if by_dates:
+                flags.append({"code": FLAG_NARROWED_BY_LIFECYCLE, "product_id": winner})
+            return finish(
+                winner,
+                TIER_LIFECYCLE if by_dates else TIER_TIE_BREAK,
+                flags=flags,
+                decided_by=str(decided_by),
+                narrowing=narrowing,
+                overridden=overridden,
             )
         return shortlist(ids, narrowing, flags)
 
@@ -632,14 +813,35 @@ def resolve_product_by_identifiers(
     flags: list[dict[str, Any]] = []
     choice = _agreement(others)
     narrowing = None
+    decided_by: str | None = None
     if choice.kind == "conflict":
-        if missing is not None:
-            flags.append(_missing_barcode_flag(missing.token))
-        return conflict(flags)
+        by_part = _part_number_winner(others)
+        if by_part is None:
+            if missing is not None:
+                flags.append(_missing_barcode_flag(missing.token))
+            return conflict(flags)
+        part, against = by_part
+        flags.extend(_part_number_flag(part, o) for o in against)
+        choice = _Choice("one", part.product_ids[0], part.tier)
+        decided_by = DECIDED_PART_NUMBER
     winner = choice.product_id if choice.kind == "one" else None
     tier = choice.tier
+    if choice.kind == "none" and tie_break is not None and missing is None:
+        # An ending may be dropped to find several products, but only the tie-break may then choose.
+        dropped, codes = _several_without_ending(maps, others)
+        if dropped:
+            narrowing = {"candidates": list(dropped), "as_of": as_of.isoformat() if as_of else None,
+                         "without_ending": list(codes)}
+            pick = _ask_tie_break(tie_break, dropped, codes, narrowing)
+            if pick is None:
+                return shortlist(dropped, narrowing, flags)
+            return finish(
+                pick.product_id, TIER_TIE_BREAK, flags=flags, decided_by=pick.step, narrowing=narrowing
+            )
     if choice.kind == "several":
-        winner, ids, narrowing = _narrow(idx, choice.product_ids, as_of)
+        winner, ids, narrowing, decided_by = _narrow(
+            idx, choice.product_ids, as_of, _codes(others, choice.product_ids), tie_break
+        )
         if winner is None or missing is not None:
             # Step 5 auto-loads only when the identifiers agree on exactly one product: with the
             # row's barcode missing from the catalogue, lifecycle orders the steward's shortlist.
@@ -647,8 +849,11 @@ def resolve_product_by_identifiers(
                 flags.append(_missing_barcode_flag(missing.token))
             ordered = ids + tuple(p for p in choice.product_ids if p not in ids)
             return shortlist(ordered if winner is not None else ids, narrowing, flags)
-        flags.append({"code": FLAG_NARROWED_BY_LIFECYCLE, "product_id": winner})
-        tier = TIER_LIFECYCLE
+        if decided_by == DECIDED_DATES:
+            flags.append({"code": FLAG_NARROWED_BY_LIFECYCLE, "product_id": winner})
+            tier = TIER_LIFECYCLE
+        else:
+            tier = TIER_TIE_BREAK
     if winner is None:
         if missing is not None:
             flags.append(_missing_barcode_flag(missing.token))
@@ -676,7 +881,54 @@ def resolve_product_by_identifiers(
                 suggestion_reason=SUGGEST_CATALOGUE_BARCODE_DIFFERS,
                 narrowing=narrowing,
             )
-    return finish(int(winner), tier, flags=flags, narrowing=narrowing)
+    return finish(
+        int(winner),
+        tier,
+        flags=flags,
+        decided_by=decided_by or by_identifiers(int(winner)),
+        narrowing=narrowing,
+    )
+
+
+def match_note(match: ProductIdentifierMatch, idx: ProductResolutionIndex) -> str | None:
+    """What a person should know about this decision, in plain words; None when there is nothing."""
+
+    def shown(ids: Iterable[int]) -> str:
+        rows = [idx.products_by_id.get(int(i)) for i in ids]
+        names = [str(r.part_number or r.sku) for r in rows if r is not None]
+        return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+
+    said: list[str] = []
+    for f in match.flags:
+        code = f.get("code")
+        if code == FLAG_PART_NUMBER_OVER_MODEL:
+            said.append("Matched on the part number. The model name points to another product.")
+            said.append(f"Part number {f['part_number']}: {shown([f['product_id']])}. Model name {f['token']}: {shown(f['product_ids'])}.")
+        elif code == FLAG_DISAGREES_WITH_BARCODE:
+            what = "part number" if f.get("slot") == SLOT_PART_NUMBER else "model name" if f.get("slot") == SLOT_SALES_MODEL else "code"
+            said.append(f"The {what} {f['token']} points to another product than the barcode: {shown(f['product_ids'])}.")
+        elif code == FLAG_BARCODE_MISSING:
+            said.append(f"Barcode {f['barcode']} is not in the catalogue.")
+        elif code == FLAG_OUTSIDE_LIFECYCLE:
+            said.append("The product is retired or outside its catalogue dates.")
+        elif code == FLAG_NARROWED_BY_LIFECYCLE:
+            said.append("Several products fit. This is the only one valid on the date of the row.")
+    if match.result == RESULT_AMBIGUOUS:
+        said.append(f"Several products fit: {shown(match.suggested_product_ids)}.")
+    elif match.result == RESULT_CONFLICT:
+        said.append("The codes of this row name different products.")
+    elif match.result == RESULT_SUGGESTED:
+        said.append(f"{shown(match.suggested_product_ids)} fits, but has another barcode in the catalogue.")
+    return " ".join(dict.fromkeys(said)) or None
+
+
+def deciding_token(match: ProductIdentifierMatch) -> str | None:
+    """The row's code that names the matched product; without a match, the first that names any."""
+    ids = {match.product_id} if match.product_id is not None else None
+    hits = [o for o in match.outcomes if (ids & set(o.product_ids) if ids else o.product_ids)]
+    if match.decided_by == DECIDED_BARCODE and match.overridden_slots:
+        hits = [o for o in hits if o.is_barcode]
+    return hits[0].token if hits else None
 
 
 def apply_customer_memory(
@@ -759,6 +1011,17 @@ def apply_customer_memory(
                 )
             check["flags"] = flags
         return match.product_id, check
+    if match.decided_by == DECIDED_PART_NUMBER:
+        # The part number decides over the model name, and over a link saved on that model name. The
+        # customer's own link on another code of the row still leaves the row to the steward.
+        names = {exact_key(f.get("token")) for f in match.flags if f.get("code") == FLAG_PART_NUMBER_OVER_MODEL}
+        other = [(t, p) for t, p in found if p != match.product_id and exact_key(t) not in names]
+        if not other:
+            return match.product_id, check
+        check["customer_alias_disagrees_with_part_number"] = evidence(other)
+        check.update(result=RESULT_CONFLICT, product_id=None, tier=TIER_CONFLICT)
+        check.pop("decided_by", None)
+        return None, check
     open_row = match.product_id is None and match.result not in (RESULT_CONFLICT, RESULT_SUGGESTED)
     if not (open_row or match.tier in (TIER_LIFECYCLE, MATCH_STEWARD_ALIAS)):
         return match.product_id, check
@@ -797,7 +1060,9 @@ def apply_customer_memory(
                 "as_of": as_of.isoformat() if as_of else None,
             }
         )
-    check.update(result=RESULT_RESOLVED, product_id=pid, tier=MATCH_CUSTOMER_ALIAS)
+    check.update(
+        result=RESULT_RESOLVED, product_id=pid, tier=MATCH_CUSTOMER_ALIAS, decided_by=DECIDED_CUSTOMER_LINK
+    )
     check.pop("suggested_product_ids", None)
     check.pop("suggestion_reason", None)
     catalogue_narrowing = check.pop("narrowing", None)

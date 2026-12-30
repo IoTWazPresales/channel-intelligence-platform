@@ -59,10 +59,11 @@ def test_pm_ai_called_when_sku_missing_and_enabled() -> None:
         ) as mock_ai:
             out = _maybe_ai_remap_product_by_description(db, pl, {}, pd.Series({"name": "Blue widget"}), 1)
     assert mock_ai.called
-    assert out["sku"] == "EXIST"
+    # D-068, Warren 2026-12-29: an AI answer never decides which product a row is.
+    assert out["sku"] == "NEW-SKU"
 
 
-def test_pm_ai_high_confidence_remaps_sku() -> None:
+def test_pm_ai_high_confidence_leaves_sku_too() -> None:
     db = MagicMock()
     db.scalars.return_value.first.return_value = None
     prod = SimpleNamespace(sku="P-42", part_number="P-42", id=42)
@@ -76,7 +77,7 @@ def test_pm_ai_high_confidence_remaps_sku() -> None:
             out = _maybe_ai_remap_product_by_description(
                 db, {"sku": "X", "name": "desc"}, {}, pd.Series(), 1
             )
-    assert out["sku"] == "P-42"
+    assert out["sku"] == "X"
 
 
 def test_pm_ai_low_confidence_leaves_sku() -> None:
@@ -135,13 +136,31 @@ def test_try_ai_auto_resolved_threshold() -> None:
         ):
             entity_id, tag, _ = try_ai_token_resolution(
                 raw_token="TOK",
-                token_type="product",
+                token_type="customer",
                 candidates=[{"id": 42, "code": "c", "name": "n"}],
                 import_type="test",
                 job_id=1,
             )
     assert entity_id == 42
     assert tag == "ai_auto_resolved"
+
+
+def test_an_ai_answer_for_a_product_is_a_suggestion_however_sure_it_is() -> None:
+    with patch.dict("os.environ", {"AI_ASSIST_ENABLED": "true"}, clear=False):
+        get_settings.cache_clear()
+        with patch(
+            "app.services.imports.ai_resolver_wiring.suggest_token_resolution",
+            return_value=_suggestion(confidence=0.9),
+        ):
+            entity_id, tag, suggestion = try_ai_token_resolution(
+                raw_token="TOK",
+                token_type="product",
+                candidates=[{"id": 42, "code": "c", "name": "n"}],
+                import_type="test",
+                job_id=1,
+            )
+    # D-068, Warren 2026-12-29: never a match.
+    assert (entity_id, tag, suggestion.best_match_id) == (None, "ai_suggested", 42)
 
 
 def test_try_ai_suggested_below_threshold() -> None:
@@ -280,7 +299,7 @@ def _shipment_line_stub(**overrides):
     return SimpleNamespace(**base)
 
 
-def test_shipment_ai_product_auto_resolved_in_post_resolve() -> None:
+def test_shipment_ai_product_is_only_suggested_in_post_resolve() -> None:
     from app.services.imports.shipment_evidence_import import _resolve_unresolved_shipment_lines_for_job
 
     from app.services.imports.shipment_evidence_rows import PAYLOAD_COLUMNS, EvidenceRow
@@ -314,8 +333,10 @@ def test_shipment_ai_product_auto_resolved_in_post_resolve() -> None:
                     ):
                         _resolve_unresolved_shipment_lines_for_job(db, job, idx, 1)
 
-    assert line.product_id == 42
-    assert line.product_resolution_status == "resolved_unique"
+    assert line.product_id is None
+    # The row stays open for a person: its status is still the matcher's.
+    assert line.product_resolution_status == "no_match"
+    assert line.product_resolution_detail.startswith("AI suggestion (product 42)")
 
 
 def test_shipment_ai_failure_graceful() -> None:

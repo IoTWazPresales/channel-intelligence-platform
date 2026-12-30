@@ -93,7 +93,8 @@ def test_a_barcode_decides_and_disagreeing_identifiers_are_flagged_not_blocking(
 
 
 def test_identifiers_pointing_at_different_products_without_a_barcode_are_a_conflict() -> None:
-    m = resolve_product_by_identifiers(IDX, {SLOT_PART_NUMBER: "90NB1", SLOT_SALES_MODEL: "x2"})
+    # A part number against a model name is decided since 29 Dec 2026 (test_product_matcher_decisions.py).
+    m = resolve_product_by_identifiers(IDX, [(SLOT_PART_NUMBER, "90NB1"), (SLOT_PART_NUMBER, "90NB2")])
     assert (m.result, m.product_id, m.tier) == (RESULT_CONFLICT, None, TIER_CONFLICT)
     assert {o.product_ids for o in m.outcomes} == {(1,), (2,)}
 

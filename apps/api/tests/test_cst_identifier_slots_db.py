@@ -235,17 +235,47 @@ def test_a_barcode_decides_and_a_disagreeing_part_number_is_flagged_not_blocking
     ]
 
 
+def test_the_part_number_decides_over_the_model_name_and_the_row_shows_both_products(session: Session) -> None:
+    """D-068, Warren 2026-12-29: without a deciding barcode the row is matched and flagged, not held."""
+    a, b = _two_products(session)
+    cid = _customer(session, "N0111M-PN-OVER-MODEL")
+    out = _upload(session, cid, _csv(HEADER, [[a.part_number, None, b.sales_model_name, 7, 9, DAY]]), SLOTS)
+    job_id = out["import_job_id"]
+    (line,) = _lines(session, job_id)
+    assert (line.resolved_product_id, line.resolution_status, line.product_match_tier) == (a.id, "resolved", "part_number")
+    check = line.product_identifier_check
+    assert check["decided_by"] == "part_number_over_model"
+    assert [(f["code"], f["product_id"], f["product_ids"]) for f in check["flags"]] == [
+        ("part_number_over_model", a.id, [b.id])
+    ]
+    assert _fact_products(session, cid) == [a.id]
+    # It is information, not a task: no candidate and no Product Master worklist entry.
+    assert not session.scalar(
+        select(func.count(ImportEntityMappingCandidate.id)).where(
+            ImportEntityMappingCandidate.import_job_id == job_id,
+            ImportEntityMappingCandidate.entity_type == "cst_product_token",
+        )
+    )
+    assert not (session.get(ImportJob, job_id).staged_metadata.get("cst_product_flags") or {}).get("entries")
+
+
 def test_identifiers_that_disagree_without_a_barcode_are_a_conflict_for_the_steward(session: Session) -> None:
+    """The customer's own confirmed article link against the part number (unchanged)."""
     a, b = _two_products(session)
     cid = _customer(session, "N0111M-DISAGREE-NB")
+    for art, p in (("art-1", a), ("art-2", b)):
+        session.add(CustomerArticleAlias(customer_id=cid, article_no_normalized=art, product_id=p.id, status="confirmed"))
+    session.flush()
     data = _csv(
-        HEADER,
+        ["PN", "Artikel", "Stuks", "Voorraad", "Verkoopdatum"],
         [
-            [a.part_number, None, a.sales_model_name, 3, 20, DAY],  # agrees
-            [a.part_number, None, b.sales_model_name, 7, 9, DAY],  # part number says A, model says B
+            [a.part_number, "ART-1", 3, 20, DAY],  # agrees
+            [a.part_number, "ART-2", 7, 9, DAY],  # part number says A, the customer's article says B
         ],
     )
-    out = _upload(session, cid, data, SLOTS)
+    slots = {"PN": "raw_part_number_token", "Artikel": "raw_article_token", "Stuks": "units_sold",
+             "Voorraad": "reported_soh", "Verkoopdatum": "raw_period_ref"}
+    out = _upload(session, cid, data, slots)
     job_id = out["import_job_id"]
     ok, bad = _lines(session, job_id)
     assert (ok.resolved_product_id, ok.product_match_tier) == (a.id, "part_number")
@@ -264,7 +294,7 @@ def test_identifiers_that_disagree_without_a_barcode_are_a_conflict_for_the_stew
     assert cand is not None and cand.normalized_key == a.part_number.lower() and cand.row_count == 1
     assert cand.context["identifier_conflict_rows"] == 1
     shown = cand.context["identifier_rows"][0]
-    assert shown["identifiers"] == {"part_number": a.part_number, "sales_model": b.sales_model_name}
+    assert shown["identifiers"] == {"part_number": a.part_number, "customer_code": "ART-2"}
     assert shown["tier"] == "identifier_conflict"
     # Both products are in the catalogue: an ignore would not call this a catalogue gap.
     assert sorted(cand.context["catalogue_product_ids"]) == sorted([a.id, b.id])
