@@ -4607,6 +4607,10 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 **30 Dec 2026, done for every importer except distributor sales (pushed, not deployed, `8ce5a9fb` to `31f81471`).** See the D-068 addendum of 29 Dec for the list. `resolve_product_id_single_match` is removed. `tests/test_one_product_matcher.py` fails when an importer looks a product up itself.
 
+**Left: CPOR cases and what the distributor received (decision 2 of 29 Dec).** Not switched on. It would match 5,956 of 46,564 rows that stay open now (4,309 have no product stored), and it disagrees with a person's choice on 117 of the 1,602 rows where both speak. **To decide (Warren):** use it anyway for rows nobody chose, show it only as the first suggestion, or leave it.
+
+**To decide (Warren): the CSV paste on the Products page.** It creates products for unknown SKUs. It was left as it is, because it is the catalogue page itself.
+
 **Left: distributor sales.** Measured on `cip`, read only, over 241,922 rows: 210,755 the same, 30,011 without a product both ways, 1,154 newly matched, 2 with another product, 0 newly held. The gate allows none with another product. The two rows and the reason are in the addendum.
 - **To decide (Warren):** are these two rows accepted? If yes, the switch can go on.
 - **Still to build then:** use the new steps in validate, the weekly paths and the re-check after import, with tests. The re-check still runs fewer steps than the import. The measured module is a local file, `docs/.tmp/overnight/D/ready/dsi_product_match.py`; it is not in the app and not in git.
@@ -5356,13 +5360,15 @@ Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery f
 
 | Importer | Rows | No product stored | Would get one | Of these ignored or replaced by a later file |
 |---|---:|---:|---:|---:|
-| Customer sell-through | 1,330,369 | 216,994 | 16,936 | not marked in this count |
+| Customer sell-through | 1,330,369 | 216,994 | 16,936 | 7,165 (ignored) |
 | Shipments | 119,298 | 7,490 | 6,252 | 4,681 |
 | Distributor sales, old matcher (in use) | 241,922 | 33,225 | 2,312 | 2,307 |
 | Distributor sales, new matcher (not in use) | 241,922 | 33,225 | 3,460 | 3,075 |
-| CPOR cases | 46,564 | 5,104 | 7 | 0 |
+| CPOR cases | 46,564 | 5,104 | 7 | 7 |
 | Line-ups | 3,446 | 53 | 7 | 0 |
 | Article links | 602 | 0 | 0 | 0 |
+
+Measured again after the review with the acceptance rules of each importer, people's links and the ignore marks. Sell-through and CPOR changed; the others did not.
 
 Claim files and historical line-ups have no stored rows on `cip`. Costs, plan items, forecasts and hand-entered stock had no comparable stored rows.
 

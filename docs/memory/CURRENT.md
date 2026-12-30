@@ -1,16 +1,17 @@
 # CURRENT state
 
-## 30 Dec 2026 — One product matcher for every importer but distributor sales (newest; `8ce5a9fb` to `31f81471`, PUSHED, NOT DEPLOYED)
+## 30 Dec 2026 — One product matcher for every importer but distributor sales (newest; `8ce5a9fb` to `31f81471` and the fixes after review round 1, NOT DEPLOYED)
 
 - **Not deployed:** the live worker, API and web still run the code before this work. No migration, nothing written on `cip`.
 - **What changed:** see the D-068 addendum of 29 Dec 2026 and BACKLOG-302. Shipments, line-ups, claim files, costs, article links, catalogue gaps, uploads by SKU and hand-entered stock now decide a product the same way as sell-through and CPOR cases.
 - **Distributor sales is not switched.** Two of its 241,922 rows would get another product and its gate allows none. **Warren decides** whether they are accepted (BACKLOG-302). Its re-check after import still runs fewer steps than the import.
-- **Measured on `cip`, read only, old code against new code:** no row of a switched importer changes to another product. Newly matched: 14 CPOR rows and 5 line-up rows. Newly held: 8 line-up rows of one keyboard (part 90XB0880-BKB180 is not in the catalogue and its model has two part numbers; the first was taken).
+- **Reviewed once, faults fixed (30 Dec):** received before dates now works for line-ups and forecasts; own tenant, own date and all codes of a row are used everywhere; ignored codes stay ignored; notes reach the person. See the D-068 addendum. **CPOR cases do not use the received step:** it disagrees with a person's choice on 117 rows (**Warren decides**, BACKLOG-302).
+- **Measured again on `cip`, read only, old code against new code, with people's links and ignore marks:** sell-through 1,330,369 rows, CPOR 46,564, shipments 119,298, line-ups 3,446, article links 602. A link or choice of a person changes nowhere: 502,102 linked sell-through rows keep the linked product, 169,398 do not, exactly as before, nearly all because the barcode names another product. No row of a switched importer changes to another product. Newly matched: 14 CPOR rows and 5 line-up rows. Newly held: 8 line-up rows of one keyboard (part 90XB0880-BKB180 is not in the catalogue and its model has two part numbers; the first was taken).
 - **People will notice:** an unknown SKU in a hand-entered stock row is refused, no product is created. A name that only contains the text of a product no longer matches. A cost row whose SKU and part number name different products is refused.
-- **Speed (measured):** the largest shipment file, 9,503 rows: 3.8 s before, 4.1 to 5.1 s now, including loading the catalogue. All 119,298 shipment lines: 9 s before, 7 s now. So one file is slightly slower and the full set is not.
+- **Speed (measured):** the largest shipment file, 9,503 rows, three runs each in turn while other tests were running: matching takes 0.10 to 0.16 s before and 0.65 to 0.78 s now (of which 0.31 to 0.44 s once per catalogue load). The whole run took 4.8 to 8.8 s before and 5.9 to 6.5 s now, so the difference is about half a second per file and it is not faster. All 119,298 shipment lines: 13 s before, 11 s now.
 - **Stored rows are not matched again:** BACKLOG-347.
 - **Tests and screens:** for the last step, on `cip_test`: 535 API tests passed and 241 web tests of the planner and shipment screens; `tsc` shows only the 2 known errors in `matchingActionParity.test.tsx`. Each importer has its own rows in `tests/test_one_product_matcher.py`. 20 of the 21 decision tests fail on the code before. Shipments and one line-up viewed at 1280x800 and 390x844 with a row matched on the part number; the Import Center opened on a distributor sales job at both sizes. Test data removed.
-- **Next:** deploy (worker, API, web); decide the two distributor rows.
+- **Next:** deploy (worker, API, web); decide the two distributor rows, the received step for CPOR cases, and the CSV paste on the Products page (BACKLOG-302).
 
 ## 30 Dec 2026 — CPOR support below zero never lowers what is owed (`7f760f55`, `9993ba23`, `1511ba4f`, deployed 30 Dec 2026, 04:06 SAST)
 
