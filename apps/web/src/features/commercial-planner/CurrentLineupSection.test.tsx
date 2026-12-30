@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
 
-import { CurrentLineupSection } from './CurrentLineupSection';
+import { CurrentLineupSection, lineupIssuesCell } from './CurrentLineupSection';
 
 vi.mock('@/lib/api', () => ({
   apiGet: vi.fn(),
@@ -1523,5 +1523,26 @@ describe('CurrentLineupSection — PO reconciliation is one batch request', () =
     expect(batchCalls).toHaveLength(1);
     expect(batchCalls[0]).toContain('case_ids=21,22,23');
     expect(urls.filter((u) => u.includes('/lineup/po-reconciliation?case_id='))).toHaveLength(0);
+  });
+});
+
+describe('line-up issues: a part number that decided over the model name', () => {
+  const line = {
+    diagnostic_codes: ['part_number_over_model', 'missing_quantity'],
+    sync_skip_detail: null,
+    sync_skip_reason: null,
+    row_status: 'ready',
+  };
+
+  it('shows both products in plain words instead of the code', () => {
+    const note =
+      'Matched on the part number. The model name points to another product. Part number PN-1: PN-1. Model name M-2: PN-2.';
+    expect(lineupIssuesCell({ ...line, product_match_note: note })).toBe(`${note} missing_quantity`);
+  });
+
+  it('still says it plainly when the note is missing', () => {
+    expect(lineupIssuesCell(line)).toBe(
+      'Matched on the part number. The model name points to another product. missing_quantity'
+    );
   });
 });

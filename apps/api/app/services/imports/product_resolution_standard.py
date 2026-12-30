@@ -34,8 +34,7 @@
 All lookups are in memory: the exact-key maps are derived once per loaded index (the index and its
 cache are unchanged).
 
-``resolve_product_id_single_match`` is the older single-token tier walk that line-ups, the CST
-article alias import and the catalogue gap resolver still use. It is unchanged.
+Every importer decides here, except distributor sales: see ``tests/test_one_product_matcher.py``.
 """
 
 from __future__ import annotations
@@ -58,28 +57,6 @@ from app.services.imports.product_identifier_keys import (
     peeled_code,
     peeled_key,
 )
-
-
-def resolve_product_id_single_match(idx: ProductResolutionIndex, token: str) -> int | None:
-    """Resolve a raw product token to dim_product.id when exactly one PM row matches a tier."""
-    key = _product_token_key(token)
-    if not key:
-        return None
-    if key in idx.sku_to_id:
-        return int(idx.sku_to_id[key])
-    part_ids = idx.part_number_to_ids.get(key)
-    if part_ids and len(part_ids) == 1:
-        return int(part_ids[0])
-    ean_ids = idx.ean_to_ids.get(key)
-    if ean_ids and len(ean_ids) == 1:
-        return int(ean_ids[0])
-    upc_ids = idx.upc_to_ids.get(key)
-    if upc_ids and len(upc_ids) == 1:
-        return int(upc_ids[0])
-    sm_ids = idx.sales_model_name_to_ids.get(key)
-    if sm_ids and len(sm_ids) == 1:
-        return int(sm_ids[0])
-    return None
 
 
 # --------------------------------------------------------------------------- identifier slots
@@ -260,7 +237,14 @@ class _ExactMaps:
     by_field: dict[str, dict[str, tuple[int, ...]]]
     #: product id -> its catalogue barcodes (EAN and UPC keys as the index holds them)
     barcodes_by_product: dict[int, tuple[str, ...]]
+    #: Decisions already made on this index, for rows that bring no lookup of their own.
+    decided: dict[tuple, ProductIdentifierMatch] = field(default_factory=dict)
+    #: What the codes of such rows name; the same codes come back with other dates.
+    named: dict[tuple, tuple[IdentifierOutcome, ...]] = field(default_factory=dict)
 
+
+#: A file repeats the same codes many times; past this many decisions the store starts again.
+_MOST_DECISIONS_KEPT = 50_000
 
 _MAPS: dict[int, tuple[weakref.ref, _ExactMaps]] = {}
 
@@ -290,12 +274,13 @@ def _exact_maps(idx: ProductResolutionIndex) -> _ExactMaps:
     }
     by_field: dict[str, dict[str, tuple[int, ...]]] = {}
     for name, source in sources.items():
-        buckets: dict[str, set[int]] = {}
+        held_ids: dict[str, tuple[int, ...]] = {}
         for key, ids in source.items():
             normal = exact_key(key)
             if normal:
-                buckets.setdefault(normal, set()).update(int(i) for i in ids)
-        by_field[name] = {k: tuple(sorted(v)) for k, v in buckets.items()}
+                before = held_ids.get(normal)
+                held_ids[normal] = tuple(ids) if before is None else (*before, *ids)
+        by_field[name] = {k: v if len(v) == 1 else tuple(sorted(set(v))) for k, v in held_ids.items()}
     barcodes: dict[int, set[str]] = {}
     for name in _BARCODE_FIELDS:
         for key, ids in sources[name].items():
@@ -646,7 +631,35 @@ def resolve_product_by_identifiers(
     Historical imports can ignore undated global aliases while sharing the cached catalogue.
     ``tie_break`` is asked when several products are left, before the catalogue dates.
     """
+    pairs = tuple(identifiers.items() if isinstance(identifiers, Mapping) else identifiers)
+    if customer_code_alias is not None or tie_break is not None:
+        maps = _exact_maps(idx)
+        named = _outcomes(idx, maps, pairs, customer_code_alias, use_steward_alias)
+        return _decide(idx, maps, named, as_of=as_of, tie_break=tie_break)
     maps = _exact_maps(idx)
+    decided = maps.decided
+    key = (pairs, as_of, use_steward_alias)
+    match = decided.get(key)
+    if match is None:
+        if len(decided) >= _MOST_DECISIONS_KEPT:
+            decided.clear()
+            maps.named.clear()
+        codes = (pairs, use_steward_alias)
+        named = maps.named.get(codes)
+        if named is None:
+            named = maps.named[codes] = _outcomes(idx, maps, pairs, None, use_steward_alias)
+        match = decided[key] = _decide(idx, maps, named, as_of=as_of)
+    return match
+
+
+def _outcomes(
+    idx: ProductResolutionIndex,
+    maps: _ExactMaps,
+    identifiers: Iterable[tuple[str, str | None]],
+    customer_code_alias: Callable[[str], int | None] | None,
+    use_steward_alias: bool,
+) -> tuple[IdentifierOutcome, ...]:
+    """What each code of the row names (steps 1 and 2), without its date."""
     outcomes: list[IdentifierOutcome] = []
     for slot, token in _ordered_identifiers(identifiers):
         if slot == SLOT_CUSTOMER_CODE:
@@ -682,7 +695,17 @@ def resolve_product_by_identifiers(
                     idx, maps, slot, token, customer_code_alias, use_steward_alias=use_steward_alias
                 )
             )
-    all_outcomes = tuple(outcomes)
+    return tuple(outcomes)
+
+
+def _decide(
+    idx: ProductResolutionIndex,
+    maps: _ExactMaps,
+    all_outcomes: tuple[IdentifierOutcome, ...],
+    *,
+    as_of: date | None = None,
+    tie_break: TieBreaker | None = None,
+) -> ProductIdentifierMatch:
     barcodes = _deciding_barcodes(all_outcomes)
     others = [o for o in all_outcomes if not o.is_barcode]
     shown_barcode = next((o.token for o in barcodes), None)
@@ -861,7 +884,7 @@ def resolve_product_by_identifiers(
             RESULT_UNMATCHED, None, None, all_outcomes, flags=tuple(flags)
         )
     if missing is not None:
-        catalogue = list(_exact_maps(idx).barcodes_by_product.get(int(winner), ()))
+        catalogue = list(maps.barcodes_by_product.get(int(winner), ()))
         flags.append(
             {
                 "code": FLAG_BARCODE_MISSING,

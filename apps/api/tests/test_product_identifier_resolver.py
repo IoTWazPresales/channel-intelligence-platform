@@ -20,7 +20,6 @@ from app.services.imports.product_resolution_standard import (
     SLOT_SALES_MODEL,
     TIER_CONFLICT,
     resolve_product_by_identifiers,
-    resolve_product_id_single_match,
 )
 
 
@@ -170,5 +169,3 @@ def test_the_older_any_identifier_slot_uses_the_standard_tiers() -> None:
     for token, pid in (("sku-2", 2), ("90NB1", 1), ("4711000000011", 1), ("711000000029", 2), ("x2", 2)):
         m = resolve_product_by_identifiers(IDX, {SLOT_ANY: token})
         assert (m.result, m.product_id) == (RESULT_RESOLVED, pid), token
-        # Same answer as the standard single-match function the older layouts use.
-        assert resolve_product_id_single_match(IDX, token) == pid

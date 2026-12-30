@@ -1,6 +1,6 @@
 """BACKLOG-072 — catalogue-gap scan / preview / confirm-apply (no schema).
 
-Tier matching: ``resolve_product_id_single_match`` + steward/exact alias only (no fuzzy).
+Matching: ``product_resolution_standard.resolve_product_by_identifiers`` (no fuzzy).
 Repoint: shipment evidence (+ fact resolution FKs) + DSI staging + CPOR claims + CST staging.
 DSI facts: FLAG only — ``source_key`` includes product_id (STOP until designed).
 Observations are append-only — never mutated here.

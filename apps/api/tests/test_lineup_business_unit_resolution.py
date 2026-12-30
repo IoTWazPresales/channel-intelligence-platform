@@ -15,7 +15,7 @@ from app.services.commercial_planner.lineup_business_unit_resolution import (
     resolve_row_product_id,
 )
 from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
-from app.services.imports.product_resolution_standard import resolve_product_id_single_match
+from app.services.imports.product_resolution_standard import resolve_product_by_identifiers
 
 
 def _idx(**kwargs) -> ProductResolutionIndex:
@@ -193,7 +193,7 @@ def test_resolve_row_product_id_uses_shared_tiers() -> None:
     )
     assert resolve_row_product_id(idx, _row(part="part-x")) == 9
     assert resolve_row_product_id(idx, _row(model="model-y")) is None
-    assert resolve_product_id_single_match(idx, "model-y") is None
+    assert resolve_product_by_identifiers(idx, {"any_identifier": "model-y"}).product_id is None
 
 
 def test_sheet_and_folder_helpers() -> None:

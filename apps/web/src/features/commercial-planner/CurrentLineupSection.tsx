@@ -181,6 +181,8 @@ type CommercialLineupLine = {
   promo_price_evidence_local: number | null;
   dap_evidence_local: number | null;
   diagnostic_codes: string[];
+  /** Which code decided the product, in plain words, with both products when two codes disagree. */
+  product_match_note?: string | null;
   row_status: string;
   mapping_confidence?: number | null;
   dap_semantics_note?: string;
@@ -727,11 +729,23 @@ function lineupDistributorCell(ln: CommercialLineupLine): string {
   return 'Unassigned';
 }
 
-function lineupIssuesCell(ln: CommercialLineupLine): string {
-  const bits = [...(ln.diagnostic_codes || [])];
+/** Information, not a task: the row is matched. */
+const PART_NUMBER_OVER_MODEL = 'part_number_over_model';
+
+export function lineupIssuesCell(
+  ln: Pick<
+    CommercialLineupLine,
+    'diagnostic_codes' | 'product_match_note' | 'sync_skip_detail' | 'sync_skip_reason' | 'row_status'
+  >
+): string {
+  const codes = ln.diagnostic_codes || [];
+  const bits = codes.filter((code) => code !== PART_NUMBER_OVER_MODEL);
   if (ln.sync_skip_detail) bits.push(ln.sync_skip_detail);
   else if (ln.sync_skip_reason) bits.push(`sync preview: ${ln.sync_skip_reason}`);
-  return bits.length ? bits.join(', ') : ln.row_status;
+  const note = codes.includes(PART_NUMBER_OVER_MODEL)
+    ? (ln.product_match_note ?? 'Matched on the part number. The model name points to another product.')
+    : null;
+  return [note, bits.join(', ')].filter(Boolean).join(' ') || ln.row_status;
 }
 
 /** User-facing staging labels — internal enum values unchanged. */

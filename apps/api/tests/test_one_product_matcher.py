@@ -6,8 +6,11 @@ that disagree, and several versions. Pure: a hand-built catalogue, no database.
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from collections.abc import Callable
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -181,3 +184,53 @@ def test_the_month_columns_date_a_lineup_when_the_case_has_no_period() -> None:
         return rows[0]["product_id"]
 
     assert (product("Q1 2024"), product("Q4 2024")) == (11, 12)
+
+
+APP = Path(__file__).resolve().parents[1] / "app"
+#: Reading the catalogue by code: the maps of the loaded index, or a query on a code column.
+OWN_LOOKUP = re.compile(
+    r"\.(?:sku_to_id|(?:part_number|sales_model_name|model_name|marketing_name|ean|upc|alias_value)_to_ids|steward_alias_by_key)\b"
+    r"|DimProduct\.(?:sku|part_number|ean|upc|sales_model_name|model_name|marketing_name)\)*\s*(?:==|\.in_\()"
+)
+#: The files that read the catalogue by code themselves: how often, and why each may.
+MAY_READ_CODES: dict[str, tuple[int, str]] = {
+    "services/imports/product_resolution_standard.py": (8, "the one matcher"),
+    "services/imports/distributor_sales_inventory.py": (
+        10,
+        "DISTRIBUTOR SALES STAYED ON ITS OLD MATCHER (30 Dec 2026): its gate expects no row with another "
+        "product and two stock lines have one, because what the distributor received now comes before the "
+        "catalogue status. Import, validate, the weekly paths and the re-check. The file also builds the index.",
+    ),
+    "services/cpor/historical_import/product_evidence.py": (1, "shows a saved link next to a suggestion; a person chooses"),
+    "services/cpor/historical_import/resolve.py": (4, "suggestions for a person, and why one was made"),
+    "services/imports/ai_resolver_wiring.py": (2, "the products an AI answer may choose from; the answer is a suggestion"),
+    "services/imports/cst_candidate_suggestions.py": (2, "suggestions for a person"),
+    "services/imports/customer_sell_through.py": (2, "the products an AI answer may choose from"),
+    "services/imports/pm_staging.py": (1, "the Product Master import writes the catalogue itself"),
+    "services/imports/product_master_workflow.py": (2, "the Product Master import writes the catalogue itself"),
+    "api/v1/endpoints/products.py": (1, "a person edits the catalogue itself"),
+    "services/pricing_unknown_sku.py": (1, "no caller: pricing writes are retired"),
+}
+
+
+def _own_lookups(root: Path) -> Counter:
+    found = {
+        p.relative_to(root).as_posix(): len(OWN_LOOKUP.findall(p.read_text(encoding="utf-8"))) for p in root.rglob("*.py")
+    }
+    return Counter({path: n for path, n in found.items() if n})
+
+
+def test_no_importer_looks_a_product_up_itself() -> None:
+    assert dict(_own_lookups(APP)) == {path: n for path, (n, _why) in MAY_READ_CODES.items()}, (
+        "Use product_resolution_standard.resolve_product_by_identifiers (or product_code_lookup for one code)."
+    )
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["pid = idx.sku_to_id.get(key)", "ids = idx.ean_to_ids[key]", "select(DimProduct.id).where(DimProduct.sku == code)",
+     "q.where(func.lower(DimProduct.part_number) == code)", "q.where(DimProduct.ean.in_(codes))"],
+)
+def test_the_check_sees_a_lookup_of_its_own(tmp_path: Path, line: str) -> None:
+    (tmp_path / "new_import.py").write_text(line, encoding="utf-8")
+    assert _own_lookups(tmp_path) == {"new_import.py": 1}

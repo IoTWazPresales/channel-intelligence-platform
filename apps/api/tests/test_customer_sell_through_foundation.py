@@ -287,7 +287,7 @@ def test_collect_cst_tokens_includes_sales_model_when_barcode_primary() -> None:
 def test_resolve_sellthrough_falls_back_to_sales_model() -> None:
     from app.services.imports.customer_sell_through import resolve_product_id_for_sellthrough
     from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
-    from app.services.imports.product_resolution_standard import resolve_product_id_single_match
+    from app.services.imports.product_resolution_standard import resolve_product_by_identifiers
 
     idx = ProductResolutionIndex(
         sku_to_id={},
@@ -307,7 +307,7 @@ def test_resolve_sellthrough_falls_back_to_sales_model() -> None:
         raw_row_payload={"Barcode": "4711636287296", "Supplier Code": "E1504TA-N82B0W"},
     )
     assert pid == 2972
-    assert resolve_product_id_single_match(idx, "4711636287296") is None
+    assert resolve_product_by_identifiers(idx, {"any_identifier": "4711636287296"}).product_id is None
 
 
 def test_resolve_sellthrough_works_without_barcode_column() -> None:

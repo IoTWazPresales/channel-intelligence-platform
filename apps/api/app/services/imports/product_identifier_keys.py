@@ -10,7 +10,8 @@ Two fallbacks exist only for a key that missed:
 - ``embedded_codes``: whole catalogue codes written inside longer text. The catalogue says what a
   code is; there is no pattern of one brand's model names.
 
-``_product_token_key`` and the Product Master index maps are unchanged; DSI and shipments keep them.
+``_product_token_key`` and the Product Master index maps are unchanged; the distributor sales
+matcher still reads them directly.
 """
 
 from __future__ import annotations

@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
-from app.services.imports.product_resolution_standard import (
-    resolve_product_by_identifiers,
-    resolve_product_id_single_match,
-)
+from app.services.imports.product_resolution_standard import resolve_product_by_identifiers
 
 
 def _idx(**kwargs) -> ProductResolutionIndex:
@@ -26,19 +23,25 @@ def _idx(**kwargs) -> ProductResolutionIndex:
     return ProductResolutionIndex(**base)
 
 
+def _one(idx: ProductResolutionIndex, token: str) -> int | None:
+    """The product of one code from a column that may hold any code."""
+    return resolve_product_by_identifiers(idx, {"any_identifier": token}).product_id
+
+
 def test_standard_order_sku_before_ean() -> None:
+    """A code from a SKU or part number column is a SKU first, also when it is some barcode as well."""
     idx = _idx(sku_to_id={"abc": 1}, ean_to_ids={"abc": (2, 3)})
-    assert resolve_product_id_single_match(idx, "abc") == 1
+    assert resolve_product_by_identifiers(idx, {"part_number": "abc"}).product_id == 1
 
 
 def test_standard_order_ean_before_sales_model() -> None:
     idx = _idx(ean_to_ids={"abc": (5,)}, sales_model_name_to_ids={"abc": (9, 10)})
-    assert resolve_product_id_single_match(idx, "abc") == 5
+    assert _one(idx, "abc") == 5
 
 
 def test_standard_ambiguous_tier_returns_none() -> None:
     idx = _idx(ean_to_ids={"abc": (5, 6)})
-    assert resolve_product_id_single_match(idx, "abc") is None
+    assert _one(idx, "abc") is None
 
 
 def test_ean_excel_float_suffix_matches_clean_index_key() -> None:
@@ -48,8 +51,8 @@ def test_ean_excel_float_suffix_matches_clean_index_key() -> None:
     assert _product_token_key("4711636287296.0") == "4711636287296"
     assert _product_token_key("4711636287296") == "4711636287296"
     idx = _idx(ean_to_ids={_product_token_key("4711636287296.0"): (2972,)})
-    assert resolve_product_id_single_match(idx, "4711636287296") == 2972
-    assert resolve_product_id_single_match(idx, "4711636287296.0") == 2972
+    assert _one(idx, "4711636287296") == 2972
+    assert _one(idx, "4711636287296.0") == 2972
 
 
 def test_unique_barcode_wins_with_a_disagreeing_model() -> None:

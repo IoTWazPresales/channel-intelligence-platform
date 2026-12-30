@@ -154,9 +154,8 @@ def test_model_codes_inside_long_text_are_found_with_or_without_their_hyphen() -
     held = {"e1504tan82b0w", "m515da382g3w"}.__contains__
     assert embedded_codes("Asus E1504TA-N82B0W laptop", held) == (("e1504tan82b0w", "e1504ta-n82b0w"),)
     assert embedded_codes("M515DA-382G3W-A-B", held) == ()  # one token: whole or one peel only
-    # DSI's extractor keeps its strict hyphenated form unless asked.
+    # The distributor sales extractor keeps its strict hyphenated form.
     assert extract_derived_sales_model_codes("ASUS FX608JHII716512G0W") == ()
-    assert extract_derived_sales_model_codes("ASUS FX608JHII716512G0W", dash_optional=True) == ("fx608jhii716512g0w",)
 
 
 def test_more_than_one_product_on_a_key_is_ambiguous_and_nothing_fuzzy_matches() -> None:
