@@ -66,23 +66,44 @@ def test_backups_ok_stale_failed_unknown():
         "pruned": ["a"],
     }
     restore = {"result": "ok", "finished": _local(NOW - timedelta(days=3))}
-    h = backups_health(good, restore, now=NOW)
+    files = {"result": "ok", "finished": _local(NOW - timedelta(hours=9)), "uploads": {"files": 10309}}
+    h = backups_health(good, restore, files, now=NOW)
     assert h["state"] == "ok" and h["backup"]["pruned"] == 1 and h["backup"]["age_hours"] == 9.0
 
     old = {**good, "finished": _local(NOW - timedelta(hours=30))}
-    assert backups_health(old, restore, now=NOW)["backup"]["state"] == "stale"
+    assert backups_health(old, restore, files, now=NOW)["backup"]["state"] == "stale"
     failed = {"result": "failed", "finished": _local(NOW), "error": "pg_dump failed with exit 1"}
-    fh = backups_health(failed, restore, now=NOW)
+    fh = backups_health(failed, restore, files, now=NOW)
     assert fh["state"] == "failed" and "pg_dump" in fh["backup"]["detail"]
 
     old_restore = {"result": "ok", "finished": _local(NOW - timedelta(days=9))}
-    assert backups_health(good, old_restore, now=NOW)["state"] == "stale"
+    assert backups_health(good, old_restore, files, now=NOW)["state"] == "stale"
     assert (
-        backups_health(good, {"result": "failed", "detail": "x"}, now=NOW)["restore"]["state"]
+        backups_health(good, {"result": "failed", "detail": "x"}, files, now=NOW)["restore"]["state"]
         == "failed"
     )
-    none = backups_health(None, None, now=NOW)
+    none = backups_health(None, None, None, now=NOW)
     assert none["state"] == "unknown" and none["backup"]["state"] == "unknown"
+
+
+def test_a_failed_file_copy_shows_and_the_database_backup_stays_ok():
+    good = {"result": "ok", "finished": _local(NOW - timedelta(hours=9)), "verified": True}
+    restore = {"result": "ok", "finished": _local(NOW - timedelta(days=3))}
+    copied = {"result": "ok", "finished": _local(NOW - timedelta(hours=9)), "uploads": {"files": 10309}}
+
+    ok = backups_health(good, restore, copied, now=NOW)
+    assert ok["files"]["state"] == ok["state"] == "ok"
+    assert ok["files"]["detail"] == "Settings and 10,309 uploaded files copied 9.0 hours ago."
+
+    broken = {**copied, "result": "failed", "error": "Settings: there is no settings file in X"}
+    failed = backups_health(good, restore, broken, now=NOW)
+    assert (failed["state"], failed["files"]["state"], failed["backup"]["state"]) == ("failed", "failed", "ok")
+    assert failed["files"]["detail"] == "Settings: there is no settings file in X"
+
+    late = backups_health(good, restore, {**copied, "finished": _local(NOW - timedelta(hours=30))}, now=NOW)
+    assert (late["state"], late["files"]["state"]) == ("stale", "stale")
+    never = backups_health(good, restore, None, now=NOW)
+    assert (never["state"], never["files"]["state"], never["backup"]["state"]) == ("unknown", "unknown", "ok")
 
 
 def _reports(**kw):
@@ -154,10 +175,14 @@ def test_file_health_reads_the_script_files(tmp_path):
         encoding="utf-8",
     )
     (tmp_path / "backups" / "last_restore.json").write_text("not json", encoding="utf-8")
+    (tmp_path / "backups" / "last_files.json").write_text(
+        json.dumps({"result": "failed", "finished": _local(NOW), "error": "Uploaded files: 1 of 9"}), encoding="utf-8"
+    )
     h = file_health(tmp_path, now=NOW)
     assert h["services"]["state"] == "ok"
     assert h["backups"]["backup"]["state"] == "ok"
     assert h["backups"]["restore"]["state"] == "unknown"
+    assert h["backups"]["files"]["detail"] == "Uploaded files: 1 of 9" and h["backups"]["state"] == "failed"
     assert file_health(None, now=NOW)["services"]["state"] == "unknown"
 
 

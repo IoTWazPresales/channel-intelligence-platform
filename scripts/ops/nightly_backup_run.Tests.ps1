@@ -46,12 +46,17 @@ Copy-Item (Join-Path $script:Bin 'psql.exe') (Join-Path $script:Bin 'pg_restore.
 
 function Invoke-Nightly {
     # Runs a copy of the scripts; -Change edits the copied restore script. Returns what the run left behind.
-    param([int]$Width = 80, [hashtable]$Stub = @{}, [double]$MarginGB = 0, [string[]]$OldDumps = @(), [scriptblock]$Change)
+    param([int]$Width = 80, [hashtable]$Stub = @{}, [double]$MarginGB = 0, [string[]]$OldDumps = @(), [scriptblock]$Change, [scriptblock]$Storage)
     $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $ops = Join-Path $dir 'ops'
     $out = Join-Path $dir ('a-long-folder-name-' * 4 + 'backups')
     New-Item -ItemType Directory -Path $ops, $out | Out-Null
-    foreach ($f in @('nightly_backup_cip.ps1', 'nightly_backup_lib.ps1', 'backup_cip.ps1', 'restore_cip_smoke.ps1')) {
+    # The settings and the uploaded files; -Storage changes them before the run.
+    $store = Join-Path $dir 'uploads'
+    New-Item -ItemType Directory -Path "$store\tenant_profiles", "$store\imports\1" | Out-Null
+    [IO.File]::WriteAllText("$store\tenant_profiles\default.json", '{"currency_code": "ZAR"}')
+    [IO.File]::WriteAllText("$store\imports\1\week.csv", 'a,b')
+    foreach ($f in @('nightly_backup_cip.ps1', 'nightly_backup_lib.ps1', 'backup_cip.ps1', 'backup_files.ps1', 'restore_cip_smoke.ps1')) {
         Copy-Item (Join-Path $PSScriptRoot $f) $ops
     }
     if ($Change) {
@@ -60,6 +65,7 @@ function Invoke-Nightly {
         if ($new -eq $old) { throw 'the change did not apply' }
         [IO.File]::WriteAllText($p, $new)
     }
+    if ($Storage) { & $Storage $store }
     foreach ($n in $OldDumps) { [IO.File]::WriteAllText((Join-Path $out $n), 'old') }
     $run = Join-Path $dir 'run.ps1'
     [IO.File]::WriteAllText($run, @"
@@ -67,7 +73,7 @@ function Invoke-Nightly {
 `$w = `$ui.WindowSize; `$w.Width = [Math]::Min($Width, `$w.Width); `$ui.WindowSize = `$w
 `$b = `$ui.BufferSize; `$b.Width = $Width; `$ui.BufferSize = `$b
 'width=' + `$ui.BufferSize.Width | Set-Content '$dir\width.txt'
-& '$ops\nightly_backup_cip.ps1' -DatabaseUrlEnv CIP_STUB_SRC -RestoreTargetUrlEnv CIP_STUB_DST -OutDir '$out' -PgBin '$($script:Bin)' -FreeSpaceMarginGB $MarginGB 6>&1 > '$dir\printed.txt'
+& '$ops\nightly_backup_cip.ps1' -DatabaseUrlEnv CIP_STUB_SRC -RestoreTargetUrlEnv CIP_STUB_DST -OutDir '$out' -StorageDir '$store' -PgBin '$($script:Bin)' -FreeSpaceMarginGB $MarginGB 6>&1 > '$dir\printed.txt'
 exit `$LASTEXITCODE
 "@)
     $values = @{
@@ -90,9 +96,9 @@ exit `$LASTEXITCODE
     $text = { param($f) if (Test-Path $f) { [IO.File]::ReadAllText($f) } else { '' } }
     return [pscustomobject]@{
         Exit = $p.ExitCode; Width = (& $text "$dir\width.txt").Trim(); Calls = (& $text "$dir\calls.txt")
-        Backup = (& $json 'last_backup.json'); Restore = (& $json 'last_restore.json')
+        Backup = (& $json 'last_backup.json'); Restore = (& $json 'last_restore.json'); Files = (& $json 'last_files.json')
         Dumps = @(Get-ChildItem $out -Filter '*.dump' | ForEach-Object { $_.Name }); Out = $out
-        Everything = (& $text "$dir\printed.txt") + (& $text "$dir\errors.txt") + (& $text "$out\nightly_backup.log") + (& $text "$out\last_backup.json") + (& $text "$out\last_restore.json")
+        Everything = (& $text "$dir\printed.txt") + (& $text "$dir\errors.txt") + (& $text "$out\nightly_backup.log") + (& $text "$out\last_backup.json") + (& $text "$out\last_restore.json") + (& $text "$out\last_files.json")
     }
 }
 
@@ -217,6 +223,46 @@ Describe 'a backup that cannot be made' {
         @($r.Backup.pruned).Count | Should Be 0
         $r.Restore | Should BeNullOrEmpty
         $r.Everything.Contains($script:Password) | Should Be $false
+    }
+}
+
+Describe 'the settings and the uploaded files' {
+    It 'are copied after the dump, with their own result' {
+        $r = Invoke-Nightly
+        $r.Exit | Should Be 0
+        $r.Files.result | Should Be 'ok'
+        $r.Files.finished | Should Not BeNullOrEmpty
+        $r.Files.uploads.new | Should Be 1
+        [IO.File]::ReadAllText("$($r.Out)\uploads\imports\1\week.csv") | Should Be 'a,b'
+        [IO.File]::ReadAllText((Join-Path $r.Files.settings.path 'default.json')) | Should Be '{"currency_code": "ZAR"}'
+    }
+    It 'fail as a file copy, and the database backup and its restore test stay ok' {
+        $r = Invoke-Nightly -Storage { param($s) Remove-Item "$s\tenant_profiles\default.json" }
+        $r.Exit | Should Be 1
+        $r.Backup.result | Should Be 'ok'
+        $r.Backup.error | Should BeNullOrEmpty
+        $r.Restore.result | Should Be 'ok'
+        $r.Files.result | Should Be 'failed'
+        $r.Files.error | Should Match '^Settings: there is no settings file in '
+        $r.Files.uploads.result | Should Be 'ok'
+    }
+    It 'are recorded as failed when the whole folder is gone, and no older copy is deleted' {
+        $r = Invoke-Nightly -Storage { param($s) Remove-Item $s -Recurse }
+        $r.Exit | Should Be 1
+        $r.Backup.result | Should Be 'ok'
+        $r.Files.error | Should Match 'Settings: the folder of the uploaded files does not exist.*Uploaded files: the folder'
+    }
+    It 'are copied also when the database backup fails' {
+        $r = Invoke-Nightly -Stub @{ FAIL = 'pg_dump' }
+        $r.Exit | Should Be 1
+        $r.Backup.result | Should Be 'failed'
+        $r.Files.result | Should Be 'ok'
+    }
+    It 'are recorded as failed when the copy script breaks' {
+        $r = Invoke-Nightly -Storage { param($s) [IO.File]::WriteAllText("$(Split-Path $s)\ops\backup_files.ps1", 'param($StorageDir, $OutDir, $KeepDaily, $KeepWeekly, $FreeSpaceMarginGB)') }
+        $r.Exit | Should Be 1
+        $r.Backup.result | Should Be 'ok'
+        $r.Files.error | Should Be 'backup_files.ps1 did not report a result'
     }
 }
 

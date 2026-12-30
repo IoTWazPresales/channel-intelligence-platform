@@ -74,6 +74,26 @@ describe('OpsHealthPanel', () => {
     expect(healthColor('pending')).toBe('default');
   });
 
+  it('shows a failed copy of the settings and files apart from the database backup', () => {
+    render(
+      <ThemeProvider theme={theme}>
+        <OpsHealthPanel
+          health={{
+            ...health,
+            backups: {
+              ...health.backups,
+              state: 'failed',
+              files: { state: 'failed', detail: 'Uploaded files: 1 of 10309 uploaded files could not be copied.' },
+            },
+          }}
+        />
+      </ThemeProvider>,
+    );
+    expect(screen.getByTestId('ops-health-backups-state')).toHaveTextContent('failed');
+    expect(screen.getByText('Nightly backup: Verified backup 3 hours ago.')).toBeInTheDocument();
+    expect(screen.getByText(/^Settings and files: Uploaded files: 1 of 10309/)).toBeInTheDocument();
+  });
+
   it('says so when the API does not report health', () => {
     render(
       <ThemeProvider theme={theme}>

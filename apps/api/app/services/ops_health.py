@@ -6,7 +6,7 @@ Three parts, each with an explicit state, so a missing source reads as "unknown"
   flapping when it launched more than ``FLAP_LIMIT`` times in 30 minutes (the supervisor's own
   limit);
   the whole file is stale when its heartbeat is older than ``HEARTBEAT_STALE_SECONDS``.
-- backups: ``last_backup.json`` / ``last_restore.json`` written by
+- backups: ``last_backup.json`` / ``last_files.json`` / ``last_restore.json`` written by
   scripts/ops/nightly_backup_cip.ps1.
   A backup older than ``BACKUP_MAX_AGE_HOURS`` or a restore test older than ``RESTORE_MAX_AGE_DAYS``
   is stale; a recorded failure is failed.
@@ -112,10 +112,30 @@ def services_health(status: dict[str, Any] | None, *, now: datetime) -> dict[str
     }
 
 
+def _files_health(last_files: dict[str, Any] | None, *, now: datetime) -> dict[str, Any]:
+    """The nightly copy of the settings and the uploaded files, apart from the database backup."""
+    if not last_files:
+        return {"state": "unknown", "detail": "No copy of the settings and uploaded files has been recorded."}
+    finished = _when(last_files.get("finished"))
+    age_h = None if finished is None else round((now - finished).total_seconds() / 3600, 1)
+    if last_files.get("result") != "ok":
+        state, detail = "failed", str(last_files.get("error") or "The last copy of the files failed.")
+    elif age_h is None or age_h > BACKUP_MAX_AGE_HOURS:
+        state, detail = "stale", f"The last good copy is {age_h} hours old."
+    else:
+        count = (last_files.get("uploads") or {}).get("files") or 0
+        state, detail = "ok", f"Settings and {count:,} uploaded files copied {age_h} hours ago."
+    return {"state": state, "detail": detail, "finished": last_files.get("finished"), "age_hours": age_h}
+
+
 def backups_health(
-    last_backup: dict[str, Any] | None, last_restore: dict[str, Any] | None, *, now: datetime
+    last_backup: dict[str, Any] | None,
+    last_restore: dict[str, Any] | None,
+    last_files: dict[str, Any] | None,
+    *,
+    now: datetime,
 ) -> dict[str, Any]:
-    out: dict[str, Any] = {"backup": None, "restore": None}
+    out: dict[str, Any] = {"backup": None, "restore": None, "files": _files_health(last_files, now=now)}
     if not last_backup:
         out["backup"] = {"state": "unknown", "detail": "No nightly backup has been recorded."}
     else:
@@ -159,7 +179,7 @@ def backups_health(
             "finished": last_restore.get("finished"),
             "age_days": age_d,
         }
-    states = [out["backup"]["state"], out["restore"]["state"]]
+    states = [out["backup"]["state"], out["files"]["state"], out["restore"]["state"]]
     out["state"] = next((s for s in ("failed", "stale", "unknown") if s in states), "ok")
     return out
 
@@ -234,8 +254,9 @@ def reports_health(
 def file_health(root: Path | None, *, now: datetime) -> dict[str, Any]:
     status = read_json(None if root is None else root / "always-on" / "status.json")
     backup = read_json(None if root is None else root / "backups" / "last_backup.json")
+    files = read_json(None if root is None else root / "backups" / "last_files.json")
     restore = read_json(None if root is None else root / "backups" / "last_restore.json")
     return {
         "services": services_health(status, now=now),
-        "backups": backups_health(backup, restore, now=now),
+        "backups": backups_health(backup, restore, files, now=now),
     }

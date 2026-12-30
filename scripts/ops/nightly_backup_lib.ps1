@@ -48,6 +48,14 @@ function Select-DumpsToDelete {
     return ,$delete
 }
 
+function Select-SettingsToDelete {
+    # The same rule as for the dumps, for the dated settings folders (settings_YYYYMMDD_HHMMSS).
+    param([string[]]$Names, [int]$KeepDaily = 14, [int]$KeepWeekly = 8)
+    $asDumps = @(@($Names) | Where-Object { $_ -match '^settings_\d{8}_\d{6}$' } | ForEach-Object { $_ -replace '^settings_(.*)$', 'cip_$1.dump' })
+    $delete = Select-DumpsToDelete -Names $asDumps -KeepDaily $KeepDaily -KeepWeekly $KeepWeekly
+    return ,@(@($delete) | ForEach-Object { $_ -replace '^cip_(.*)\.dump$', 'settings_$1' })
+}
+
 function Test-RestoreDue {
     # A disposable restore is due when none was recorded, the last one failed, or it is older than -EveryDays.
     param($LastRestore, [datetime]$Now, [int]$EveryDays = 7)

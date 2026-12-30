@@ -24,6 +24,8 @@ export type OpsHealth = {
   backups: {
     state: string;
     backup: { state: string; detail: string; finished?: string | null; bytes?: number | null };
+    /** The nightly copy of the settings and the uploaded files. Absent from an older API. */
+    files?: { state: string; detail: string; finished?: string | null };
     restore: { state: string; detail: string; finished?: string | null };
   };
   reports: {
@@ -88,6 +90,9 @@ export function OpsHealthPanel({ health }: { health: OpsHealth | null | undefine
           <StateChip state={backups.state} testId="ops-health-backups-state" />
         </Stack>
         <Typography variant="body2">Nightly backup: {backups.backup.detail}</Typography>
+        {backups.files ? (
+          <Typography variant="body2">Settings and files: {backups.files.detail}</Typography>
+        ) : null}
         <Typography variant="body2">Restore test: {backups.restore.detail}</Typography>
       </Paper>
       <Paper sx={{ p: 2, flex: 1 }} data-testid="ops-health-reports">

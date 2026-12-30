@@ -12,6 +12,10 @@ Guard posture (deny-by-default), unless `ALLOW_TESTS_ON_DEV_DB=1` or the module 
 2. Connect: refuse every SQLAlchemy connection to a database named `cip`, whatever path opened
    it (app services, helpers, a module the scan missed), before any SQL is sent.
 
+3. Files: refuse every change to the settings folder of a checkout (`apps/api/storage/uploads/
+   tenant_profiles`), whatever Python call makes it, before the file is touched. There is no way
+   round it: a test that saves settings uses a folder of its own.
+
 There is no hand-kept list of write-capable modules: the 2026-10 leak (Import Center jobs
 1672-1675 from test_dsi_customer_ignore_revalidate.py) came from modules missing from one.
 Fixture-local guards (e.g. `_assert_not_cip` in bulk smoke) remain in force.
@@ -21,6 +25,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -47,6 +52,7 @@ def pytest_configure(config) -> None:  # type: ignore[no-untyped-def]
 
     get_settings.cache_clear()
     _install_cip_connect_veto()
+    sys.addaudithook(_refuse_live_settings_write)
 
 
 def _ignore_in_env_file(field: str) -> None:
@@ -149,6 +155,40 @@ def _install_cip_connect_veto() -> None:
                 pytrace=False,
             )
         return None
+
+
+class LiveSettingsRefused(pytest.fail.Exception):  # type: ignore[misc,name-defined]
+    """Raised instead of changing the live settings. A BaseException, like ``CipTestDatabaseRefused``."""
+
+
+_LIVE_SETTINGS = "/apps/api/storage/uploads/tenant_profiles"
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+#: Python's own notice of a file change -> which of its arguments are the files that change.
+_FILE_CHANGES = {
+    "os.remove": (0,), "os.rename": (0, 1), "os.rmdir": (0,), "os.truncate": (0,), "os.link": (1,), "os.symlink": (1,),
+    "shutil.copyfile": (1,), "shutil.move": (0, 1), "shutil.rmtree": (0,), "_winapi.CopyFile2": (1,),
+}
+
+
+def _refuse_live_settings_write(event: str, args: tuple) -> None:
+    if event == "open":
+        if not (isinstance(args[2], int) and args[2] & _WRITE_FLAGS):
+            return
+        changed = args[:1]
+    elif event in _FILE_CHANGES:
+        changed = tuple(args[i] for i in _FILE_CHANGES[event])
+    else:
+        return
+    for target in changed:
+        if not isinstance(target, (str, bytes, os.PathLike)):
+            continue
+        path = os.path.abspath(os.fsdecode(target)).replace("\\", "/").lower() + "/"
+        if f"{_LIVE_SETTINGS}/" in path or (event == "shutil.rmtree" and f"{path}tenant_profiles".endswith(_LIVE_SETTINGS)):
+            raise LiveSettingsRefused(
+                f"Refusing a test change to the settings folder of a checkout: {os.fsdecode(target)}. In the main "
+                "folder that is live data. Point _tenant_profiles_dir or LOCAL_STORAGE_PATH at tmp_path.",
+                pytrace=False,
+            )
 
 
 @pytest.hookimpl(tryfirst=True)

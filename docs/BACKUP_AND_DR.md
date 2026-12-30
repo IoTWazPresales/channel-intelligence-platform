@@ -90,6 +90,7 @@ Optional alternate (needs a role with `CREATEDB`, via env `CIP_PG_ADMIN_URL`): c
 
 `scripts/ops/nightly_backup_cip.ps1` runs `backup_cip.ps1`, checks the dump with `pg_restore --list`, prunes old dumps, and every 7 days restores the new dump into a disposable database with `restore_cip_smoke.ps1`.
 
+- **Files too:** after the dump, whether it worked or not, `backup_files.ps1` copies the settings and the uploaded files. See "The settings and the uploaded files" below.
 - **Where:** dumps go to `%LOCALAPPDATA%\CIP\backups\cip_YYYYMMDD_HHMMSS.dump`. The log is `nightly_backup.log` in the same folder.
 - **Source:** the URL must name the database `cip` (`-SourceDatabase`). Another one is a recorded failure, and no dump is made.
 - **Disk space:** before the dump, free space must cover the newest dump plus 5 GB (`-FreeSpaceMarginGB`). If not, the run is recorded as failed with the figures, no dump is made and nothing is deleted. When the free space cannot be read (a network folder) the run goes on and says so in the log.
@@ -97,7 +98,7 @@ Optional alternate (needs a role with `CREATEDB`, via env `CIP_PG_ADMIN_URL`): c
 - **Laptop:** the task starts and keeps running on battery, and starts as soon as it can after a missed time.
 - **Retention:** the newest 14 daily dumps, plus the newest dump of each of the newest 8 ISO weeks. Only files with that exact name are ever deleted, and the newest dump is always kept. Change this with `-KeepDaily` and `-KeepWeekly`.
 - **Failure visibility:**
-  - `last_backup.json` and `last_restore.json` in that folder;
+  - `last_backup.json`, `last_files.json` and `last_restore.json` in that folder. The file copy has its own result: when it fails, a database backup that worked stays "ok";
   - the exit code, which shows in Task Scheduler's "Last Run Result" (0 means all ok);
   - `/admin/ops`, which shows a Backups card (`GET /admin/ops/overview` `health.backups`). A backup older than 26 hours, or a restore test older than 8 days, shows as stale. A recorded failure shows as failed.
 - **Secrets:** the database URLs are read from the user environment variables `CIP_BACKUP_DATABASE_URL` (the database to back up) and `CIP_RESTORE_SMOKE_URL` (a disposable database, never `cip`; the nightly script refuses any target whose database name does not contain `restore`, `smoke`, `scratch` or `disposable`, and always refuses `cip`, `cip_test`, `postgres` and the backed-up database), so no password is written into the task.
@@ -113,6 +114,53 @@ One-time operator setup (Warren; not done by agents):
 ```
 
 If the API does not run as the same Windows user, set `CIP_OPS_STATE_DIR` to the folder holding `always-on\` and `backups\`, so `/admin/ops` can read the status files.
+
+## The settings and the uploaded files (30 Dec 2026)
+
+The settings of the app and the uploaded files are not in the database and not in git. They are in
+`apps\api\storage\uploads` of the main folder: `tenant_profiles\default.json` holds what the Settings
+screen saves, the rest are the uploaded files (10,313 files, 3.1 GB on 30 Dec 2026). **That folder is live
+data. Never copy a test folder over it.**
+
+| Copy | Where, in `%LOCALAPPDATA%\CIP\backups` | Kept |
+|---|---|---|
+| Settings, every night | `settings\settings_YYYYMMDD_HHMMSS\` | as many days as the dumps: 14 daily and 8 weekly |
+| Settings, before every save | beside the live file: `default.json.previous_YYYYMMDD_HHMMSS_ffffff` | the last 20 that differ |
+| Uploaded files, new and changed ones, every night | `uploads\...`, the same folders as the original | always, also when the original is gone |
+| The older copy of a file that changed | `uploads_replaced\<date of the run>\...` | always |
+
+Each copy is compared with its original before it gets its name. A file that cannot be copied (locked, for
+example) does not stop the others; the run is then recorded as failed, with the number of files and the
+first one. The copies are on the same disk as the originals: they help after a mistake, not after a lost disk.
+
+**Put the settings back.** Look before you copy, and keep what is there now:
+
+```powershell
+$live = 'C:\Users\warren_eliason\channel-intelligence-platform\apps\api\storage\uploads\tenant_profiles'
+Get-ChildItem $live                                             # the live file and the versions before each save
+Get-ChildItem "$env:LOCALAPPDATA\CIP\backups\settings"          # one folder for each night
+$from = '<the version you want, with its full path>'
+Compare-Object (Get-Content "$live\default.json") (Get-Content $from)      # what would change
+Copy-Item "$live\default.json" "$live\default.json.before_restore"        # keep what is there now
+Copy-Item $from "$live\default.json"
+```
+
+The app reads the file again on every request, so no restart is needed. Check the Settings screen afterwards.
+
+**Put uploaded files back.** This only adds what is missing and never replaces a file that exists:
+
+```powershell
+$from = "$env:LOCALAPPDATA\CIP\backups\uploads"
+$to = 'C:\Users\warren_eliason\channel-intelligence-platform\apps\api\storage\uploads'
+robocopy $from $to /E /XC /XN /XO /L     # shows what it would copy; run it again without /L to copy
+```
+
+For one file that was overwritten, take the copy from `uploads_replaced\<date>` and copy it by hand.
+
+**Tests and test servers cannot change the live settings.** A server on a test database, or one that runs the
+code of another checkout, refuses to save them. The API tests refuse every change to a settings folder of a
+checkout, whatever Python call makes it (`tests/test_live_settings_guard.py`). A copy command typed in a shell
+is not stopped by this.
 
 ## Full restore (destructive — explicit only)
 
@@ -133,9 +181,10 @@ If the API does not run as the same Windows user, set `CIP_OPS_STATE_DIR` to the
 - Pester, in Windows PowerShell 5.1 (`powershell.exe`), the shell of the task:
   `Invoke-Pester .\scripts\ops\nightly_backup_cip.Tests.ps1`,
   `Invoke-Pester .\scripts\ops\restore_cip_smoke.Tests.ps1` and
-  `Invoke-Pester .\scripts\ops\nightly_backup_run.Tests.ps1`. The last one runs the whole nightly script
-  in windows of 80 and 120 characters with stand-ins for the PostgreSQL programs. 30 Dec 2026: 53, 33
-  and 17 passed. The added restore tests mock
+  `Invoke-Pester .\scripts\ops\nightly_backup_run.Tests.ps1`, and for the files
+  `Invoke-Pester .\scripts\ops\backup_files.Tests.ps1`. `nightly_backup_run` runs the whole nightly script
+  in windows of 80 and 120 characters with stand-ins for the PostgreSQL programs. 30 Dec 2026: 53, 33,
+  22 and 11 passed. The added restore tests mock
   native commands and filesystem probes; they exercise identity mismatches and failures at
   every native step without restoring anything.
 - Pytest: `tests/unit/test_ops_health.py` covers missing, pending, untracked and stale/future

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 # Local dev uses database ``cip``; Supabase-hosted CIP uses ``postgres``.
 CIP_APPLICATION_DATABASE_NAMES: frozenset[str] = frozenset({"cip", "postgres"})
 
@@ -13,6 +15,14 @@ CIP_DISPOSABLE_DATABASE_NAMES: frozenset[str] = frozenset(
         "cip_alembic_smoke",
     }
 )
+
+
+_DISPOSABLE_NAME = re.compile(r"test|smoke|restore|scratch|disposable|rehearsal", re.IGNORECASE)
+
+
+def is_disposable_database(dbname: str | None) -> bool:
+    """True for a test database or a copy: a process on it must never change live files."""
+    return bool(_DISPOSABLE_NAME.search(str(dbname or "")))
 
 
 def is_cip_application_database(dbname: str | None) -> bool:

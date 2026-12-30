@@ -1106,12 +1106,56 @@ def load_tenant_profile_overrides(tenant_id: str = "default") -> dict[str, Any]:
     return out
 
 
+#: The settings folder of a checkout. In the main folder it is live data: not in git, one file per tenant.
+_CHECKOUT_SETTINGS = ("apps", "api", "storage", "uploads", "tenant_profiles")
+#: How many earlier versions of a settings file stay beside it.
+PREVIOUS_VERSIONS_KEPT = 20
+
+
+def _refuse_foreign_settings(folder: Path) -> None:
+    """A process on a test database, or one that runs the code of another checkout, never changes the
+    settings of a checkout. On 30 Dec 2026 a test copy replaced the live settings."""
+    from sqlalchemy.engine import make_url
+
+    from app.core.config import get_settings
+    from app.services.imports.cip_db_identity import is_disposable_database
+
+    folder = folder.resolve()
+    if tuple(part.lower() for part in folder.parts[-5:]) != _CHECKOUT_SETTINGS:
+        return
+    settings = get_settings()
+    for url in (settings.database_url, settings.database_url_sync):
+        name = make_url(url).database
+        if is_disposable_database(name):
+            raise ValueError(
+                f"This server runs on the test database {name} and does not change the settings in {folder}. "
+                "Set LOCAL_STORAGE_PATH to a folder of its own."
+            )
+    if folder.parents[2] != Path(__file__).resolve().parents[2]:
+        raise ValueError(f"The settings in {folder} belong to another copy of the code and are not changed here.")
+
+
+def _keep_previous_version(path: Path, new_text: str) -> None:
+    """Copy the file beside itself before it is replaced. The newest ``PREVIOUS_VERSIONS_KEPT`` stay."""
+    if not path.exists():
+        return
+    old = path.read_bytes()
+    if old == new_text.encode("utf-8"):
+        return
+    prefix = f"{path.name}.previous_"  # does not end in .json, so it is never read as a tenant
+    path.with_name(f"{prefix}{datetime.now():%Y%m%d_%H%M%S_%f}").write_bytes(old)
+    kept = sorted(p for p in path.parent.iterdir() if p.name.startswith(prefix))
+    for extra in kept[:-PREVIOUS_VERSIONS_KEPT]:
+        extra.unlink()
+
+
 def save_tenant_profile_overrides(tenant_id: str, overrides: dict[str, object]) -> dict[str, Any]:
     """Validate + persist overrides to ``{local_storage_path}/tenant_profiles/{tenant_id}.json``.
 
     Keys omitted from ``overrides`` are kept from the existing file (merge) so a
     semantic-overlay save cannot wipe commercial policy. Empty/None values clear
     that key. Unknown keys are dropped. Invalid values raise ``ValueError`` (400).
+    The version before the save stays beside the file (the last ``PREVIOUS_VERSIONS_KEPT``).
     """
     existing = load_tenant_profile_overrides(tenant_id)
     clean: dict[str, Any] = {}
@@ -1307,7 +1351,10 @@ def save_tenant_profile_overrides(tenant_id: str, overrides: dict[str, object]) 
             )
         clean[key] = val
     path = _tenant_profile_override_path(tenant_id)
-    path.write_text(json.dumps(clean, indent=2, sort_keys=True), encoding="utf-8")
+    text = json.dumps(clean, indent=2, sort_keys=True)
+    _refuse_foreign_settings(path.parent)
+    _keep_previous_version(path, text)
+    path.write_text(text, encoding="utf-8", newline="\n")
     from app.query.cache import clear_query_cache
     from app.semantics.registry import clear_catalog_cache
 

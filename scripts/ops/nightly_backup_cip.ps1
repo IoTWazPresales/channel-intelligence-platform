@@ -11,7 +11,10 @@
 #   .\scripts\ops\nightly_backup_cip.ps1 -NoRestore            # never restore on this run
 #   .\scripts\ops\nightly_backup_cip.ps1 -PlanOnly             # print what would run and be pruned
 #
-# Visible results: <OutDir>\last_backup.json and <OutDir>\last_restore.json (read by GET /ops/overview),
+# After the dump, whether it worked or not, backup_files.ps1 copies the settings and the uploaded files.
+# Its result is separate: a failed file copy does not make a good database backup a failed one.
+#
+# Visible results: <OutDir>\last_backup.json, last_files.json and last_restore.json (read by GET /ops/overview),
 # <OutDir>\nightly_backup.log, and the exit code (Task Scheduler "Last Run Result"): 0 = all ok.
 param(
     [string]$DatabaseUrlEnv = 'CIP_BACKUP_DATABASE_URL',
@@ -19,6 +22,8 @@ param(
     [string]$SourceDatabase = 'cip',
     [string]$RestoreTargetUrlEnv = 'CIP_RESTORE_SMOKE_URL',
     [string]$OutDir = (Join-Path $env:LOCALAPPDATA 'CIP\backups'),
+    # The folder with the live settings and the uploaded files. Only read.
+    [string]$StorageDir = (Join-Path $PSScriptRoot '..\..\apps\api\storage\uploads'),
     [int]$KeepDaily = 14,
     [int]$KeepWeekly = 8,
     [int]$RestoreEveryDays = 7,
@@ -35,6 +40,7 @@ New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 $logFile = Join-Path $OutDir 'nightly_backup.log'
 $backupStatus = Join-Path $OutDir 'last_backup.json'
 $restoreStatus = Join-Path $OutDir 'last_restore.json'
+$filesStatus = Join-Path $OutDir 'last_files.json'
 
 function Write-Log {
     param([string]$Msg)
@@ -63,8 +69,9 @@ if ($PlanOnly) {
     $wouldDelete = Select-DumpsToDelete -Names $existing -KeepDaily $KeepDaily -KeepWeekly $KeepWeekly
     Write-Host "  2. retention: keep $KeepDaily daily + $KeepWeekly weekly; of $($existing.Count) dumps now, would delete $(@($wouldDelete).Count): $(@($wouldDelete) -join ', ')"
     Write-Host "     the dump starts only when free disk space covers the newest dump plus $FreeSpaceMarginGB GB"
+    Write-Host "  3. settings and uploaded files from $StorageDir (exists: $(Test-Path -LiteralPath $StorageDir)): a dated copy of the settings, and every new or changed file"
     $due = Test-RestoreDue (Read-Json $restoreStatus) (Get-Date) $RestoreEveryDays
-    Write-Host "  3. disposable restore due: $due (every $RestoreEveryDays days; target from `$env:$RestoreTargetUrlEnv, set: $([bool][Environment]::GetEnvironmentVariable($RestoreTargetUrlEnv)))"
+    Write-Host "  4. disposable restore due: $due (every $RestoreEveryDays days; target from `$env:$RestoreTargetUrlEnv, set: $([bool][Environment]::GetEnvironmentVariable($RestoreTargetUrlEnv)))"
     exit 0
 }
 
@@ -116,6 +123,27 @@ try {
         $record.path = "$($record.path).unverified"
     }
 }
+
+$files = [ordered]@{ result = 'failed'; started = (Get-Date).ToString('s'); finished = $null; settings = $null; uploads = $null; error = $null }
+try {
+    Write-Log 'file copy start'
+    $fout = & (Join-Path $PSScriptRoot 'backup_files.ps1') -StorageDir $StorageDir -OutDir $OutDir -KeepDaily $KeepDaily -KeepWeekly $KeepWeekly -FreeSpaceMarginGB $FreeSpaceMarginGB
+    $copied = Get-ScriptResult -Output $fout -Kind 'cip-files'
+    if (-not $copied) { throw 'backup_files.ps1 did not report a result' }
+    $files.settings = $copied.Settings; $files.uploads = $copied.Uploads
+    $problems = @()
+    if ($copied.Settings.result -ne 'ok') { $problems += "Settings: $($copied.Settings.error)" }
+    if ($copied.Uploads.result -ne 'ok') { $problems += "Uploaded files: $($copied.Uploads.error)" }
+    if ($problems.Count) { throw ($problems -join ' ') }
+    $files.result = 'ok'
+    Write-Log "file copy ok settings=$($copied.Settings.path) uploads new=$($copied.Uploads.new) replaced=$($copied.Uploads.replaced) of $($copied.Uploads.files)"
+} catch {
+    $files.error = Hide-Password "$_"
+    $exitCode = 1
+    Write-Log "FILE COPY FAILED: $_"
+}
+$files.finished = (Get-Date).ToString('s')
+Write-Json $filesStatus $files
 
 if ($record.result -eq 'ok' -and -not $NoRestore) {
     $last = Read-Json $restoreStatus
