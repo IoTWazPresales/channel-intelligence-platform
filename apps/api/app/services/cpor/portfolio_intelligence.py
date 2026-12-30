@@ -2,7 +2,8 @@
 
 Compute and aggregate in USD; ZAR is summed from each line's own totals (per-case FX).
 Voided / zero-estimate lines excluded (same rule as pivot). Support below zero counts as zero, and the
-units of such a line stay in the averages, as those of a line made in CIP with support 0 do.
+units of such a line stay in the averages, as those of a line made in CIP with support 0 do. The units of a
+line whose support is not known are left out of support per unit sold.
 Claim rate (A2-03) is intentionally absent — see COMMERCIAL_SEMANTICS non-computable register.
 """
 
@@ -108,6 +109,8 @@ def build_portfolio_intelligence(
             "support_zar": 0.0,
             "estimate_qty": 0.0,
             "result_qty": 0.0,
+            "sold_usd": 0.0,
+            "sold_zar": 0.0,
         }
     )
     by_bu: dict[str, dict[str, float]] = defaultdict(
@@ -116,6 +119,8 @@ def build_portfolio_intelligence(
             "support_zar": 0.0,
             "estimate_qty": 0.0,
             "result_qty": 0.0,
+            "sold_usd": 0.0,
+            "sold_zar": 0.0,
         }
     )
     by_promo: dict[str, dict[str, float]] = defaultdict(
@@ -124,6 +129,8 @@ def build_portfolio_intelligence(
             "support_zar": 0.0,
             "estimate_qty": 0.0,
             "result_qty": 0.0,
+            "sold_usd": 0.0,
+            "sold_zar": 0.0,
         }
     )
 
@@ -131,12 +138,14 @@ def build_portfolio_intelligence(
     tot_zar = 0.0
     tot_est = 0.0
     tot_res = 0.0
+    tot_sold_usd = tot_sold_zar = 0.0  # units sold on lines whose support is known
     lines_included = 0
     lines_excluded_voided = 0
     claim_usd = 0.0
     claim_zar = 0.0
     claim_est = 0.0
     claim_res = 0.0
+    claim_sold_usd = claim_sold_zar = 0.0
     claim_lines = 0
 
     basis_by = load_evidence_basis_by_case(session, cases)
@@ -166,16 +175,23 @@ def build_portfolio_intelligence(
             zar_v = float(zar) if zar is not None else 0.0
             res = float(line.result_qty) if line.result_qty is not None else 0.0
 
+            sold_usd = res if usd is not None else 0.0
+            sold_zar = res if zar is not None else 0.0
+
             tot_usd += usd_v
             tot_zar += zar_v
             tot_est += est
             tot_res += res
+            tot_sold_usd += sold_usd
+            tot_sold_zar += sold_zar
             lines_included += 1
             if is_claim:
                 claim_usd += usd_v
                 claim_zar += zar_v
                 claim_est += est
                 claim_res += res
+                claim_sold_usd += sold_usd
+                claim_sold_zar += sold_zar
                 claim_lines += 1
 
             line_bu = bu_by_product.get(int(line.product_id), "(unassigned)") if line.product_id else "(unassigned)"
@@ -185,21 +201,23 @@ def build_portfolio_intelligence(
                 bucket["support_zar"] += zar_v
                 bucket["estimate_qty"] += est
                 bucket["result_qty"] += res
+                bucket["sold_usd"] += sold_usd
+                bucket["sold_zar"] += sold_zar
 
     delivery_rate = (tot_res / tot_est) if tot_est > 0 else None
-    support_per_unit_usd = (tot_usd / tot_res) if tot_res > 0 else None
-    support_per_unit_zar = (tot_zar / tot_res) if tot_res > 0 else None
+    support_per_unit_usd = (tot_usd / tot_sold_usd) if tot_sold_usd > 0 else None
+    support_per_unit_zar = (tot_zar / tot_sold_zar) if tot_sold_zar > 0 else None
 
     def _rate(bucket: dict[str, float]) -> float | None:
         e = bucket["estimate_qty"]
         return (bucket["result_qty"] / e) if e > 0 else None
 
     def _spu_usd(bucket: dict[str, float]) -> float | None:
-        r = bucket["result_qty"]
+        r = bucket["sold_usd"]
         return (bucket["support_usd"] / r) if r > 0 else None
 
     def _spu_zar(bucket: dict[str, float]) -> float | None:
-        r = bucket["result_qty"]
+        r = bucket["sold_zar"]
         return (bucket["support_zar"] / r) if r > 0 else None
 
     customers_out = []
@@ -257,8 +275,8 @@ def build_portfolio_intelligence(
     incremental = build_portfolio_incremental_summary(session) if include_incremental and not scoped else None
 
     claim_delivery = (claim_res / claim_est) if claim_est > 0 else None
-    claim_spu_usd = (claim_usd / claim_res) if claim_res > 0 else None
-    claim_spu_zar = (claim_zar / claim_res) if claim_res > 0 else None
+    claim_spu_usd = (claim_usd / claim_sold_usd) if claim_sold_usd > 0 else None
+    claim_spu_zar = (claim_zar / claim_sold_zar) if claim_sold_zar > 0 else None
 
     return {
         "currency_compute": "USD",

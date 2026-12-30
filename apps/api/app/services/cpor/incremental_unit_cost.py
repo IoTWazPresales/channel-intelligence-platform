@@ -2,7 +2,8 @@
 
 Formula (when baseline PASS):
   cost_per_incremental_unit_usd = support_usd / max(0, result_qty − baseline_qty)
-Support below zero counts as zero (``pivot.py``); the units of that line stay in the lift.
+Support below zero counts as zero (``pivot.py``); the units of that line stay in the lift. A line below
+zero without a cost is not known: it is left out, with its units and its baseline.
 
 Never invent lift: weak/insufficient baseline → null metric + FLAG status.
 A2-06 (support ÷ result_qty) remains a separate metric.
@@ -21,7 +22,7 @@ from app.models.fact_customer_sellthrough import FactCustomerSellthrough
 from app.services.commercial_tenant_profile import claims_back_negative_support, incremental_baseline_config
 from app.services.cpor.case_customers import line_customer_id
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
-from app.services.cpor.pivot import counted_support
+from app.services.cpor.pivot import counted_support, no_support_due, support_unknown
 
 
 def _case_window_days(case: CporCase) -> int:
@@ -124,6 +125,7 @@ def evaluate_case_incremental_cost(
         session.scalars(select(CporCaseLine).where(CporCaseLine.case_id == int(case.id))).all()
     )
     claims_back = claims_back_negative_support(getattr(case, "tenant_id", None))
+    every, lines = lines, [ln for ln in lines if not support_unknown(ln, claims_back=claims_back)]
     support_usd, support_zar = (
         sum(float(counted_support(ln, name, claims_back=claims_back) or 0) for ln in lines)
         for name in ("ttl_support_usd", "ttl_support")
@@ -153,8 +155,12 @@ def evaluate_case_incremental_cost(
         out["message"] = "Case has no customer_id — cannot match sell-through baseline."
         return out
 
-    if not lines:
+    if not every:
         out["message"] = "Case has no lines."
+        return out
+
+    if not lines:
+        out.update(support_usd=None, support_zar=None, message="The cost is missing on every line, so the support is not known.")
         return out
 
     # Only lines with product_id contribute to baseline; others FLAG in factors.
@@ -206,7 +212,9 @@ def evaluate_case_incremental_cost(
 
     out["baseline_status"] = "ok"
     out["cost_per_incremental_unit_usd"] = support_usd / lift if lift else None
-    out["cost_per_incremental_unit_zar"] = support_zar / lift if lift and support_zar else None
+    # Zero because no support is due is a cost of 0. A stored zero stays empty here, as it was.
+    zero_is_known = any(no_support_due(ln, claims_back=claims_back) for ln in lines)
+    out["cost_per_incremental_unit_zar"] = support_zar / lift if lift and (support_zar or zero_is_known) else None
     out["message"] = (
         f"Lift {lift:.2f} units over baseline {total_baseline:.2f} "
         f"(method={method}, lookback={lookback}d, obs={obs_total})."

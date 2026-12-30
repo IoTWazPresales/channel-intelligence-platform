@@ -22,7 +22,7 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from app.query.cache import DEFAULT_TTL_SECONDS
+from app.query.cache import DEFAULT_TTL_SECONDS, _tenant_rules
 from app.services.brief_swr_cache import StaleWhileRevalidate
 
 # No stale serving: the same freshness the query result cache already promises.
@@ -63,7 +63,7 @@ def request_scope_key() -> tuple[Any, ...]:
 
 def _key(namespace: str, args: dict[str, Any], tenant_id: str) -> str:
     raw = json.dumps(
-        {"ns": namespace, "tenant_id": tenant_id, "args": args, "scope": _scope()},
+        {"ns": namespace, "tenant_id": tenant_id, "args": args, "scope": _scope(), "rules": _tenant_rules(tenant_id)},
         sort_keys=True,
         separators=(",", ":"),
         default=str,

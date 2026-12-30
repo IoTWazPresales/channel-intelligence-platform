@@ -77,6 +77,11 @@ def no_support_due(line: Any, *, claims_back: bool) -> bool:
     return not claims_back and not cost_missing(line) and _below_zero(line)
 
 
+def support_unknown(line: Any, *, claims_back: bool) -> bool:
+    """Below zero without a cost: nobody can say what is owed. An average leaves the line and its units out."""
+    return not claims_back and cost_missing(line) and _below_zero(line)
+
+
 def counted_support(line: Any, figure: str, *, claims_back: bool) -> Any:
     """What ``figure`` (one of ``SUPPORT_FIGURES``) of this line counts for: the stored value itself, or 0.
     None is not known."""
@@ -137,6 +142,15 @@ def counted_support_sql(line: Any, figure: str, *, tenant: Any = None) -> Column
         (no_support_due_sql(line, tenant=tenant), 0),
         (no_support_due_sql(line, tenant=tenant, cost_known=False), null()),
         else_=_column(line, figure),
+    )
+
+
+def whole_case_no_support_due_sql() -> ColumnElement[bool]:
+    """A ``CporCase`` that has lines, each with no support due. Nothing is owed on it, so no decision,
+    rate or payment waits for money. Its status stays what it is."""
+    line = select(CporCaseLine.id).where(CporCaseLine.case_id == CporCase.id).correlate(CporCase)
+    return and_(
+        line.exists(), ~line.where(~no_support_due_sql(CporCaseLine, tenant=CporCase.tenant_id)).exists()
     )
 
 

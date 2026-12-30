@@ -10,6 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 from app.db.session_sync import SessionLocal
+from app.query import shared_reads
+from app.query.cache import cache_key, cache_key_v2
 from app.services import commercial_tenant_profile as profile
 from app.services.cpor.pivot import (
     SUPPORT_FIGURES,
@@ -198,3 +200,19 @@ def test_sql_and_python_give_the_same_answer_row_by_row(claiming):
         assert sql["none_due"] is no_support_due(line, claims_back=back), (tenant, vars(line))
         seen.add((back, sql["none_due"]))
     assert (False, True) in seen and bool(claiming) == ((True, False) in seen)
+
+
+def test_a_cached_figure_of_the_other_setting_is_never_served():
+    """The query store is shared between processes; clearing it here would not clear it there."""
+    v1 = lambda: cache_key(tenant_id="acme", metric="m", grains=[], filters={}, catalog_version=1)  # noqa: E731
+    v2 = lambda: cache_key_v2(tenant_id="acme", request={"measures": ["m"]}, catalog_version="1")  # noqa: E731
+    shared = lambda: shared_reads._key("portfolio", {}, "acme")  # noqa: E731
+    off = [key() for key in (v1, v2, shared)]
+    store = dict.fromkeys(off, "figure without the setting")
+    profile.save_tenant_profile_overrides("acme", {"claim_back_negative_support": "on"})
+    on = [key() for key in (v1, v2, shared)]
+    assert [store.get(key) for key in on] == [None, None, None]
+    profile.save_tenant_profile_overrides("other", {"claim_back_negative_support": "on"})
+    assert [key() for key in (v1, v2, shared)] == on  # another tenant's setting is not in this key
+    profile.save_tenant_profile_overrides("acme", {"claim_back_negative_support": "off"})
+    assert [key() for key in (v1, v2, shared)] == off

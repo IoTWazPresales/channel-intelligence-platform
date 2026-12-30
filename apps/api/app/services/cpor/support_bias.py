@@ -325,12 +325,27 @@ def build_support_bias(
                 )
                 continue
 
+            if usd is None:
+                # Not known is not zero: the line is left out of both sides, like one without a reserve.
+                case_flags.add("support_not_known")
+                sku_m = prod_meta.get(int(line.product_id), (None, None))
+                line_details.append(
+                    {
+                        "line_id": int(line.id),
+                        "product_id": int(line.product_id),
+                        "product_sku": sku_m[0],
+                        "planned_usd": plan["planned_usd"],
+                        "actual_usd": None,
+                        "flags": [*plan["flags"], "support_not_known"],
+                    }
+                )
+                continue
+
             planned += float(plan["planned_usd"] or 0.0)
             planned_lines += 1
             case_planned_ok = True
             any_planned = True
-            if usd is not None:
-                actual += float(usd)
+            actual += float(usd)
             sku_m = prod_meta.get(int(line.product_id), (None, None))
             line_details.append(
                 {
@@ -338,7 +353,7 @@ def build_support_bias(
                     "product_id": int(line.product_id),
                     "product_sku": sku_m[0],
                     "planned_usd": plan["planned_usd"],
-                    "actual_usd": float(usd) if usd is not None else None,
+                    "actual_usd": float(usd),
                     "flags": plan["flags"],
                 }
             )

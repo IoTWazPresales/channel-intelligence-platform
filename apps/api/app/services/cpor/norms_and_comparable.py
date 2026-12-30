@@ -39,6 +39,7 @@ from app.services.cpor.pivot import (
     counted_support,
     counted_ttl_support_usd,
     is_voided_line,
+    support_unknown,
 )
 
 _Q_RE = re.compile(r"^(?:20)?(\d{2})Q([1-4])$", re.IGNORECASE)
@@ -199,6 +200,8 @@ def build_support_norms(
             )
             if not q_label:
                 continue
+            if support_unknown(line, claims_back=claims_back):
+                continue  # not zero: it would lower the customer's average
             all_quarters.add(q_label)
             usd = counted_ttl_support_usd(line, claims_back=claims_back)
             local = counted_support(line, "ttl_support", claims_back=claims_back)

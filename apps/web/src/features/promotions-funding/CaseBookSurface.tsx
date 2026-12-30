@@ -32,7 +32,7 @@ import { formatDualMoneyLine } from '@/features/cpor/fxDisplay';
 import { invalidateClashSummary } from '@/features/promotions-funding/calendarClashKeys';
 import { CaseCustomerCell } from '@/features/promotions-funding/CaseLineExtras';
 import { fmtCompact, fmtInt } from '@/features/promotions-funding/format';
-import { caseSupportNote } from '@/features/promotions-funding/noSupportDue';
+import { caseSupportNote, NO_SUPPORT_DUE, nothingDue } from '@/features/promotions-funding/noSupportDue';
 import { NotedAmount } from '@/features/promotions-funding/NotedAmount';
 import { PaymentEvidenceOverlayPanel } from '@/features/promotions-funding/PaymentEvidenceOverlay';
 import { PortfolioReadPanel } from '@/features/promotions-funding/PortfolioReadPanel';
@@ -78,7 +78,7 @@ type SettlementBook = {
   evidence_basis_note?: string;
 };
 
-type BookFilter = 'proposed' | 'ended' | 'settled' | 'blocked' | 'draft' | null;
+type BookFilter = 'proposed' | 'ended' | 'settled' | 'blocked' | 'draft' | 'no_support_due' | null;
 
 type FxBackfillSuggestion = {
   case_id: number;
@@ -156,6 +156,9 @@ function outstandingAxisTitle(ccy: string | null): string {
   }
 }
 
+/** The Case book filter for open cases with a line that has no support due. */
+const NO_SUPPORT_FILTER = 'no_support_due';
+
 const BELOW_ZERO =
   'Outstanding is below zero: more was paid than is owed, or a return or support below zero that is claimed back lowers the case. It is not a missing exchange rate.';
 
@@ -172,6 +175,7 @@ export function CaseBookSurface() {
       : statusParam === 'proposed' ||
           statusParam === 'ended' ||
           statusParam === 'settled' ||
+          statusParam === NO_SUPPORT_FILTER ||
           statusParam === 'draft'
         ? statusParam
         : null;
@@ -222,7 +226,8 @@ export function CaseBookSurface() {
   });
 
   const counts = data?.status_counts ?? {};
-  const proposedN = counts.proposed ?? 0;
+  // A proposed case where no line has support due waits for nobody; it is under "No support due".
+  const proposedN = (counts.proposed ?? 0) - (data?.no_support_due_counts?.proposed ?? 0);
   const ccy = (book?.currency_code ?? '').trim() || null;
   const allItems = data?.items ?? [];
   const fxBlockedRows = allItems.filter(isFxBlocked);
@@ -236,7 +241,7 @@ export function CaseBookSurface() {
   const rateNoModeRows = allItems.filter(
     (r) => Boolean(r.settle_readiness?.fx_declared) && r.settle_readiness?.fx_mode_declared === false,
   );
-  const missingRateRows = allItems.filter((r) => r.settle_readiness?.fx_declared === false);
+  const missingRateRows = allItems.filter((r) => r.settle_readiness?.fx_declared === false && !nothingDue(r));
 
   const scopedItems = hasGridScope ? (scopedPage?.items ?? []) : allItems;
   const rows = useMemo(() => {
@@ -245,6 +250,10 @@ export function CaseBookSurface() {
       next = next.filter(
         (r) => isFxBlocked(r) && isOpenBookStatus(r.status) && (Number(r.outstanding_amount) || 0) > 0,
       );
+    } else if (filter === NO_SUPPORT_FILTER) {
+      next = next.filter((r) => isOpenBookStatus(r.status) && (r.no_support_due_lines ?? 0) > 0);
+    } else if (filter === 'proposed') {
+      next = next.filter((r) => r.status === filter && !nothingDue(r));
     } else if (filter) {
       next = next.filter((r) => r.status === filter);
     }
@@ -436,6 +445,7 @@ export function CaseBookSurface() {
       ['proposed', 'Awaiting approval', proposedN, 'warning'],
       ['ended', 'Ended', counts.ended ?? 0, 'default'],
       ['blocked', 'FX blocked', fxBlockedPositive.length, 'danger'],
+      [NO_SUPPORT_FILTER, NO_SUPPORT_DUE, noSupportDue.length, 'default'],
       ['settled', 'Settled', counts.settled ?? 0, 'success'],
       ['draft', 'Draft', counts.draft ?? 0, 'default'],
     ] as const
@@ -754,16 +764,6 @@ export function CaseBookSurface() {
                   }`}
                 />
               ))}
-            {noSupportDue.map((c) => (
-              <PanelRow
-                key={`none-due-${c.id}`}
-                severity="info"
-                primary={`${c.case_code} · ${c.customer_name}`}
-                secondary={`${caseSupportNote(c, c.currency_code ?? ccy)}. The cost is already lower than the promotion price needs, so this part counts as 0 and nothing waits on it.`}
-                figure={fmtCompact(c.owed_amount, c.currency_code ?? ccy)}
-                onClick={() => setParams({ case: String(c.id) })}
-              />
-            ))}
             {belowZero.map((c) => (
               <PanelRow
                 key={`below-${c.id}`}
@@ -784,7 +784,7 @@ export function CaseBookSurface() {
                 onClick={() => setParams({ case: String(c.id) })}
               />
             ))}
-            {!fxBlockedPositive.length && !noSupportDue.length && !belowZero.length ? (
+            {!fxBlockedPositive.length && !belowZero.length ? (
               <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 1 }}>
                 No FX-blocked cases in this page.
               </Typography>
@@ -792,6 +792,26 @@ export function CaseBookSurface() {
           </Stack>
         </Panel>
       </Box>
+
+      {noSupportDue.length ? (
+        <Panel
+          title={`${NO_SUPPORT_DUE} · ${noSupportDue.length}`}
+          subtitle="The cost is already lower than the promotion price needs. This part counts as 0, so it leaves nothing outstanding."
+        >
+          <Stack spacing={0} data-testid="case-book-no-support-due">
+            {noSupportDue.map((c) => (
+              <PanelRow
+                key={c.id}
+                severity="info"
+                primary={`${c.case_code} · ${c.customer_name}`}
+                secondary={caseSupportNote(c, c.currency_code ?? ccy)}
+                figure={fmtCompact(c.owed_amount, c.currency_code ?? ccy)}
+                onClick={() => setParams({ case: String(c.id) })}
+              />
+            ))}
+          </Stack>
+        </Panel>
+      ) : null}
 
       <PortfolioReadPanel currencyCode={ccy} />
 

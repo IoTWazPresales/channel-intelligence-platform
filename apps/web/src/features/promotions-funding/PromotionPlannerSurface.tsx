@@ -363,7 +363,8 @@ function PlannerList({
   const planningN = countPlanning(counts);
   const bookN = Object.values(counts).reduce((n, v) => n + (Number(v) || 0), 0);
 
-  const awaitingN = awaitingCounts?.total_current ?? null;
+  const awaitingNothingDue = awaitingCounts?.no_support_due_current ?? 0;
+  const awaitingN = awaitingCounts ? awaitingCounts.total_current - awaitingNothingDue : null;
   const startingN = startingCounts?.total_current ?? null;
   // A figure is only a figure once its request succeeded: loading and failed requests never read as zero.
   const figureState = (loading: boolean, failed: boolean): 'loading' | 'empty' | 'ready' =>
@@ -721,7 +722,11 @@ function PlannerList({
             state={awaitingState}
             stateNote={awaitingError ? 'Could not be loaded. Click to retry.' : undefined}
             severity={awaitingState === 'ready' && (awaitingN ?? 0) > 0 ? 'warn' : 'neutral'}
-            caption="Proposed cases waiting for a decision; replaced cases left out"
+            caption={
+              awaitingNothingDue
+                ? `${fmtInt(awaitingNothingDue)} more with no support due; replaced cases left out`
+                : 'Proposed cases waiting for a decision; replaced cases left out'
+            }
             onClick={awaitingError ? () => void refetchAwaiting() : () => setParam('stage', 'proposed')}
           />
           <HeadlineFigure

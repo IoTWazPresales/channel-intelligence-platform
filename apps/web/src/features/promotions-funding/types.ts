@@ -73,6 +73,8 @@ export type CporCasesPage = {
   page: number;
   page_size: number;
   status_counts?: Record<string, number>;
+  /** Part of `status_counts`: cases where no line has support due. */
+  no_support_due_counts?: Record<string, number>;
   test_data_count?: number;
   review_queue_count?: number;
   evidence_basis_counts?: Partial<Record<'claim_evidenced' | 'source_attested' | 'none', number>>;

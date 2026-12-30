@@ -224,6 +224,12 @@ models:
         agg: sum
         column: result_qty
         additivity: additive
+      result_units_known_support:
+        label: Result units with known support (window start in period)
+        unit: units
+        agg: sum
+        rule: cpor_line_units_with_known_support
+        additivity: additive
       support_usd:
         label: Support USD (window start in period)
         unit: usd
@@ -419,7 +425,7 @@ calculated:
   cst_sellthrough.units_running_total: {kind: running_total, inputs: [cst_sellthrough.units], label: "Sell-through units, running total", unit: units}
   cst_sellthrough.units_share: {kind: share_of_total, inputs: [cst_sellthrough.units], label: "Sell-through units, share of the filtered total", unit: ratio}
   cpor.delivery_rate: {kind: ratio, inputs: [cpor.result_units, cpor.estimate_units], label: "Delivery rate (window start in period)", unit: ratio}
-  cpor.support_per_unit_usd: {kind: ratio, inputs: [cpor.support_usd, cpor.result_units], label: "Support USD per unit sold (window start in period)", unit: usd_per_unit}
+  cpor.support_per_unit_usd: {kind: ratio, inputs: [cpor.support_usd, cpor.result_units_known_support], label: "Support USD per unit sold (window start in period)", unit: usd_per_unit}
   # Sell-through overview weeks_of_cover: latest reported stock on or before period.to, divided by
   # that customer's own sell-through per week in the 4 weeks ending on that report (partial weeks
   # count by their overlapping days). Customers with no sales in those 4 weeks are left out of both

@@ -48,6 +48,14 @@ def _my_account_ids() -> list[int] | None:
     return sorted(ids)
 
 
+def _tenant_rules(tenant_id: str) -> dict[str, Any]:
+    """Tenant settings that change a figure. Part of every key: the store is shared between processes,
+    so clearing it in the process that saves a setting is not enough."""
+    from app.services.commercial_tenant_profile import claims_back_negative_support
+
+    return {"claim_back_negative_support": claims_back_negative_support(tenant_id)}
+
+
 def cache_key(
     *,
     tenant_id: str,
@@ -71,6 +79,7 @@ def cache_key(
         "product_lines": scope_csv(request_product_lines.get()),
         "role": request_role.get(),
         "my_account_ids": _my_account_ids(),
+        "tenant_rules": _tenant_rules(tenant_id),
     }
     raw = json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str)
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -89,6 +98,7 @@ def cache_key_v2(*, tenant_id: str, request: dict[str, Any], catalog_version: st
         "product_lines": scope_csv(request_product_lines.get()),
         "role": request_role.get(),
         "my_account_ids": _my_account_ids(),
+        "tenant_rules": _tenant_rules(tenant_id),
     }
     if calendar is not None:
         canonical["calendar"] = calendar

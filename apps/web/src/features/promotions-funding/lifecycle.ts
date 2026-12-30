@@ -43,9 +43,11 @@ export function countPlanning(counts: Record<string, number> | undefined): numbe
  * as each line counts (`noSupportDue.ts`).
  * Never mix payment-recon owed into this figure (I1).
  */
-export function supportFromLines(lines: Parameters<typeof lineSupport>[0][] | undefined): number {
+export function supportFromLines(lines: Parameters<typeof lineSupport>[0][] | undefined): number | null {
   if (!lines?.length) return 0;
-  return lines.reduce((n, l) => n + (Number(lineSupport(l)) || 0), 0);
+  const known = lines.map(lineSupport).filter((v): v is number => v != null);
+  // Not known is not zero.
+  return known.length ? known.reduce((n, v) => n + Number(v), 0) : null;
 }
 
 export function estimateQtyFromLines(lines: { estimate_qty?: number | null }[] | undefined): number {

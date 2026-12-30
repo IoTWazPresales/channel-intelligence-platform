@@ -45,6 +45,7 @@ KNOWN_RULES = frozenset({"cpor_portfolio_lines", "lineup_current_cases", "shipme
 KNOWN_MEASURE_RULES = frozenset({
     "cpor_line_support_usd",
     "cpor_line_support_zar",
+    "cpor_line_units_with_known_support",
     "shipment_open_quantity",
     "shipment_open_line",
 })

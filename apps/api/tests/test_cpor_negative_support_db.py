@@ -1,17 +1,19 @@
 """BACKLOG-307: support below zero never lowers what is owed, on every read of a case.
 
-cip_test only; every test rolls back. Only names that exist in the older code are imported here, so
-the same file shows what changed.
+cip_test only; every test rolls back.
 """
 
 # ruff: noqa: F811  (the imported ``env`` fixture is also a test argument)
 from __future__ import annotations
 
+import asyncio
+import inspect
 from datetime import date as D
 from io import BytesIO
 
 import pytest
 from app.api.v1.endpoints import cpor_cases as cases_api
+from app.core.tenant_scope import request_tenant_id
 from app.models.budget_ledger import BudgetLedgerEntry
 from app.models.cpor import CporCase, CporCaseLine
 from app.models.cpor_payment import CporPaymentEvidence
@@ -22,13 +24,17 @@ from app.services.cpor.case_customers import load_case_customers
 from app.services.cpor.case_margin import build_case_margin
 from app.services.cpor.customer_approval import public_summary
 from app.services.cpor.export_xlsx import build_cpor_case_workbook_bytes
+from app.services.cpor import incremental_unit_cost
+from app.services.cpor.incremental_unit_cost import evaluate_case_incremental_cost
 from app.services.cpor.norms_and_comparable import build_support_norms
 from app.services.cpor.payment_recon import load_payment_recon_by_case_id
 from app.services.cpor.pivot import build_case_pivot
 from app.services.cpor.portfolio_intelligence import build_portfolio_intelligence
-from app.services.cpor.recompute import recompute_case_line
+from app.services.cpor.promo_plan_builder import build_promo_plan_draft
+from app.services.cpor.recompute import RATE, changed_inputs, recompute_case, recompute_case_line
 from app.services.cpor.settlement import build_settlement_consolidation
 from app.services.cpor.support_bias import build_support_bias
+from app.services.lineup.budget_position import build_budget_position
 from openpyxl import load_workbook
 from sqlalchemy import select
 
@@ -65,6 +71,27 @@ def _load(env, *rows, status="ended"):
         _row(env, n, lifecycle_status=status, **{"resolved_product_id": env.products[n - 1], **over})
     _apply(env)
     return _case(env)
+
+
+def _only_case(env, case):
+    env.db.execute(CporCase.__table__.update().where(CporCase.id != case.id).values(intelligence_exclude=True))
+    env.db.commit()
+    env.db.expire_all()
+
+
+def _copy(env, case, *, end="-B", rows=None, **over):
+    """A second case with the same lines, or with these of them."""
+    other = CporCase(
+        **{c.name: getattr(case, c.name) for c in CporCase.__table__.columns if c.name not in ("id", "case_code")}
+        | {"case_code": env.code + end, **over}
+    )
+    env.db.add(other)
+    env.db.flush()
+    for line in rows if rows is not None else _lines(env):
+        kept = {c.name: getattr(line, c.name) for c in CporCaseLine.__table__.columns if c.name != "id"}
+        env.db.add(CporCaseLine(**kept | {"case_id": other.id}))
+    env.db.commit()
+    return other
 
 
 def _recon(env, case):
@@ -132,11 +159,24 @@ def test_a_case_with_only_such_lines_has_nothing_outstanding_and_keeps_its_statu
 
 
 def test_a_return_still_lowers_the_total(env):
+    """A return on a planned quantity. The readers in the next test leave out a planned quantity below zero."""
     case = _load(
         env, {}, {"result_qty": -2, "ttl_result": -200, "ttl_result_usd": -10, "estimate_qty": -1, "ttl_support": -100, "ttl_support_usd": -5}
     )
     assert _seen(env, case)["result"] == {600} and _recon(env, case)["owed_amount"] == 900
     assert _recon(env, case)["no_support_due_lines"] == 0
+
+
+def test_which_readers_leave_a_negative_planned_quantity_out(env):
+    """As before BACKLOG-307: what is owed counts it, the averages and the portfolio do not."""
+    case = _load(env, {}, {"estimate_qty": -1, "result_qty": None, "ttl_support": -100, "ttl_support_usd": -5, "ttl_result": None, "ttl_result_usd": None})
+    _only_case(env, case)
+    assert _recon(env, case)["owed_amount"] == 900
+    assert build_portfolio_intelligence(env.db)["totals"]["support_zar"] == 1000
+    (norm,) = build_support_norms(env.db, trailing_quarters=200)["by_customer"]
+    assert norm["absolute_support_zar_total"] == 1000
+    (shown,) = build_support_bias(env.db, case_id=case.id)["cases"]
+    assert len(shown["lines"]) == 1
 
 
 def test_a_missing_cost_is_not_zero_and_not_no_support_due(env):
@@ -197,16 +237,7 @@ def test_the_setting_brings_back_todays_counting(env):
 def test_two_tenants_each_with_its_own_setting(env):
     """The other tenant's case is a copy: same lines, other tenant."""
     ours = _load(env, {}, BELOW)
-    theirs = CporCase(
-        **{c.name: getattr(ours, c.name) for c in CporCase.__table__.columns if c.name not in ("id", "case_code", "tenant_id")},
-        case_code=env.code + "-B",
-        tenant_id="negative-support-test",
-    )
-    env.db.add(theirs)
-    env.db.flush()
-    for line in _lines(env):
-        env.db.add(CporCaseLine(**{c.name: getattr(line, c.name) for c in CporCaseLine.__table__.columns if c.name != "id"} | {"case_id": theirs.id}))
-    env.db.commit()
+    theirs = _copy(env, ours, tenant_id="negative-support-test")
     _claim_back("negative-support-test")
     env.db.expire_all()
     owed = {k: v["owed_amount"] for k, v in load_payment_recon_by_case_id(env.db, [ours, theirs]).items()}
@@ -216,6 +247,85 @@ def test_two_tenants_each_with_its_own_setting(env):
     every = env.db.scalars(select(CporCaseLine).where(CporCaseLine.case_id.in_(owed))).all()
     from_lines = load_case_customers(env.db, [ours, theirs], lines=every)
     assert {k: v[0]["ttl_support_zar"] for k, v in from_lines.items()} == owed
+
+
+class _Async:
+    """The test's transaction for code that awaits its session."""
+
+    def __init__(self, db):
+        self.db = db
+
+    async def execute(self, *args):
+        return self.db.execute(*args)
+
+    async def run_sync(self, fn):
+        return fn(self.db)
+
+
+def test_the_budget_reads_only_the_tenant_that_asks(env, monkeypatch):
+    """No tenant's setting or lines reach the figure of another one."""
+    monkeypatch.setattr(budget_ledger, "used_usd", lambda *a, **k: None)  # the case lines are the source then
+    ours = _load(env, {"pod_quarter": "2031Q3"}, {**BELOW, "pod_quarter": "2031Q3"})
+    _copy(env, ours, tenant_id="negative-support-test")
+    _claim_back("negative-support-test")
+    drawn = {}
+    for tenant in ("default", "negative-support-test"):
+        token = request_tenant_id.set(tenant)
+        try:
+            position = asyncio.run(
+                build_budget_position(_Async(env.db), period_label="2031Q3", auto_derive_from_lineup=False)
+            )
+            plan = build_promo_plan_draft(env.db, customer_id=env.customers[0], period_label="2031Q3", tenant_id=tenant)
+        finally:
+            request_tenant_id.reset(token)
+        money = position["tracks"]["money"]
+        drawn[tenant] = (
+            money["drawn_cpor_usd"], money["drawn_cpor_zar_display"], position["cpor_line_count"],
+            plan["budget_check"]["tracks"]["money"]["drawn_cpor_usd"],
+        )
+    assert drawn == {"default": (50, 1000, 2, 50), "negative-support-test": (25, 500, 2, 25)}
+
+
+# --- a case that owes nothing -------------------------------------------------------------------------
+
+
+def test_a_case_with_only_no_support_due_waits_for_nobody(env, monkeypatch):
+    from app.api.v1.endpoints import cpor_fx
+
+    monkeypatch.setattr(cpor_fx, "SessionLocal", env.session)
+    mixed = _load(env, {}, BELOW)
+    nothing = _copy(env, mixed, rows=[_lines(env)[1]])
+    unknown = _copy(env, mixed, end="-C", rows=[_lines(env)[1]])
+    env.db.execute(CporCaseLine.__table__.update().where(CporCaseLine.case_id == unknown.id).values(cost_basis=None))
+    for case in (mixed, nothing, unknown):
+        case.status, case.roe_snapshot = "proposed", None
+    env.db.commit()
+
+    def seen():
+        with SimpleSession(env):
+            page = _list(q=env.code)
+            names = inspect.signature(cases_api.count_cases).parameters
+            asked = {n: getattr(p.default, "default", None) for n, p in names.items()} | {"q": env.code, "user": USER}
+            counts = cases_api.count_cases(**asked)
+        waiting = {i["case_code"] for i in cpor_fx.fx_backfill_suggestions(user=USER)["items"]} & {
+            c.case_code for c in (mixed, nothing, unknown)
+        }
+        return page, counts, waiting
+
+    page, counts, waiting = seen()
+    assert (counts["total_current"], counts["no_support_due_current"]) == (3, 1)
+    assert waiting == {mixed.case_code, unknown.case_code}
+    row = next(i for i in page["items"] if i["id"] == nothing.id)
+    assert row["status"] == "proposed" and row["no_support_due_lines"] == row["line_count"] == 1
+    shown = page["no_support_due_counts"]["proposed"]
+    with env.session() as db:
+        queue = cases_api._review_queue_count(db, USER)
+    _claim_back()
+    page, counts, waiting = seen()
+    assert counts["no_support_due_current"] == 0 and nothing.case_code in waiting
+    assert page["no_support_due_counts"].get("proposed", 0) == 0 < shown
+    with env.session() as db:
+        assert cases_api._review_queue_count(db, USER) == queue + shown
 
 
 # --- people, lines and files --------------------------------------------------------------------------
@@ -293,15 +403,43 @@ def test_averages_count_such_a_line_as_zero(env):
     case = _load(env, {}, {**BELOW, "srp": 1000})
     lines = build_case_margin(env.db, case)["lines"]
     assert [x["no_support_due"] for x in lines] == [False, True]
-    env.db.execute(CporCase.__table__.update().where(CporCase.id != case.id).values(intelligence_exclude=True))
-    env.db.commit()
-    env.db.expire_all()
+    _only_case(env, case)
     (norm,) = build_support_norms(env.db, trailing_quarters=200)["by_customer"]
     assert norm["support_pct_of_srp_avg"] == pytest.approx(0.05)  # (10% + 0%) / 2
     totals = build_portfolio_intelligence(env.db)["totals"]
     assert (totals["support_usd"], totals["support_zar"]) == (50, 1000)
     (shown,) = build_support_bias(env.db, case_id=case.id)["cases"]
     assert [x["actual_usd"] for x in shown["lines"]] == [50, 0]
+
+
+def test_an_average_leaves_out_what_is_not_known(env):
+    """Without a cost nobody can say what is owed: neither the support nor the units count in an average."""
+    case = _load(env, {}, {**BELOW, "cost_basis": None})
+    _only_case(env, case)
+    totals = build_portfolio_intelligence(env.db)["totals"]
+    assert (totals["result_qty"], totals["support_per_unit_sold_zar"], totals["support_per_unit_sold_usd"]) == (16, 125, 6.25)
+    (norm,) = build_support_norms(env.db, trailing_quarters=200)["by_customer"]
+    assert norm["support_pct_of_srp_avg"] == pytest.approx(0.1)
+    cost = evaluate_case_incremental_cost(env.db, case)
+    assert (cost["support_zar"], cost["result_qty"]) == (1000, 8)
+    good, below = build_case_margin(env.db, case)["lines"]
+    assert below["margin_total"] is None and "support_not_known" in below["flags"]
+    assert "support_not_known" not in good["flags"]
+
+
+def test_only_unknown_lines_give_no_average_and_no_zero(env):
+    case = _load(env, {**BELOW, "cost_basis": None})
+    _only_case(env, case)
+    assert build_portfolio_intelligence(env.db)["totals"]["support_per_unit_sold_zar"] is None
+    assert build_support_norms(env.db, trailing_quarters=200)["by_customer"] == []
+    cost = evaluate_case_incremental_cost(env.db, case)
+    assert (cost["support_usd"], cost["support_zar"], cost["cost_per_incremental_unit_usd"]) == (None, None, None)
+
+
+def test_no_support_due_costs_zero_per_extra_unit_in_both_currencies(env, monkeypatch):
+    monkeypatch.setattr(incremental_unit_cost, "_period_units", lambda *a, **k: [1.0] * 12)
+    cost = evaluate_case_incremental_cost(env.db, _load(env, BELOW))
+    assert cost["lift_qty"] and (cost["cost_per_incremental_unit_usd"], cost["cost_per_incremental_unit_zar"]) == (0, 0)
 
 
 # --- a recompute --------------------------------------------------------------------------------------
@@ -311,10 +449,72 @@ def test_a_recompute_keeps_the_files_figure_and_follows_the_quantity(env):
     case = _load(env, BELOW)
     (line,) = _lines(env)
     line.result_qty = 12
-    recompute_case_line(env.db, line, case=case)
+    recompute_case_line(env.db, line, case=case, changed_input={"result_qty"})
     env.db.commit()
     assert _stored(env) == [[-50, -2.5, -500, -25, -600, -30]]
     assert _recon(env, case)["owed_amount"] == 0
+
+
+# The stored figures of a real line. Its totals are more exact than its support per unit, and its result
+# is 0 without a quantity: working any of them out again would change them.
+EXACT = {
+    "srp": 5999, "vat_rate": 0.15, "dealer_margin_pct": 0.05, "cost_basis": 4233.05, "dealer_price": 4233.0521,
+    "estimate_qty": 1044, "result_qty": None, "support_unit": -0.0021, "support_usd": -0.0001,
+    "ttl_support": -2.2421, "ttl_support_usd": -0.1260, "ttl_result": 0, "ttl_result_usd": 0,
+}
+
+
+def _exact(env):
+    case = _load(env, BELOW)
+    (line,) = _lines(env)
+    for name, value in EXACT.items():
+        setattr(line, name, value)
+    case.channel, case.roe_snapshot = "disti", 17.8
+    env.db.commit()
+    return case, line
+
+
+def _exact_now(env, line):
+    env.db.expire_all()
+    return {n: None if getattr(line, n) is None else float(getattr(line, n)) for n in EXACT}
+
+
+def test_a_recompute_without_a_change_leaves_every_stored_figure(env):
+    case, line = _exact(env)
+    for run in (
+        lambda: recompute_case_line(env.db, line, case=case),
+        lambda: recompute_case(env.db, case, actor="t"),
+    ):
+        run()
+        env.db.commit()
+        assert _exact_now(env, line) == EXACT
+
+
+@pytest.mark.parametrize(
+    ("change", "follows"),
+    [
+        ({"estimate_qty": 1000}, {"ttl_support": -2.1, "ttl_support_usd": -0.118}),
+        ({"result_qty": 1000}, {"ttl_result": -2.1, "ttl_result_usd": -0.118}),
+        ({"srp": 5999, "estimate_qty": 1044}, {}),
+    ],
+)
+def test_only_the_figures_of_a_changed_input_follow(env, change, follows):
+    case, line = _exact(env)
+    changed = changed_inputs(line, change)
+    assert changed == (set(change) if follows else set())
+    for name, value in change.items():
+        setattr(line, name, value)
+    recompute_case_line(env.db, line, case=case, changed_input=changed)
+    env.db.commit()
+    assert _exact_now(env, line) == pytest.approx({**EXACT, **change, **follows})
+
+
+def test_another_rate_moves_only_the_usd_figures(env):
+    case, line = _exact(env)
+    case.roe_snapshot = 10
+    recompute_case(env.db, case, actor="t", changed_input={RATE})
+    env.db.commit()
+    assert _exact_now(env, line) == pytest.approx({**EXACT, "support_usd": -0.0002, "ttl_support_usd": -0.2242})
 
 
 def test_a_changed_cost_is_calculated_again_and_stays_visible(env):

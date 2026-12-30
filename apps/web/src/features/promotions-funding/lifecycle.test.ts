@@ -17,6 +17,7 @@ describe('planner vs workspace support (I1)', () => {
 
   it('does not fall back to payment-recon owed', () => {
     expect(supportFromLines([])).toBe(0);
+    expect(supportFromLines([{ ttl_support: null }])).toBeNull();
     expect(supportFromLines(undefined)).toBe(0);
   });
 });

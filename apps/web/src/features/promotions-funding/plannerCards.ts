@@ -49,6 +49,8 @@ export function addDaysIso(iso: string, days: number): string {
 export type CaseCounts = {
   total_current: number;
   status_counts_current: Record<string, number>;
+  /** Part of the total: cases where no line has support due. */
+  no_support_due_current?: number;
 };
 
 /** Planner headline cards default to reporting customers only (same definition as the timeline). */

@@ -104,11 +104,33 @@ const listPayload = {
       },
       allowed_next: [],
     },
+    {
+      id: 12,
+      case_code: 'CNONE',
+      customer_name: 'Nothing due',
+      customer_code: 'N',
+      promotion_type: 'Sell out PP',
+      window_start: '2026-02-01',
+      window_end: '2026-02-28',
+      status: 'proposed',
+      workflow_status: 'proposed',
+      currency_code: 'ZAR',
+      ttl_support_zar: 0,
+      owed_amount: 0,
+      outstanding_amount: 0,
+      line_count: 2,
+      no_support_due_lines: 2,
+      no_support_due_calculated: -200,
+      estimate_qty_sum: 5,
+      settle_readiness: { fx_declared: false, roe_snapshot: null, fx_mode_declared: false, fx_settle_allowed: false },
+      allowed_next: ['approved'],
+    },
   ],
-  total: 3,
+  total: 4,
   page: 1,
   page_size: 500,
-  status_counts: { ended: 2, proposed: 0, settled: 210, draft: 3 },
+  status_counts: { ended: 2, proposed: 3, settled: 210, draft: 3 },
+  no_support_due_counts: { ended: 1, proposed: 1 },
   test_data_count: 7,
 };
 
@@ -207,8 +229,12 @@ describe('CaseBookSurface', () => {
     expect(screen.getByText(/USD pending-report rows do not pay this ZAR book/i)).toBeInTheDocument();
     // Support below zero is not a credit and waits on nothing; the calculated figure stays beside the 0.
     expect(screen.queryByText(/stored credit/i)).toBeNull();
-    const none = screen.getByText(/^No support due \(calculated -R\s?1,1.?K\)\. The cost is already lower/);
-    expect(none.closest('div')?.parentElement).toHaveTextContent('C24447247');
+    const none = screen.getByTestId('case-book-no-support-due');
+    expect(none).toHaveTextContent(/C24447247.*No support due \(calculated -R\s?1,1.?K\).*CNONE/);
+    expect(screen.getByText(/^The cost is already lower/)).toBeInTheDocument();
+    // Its own list, not the approvals: 3 are proposed, one of them owes nothing.
+    expect(screen.getByRole('button', { name: /^No support due · 2$/ })).toBeInTheDocument();
+    for (const b of screen.getAllByRole('button', { name: /Awaiting approval/ })) expect(b).toHaveTextContent(/2/);
     expect(screen.getByText(/excludes settled cases/i)).toBeInTheDocument();
     expect(screen.getByText(/FX blocked · 1/)).toBeInTheDocument();
     expect(screen.getByTestId('fx-declare-mode')).toHaveTextContent(/Declare booked FX mode · 3/);

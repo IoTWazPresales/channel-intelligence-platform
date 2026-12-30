@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.models.commercial_lineup import CommercialLineupCase, CommercialLineupLine
-from app.models.cpor import CporCaseLine
+from app.models.cpor import CporCase, CporCaseLine
 from app.models.lineup import FactLineupPlanItem
 from app.services import commercial_tenant_profile as tenant_profile
 from app.services.commercial_planner.lineup_period_canonical import (
@@ -286,11 +286,13 @@ async def build_budget_position(
     cpor_ok = True
     drawn_source = "case_lines"
     try:
+        # A line has no tenant of its own: the case brings the filter of the request's tenant.
+        owner = CporCase.tenant_id
         stmt = select(
-            func.coalesce(func.sum(counted_support_sql(CporCaseLine, "ttl_support_usd")), 0),
-            func.coalesce(func.sum(counted_support_sql(CporCaseLine, "ttl_support")), 0),
+            func.coalesce(func.sum(counted_support_sql(CporCaseLine, "ttl_support_usd", tenant=owner)), 0),
+            func.coalesce(func.sum(counted_support_sql(CporCaseLine, "ttl_support", tenant=owner)), 0),
             func.count(CporCaseLine.id),
-        )
+        ).join(CporCase, CporCase.id == CporCaseLine.case_id)
         if period_label:
             variants = period_label_sql_variants(period_label)
             if variants:

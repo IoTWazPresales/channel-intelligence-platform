@@ -51,6 +51,7 @@ const FLAG_TEXT: Record<string, string> = {
   no_distributor_margin_term: 'No distributor margin term (0 used)',
   negative_margin: 'Below PM controlled cost',
   missing_quantity: 'No units',
+  support_not_known: 'Cost missing, so the support is not known',
 };
 
 function flagWords(flags: string[]): string {

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { setMoneyFormat } from '@/features/settings/moneyFormat';
 
 import { supportFromLines } from './lifecycle';
-import { caseSupportNote, lineSupport, lineSupportText } from './noSupportDue';
+import { caseSupportNote, lineSupport, lineSupportText, nothingDue } from './noSupportDue';
 
 const none = { ttl_support: -500, no_support_due: true, counted: { ttl_support: 0 } };
 const good = { ttl_support: 1000, no_support_due: false, counted: { ttl_support: 1000 } };
@@ -16,6 +16,18 @@ describe('support below zero', () => {
     expect([none, good, unknown].map(lineSupport)).toEqual([0, 1000, null]);
     expect(lineSupportText(none, 'USD')).toMatch(/^\$0(\.0)? · No support due \(calculated -\$500(\.0)?\)$/);
     expect(supportFromLines([none, good, unknown])).toBe(1000);
+  });
+
+  it('gives no total when nothing is known, and never a zero', () => {
+    expect(supportFromLines([unknown])).toBeNull();
+    expect(supportFromLines([unknown, none])).toBe(0);
+  });
+
+  it('finds a case where every line has no support due', () => {
+    expect(nothingDue({ no_support_due_lines: 2, line_count: 2 })).toBe(true);
+    expect(nothingDue({ no_support_due_lines: 1, line_count: 2 })).toBe(false);
+    expect(nothingDue({ no_support_due_lines: 0, line_count: 0 })).toBe(false);
+    expect(nothingDue({})).toBe(false);
   });
 
   it('calls a line without a cost "Cost missing", never zero', () => {

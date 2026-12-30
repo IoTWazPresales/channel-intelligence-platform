@@ -473,6 +473,16 @@ describe('PromotionPlannerSurface', () => {
     expect(screen.getByTestId('planner-action-queue')).not.toHaveTextContent('CPR-51');
   });
 
+  it('leaves cases with no support due out of the awaiting count and says how many', async () => {
+    countsOverride = (url) =>
+      url.includes('status=proposed')
+        ? { total_current: 5, status_counts_current: { proposed: 5 }, no_support_due_current: 2 }
+        : undefined;
+    renderPlanner();
+    await waitFor(() => expect(screen.getByTestId('planner-card-awaiting')).toHaveTextContent(/Awaiting approval3cases/i));
+    expect(screen.getByTestId('planner-card-awaiting')).toHaveTextContent('2 more with no support due');
+  });
+
   it('shows the exact count above one page of cases, with no "N+" and no "at least"', async () => {
     countsOverride = (url) =>
       url.includes('status=proposed')

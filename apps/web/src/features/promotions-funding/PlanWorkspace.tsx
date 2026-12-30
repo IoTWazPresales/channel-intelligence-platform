@@ -67,7 +67,7 @@ import { HeadlineFigure, HeadlineStrip } from '@/features/workbench-ui/HeadlineF
 import { LifecycleRail } from '@/features/workbench-ui/LifecycleRail';
 import { Panel, PanelRow } from '@/features/workbench-ui/Panel';
 import { StatusChip } from '@/features/workbench-ui/controls';
-import { lineSupport, lineSupportNote, lineSupportText, NO_SUPPORT_DUE } from '@/features/promotions-funding/noSupportDue';
+import { COST_MISSING, lineSupport, lineSupportNote, lineSupportText, NO_SUPPORT_DUE } from '@/features/promotions-funding/noSupportDue';
 import { NotedAmount } from '@/features/promotions-funding/NotedAmount';
 
 /** The imported file had no value here. The stored 0 is not a price or a margin. */
@@ -158,6 +158,7 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
   const shared = (data?.customers?.length ?? 0) > 1;
   const line = lines.find((l) => l.id === selectedLine) ?? null;
   const support = data ? (data.ttl_support_zar ?? supportFromLines(lines)) : 0;
+  const unknownLines = lines.filter((l) => l.cost_missing && lineSupport(l) == null).length;
   const units = estimateQtyFromLines(lines);
   const flagCount = lines.reduce((n, l) => n + (l.flags?.length ?? 0), 0);
   const budgetRead = budgetUse(budget.data, budgetPeriod ?? '');
@@ -666,7 +667,13 @@ export function PlanWorkspace({ caseId, onBack }: { caseId: number; onBack: () =
             />
           }
           compact
-          caption="Sum of line support"
+          caption={
+            support == null
+              ? `${COST_MISSING}: the support is not known`
+              : unknownLines
+                ? `Sum of line support, without ${fmtInt(unknownLines)} ${unknownLines === 1 ? 'line' : 'lines'} with no cost`
+                : 'Sum of line support'
+          }
         />
         <HeadlineFigure
           label={budgetPeriod ? `Budget drawn, ${budgetPeriod}` : 'Budget drawn'}

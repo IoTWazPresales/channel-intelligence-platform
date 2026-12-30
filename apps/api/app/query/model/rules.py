@@ -72,6 +72,11 @@ def cpor_line_support_zar(aliases: dict[str, Any]) -> ColumnElement[Any]:
     return counted_support_sql(aliases["__base__"], "ttl_support", tenant=aliases["case"].c.tenant_id)
 
 
+def cpor_line_units_with_known_support(aliases: dict[str, Any]) -> ColumnElement[Any]:
+    """Units sold on lines whose support is known: what support per unit sold divides by."""
+    return case((cpor_line_support_usd(aliases).is_not(None), aliases["__base__"].c.result_qty), else_=None)
+
+
 OPEN_MEASURE_RULES = frozenset({"shipment_open_quantity", "shipment_open_line"})
 
 
@@ -126,6 +131,7 @@ MODEL_RULES = {
 MEASURE_RULES = {
     "cpor_line_support_usd": cpor_line_support_usd,
     "cpor_line_support_zar": cpor_line_support_zar,
+    "cpor_line_units_with_known_support": cpor_line_units_with_known_support,
     "shipment_open_quantity": shipment_open_quantity,
     "shipment_open_line": shipment_open_line,
 }

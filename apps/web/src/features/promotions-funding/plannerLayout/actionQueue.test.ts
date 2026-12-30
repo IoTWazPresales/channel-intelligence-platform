@@ -39,6 +39,17 @@ describe('buildActionQueue', () => {
     });
     expect(q.map((i) => [i.kind, i.caseId])).toEqual([['awaiting_approval', 3]]);
   });
+  it('leaves out a proposed case where no line has support due', () => {
+    const q = buildActionQueue({
+      cases: [],
+      proposed: [
+        { id: 2, case_code: 'B', status: 'proposed', no_support_due_lines: 2, line_count: 2, ...base },
+        { id: 3, case_code: 'C', status: 'proposed', no_support_due_lines: 1, line_count: 2, ...base },
+      ],
+      ended: [],
+    });
+    expect(q.map((i) => i.caseId)).toEqual([3]);
+  });
   it('is empty when nothing waits', () => {
     expect(buildActionQueue({ cases: [], proposed: [], ended: [] })).toEqual([]);
   });

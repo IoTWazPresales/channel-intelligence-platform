@@ -38,6 +38,11 @@ export function lineSupportNote(line: Line, currency: string | null): string | n
   return line.cost_missing ? COST_MISSING : null;
 }
 
+/** Every line has no support due: nothing is owed, so no decision or exchange rate waits on it. The status stays. */
+export function nothingDue(row: { no_support_due_lines?: number; line_count?: number | null }): boolean {
+  return (row.no_support_due_lines ?? 0) > 0 && row.no_support_due_lines === row.line_count;
+}
+
 /** The same for a case or for one customer of it. Null when every line has support due. */
 export function caseSupportNote(
   row: { no_support_due_lines?: number; no_support_due_calculated?: number | null; line_count?: number },

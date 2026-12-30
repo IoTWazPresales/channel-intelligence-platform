@@ -713,6 +713,18 @@ async def test_cpor_measures_follow_the_portfolio_service():
         assert row["cpor.delivery_rate"] == pytest.approx(mine["delivery_rate"])
         assert row["cpor.support_per_unit_usd"] == pytest.approx(mine["support_per_unit_sold_usd"])
         assert row["cpor.cases"] == 1.0 and row["cpor.lines"] == 2.0
+        # Support below zero without a cost is not known: its units leave the average in both readers.
+        line(live, s.pA1, 6, 6, -2.0, ws=date(2026, 3, 30))
+        await db.flush()
+        db.expire(live, ["lines"])  # read before this line was added
+        portfolio = await db.run_sync(build_portfolio_intelligence)
+        mine = next(c for c in portfolio["by_customer"] if c["customer_id"] == s.cA1.id)
+        again = await _v2(
+            db, ["cpor.result_units", "cpor.support_per_unit_usd"], ["customer"], filters={"customer": s.cA1.id}
+        )
+        assert again["rows"][0]["cpor.result_units"] == mine["result_qty"] == 14.0
+        assert again["rows"][0]["cpor.support_per_unit_usd"] == pytest.approx(mine["support_per_unit_sold_usd"]) == pytest.approx(32 / 8)
+        await db.execute(CporCaseLine.__table__.delete().where(CporCaseLine.case_id == live.id, CporCaseLine.support_usd < 0))
         # Ratio null when the denominator is 0: product a2 sold nothing.
         byp = await _v2(db, ["cpor.support_per_unit_usd"], ["product"], filters={"customer": s.cA1.id})
         vals = {x["product_id"]: x["cpor.support_per_unit_usd"] for x in byp["rows"]}

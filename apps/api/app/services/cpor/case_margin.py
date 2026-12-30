@@ -32,7 +32,7 @@ from app.services.commercial_planner.quarter_values import ProductValues, load_v
 from app.services.cpor.case_customers import case_customer_ids, line_customer_id, promotion_quarter
 from app.services.cpor.line_file_values import line_margin, line_rate, line_srp, not_in_file_flags
 from app.services.commercial_tenant_profile import claims_back_negative_support
-from app.services.cpor.pivot import counted_support, is_voided_line, no_support_due
+from app.services.cpor.pivot import counted_support, is_voided_line, no_support_due, support_unknown
 from app.services.profit_definition import FIGURE_LABELS, HEADLINE_COST_BASIS, compute_profit, profit_payload
 
 MARGIN_CURRENCY = "USD"
@@ -115,6 +115,9 @@ def _line_margin(
     payload["product_id"] = line.product_id
     payload["no_support_due"] = no_support_due(line, claims_back=claims_back)
     payload["calculated_support_per_unit"] = _f(line.support_usd)
+    if support_unknown(line, claims_back=claims_back):  # the margin after support is not known either
+        payload.update(margin_per_unit=None, margin_total=None, margin_pct=None)
+        payload["flags"] = [f for f in payload["flags"] if f != "negative_margin"] + ["support_not_known"]
     payload["units_source"] = "result_qty" if result_qty is not None else "estimate_qty"
     return payload
 

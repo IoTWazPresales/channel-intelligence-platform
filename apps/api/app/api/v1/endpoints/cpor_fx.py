@@ -23,6 +23,7 @@ from app.services.cpor.fx_rate import (
     rate_for_case_date,
 )
 from app.services.cpor.intelligence_scope import where_commercial_intelligence
+from app.services.cpor.pivot import whole_case_no_support_due_sql
 from app.services.cpor.settle_readiness import FX_MODES, case_missing_roe, fx_declared, fx_mode_valid
 
 router = APIRouter()
@@ -84,7 +85,9 @@ def fx_backfill_suggestions(user: dict = Depends(get_current_user)) -> dict[str,
     _ = tenant_id_from_user(user)
     with SessionLocal() as session:
         cases = _tenant_cases(session, user)
-        missing_rate = [c for c in cases if case_missing_roe(c)]
+        # With no support due on any line there is no amount to convert.
+        nothing_due = set(session.scalars(select(CporCase.id).where(whole_case_no_support_due_sql())))
+        missing_rate = [c for c in cases if case_missing_roe(c) and c.id not in nothing_due]
         rate_no_mode = [c for c in cases if fx_declared(c) and not fx_mode_valid(c)]
         by_date: dict = {}
         items: list[dict[str, Any]] = []

@@ -26,7 +26,7 @@ from app.services.cpor.line_window import (
 )
 from app.services.commercial_tenant_profile import claims_back_negative_support
 from app.services.cpor.pivot import support_fields
-from app.services.cpor.recompute import recompute_case_line
+from app.services.cpor.recompute import changed_inputs, recompute_case_line
 from app.services.cpor.settle_readiness import build_settle_readiness, count_open_assumptions_from_line_flags
 from app.services.cpor.settlement_desk import (
     CORROBORATION_REASON,
@@ -153,8 +153,9 @@ def rollup_result_qty_from_claims(
                 elif id(c) not in unplaced_seen:
                     unplaced_seen.add(id(c))
                     unplaced_override_units += Decimal(str(c.units or 0))
+        changed_input = changed_inputs(line, {"result_qty": qty})
         line.result_qty = float(qty)
-        recompute_case_line(session, line, case=case, actor=actor, write_event=False)
+        recompute_case_line(session, line, case=case, actor=actor, write_event=False, changed_input=changed_input)
         updated += 1
 
     session.flush()

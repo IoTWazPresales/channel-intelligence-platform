@@ -909,9 +909,9 @@ def build_promo_plan_draft(
             planned_rev = derived["planned_revenue_usd"]
 
     drawn_stmt = select(
-        func.coalesce(func.sum(counted_support_sql(CporCaseLine, "ttl_support_usd")), 0),
+        func.coalesce(func.sum(counted_support_sql(CporCaseLine, "ttl_support_usd", tenant=CporCase.tenant_id)), 0),
         func.count(CporCaseLine.id),
-    )
+    ).join(CporCase, CporCase.id == CporCaseLine.case_id).where(CporCase.tenant_id == (tenant_id or "default"))
     if period_label:
         variants = period_label_sql_variants(period_label)
         if variants:
@@ -1620,7 +1620,7 @@ def apply_cip_quantities(
     A quantity somebody typed is kept and reported in ``kept``.
     """
     from app.services.cpor.pivot import is_voided_line
-    from app.services.cpor.recompute import recompute_case_line
+    from app.services.cpor.recompute import changed_inputs, recompute_case_line
 
     eligible = _quantity_lines(session, case.id)
     preview = preview_cip_quantities(session, case_id=int(case.id), tenant_id=tenant_id)
@@ -1648,14 +1648,16 @@ def apply_cip_quantities(
         if _quantity_was_typed(line):
             kept.append({"line_id": int(line.id), "estimate_qty": float(line.estimate_qty)})
             continue
-        line.estimate_qty = float(row["suggested_estimate_qty"])
+        suggested = float(row["suggested_estimate_qty"])
+        changed_input = changed_inputs(line, {"estimate_qty": suggested})
+        line.estimate_qty = suggested
         evidence = dict(line.cost_evidence_json or {})
         evidence["planner"] = {
             **(evidence.get("planner") or {}),
             SUGGESTED_QTY_KEY: float(line.estimate_qty),
         }
         line.cost_evidence_json = evidence
-        recompute_case_line(session, line, case=case, write_event=False)
+        recompute_case_line(session, line, case=case, write_event=False, changed_input=changed_input)
         written.append(
             {
                 "line_id": int(line.id),

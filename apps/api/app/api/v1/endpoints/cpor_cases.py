@@ -74,7 +74,7 @@ from app.services.cpor.line_void import (
     void_line,
 )
 from app.services.cpor.line_window import default_line_window, follow_case_window
-from app.services.cpor.pivot import build_case_pivot, support_fields
+from app.services.cpor.pivot import build_case_pivot, support_fields, whole_case_no_support_due_sql
 from app.services.cpor.norms_and_comparable import build_comparable_cases, build_support_norms
 from app.services.cpor.promo_plan_builder import (
     apply_cip_quantities,
@@ -101,7 +101,7 @@ from app.services.cpor.promotion_type_vocab import (
     require_channel,
     require_promotion_type,
 )
-from app.services.cpor.recompute import recompute_case, recompute_case_line
+from app.services.cpor.recompute import RATE, changed_inputs, recompute_case, recompute_case_line
 from app.services.cpor.evidence_basis import (
     CLAIM_EVIDENCED,
     EVIDENCE_BASES,
@@ -454,8 +454,9 @@ def _status_counts(
     *,
     promotion_family: str | None = None,
     reporting_only: bool = False,
+    only_no_support_due: bool = False,
 ) -> dict[str, int]:
-    """Per-status count of the commercial book.
+    """Per-status count of the commercial book. ``only_no_support_due``: the cases among them that owe nothing.
 
     With no family this is the whole tenant book (unchanged for existing callers). With a family the
     count is that family's book (and reporting customers when ``reporting_only``), so a screen scoped to
@@ -472,6 +473,8 @@ def _status_counts(
         stmt = stmt.where(CporCase.promotion_type.in_(_family_types_or_400(promotion_family)))
         if _plain_param(reporting_only, False) is True:
             stmt = stmt.where(_where_reporting_customer())
+    if only_no_support_due:
+        stmt = stmt.where(whole_case_no_support_due_sql())
     rows = session.execute(stmt.group_by(CporCase.status)).all()
     return {str(status): int(n) for status, n in rows}
 
@@ -528,7 +531,7 @@ def _test_data_count(session: Session, user: dict) -> int:
 
 
 def _review_queue_count(session: Session, user: dict) -> int:
-    """Proposed cases plus any current case flagged for money-ceiling reapproval."""
+    """Proposed cases with support due, plus any current case flagged for money-ceiling reapproval."""
     return int(
         session.scalar(
             select(func.count())
@@ -536,7 +539,12 @@ def _review_queue_count(session: Session, user: dict) -> int:
             .where(where_tenant(CporCase.tenant_id, user))
             .where(where_commercial_intelligence())
             .where(CporCase.superseded_by_case_id.is_(None))
-            .where(or_(CporCase.status == "proposed", CporCase.needs_reapproval.is_(True)))
+            .where(
+                or_(
+                    and_(CporCase.status == "proposed", ~whole_case_no_support_due_sql()),
+                    CporCase.needs_reapproval.is_(True),
+                )
+            )
         )
         or 0
     )
@@ -983,6 +991,13 @@ def list_cases(
         status_counts = _status_counts(
             session, user, promotion_family=promotion_family, reporting_only=reporting_only
         )
+        no_support_due_counts = _status_counts(
+            session,
+            user,
+            promotion_family=promotion_family,
+            reporting_only=reporting_only,
+            only_no_support_due=True,
+        )
         test_data_count = _test_data_count(session, user)
         review_queue_count = _review_queue_count(session, user)
 
@@ -1029,6 +1044,7 @@ def list_cases(
                 "page": page,
                 "page_size": page_size,
                 "status_counts": status_counts,
+                "no_support_due_counts": no_support_due_counts,
                 "test_data_count": test_data_count,
                 "review_queue_count": review_queue_count,
                 "evidence_basis_counts": evidence_basis_counts(basis_by),
@@ -1095,7 +1111,13 @@ def count_cases(
         if exclude_status:
             stmt = stmt.where(CporCase.status.notin_(exclude_status))
         by_status = {str(st): int(n) for st, n in session.execute(stmt).all()}
-    return {"total_current": sum(by_status.values()), "status_counts_current": by_status}
+        nothing_due = sum(int(n) for _st, n in session.execute(stmt.where(whole_case_no_support_due_sql())).all())
+    return {
+        "total_current": sum(by_status.values()),
+        "status_counts_current": by_status,
+        # Part of the total: every line has no support due, so no decision or money waits on it.
+        "no_support_due_current": nothing_due,
+    }
 
 
 @router.post("/cases", status_code=201)
@@ -1272,7 +1294,7 @@ def patch_case(
         _record_event(session, case_id=case.id, event_type="case_patched", actor=actor, payload=data, user=user)
         recompute_report = None
         if roe_changed:
-            recompute_report = recompute_case(session, case, actor=actor)
+            recompute_report = recompute_case(session, case, actor=actor, changed_input={RATE})
         session.commit()
         session.refresh(case)
         out = _case_detail(session, case)
@@ -1533,10 +1555,7 @@ def patch_line(
         data = body.model_dump(exclude_unset=True)
         if not data:
             raise HTTPException(status_code=400, detail="No fields to update")
-        inputs = {"srp", "vat_rate", "dealer_margin_pct", "cost_basis"} & set(data)
-        inputs_changed = any(
-            data[k] is None or getattr(line, k) is None or float(data[k]) != float(getattr(line, k)) for k in inputs
-        )
+        changed_input = changed_inputs(line, data)
         if "dealer_margin_pct" in data:
             line.margin_source = "manual_override"
         if "cost_basis" in data:
@@ -1570,7 +1589,7 @@ def patch_line(
             case=case,
             actor=actor,
             write_event=False,
-            inputs_changed=inputs_changed,
+            changed_input=changed_input,
         )
         _record_event(
             session,
@@ -1735,14 +1754,19 @@ def split_layers(
             except IntegrityError:
                 session.rollback()
                 raise HTTPException(status_code=409, detail=f"Layer grain conflict for pod_quarter={pq}")
+            # A new line: every figure is worked out, and with its own cost also the support per unit.
             recompute_case_line(
-                session, new_line, case=case, write_event=False, inputs_changed=layer.get("cost_basis") is not None
+                session,
+                new_line,
+                case=case,
+                write_event=False,
+                changed_input={"estimate_qty", RATE} | ({"cost_basis"} if layer.get("cost_basis") is not None else set()),
             )
             created.append(new_line)
         # Soft-void source after split
         src.estimate_qty = 0
         src.remark = (src.remark or "") + " [split into layers]"
-        recompute_case_line(session, src, case=case, write_event=False)
+        recompute_case_line(session, src, case=case, write_event=False, changed_input={"estimate_qty"})
         _record_event(
             session,
             case_id=case.id,

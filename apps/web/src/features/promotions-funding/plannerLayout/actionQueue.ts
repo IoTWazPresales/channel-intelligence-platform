@@ -1,4 +1,5 @@
 import { fmtInt } from '@/features/promotions-funding/format';
+import { nothingDue } from '@/features/promotions-funding/noSupportDue';
 
 export type QueueCase = {
   id: number;
@@ -12,6 +13,8 @@ export type QueueCase = {
   /** Set when another case replaced this one (soft supersede); a replaced case waits on nobody. */
   superseded_by_case_id?: number | null;
   settle_readiness?: { claim_evidence_count?: number | null } | null;
+  line_count?: number | null;
+  no_support_due_lines?: number;
 };
 
 export type ActionKind = 'reapproval' | 'awaiting_approval' | 'claim_evidence_pending' | 'sell_through_behind';
@@ -34,7 +37,7 @@ export type ActionItem = {
 /**
  * One queue of cases that wait on a person. Same conditions the planner already used in "Needs a decision":
  * money-ceiling reapproval, proposed (awaiting approval), ended with no claim file applied, and open promotions whose
- * sell-through is behind plan. Each case appears at most once per condition; reapproval and proposed are not merged.
+ * sell-through is behind plan. A case where no line has support due waits for no approval. Each case appears at most once per condition; reapproval and proposed are not merged.
  */
 export function buildActionQueue({
   cases,
@@ -72,7 +75,7 @@ export function buildActionQueue({
   }
   const seenProposed = new Set<number>();
   for (const p of proposed) {
-    if (seenProposed.has(p.id)) continue;
+    if (seenProposed.has(p.id) || nothingDue(p)) continue;
     seenProposed.add(p.id);
     // Overdue = still awaiting approval although the promotion window has started (a stated rule, no new data).
     const start = p.window_start ? String(p.window_start).slice(0, 10) : null;
