@@ -424,7 +424,7 @@ async def _merge_cst_product_flags(db: AsyncSession, rows_by_token: dict[str, di
     ).all()
     seen: set[tuple] = set()
     for job_id, summary, created_at, updated_at in jobs:
-        for entry in (summary or {}).get("entries") or ():
+        for entry in (*((summary or {}).get("entries") or ()), *((summary or {}).get("notes") or ())):
             code = entry.get("code")
             pid = entry.get("product_id")
             if pid is None and code != FLAG_BARCODE_MISSING:

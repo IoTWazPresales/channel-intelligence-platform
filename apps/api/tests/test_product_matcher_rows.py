@@ -263,7 +263,9 @@ def test_sell_through_counts_a_part_number_over_a_model_for_the_worklist() -> No
     tally: dict = {}
     for _ in range(2):
         tally_product_flags(tally, check, customer_id=7)
-    (entry,) = product_flag_summary(tally)["entries"]
+    summary = product_flag_summary(tally)
+    (entry,) = summary["notes"]
+    assert summary["entries"] == []  # information, not a task
     assert product == 1
     assert (entry["code"], entry["part_number"], entry["token"], entry["rows"]) == (
         "part_number_over_model", "PN-0001-AA", "BRAVO-2000", 2

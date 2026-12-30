@@ -664,12 +664,18 @@ def tally_product_flags(
 
 def product_flag_summary(tally: dict[tuple, dict[str, Any]]) -> dict[str, Any]:
     """Every flag on the job (one entry per flag, identifier and product), most rows first, with
-    totals per flag. Not capped: the Product Master worklist reads every entry."""
+    totals per flag. Not capped: the Product Master worklist reads every entry. ``notes`` are no
+    work: the row is matched, and a person can see why."""
     totals: dict[str, int] = {}
     for entry in tally.values():
         totals[entry["code"]] = totals.get(entry["code"], 0) + int(entry["rows"])
     entries = sorted(tally.values(), key=lambda e: (-int(e["rows"]), str(e.get("barcode") or e.get("token"))))
-    return {"totals": totals, "entries": entries}
+    note = FLAG_PART_NUMBER_OVER_MODEL
+    return {
+        "totals": totals,
+        "entries": [e for e in entries if e["code"] != note],
+        "notes": [e for e in entries if e["code"] == note],
+    }
 
 
 def _steward_resolved_product_id_for_line(resolved_products: dict[str, int], line: Any) -> int | None:
