@@ -22,9 +22,10 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from sqlalchemy import Integer, cast, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.import_distributor_si import ImportEntityMappingCandidate
@@ -34,6 +35,7 @@ from app.services.imports.distributor_sales_inventory import (
     ProductResolutionIndex,
     _norm_key,
     _product_snapshot_for_dsi_context,
+    _product_token_key,
 )
 from app.services.imports.dsi_product_shipment_tiebreak import product_received_in_month
 from app.services.imports.product_resolution_standard import (
@@ -66,6 +68,8 @@ TAG_DATES = "product_resolved_catalogue_dates"
 NOTE_PREFIX = "product_match_note:"
 
 _Prior = tuple[int, int, int | None]  # (import job, product, distributor)
+#: The stored quantity has four decimals; the re-check reads that one, so the import uses it too.
+_STORED_QUANTITY = Decimal("0.0001")
 
 
 @dataclass(frozen=True)
@@ -134,7 +138,7 @@ class DsiProductMatchContext:
         code = _norm_key(raw)
         if not code:
             return DsiProductResult(None, ERROR_NO_CODE, None)
-        found = self._resolve(code, str(raw), second, evidence_date, distributor_id, qty_sold)
+        found = self._resolve(str(raw), second, evidence_date, distributor_id, qty_sold)
         reason = self.ignored.get(code[:512]) if self.ignored and not had_product else None
         if reason is None:
             return found
@@ -144,15 +148,16 @@ class DsiProductMatchContext:
 
     def _resolve(
         self,
-        code: str,
         raw: str,
         second: str | None,
         evidence_date: date | None,
         distributor_id: int | None,
         qty_sold: Any,
     ) -> DsiProductResult:
-        quantity = abs(float(qty_sold)) if qty_sold is not None and float(qty_sold) > 0 else None
-        key = (code, _norm_key(second) if second else "", evidence_date, distributor_id)
+        stored = Decimal(str(qty_sold)).quantize(_STORED_QUANTITY, ROUND_HALF_UP) if qty_sold is not None else None
+        quantity = float(stored) if stored is not None and stored > 0 else None
+        # The codes as the matcher reads them: two saved links may differ only in their spaces.
+        key = (_product_token_key(raw), _product_token_key(second), evidence_date, distributor_id)
         full = (*key, quantity) if key in self._needs_quantity else key
         held = self._memo.get(full)
         if held is None:
@@ -281,7 +286,10 @@ class _Asked:
         """The product chosen for this code in both of the last two weekly files; ``ids`` limits it."""
         chosen: list[_Prior] = []
         for prior in self.ctx.priors.get(_norm_key(self.raw)[:512], ()):
-            if self.distributor_id is not None and prior[2] is not None and prior[2] != int(self.distributor_id):
+            # Never what was chosen for another distributor, or for one that is not known.
+            if self.distributor_id is not None and prior[2] != int(self.distributor_id):
+                continue
+            if chosen and chosen[0][0] == prior[0]:
                 continue
             chosen.append(prior)
             if len(chosen) == 2:
@@ -359,7 +367,7 @@ def second_product_code(raw: str | None, first_cell: str | None, second_cell: st
 
 
 def _earlier_weekly_choices(db: Session, job: ImportJob) -> dict[str, list[_Prior]]:
-    """Per code, the products people chose in other files of this source, newest file first."""
+    """Per code, the products people chose in earlier files of this source, newest file first."""
     from app.services.imports.dsi_weekly_auto_resolution import intelligence_tier_from_job, weekly_auto_resolution_active
 
     if job.source_id is None or not weekly_auto_resolution_active(job) or intelligence_tier_from_job(job) != "automatic":
@@ -368,22 +376,24 @@ def _earlier_weekly_choices(db: Session, job: ImportJob) -> dict[str, list[_Prio
     rows = db.execute(
         select(
             c.normalized_key, c.import_job_id, c.suggested_entity_id,
-            cast(c.context["dominant_distributor_id"].astext, Integer),
+            c.context["dominant_unresolved_distributor_id"], c.context["unresolved_distributor_ids"],
         )
         .join(ImportJob, ImportJob.id == c.import_job_id)
         .where(
             c.entity_type == "product_identifier",
             c.source_definition_id == int(job.source_id),
-            c.import_job_id != int(job.id),
+            # Not a later file: the re-check of this one must find what its import found.
+            c.import_job_id < int(job.id),
             c.status == "resolved",
             c.suggested_entity_id.isnot(None),
         )
         .order_by(ImportJob.completed_at.desc().nullslast(), c.id.desc())
     ).all()
     out: dict[str, list[_Prior]] = defaultdict(list)
-    for code, job_id, product_id, distributor_id in rows:
+    for code, job_id, product_id, only, several in rows:
         if len(out[code]) < 50:
-            out[code].append((int(job_id), int(product_id), int(distributor_id) if distributor_id is not None else None))
+            distributors = [only] if only is not None else several or [None]
+            out[code].extend((int(job_id), int(product_id), int(d) if d is not None else None) for d in distributors)
     return dict(out)
 
 

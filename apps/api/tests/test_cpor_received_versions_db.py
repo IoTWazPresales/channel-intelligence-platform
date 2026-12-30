@@ -141,6 +141,54 @@ def test_first_sent_after_the_promotion_is_no_suggestion(env):  # noqa: F811
     assert (_one(env)["level"], _one(env)["product_id"]) == ("low", None)
 
 
+def test_an_expected_arrival_is_not_called_received(env):  # noqa: F811
+    _received(env, env.new, D(2025, 5, 20)).est_pod_date = D(2025, 6, 12)
+    env.db.flush()
+    _case(env)
+    assert _one(env)["reason"].startswith("This distributor was sent this version in May 2025, and none of the others.")
+
+
+def test_the_saved_evidence_is_about_the_product_it_names(env):  # noqa: F811
+    _bought(env, env.old, D(2025, 9, 22), 300)
+    _received(env, env.new, D(2025, 5, 20), D(2025, 6, 12))
+    row = _case(env)
+    kept = _decision(env, row).to_json()
+    assert (kept["product_id"], kept["source"], kept["share"]) == (env.new, "received", 0.0)
+    other = product_versions._prefer(_decision(env, row), env.old, "Chosen before.").to_json()
+    assert (other["product_id"], other["source"], other["share"]) == (env.old, "earlier", 1.0)
+
+
+def _decision(env, row):  # noqa: F811
+    history = HistoryStore()
+    history.check(env.db)
+    return product_versions.decisions_for_names(env.db, env.job, [env.name], history, history.known_catalogue())[1][row.id]
+
+
+def test_an_old_answer_is_refused_when_a_row_got_another_suggestion(env, monkeypatch):  # noqa: F811
+    from app.api.v1.endpoints import cpor_historical_import as api
+    from fastapi import HTTPException
+    from sqlalchemy.orm import Session
+
+    connection = env.db.connection()
+    monkeypatch.setattr(api, "SessionLocal", lambda: Session(bind=connection, join_transaction_mode="create_savepoint"))
+    user = {"id": "u1", "email": None, "display_name": "Planner One", "tenant_id": env.job.tenant_id}
+    other = _distributor(env)
+    _received(env, env.new, D(2025, 5, 20), D(2025, 6, 12))
+    _received(env, env.old, D(2025, 5, 20), D(2025, 6, 12), distributor=other)
+    a, b = _case(env), _case(env, resolved_distributor_id=other)
+
+    def confirm(*rows):
+        return api.historical_choose_versions(env.job.id, api.VersionChoicesBody(confirm=True, choices=[
+            {"token": env.name, "product_id": env.new, "line_ids": [r.id for r in rows]}]), user)
+
+    with pytest.raises(HTTPException) as refused:
+        confirm(a, b)
+    assert refused.value.status_code == 409 and "The suggestions changed" in refused.value.detail
+    env.db.expire_all()
+    assert (a.resolved_product_id, b.resolved_product_id) == (None, None)
+    assert confirm(a) == {"updated": 1}
+
+
 @pytest.mark.parametrize("missing", ["resolved_distributor_id", "window_start"])
 def test_without_a_distributor_or_a_date_nothing_is_said_about_receipts(env, missing):  # noqa: F811
     _received(env, env.new, D(2025, 5, 20), D(2025, 6, 12))

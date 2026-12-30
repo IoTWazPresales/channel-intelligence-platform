@@ -145,7 +145,12 @@ class VersionDecision:
     @property
     def share(self) -> float:
         total = sum(v.score for v in self.versions)
-        return self.versions[0].score / total if self.versions and total > 0 else 0.0
+        if not self.versions or total <= 0:
+            return 0.0
+        if self.product_id is None:
+            return self.versions[0].score / total
+        # Receipts or an earlier choice can put another version first than the one with most units.
+        return sum(v.score for v in self.versions if v.product_id == self.product_id) / total
 
     def to_json(self) -> dict[str, Any]:
         return {

@@ -656,7 +656,8 @@ def historical_choose_versions(
                     raise product_versions.VersionChoiceError(
                         "This product does not have that name. Use Map to choose any other product."
                     )
-                if choice.other_rows is not None and choice.other_rows != product_versions.rows_of_another(
+                # Without a count the screen showed none: the answer is for rows that all suggest it.
+                if (choice.other_rows or 0) != product_versions.rows_of_another(
                     choice.line_ids, choice.product_id, decisions
                 ):
                     raise product_versions.VersionChoiceError(

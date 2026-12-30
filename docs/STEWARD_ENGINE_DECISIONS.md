@@ -971,13 +971,20 @@ Warren's decisions of 30 Dec 2026:
 - **One place.** `dsi_product_match.DsiProductMatchContext` is built once per job and used by validate and by the re-check after import. The steps, each only among the products left: received by this distributor in the month; receipts; stock period; the same product chosen in both of the last two weekly files; catalogue dates.
 - **An ignored code stays ignored,** also when the catalogue gets the product later. A row that already had a product when the code was ignored keeps it.
 - **A name of several words may drop its ending** (`KW100 KEYBOARD/GN/US/80-CM`). This replaces "never off a whole text" of 29 Dec. It is tried last, and only when what is left is exactly one full code of the catalogue with at least 10 letters and digits, and no word after the last `-` is a code. When the name without its ending names several products, only the tie-break may choose. On `cip` it matters for 12 distributor rows. All other importers give the same product for every stored row as before.
-- **An AI answer** is asked once per code and is only a suggestion.
+- **An AI answer** is asked once per code, day, column and distributor of a file, and is only a suggestion.
 
 **CPOR cases: what the distributor received comes first (30 Dec 2026, same branch, not deployed).**
 - For an open row whose name several products share and whose case names a distributor and a start date: when that distributor's receipts, or else the stock period, point to one product, that one is the first suggestion, with the month in words. It is Medium: ticked in "Review medium", confirmed by a person, never applied by "Apply all ready".
 - **What stays ahead of it:** a High (automatic) match, a person's earlier choice for the name, and the product a case in CIP already has, because another one would add a second line to that case. In the last two cases the reason says when the receipts point elsewhere.
 - **No suggestion from receipts** when the product was first sent after the promotion ended, or when a person took that product off the row.
 - Rows of one name with different suggestions are separate lines in the review; one answer never goes to all of them.
+
+**After the independent review, round 1 (30 Dec 2026, same branch, not deployed).**
+- **Weekly files:** only earlier files of the same distributor count, each once. A choice whose distributor is not known does not count for a row that names one.
+- **Import and re-check:** both use the quantity as it is stored (four decimals), and the re-check keeps a distributor the import found by itself.
+- **A saved link** that a person confirms counts as that person's choice, also when it existed before. Two links that differ only in their spaces keep their own product.
+- **CPOR:** an answer for a group is refused when one of its rows got another suggestion in the meantime. "Received in" is said only of an arrival that is on record; otherwise it says "was sent". A name of several words that fits several products without its ending now shows them (2 open rows on `cip`).
+- **Open, Warren decides:** the step "received in the month" also counts orders that are planned for that month and not sent yet, as it always did. See BACKLOG-302.
 
 
 ## D-069 · 2026-12-13 · Import canonical implementations

@@ -482,7 +482,13 @@ def _product_exact_ids(product_index: ProductResolutionIndex, token: str) -> tup
             and len(base.outcomes[0].product_ids) > 1
         ):
             return list(base.outcomes[0].product_ids), "trailer_stripped"
-    return [], "none"
+    # The same for a name of several words: the products the matcher would ask a tie-break about.
+    left: list[tuple[int, ...]] = []
+    resolve_product_by_identifiers(
+        product_index, {SLOT_SALES_MODEL: token}, use_steward_alias=False,
+        tie_break=lambda ids, _codes: left.append(ids),
+    )
+    return (list(left[0]), "trailer_stripped") if left else ([], "none")
 
 
 @dataclass(frozen=True, slots=True)

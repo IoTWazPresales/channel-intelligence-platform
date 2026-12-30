@@ -146,6 +146,8 @@ export function BulkLineupBackfillDialog({ open, onClose }: BulkLineupBackfillDi
   const [periodOverrides, setPeriodOverrides] = useState<Record<string, string>>({});
   const [buOverrides, setBuOverrides] = useState<Record<string, string>>({});
   const [autoBaseline, setAutoBaseline] = useState<AutoBaseline>({});
+  /** Proposals whose unit a person picked, also when they picked the one that was detected. */
+  const [chosenUnits, setChosenUnits] = useState<ReadonlySet<string>>(() => new Set());
   const [collisionWinners, setCollisionWinners] = useState<Record<string, string>>({});
   const [loadNotice, setLoadNotice] = useState<string | null>(null);
   const [rederivationPreview, setRederivationPreview] = useState<{
@@ -185,6 +187,7 @@ export function BulkLineupBackfillDialog({ open, onClose }: BulkLineupBackfillDi
     setPeriodOverrides({});
     setBuOverrides({});
     setAutoBaseline({});
+    setChosenUnits(new Set());
     setCollisionWinners({});
     setConfirmApply(false);
   }, []);
@@ -192,6 +195,7 @@ export function BulkLineupBackfillDialog({ open, onClose }: BulkLineupBackfillDi
   const syncAfterFreshPreview = useCallback((data: PreviewPayload) => {
     const proposals = data.preview.case_proposals;
     setAutoBaseline(buildAutoBaseline(proposals));
+    setChosenUnits(new Set());
     const periods: Record<string, string> = {};
     const bus: Record<string, string> = {};
     for (const p of proposals) {
@@ -242,6 +246,7 @@ export function BulkLineupBackfillDialog({ open, onClose }: BulkLineupBackfillDi
         periodOverrides,
         buOverrides,
         autoBaseline,
+        chosenUnits,
       );
       const data = await runPreview(
         staged,
@@ -713,12 +718,13 @@ export function BulkLineupBackfillDialog({ open, onClose }: BulkLineupBackfillDi
                             select
                             SelectProps={{ native: true }}
                             value={buValue}
-                            onChange={(e) =>
+                            onChange={(e) => {
                               setBuOverrides((prev) => ({
                                 ...prev,
                                 [p.proposal_key]: e.target.value,
-                              }))
-                            }
+                              }));
+                              setChosenUnits((prev) => new Set(prev).add(p.proposal_key));
+                            }}
                             sx={{ minWidth: 88 }}
                           >
                             <option value="">—</option>

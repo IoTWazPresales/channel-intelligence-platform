@@ -266,6 +266,8 @@ async def execute_resolve_dsi_product(
                 status_code=409,
             )
         alias_row = existing
+        # Only an approved link is a person's choice for the matcher, and a person approves it here.
+        alias_row.confidence = "steward_approved"
     else:
         alias_row = ProductAlias(
             tenant_id=alias_tid,

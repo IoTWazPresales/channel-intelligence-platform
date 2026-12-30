@@ -49,6 +49,7 @@ RECEIPT_COLUMNS_SQL = (
     "COALESCE(ship_confirm_date, schedule_ship_date, promise_date)::date",
     "COALESCE(pod_date, est_pod_date)::date",
     "COALESCE(quantity, 0)::numeric",
+    "pod_date IS NOT NULL",
 )
 
 
@@ -58,6 +59,8 @@ class ReceiptLineEvidence:
     ship_date: date
     pod_date: date | None
     quantity: float
+    #: ``pod_date`` is the day it arrived, not the day it was expected.
+    arrived: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,7 +116,7 @@ class DistributorReceiptProductIndex:
     ) -> "DistributorReceiptProductIndex":
         """The index from receipt lines already read, in the order of ``RECEIPT_COLUMNS_SQL``."""
         idx = cls()
-        for dist_id, pid, sm_key, ship_dt, pod_dt, qty in rows:
+        for dist_id, pid, sm_key, ship_dt, pod_dt, qty, arrived in rows:
             if not sm_key or pid is None or ship_dt is None:
                 continue
             sm = str(sm_key).strip()
@@ -125,7 +128,7 @@ class DistributorReceiptProductIndex:
             if not canon:
                 continue
             idx._dist[(canon, sm)][p].append(
-                ReceiptLineEvidence(product_id=p, ship_date=sd, pod_date=pd, quantity=q)
+                ReceiptLineEvidence(product_id=p, ship_date=sd, pod_date=pd, quantity=q, arrived=bool(arrived))
             )
             idx._line_counts[(canon, sm)] += 1
         return idx

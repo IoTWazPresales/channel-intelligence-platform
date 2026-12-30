@@ -765,3 +765,10 @@ def test_cpor_shows_both_products_of_a_text_with_two_codes_and_chooses_none() ->
     idx = _index(TWO_IN_ONE_TEXT)
     for text in ("MODEL123456 MODEL987654", "MODEL123456-CM MODEL987654"):
         assert _product_exact_ids(idx, text) == ([1, 2], "inferred_base")  # never applied without a person
+
+
+def test_a_shared_name_of_several_words_without_its_ending_is_shown_for_a_cpor_case():
+    from app.services.cpor.historical_import.resolve import _product_exact_ids
+
+    idx = _index([_row(i, sales_model_name="KW100 KEYBOARD/GN/US/80") for i in (1, 2)])
+    assert _product_exact_ids(idx, "KW100 KEYBOARD/GN/US/80-CM") == ([1, 2], "trailer_stripped")

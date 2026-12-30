@@ -2170,7 +2170,6 @@ def process_distributor_sales_inventory(
 
         dist_memo_key = _norm_key(dist_raw) if dist_raw else ""
         evidence_date = tx_date or snap_date
-        ev_month_key = evidence_date.isoformat() if evidence_date else None
 
         if dist_memo_key and dist_memo_key in _memo_dist:
             rdid, derr, dist_diag = _memo_dist[dist_memo_key]
@@ -2261,8 +2260,8 @@ def process_distributor_sales_inventory(
         ):
             if wcode not in diag:
                 diag.append(wcode)
-        # A suggestion for a person, asked once per code, month, column and distributor.
-        ai_key = (_norm_key(prod_raw), ev_month_key, product_column, rdid)
+        # A suggestion for a person, asked once per code, day, column and distributor.
+        ai_key = (_norm_key(prod_raw), evidence_date, product_column, rdid)
         if rpid is None and prod_raw and found_product.ignored_reason is None and ai_key not in _ai_asked:
             _ai_asked.add(ai_key)
             from app.services.imports.ai_resolver_wiring import (
@@ -3121,6 +3120,8 @@ def process_distributor_sales_inventory(
 
 
 SHIP_CORR_JSON_PREFIX = "shipment_corroboration_json:"
+#: Diagnostics of a distributor the import found by itself, without a saved name.
+DISTRIBUTOR_FOUND_BY_IMPORT = ("distributor_resolved_weekly_auto", "distributor_ai_auto_resolved")
 
 
 def _append_shipment_corroboration_signals_dsi(
@@ -3254,6 +3255,13 @@ def refresh_dsi_staging_line_resolution(
             memo["dist"][dist_key] = (rdid, derr)
     if derr:
         diag.append(derr)
+    if rdid is None and line.resolved_distributor_id is not None:
+        # The import found this distributor by itself (weekly files or AI). It keeps it, so that the
+        # product is decided with the same receipts; nothing is asked again.
+        by_itself = [c for c in line.diagnostic_codes or () if c in DISTRIBUTOR_FOUND_BY_IMPORT]
+        if by_itself:
+            rdid = int(line.resolved_distributor_id)
+            diag.extend(by_itself)
 
     evidence_date = tx_date or snap_date
     from app.services.imports.dsi_product_match import second_product_code

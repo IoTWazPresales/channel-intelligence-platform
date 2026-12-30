@@ -53,12 +53,15 @@ export function refreshAutoBaseline(
 /**
  * Full override map for API: every row whose UI value differs from first-preview auto baseline.
  * Re-send on every re-run so earlier fixes are not dropped.
+ * ``chosenUnits``: the rows whose unit a person picked. Theirs is sent also when it is the unit that
+ * was detected first, because another period may give another one.
  */
 export function buildCumulativeStewardPayload(
   proposals: ProposalLike[],
   periodOverrides: Record<string, string>,
   buOverrides: Record<string, string>,
   autoBaseline: AutoBaseline,
+  chosenUnits: ReadonlySet<string> = new Set(),
 ): StewardOverrides {
   const out: StewardOverrides = {};
   for (const p of proposals) {
@@ -73,7 +76,7 @@ export function buildCumulativeStewardPayload(
     if (period && period !== (base.period ?? '').trim()) {
       entry.period_label = period;
     }
-    if (bu && bu !== (base.business_unit ?? '').toUpperCase()) {
+    if (bu && (chosenUnits.has(pk) || bu !== (base.business_unit ?? '').toUpperCase())) {
       entry.business_unit = bu;
     }
     if (Object.keys(entry).length) {

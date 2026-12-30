@@ -66,6 +66,8 @@ UNMATCHED_KEY = "steward_unmatched"
 #: Audit action for a match a person took back (:mod:`...matched_names`).
 UNDO_MATCH = "undo_match"
 BY_HISTORY = "history"
+#: ``VersionDecision.source`` when an earlier choice or the loaded case comes before what was found.
+BY_EARLIER = "earlier"
 BY_PERSON = "person"
 #: Audit payloads for some rows of a name carry this, so they never count as a choice for all of it.
 SCOPE_ROWS = "rows"
@@ -161,7 +163,7 @@ def _prefer(decision: VersionDecision, product_id: int, why: str) -> VersionDeci
         return replace(decision, level=HIGH if decision.level == HIGH else MEDIUM, reason=f"{why} {decision.reason}")
     what = "What was received" if decision.source == BY_RECEIPTS else "History"
     note = f" {what} points to another version: {decision.reason}" if decision.product_id else ""
-    return replace(decision, level=MEDIUM, product_id=product_id, reason=f"{why}{note}")
+    return replace(decision, level=MEDIUM, product_id=product_id, source=BY_EARLIER, reason=f"{why}{note}")
 
 
 def _received_first(decision: VersionDecision, received: ReceivedVersion) -> VersionDecision:

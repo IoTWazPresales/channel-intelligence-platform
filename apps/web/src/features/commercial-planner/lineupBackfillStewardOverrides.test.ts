@@ -70,6 +70,18 @@ describe('lineupBackfillStewardOverrides', () => {
     expect(buildCumulativeStewardPayload(shown, { [key]: '2025 Q2' }, { [key]: 'PF' }, kept)).toEqual(chosen);
   });
 
+  it('sends a unit a person picked back to the first one, also after the period changed', () => {
+    const [first] = proposals;
+    const key = first.proposal_key;
+    const baseline = buildAutoBaseline([first]);
+    const shown = [{ ...first, period_label: '2025 Q2', business_unit: 'PF' }];
+    const back = [shown, { [key]: '2025 Q2' }, { [key]: 'NB' }, baseline] as const;
+    expect(buildCumulativeStewardPayload(...back)).toEqual({ [key]: { period_label: '2025 Q2' } });
+    expect(buildCumulativeStewardPayload(...back, new Set([key]))).toEqual({
+      [key]: { period_label: '2025 Q2', business_unit: 'NB' },
+    });
+  });
+
   it('detects pending deltas only before re-run', () => {
     const pending = collectPendingStewardDeltas(
       [{ proposal_key: 'a', period_label: 'Q1', business_unit: 'NB' }],

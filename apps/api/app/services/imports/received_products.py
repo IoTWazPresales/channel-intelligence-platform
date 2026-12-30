@@ -68,7 +68,7 @@ class ReceivedProducts:
             return Delivery(window.first_ship, False) if window and window.first_ship <= until else None
         key = _sales_model_key_from_token((pick.evidence or {}).get("code"))
         sent = [d for d in receipts.lines_for_scope(name, key).get(pick.product_id, ()) if d.ship_date <= until]
-        landed = [d.pod_date for d in sent if d.pod_date and d.pod_date <= until]
+        landed = [d.pod_date for d in sent if d.arrived and d.pod_date and d.pod_date <= until]
         if landed:
             return Delivery(max(landed), True)
         return Delivery(max(d.ship_date for d in sent), False) if sent else None

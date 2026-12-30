@@ -4,9 +4,12 @@ the re-check after import give a row the same product. The first part needs no d
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
@@ -26,6 +29,7 @@ from app.services.imports.dsi_product_running_change import (
 )
 from app.services.imports.dsi_temporal_supersession import ProductShipmentWindowIndex, ShipmentWindow
 from app.services.imports.product_resolution_index_cache import invalidate_product_resolution_index_cache
+from tests.rolled_back_async_session import rolled_back_async_session
 from tests.test_distributor_sales_inventory_import import _csv_bytes, _private_dsi_catalog, _run_dsi_job, _seed_dsi_catalog
 from tests.test_product_resolution_d068 import _index, _row
 
@@ -298,8 +302,8 @@ def test_the_recheck_gives_the_products_of_validate_with_every_step(dsi_source_i
             "app.services.imports.provisional_entity_consolidation.build_distributor_id_to_canonical_key",
             lambda db: {master.distributor_id: canonical})
         monkeypatch.setattr(m, "_earlier_weekly_choices", lambda db, job: {
-            unknown: [(1, ids[1], None), (2, ids[1], None)],
-            split: [(1, ids[0], None), (2, ids[1], None)],
+            unknown: [(1, ids[1], master.distributor_id), (2, ids[1], master.distributor_id)],
+            split: [(1, ids[0], master.distributor_id), (2, ids[1], master.distributor_id)],
         })
         job_id = _run_dsi_job(dsi_source_id, _csv_bytes(
             "distributor_code,sku,date,qty,customer_name\n" + "".join(
@@ -311,6 +315,12 @@ def test_the_recheck_gives_the_products_of_validate_with_every_step(dsi_source_i
             at_validate = _rows(job_id)
             assert [r[1] for r in at_validate] == [ids[0], ids[1], None, master.product_id]
             assert "ambiguous_product_match" not in at_validate[0][4]
+            # What the row says about its customer and its receipt stays.
+            with SessionLocal() as db:
+                codes = db.scalars(select(ImportDistributorSiStagingLine.diagnostic_codes).where(
+                    ImportDistributorSiStagingLine.import_job_id == job_id)
+                    .order_by(ImportDistributorSiStagingLine.source_row_number)).first()
+            assert "distributor_receipt_single" in codes and any("customer" in c for c in codes)
             # Two earlier files that disagree used to stop the whole import: the note was written into
             # an object that is no dict.
             with SessionLocal() as db:
@@ -320,3 +330,105 @@ def test_the_recheck_gives_the_products_of_validate_with_every_step(dsi_source_i
             assert _recheck(job_id) == at_validate
         finally:
             _drop_products(ids, [job_id])
+
+
+# --- independent review, 30 Dec 2026 ---------------------------------------------------------------------
+
+
+def test_two_saved_links_that_differ_in_their_spaces_keep_their_own_product() -> None:
+    index = _index([_row(11, part_number="PN-0011"), _row(12, part_number="PN-0012")],
+                   steward={"code z": 11, "code  z": 12})
+    for order in (("CODE Z", "CODE  Z"), ("CODE  Z", "CODE Z")):
+        ctx = m.DsiProductMatchContext(index=index, corr_cache=_month())
+        assert {code: _ask(ctx, code).product_id for code in order} == {"CODE Z": 11, "CODE  Z": 12}
+
+
+def test_the_quantity_counts_as_it_is_stored() -> None:
+    """The re-check reads four decimals; the import must not decide on a fifth."""
+    lines = _receipts(("same-8000", 13, date(2026, 6, 1), 10), ("same-8000", 14, date(2026, 6, 1), 20))
+    at_import, stored = (_ask(_ctx(receipt_index=lines), "SAME-8000", qty=Decimal(q)) for q in ("10.00001", "10.0000"))
+    assert at_import.product_id == stored.product_id
+    assert _ask(_ctx(receipt_index=lines), "SAME-8000", qty=Decimal("10.0001")).product_id == 14
+
+
+def test_a_choice_for_an_unknown_distributor_or_twice_from_one_file_is_no_choice() -> None:
+    assert _ask(_ctx(priors={"same-8000": [(1, 13, None), (2, 13, None)]}), "SAME-8000").product_id is None
+    assert _ask(_ctx(priors={"same-8000": [(2, 13, 7), (2, 13, 7)]}), "SAME-8000").product_id is None
+    assert _ask(_ctx(priors={"same-8000": [(2, 13, 7), (1, 13, 7)]}), "SAME-8000").product_id == 13
+
+
+def test_earlier_weekly_choices_know_their_distributor_and_leave_out_later_files(dsi_source_id: int, monkeypatch) -> None:
+    monkeypatch.setattr("app.services.imports.dsi_weekly_auto_resolution.weekly_auto_resolution_active", lambda job: True)
+    monkeypatch.setattr("app.services.imports.dsi_weekly_auto_resolution.intelligence_tier_from_job", lambda job: "automatic")
+    code = f"weekly-{uuid4().hex}"
+    with SessionLocal() as db:
+        product = db.scalar(select(DimProduct.id).limit(1))
+        jobs = []
+        for context in ({"dominant_unresolved_distributor_id": 8}, {"unresolved_distributor_ids": [7, 8]}, {}, {}, None):
+            job = ImportJob(source_id=dsi_source_id, tenant_id="default", status="completed", file_name=f"{code}.csv")
+            db.add(job)
+            db.flush()
+            jobs.append(job)
+            if len(jobs) != 4:
+                db.add(ImportEntityMappingCandidate(
+                    import_job_id=job.id, source_definition_id=dsi_source_id, entity_type="product_identifier",
+                    normalized_key=code, status="resolved", suggested_entity_id=product, context=context or {"later": True}))
+        db.flush()
+        found = m._earlier_weekly_choices(db, jobs[3])[code]
+        assert sorted(found, key=str) == sorted([
+            (jobs[0].id, product, 8), (jobs[1].id, product, 7), (jobs[1].id, product, 8), (jobs[2].id, product, None),
+        ], key=str)
+        db.rollback()
+
+
+def test_the_recheck_keeps_a_distributor_the_import_found_by_itself(dsi_source_id: int) -> None:
+    from app.services.imports.distributor_sales_inventory import DISTRIBUTOR_FOUND_BY_IMPORT
+
+    with _private_dsi_catalog() as (master, jobs):
+        name = f"dsi_found_distributor_{master.suffix}.csv"
+        jobs.file_names.append(name)
+        job_id = _run_dsi_job(dsi_source_id, _csv_bytes(
+            "distributor_code,sku,date,qty,customer_name\n"
+            f"no-such-{master.suffix},{master.sku},2024-04-01,1,Isolated Customer {master.suffix}\n"
+            f"no-such-{master.suffix},{master.sku},2024-04-02,1,Isolated Customer {master.suffix}\n"
+        ), import_mode="validate", filename=name).id
+        jobs.ids.append(job_id)
+        with SessionLocal() as db:
+            line = db.scalars(select(ImportDistributorSiStagingLine).where(
+                ImportDistributorSiStagingLine.import_job_id == job_id)
+                .order_by(ImportDistributorSiStagingLine.source_row_number)).first()
+            line.resolved_distributor_id = master.distributor_id
+            line.diagnostic_codes = [*(line.diagnostic_codes or []), DISTRIBUTOR_FOUND_BY_IMPORT[1]]
+            db.commit()
+        _recheck(job_id)
+        with SessionLocal() as db:
+            lines = db.scalars(select(ImportDistributorSiStagingLine).where(
+                ImportDistributorSiStagingLine.import_job_id == job_id)
+                .order_by(ImportDistributorSiStagingLine.source_row_number)).all()
+            assert [ln.resolved_distributor_id for ln in lines] == [master.distributor_id, None]
+            assert DISTRIBUTOR_FOUND_BY_IMPORT[1] in lines[0].diagnostic_codes
+
+
+def test_confirming_an_existing_link_makes_it_a_saved_choice(dsi_source_id: int) -> None:
+    from app.models.mapping import ProductAlias
+    from app.services.imports.dsi_steward_candidate_ops import execute_resolve_dsi_product
+
+    code = f"link-{uuid4().hex}"
+    async def confirm() -> None:
+        async with rolled_back_async_session() as db:
+            product = DimProduct(sku=f"P{uuid4().hex}", name="Linked before", category="Audio", tenant_id="default")
+            job = ImportJob(source_id=dsi_source_id, tenant_id="default", status="completed", file_name=f"{code}.csv")
+            db.add_all([product, job])
+            await db.flush()
+            link = ProductAlias(tenant_id="default", product_id=product.id, alias_value=code, alias_kind="old", confidence="medium")
+            cand = ImportEntityMappingCandidate(
+                import_job_id=job.id, source_definition_id=dsi_source_id, entity_type="product_identifier",
+                normalized_key=code, status="needs_review", sample_raw_values=[code], context={})
+            db.add_all([link, cand])
+            await db.flush()
+            await execute_resolve_dsi_product(
+                db, cand, product_id=product.id, raw_token=None, confirm_ineligible_product=True, audit_note="test")
+            assert (link.confidence, cand.status) == ("steward_approved", "resolved")
+
+    asyncio.run(confirm())
+    invalidate_product_resolution_index_cache()
