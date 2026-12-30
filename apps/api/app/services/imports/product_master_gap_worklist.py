@@ -25,7 +25,8 @@ from app.services.imports.dsi_product_running_change import (
 )
 
 SourceKind = Literal["shipment", "dsi", "cpor_claim", "cst", "pricing"]
-WorklistStatus = Literal["unresolved", "ignored"]
+#: ``matched``: the row has its product and waits for nothing; shown so a person can see why.
+WorklistStatus = Literal["unresolved", "ignored", "matched"]
 
 _SHIPMENT_UNRESOLVED_STATUSES = frozenset({"no_match", "inactive_only", "ambiguous", "no_identifier"})
 
@@ -152,7 +153,7 @@ async def product_master_gap_worklist(
                 "barcode_missing_in_catalogue", "identifier_disagrees_with_barcode",
             ],
             "pricing": ["unresolved"],
-            "worklist": ["unresolved", "ignored"],
+            "worklist": ["unresolved", "ignored", "matched"],
         },
         "data_unavailable": False,
     }
@@ -451,7 +452,7 @@ async def _merge_cst_product_flags(db: AsyncSession, rows_by_token: dict[str, di
                 rows_by_token,
                 token=token,
                 source="cst",
-                status="unresolved",
+                status="matched" if code == FLAG_PART_NUMBER_OVER_MODEL else "unresolved",
                 resolution_status=str(code),
                 occurrence_count=int(entry.get("rows") or 0),
                 quantity_impact=0.0,

@@ -1078,7 +1078,7 @@ def _resolve_unresolved_shipment_lines_for_job(
                     import_type="shipment_evidence_import",
                     job_id=int(job.id),
                 )
-                if ai_suggestion is not None:
+                if ai_suggestion is not None and ai_suggestion.best_match_id is not None:
                     pdetail = _ai_product_suggestion_text(ai_suggestion)
             line.product_id = pid
             line.product_resolution_status = pstatus
@@ -1412,7 +1412,9 @@ def process_shipment_evidence_import(
                         job_id=int(job.id),
                     )
                     if ai_suggestion is not None:
-                        pdetail = _ai_product_suggestion_text(ai_suggestion)
+                        # An answer without a product leaves the matcher's own explanation.
+                        if ai_suggestion.best_match_id is not None:
+                            pdetail = _ai_product_suggestion_text(ai_suggestion)
                         raw_payload = stash_ai_suggestion_on_payload(
                             raw_payload, token_type="product", suggestion=ai_suggestion
                         )

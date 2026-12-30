@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -65,11 +66,16 @@ def _key(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
+def _quarter_start(quarter: str) -> date | None:
+    known = quarter_of(quarter)
+    return date(int(known[:4]), 3 * int(known[-1]) - 2, 1) if known else None
+
+
 def resolve_product_id(
-    row: dict[str, str], idx: ProductResolutionIndex
+    row: dict[str, str], idx: ProductResolutionIndex, *, as_of: date | None = None
 ) -> tuple[int | None, str | None, str | None]:
     """(product id, None, what a person should know or None) or (None, why not, None), from the one
-    product matcher (D-068)."""
+    product matcher (D-068). ``as_of``: the first day of the quarter the file is for."""
     match = resolve_product_by_identifiers(
         idx,
         [
@@ -78,6 +84,7 @@ def resolve_product_id(
             (SLOT_SALES_MODEL, row.get("sales_model")),
             (SLOT_SALES_MODEL, row.get("model_name")),
         ],
+        as_of=as_of,
     )
     if match.product_id is not None:
         return int(match.product_id), None, match_note(match, idx)
@@ -234,7 +241,8 @@ def preview_upload(
         return refused(problem)
 
     index = load_catalogue(session)
-    found = {n: resolve_product_id(row, index) for n, row in rows}
+    starts = _quarter_start(quarter)
+    found = {n: resolve_product_id(row, index, as_of=starts) for n, row in rows}
     ids = sorted({pid for pid, _why, _note in found.values() if pid})
     by_id = {p.id: p for p in session.scalars(select(DimProduct).where(DimProduct.id == any_(literal(ids, ARRAY(Integer))))).all()}
     book = load_values(session, set(ids), customer_ids=[customer_id])

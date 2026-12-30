@@ -6,7 +6,7 @@ import hashlib
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 import pandas as pd
@@ -499,6 +499,15 @@ def resolve_product_id_for_sellthrough(
     return pid
 
 
+def _one_steward_product(resolved_products: dict[str, int], tokens: Iterable[str | None]) -> int | None:
+    """The product a person chose for the row's codes; None when they chose different products for
+    different codes: the row then stays with a person."""
+    chosen = {
+        int(resolved_products[key]) for t in tokens if (key := _product_token_key(t)) and key in resolved_products
+    }
+    return chosen.pop() if len(chosen) == 1 else None
+
+
 def _steward_resolved_product_id(
     resolved_products: dict[str, int],
     *,
@@ -506,15 +515,12 @@ def _steward_resolved_product_id(
     article_token: str | None = None,
     raw_row_payload: dict[str, Any] | None = None,
 ) -> int | None:
-    for candidate in collect_cst_product_lookup_tokens(
-        primary=primary,
-        article_token=article_token,
-        raw_row_payload=raw_row_payload,
-    ):
-        key = _product_token_key(candidate)
-        if key and key in resolved_products:
-            return int(resolved_products[key])
-    return None
+    return _one_steward_product(
+        resolved_products,
+        collect_cst_product_lookup_tokens(
+            primary=primary, article_token=article_token, raw_row_payload=raw_row_payload
+        ),
+    )
 
 
 # ---------------------------------------------------------------- identifier slots (N-0111, 2026-10-19)
@@ -688,11 +694,7 @@ def _steward_resolved_product_id_for_line(resolved_products: dict[str, int], lin
             article_token=_line_value(line, "raw_article_token"),
             raw_row_payload=payload if isinstance(payload, dict) else None,
         )
-    for token in line_identifier_tokens(line).values():
-        key = _product_token_key(token)
-        if key and key in resolved_products:
-            return int(resolved_products[key])
-    return None
+    return _one_steward_product(resolved_products, line_identifier_tokens(line).values())
 
 
 def _upsert_customer_report_config(

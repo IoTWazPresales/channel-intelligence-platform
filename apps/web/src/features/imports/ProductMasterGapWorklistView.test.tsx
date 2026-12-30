@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '@/test-utils/renderWithProviders';
@@ -18,9 +19,11 @@ vi.mock('@/lib/api', () => ({
 vi.mock('@/components/EnterpriseDataGrid', () => ({
   EnterpriseDataGrid: ({
     rowData,
+    columnDefs,
     gridOptions,
   }: {
     rowData: Array<{ row_id?: string; token: string }>;
+    columnDefs: Array<{ field?: string; cellRenderer?: (p: { data: unknown }) => ReactNode }>;
     gridOptions: { getRowId: (p: { data: { row_id?: string; token: string } }) => string };
   }) => (
     <div data-testid="grid">
@@ -32,6 +35,11 @@ vi.mock('@/components/EnterpriseDataGrid', () => ({
           </span>
         );
       })}
+      {rowData.map((row) => (
+        <span data-testid="row-status" key={gridOptions.getRowId({ data: row })}>
+          {columnDefs.find((c) => c.field === 'status')?.cellRenderer?.({ data: row })}
+        </span>
+      ))}
     </div>
   ),
 }));
@@ -102,6 +110,22 @@ describe('ProductMasterGapWorklistView', () => {
     const ids = await screen.findAllByTestId('row-id');
     expect(ids.map((node) => node.textContent)).toEqual(['cst:default:12:1712:1', 'cst:default:11:1715:2']);
     expect(screen.getByTestId('pmg-summary')).toHaveTextContent('2 catalogue gaps');
+  });
+
+  it('shows a matched row as information, not as unresolved work', async () => {
+    const note = { ...rows[0], row_id: 'note', status: 'matched', category: 'warning', actionable: false };
+    apiGet.mockResolvedValue({
+      rows: [note, { ...rows[1], status: 'unresolved' }],
+      total: 2,
+      truncated: false,
+      data_unavailable: false,
+    });
+    renderView();
+    const [matched, open] = await screen.findAllByTestId('row-status');
+    expect(matched).toHaveTextContent('matched');
+    expect(matched.querySelector('.MuiChip-colorInfo')).not.toBeNull();
+    expect(open.querySelector('.MuiChip-colorWarning')).not.toBeNull();
+    expect(screen.getByTestId('pmg-summary')).toHaveTextContent('1 catalogue gap');
   });
 
   it('shows scanned N of M and continues from the cursor', async () => {

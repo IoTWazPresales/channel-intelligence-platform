@@ -33,7 +33,8 @@ type GapRow = {
   row_id?: string;
   scope_key?: string;
   sources: string[];
-  status: 'unresolved' | 'ignored';
+  // matched: the row has its product; the line only tells a person how it was matched
+  status: 'unresolved' | 'ignored' | 'matched';
   resolution_statuses: string[];
   occurrence_count: number;
   quantity_impact: number;
@@ -217,8 +218,8 @@ export function ProductMasterGapWorklistView() {
             <Chip
               size="small"
               label={v}
-              color={v === 'ignored' ? 'default' : 'warning'}
-              variant={v === 'ignored' ? 'outlined' : 'filled'}
+              color={v === 'ignored' ? 'default' : v === 'matched' ? 'info' : 'warning'}
+              variant={v === 'ignored' || v === 'matched' ? 'outlined' : 'filled'}
             />
           );
         },

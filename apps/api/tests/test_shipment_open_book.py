@@ -881,6 +881,31 @@ def test_bom_line_loads_open(db, monkeypatch):
     assert payload["reference"] == "RET-100"
 
 
+def test_an_ai_answer_without_a_product_keeps_the_explanation_of_the_matcher(db, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services.imports import ai_resolver_wiring, shipment_evidence_import
+
+    asked = []
+
+    def answer(**kwargs):
+        asked.append(kwargs["token_type"])
+        return None, None, SimpleNamespace(best_match_id=None, confidence=0.1, reasoning="unknown", alternatives=[])
+
+    settings = shipment_evidence_import.get_settings()
+    monkeypatch.setattr(ai_resolver_wiring, "try_ai_token_resolution", answer)
+    monkeypatch.setattr(
+        shipment_evidence_import, "get_settings", lambda: settings.model_copy(update={"ai_assist_enabled": True})
+    )
+    row = ["ACME", "PO-1", "Model X", "ITEM-1", 4, 12.5, date(2026, 10, 1), date(2026, 10, 15), "AIR", None, "RET-100"]
+    job = _load_workbook_job(
+        db, monkeypatch, file_name="ACZA Shipped Unshipped 20990101.xlsx", sheets={"BOM not ready": [row]}
+    )
+    (line,) = load_evidence_rows(db, job_id=int(job.id))
+    assert asked.count("product") == 2  # when the rows are read and when open lines are tried again
+    assert (line.product_id, line.product_resolution_detail) == (None, "unresolved_product")
+
+
 def test_bom_line_also_on_unship_loads_once(db, monkeypatch):
     job = _load_workbook_job(
         db,

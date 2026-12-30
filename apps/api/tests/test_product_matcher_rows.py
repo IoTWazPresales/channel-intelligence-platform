@@ -272,6 +272,85 @@ def test_sell_through_counts_a_part_number_over_a_model_for_the_worklist() -> No
     )
 
 
+def test_a_cost_file_is_matched_on_the_first_day_of_its_quarter(monkeypatch) -> None:
+    from app.services.commercial_planner import sku_economics_import as costs
+
+    row = {"sales_model": "TWIN-7000"}
+    monkeypatch.setattr(costs, "read_file", lambda _content: ([(2, row)], None))
+    monkeypatch.setattr(costs, "_wrong_file", lambda *_a: None)
+    monkeypatch.setattr(costs, "load_catalogue", lambda _s: IDX)
+    monkeypatch.setattr(costs, "load_values", lambda *_a, **_k: None)
+    session = MagicMock()
+    session.scalars.return_value.all.return_value = []
+    for quarter, product in (("2024Q2", 11), ("2024Q3", 12), ("2024 Q3", 12)):
+        shown, _to_save = costs.preview_upload(session, b"", quarter=quarter)
+        assert shown["rows"][0]["product_id"] == product
+
+
+@pytest.mark.parametrize(
+    ("row", "product", "status"),
+    [
+        ({"EAN": "", "UPC": "4711000000026"}, 2, "resolved"),  # the first barcode column is empty
+        ({"EAN": "4711000000019", "UPC": "4711000000026"}, None, "ambiguous"),
+        ({"SKU": "PN-0001-AA", "Item": "4711000000026"}, 2, "resolved"),  # a barcode wins, whatever its column
+        ({"SKU": "PN-0001-AA", "Item": "PN-0002-BB"}, None, "ambiguous"),
+        ({"SKU": "PN-0001-AA", "Item": "PN-0001-AA"}, 1, "resolved"),
+    ],
+)
+def test_a_claim_row_keeps_every_filled_code_column(row: dict, product: int | None, status: str) -> None:
+    from types import SimpleNamespace
+
+    from app.services.cpor.claim_evidence import resolve_claim_product_id
+    from app.services.cpor.claim_evidence_apply import parse_claim_evidence_dataframe
+    from app.services.imports import product_master_gap_resolve as gap
+
+    rows, errors = parse_claim_evidence_dataframe(pd.DataFrame([{**row, "Date": "2024-09-01", "Qty": 1}]))
+    assert errors == [] and len(rows) == 1
+    (parsed,) = rows
+    assert parsed["source_model_token"] == next(code for code in row.values() if code)
+    assert resolve_claim_product_id(IDX, **parsed["identifiers"], as_of=SEPTEMBER)[::2] == (product, status)
+    # A catalogue gap reads the stored row the same way.
+    line = SimpleNamespace(raw_source_row=parsed["raw_source_row"], sale_date=SEPTEMBER)
+    assert [p for p in (1, 2) if gap._claim_line_names(IDX, line, parsed["source_model_token"], p)] == (
+        [product] if product else []
+    )
+
+
+# ------------------------------------------------------------------ what a person chose
+
+
+@pytest.mark.parametrize("older_layout", [False, True])
+def test_two_different_choices_of_a_person_for_one_row_leave_it_open(older_layout: bool) -> None:
+    from app.services.imports.customer_sell_through import _steward_resolved_product_id_for_line
+
+    if older_layout:
+        line = {"raw_product_token": "OPEN-PART", "raw_article_token": "OPEN-MODEL"}
+    else:
+        line = {"raw_part_number_token": "OPEN-PART", "raw_sales_model_token": "OPEN-MODEL"}
+    assert _steward_resolved_product_id_for_line({"open-part": 1, "open-model": 2}, line) is None
+    assert _steward_resolved_product_id_for_line({"open-part": 1, "open-model": 1}, line) == 1
+    assert _steward_resolved_product_id_for_line({"open-model": 2}, line) == 2
+
+
+def test_the_worklist_shows_a_part_number_over_a_model_as_matched() -> None:
+    from app.services.imports.customer_sell_through import product_flag_summary
+    from app.services.imports.product_master_gap_worklist import _merge_cst_product_flags
+
+    entry = {"token": "BRAVO-2000", "product_id": 1, "rows": 2, "barcode": "4711000000026"}
+    summary = product_flag_summary({
+        1: {**entry, "code": "part_number_over_model", "part_number": "PN-0001-AA"},
+        2: {**entry, "code": "barcode_missing_in_catalogue"},
+    })
+    found = MagicMock()
+    found.all.return_value = [(5, summary, None, None)]
+    rows: dict = {}
+    asyncio.run(_merge_cst_product_flags(MagicMock(execute=AsyncMock(return_value=found)), rows))
+    assert {r["resolution_statuses"][0]: (r["status"], r["actionable"]) for r in rows.values()} == {
+        "part_number_over_model": ("matched", False),
+        "barcode_missing_in_catalogue": ("unresolved", False),  # someone must complete the catalogue
+    }
+
+
 # ------------------------------------------------------------------ catalogue gaps: the whole row decides
 
 
@@ -289,6 +368,24 @@ def test_a_gap_resolve_leaves_a_row_whose_barcode_names_another_product() -> Non
     assert gap._shipment_line_names(IDX, line, "4711000000026", 2)
     line.ean_code = None
     assert gap._shipment_line_names(IDX, line, "PN-0001-AA", 1)
+
+
+def test_a_gap_code_only_finds_the_row_and_is_not_read_as_a_barcode() -> None:
+    """The part number of one product is the barcode number of another: the row's own columns decide."""
+    from types import SimpleNamespace
+
+    from app.services.imports import product_master_gap_resolve as gap
+
+    idx = _index([
+        _row(1, part_number="12345678", sales_model_name="ALPHA-1000"),
+        _row(2, part_number="PN-0002-BB", sales_model_name="BRAVO-2000", ean="12345678"),
+    ])
+    line = SimpleNamespace(
+        has_payload=True, item_code="12345678", ean_code=None, upc_code=None, sales_model_name="ALPHA-1000",
+        **dict.fromkeys(gap._SHIPMENT_DATES),
+    )
+    for code in ("12345678", "ALPHA-1000"):
+        assert [gap._shipment_line_names(idx, line, code, product) for product in (1, 2)] == [True, False]
 
 
 # ------------------------------------------------------------------ the tenant of the job
