@@ -20,6 +20,7 @@ from typing import Any, Iterable
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.tenant_scope import request_tenant_id
 from app.models.customer_article_alias import CustomerArticleAlias
 from app.models.dimensions import DimCustomer
 from app.models.import_distributor_si import CustomerSourceTokenAlias
@@ -149,7 +150,6 @@ def _resolve_customer_id(
     chain is outside the import tenant. Anything else unresolved is reported by
     the caller. ``tenant_id`` None means the request tenant, else the default tenant.
     """
-    from app.core.tenant_scope import request_tenant_id
     from app.services.merge_redirect import follow_customer_merge_redirect_sync
 
     raw = (scm_name or "").strip()
@@ -229,7 +229,9 @@ def import_article_alias_rows(
         cleaned.append(r)
     summary.rows_deduped = len(cleaned)
 
-    idx = _load_product_resolution_index(session)
+    # The tenant given, else the one of the request.
+    tid = effective_tenant_id(tenant_id if tenant_id is not None else request_tenant_id.get())
+    idx = _load_product_resolution_index(session, tenant_id=tid)
     # Group models by (customer_id, article_key)
     grouped: dict[tuple[int, str], set[str]] = defaultdict(set)
     unresolved_customers: set[str] = set()
@@ -322,6 +324,7 @@ def import_article_alias_rows(
             evidence.update(twin_pick.as_evidence())
         if existing is None:
             row = CustomerArticleAlias(
+                tenant_id=tid,
                 customer_id=cid,
                 article_no_normalized=art_key,
                 product_id=int(pid),

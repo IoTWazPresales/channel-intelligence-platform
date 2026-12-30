@@ -656,7 +656,7 @@ def reresolve_job_residuals(
         if cid_raw is None:
             raise HTTPException(status_code=400, detail="Job missing staged_metadata.customer_id")
         customer_id = int(cid_raw)
-        idx = _load_product_resolution_index(session)
+        idx = _load_product_resolution_index(session, tenant_id=job.tenant_id)
         lines = list(
             session.scalars(
                 select(ImportCustomerSellthroughStagingLine).where(

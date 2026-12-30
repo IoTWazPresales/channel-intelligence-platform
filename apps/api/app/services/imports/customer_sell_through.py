@@ -27,6 +27,7 @@ from app.services.imports.product_identifier_keys import is_restricted_circulati
 from app.services.imports.product_resolution_standard import (
     FLAG_BARCODE_MISSING,
     FLAG_DISAGREES_WITH_BARCODE,
+    FLAG_PART_NUMBER_OVER_MODEL,
     MATCH_CUSTOMER_ALIAS,
     TIER_LIFECYCLE,
     SLOT_ANY,
@@ -403,6 +404,12 @@ def older_column_identifiers(
     return [(SLOT_BARCODE if _product_token_key(t) in barcode_keys else SLOT_ANY, t) for t in tokens]
 
 
+def _payload_values(raw_row_payload: dict[str, Any] | None, header: str) -> list[str]:
+    if not isinstance(raw_row_payload, dict):
+        return []
+    return [str(v).strip() for h, v in raw_row_payload.items() if v is not None and str(h).strip().lower() == header]
+
+
 #: Older-layout payload headers whose value is a barcode.
 _PAYLOAD_BARCODE_HEADERS = frozenset({"barcode", "ean", "upc"})
 
@@ -429,7 +436,7 @@ def older_column_match(
     return apply_customer_memory(
         idx, match, [t for _slot, t in identifiers], customer_alias, as_of=as_of,
         independent=[article_token] if article_token else (),
-        articles=[article_token] if article_token else (),
+        articles=[t for t in (article_token, *_payload_values(raw_row_payload, "article")) if t],
     )
 
 
@@ -550,6 +557,18 @@ def line_identifier_tokens(line: Any) -> dict[str, str]:
     return out
 
 
+def line_product_identifiers(line: Any) -> list[tuple[str, str]]:
+    """The row's codes as ``resolve_line_product`` gives them to the matcher, for both layouts."""
+    if line_uses_identifier_slots(line):
+        return list(line_identifier_tokens(line).items())
+    payload = line.get("raw_row_payload") if isinstance(line, dict) else getattr(line, "raw_row_payload", None)
+    return older_column_identifiers(
+        _line_value(line, "raw_product_token"),
+        article_token=_line_value(line, "raw_article_token"),
+        raw_row_payload=payload if isinstance(payload, dict) else None,
+    )
+
+
 def line_primary_token(line: Any) -> str | None:
     """The token a steward candidate is keyed by: the older single column, else the first identifier
     in the platform order (part number, barcode, sales model), else the customer's product code.
@@ -611,9 +630,10 @@ def resolve_line_product(
 
 
 #: Job metadata key: the job's Product Master flags from matching (D-068), read by the Product Master
-#: worklist. Barcode missing in the catalogue, identifier disagreeing with the barcode.
+#: worklist. Barcode missing in the catalogue, identifier disagreeing with the barcode, and a part number
+#: that decided over a model name.
 CST_PRODUCT_FLAGS_KEY = "cst_product_flags"
-_WORKLIST_FLAGS = (FLAG_BARCODE_MISSING, FLAG_DISAGREES_WITH_BARCODE)
+_WORKLIST_FLAGS = (FLAG_BARCODE_MISSING, FLAG_DISAGREES_WITH_BARCODE, FLAG_PART_NUMBER_OVER_MODEL)
 
 
 def tally_product_flags(
@@ -633,6 +653,9 @@ def tally_product_flags(
             entry = {"code": code, "slot": flag.get("slot"), "token": flag.get("token"),
                      "barcode": flag.get("barcode"), "product_id": (check or {}).get("product_id"),
                      "identifier_product_ids": flag.get("product_ids") or []}
+            if code == FLAG_PART_NUMBER_OVER_MODEL:
+                key = (*key, str(flag.get("part_number")))
+                entry["part_number"] = flag.get("part_number")
         held = tally.setdefault(key, {**entry, "rows": 0, "customer_ids": []})
         held["rows"] += 1
         if customer_id is not None and customer_id not in held["customer_ids"] and len(held["customer_ids"]) < 20:

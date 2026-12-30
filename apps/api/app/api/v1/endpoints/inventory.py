@@ -91,7 +91,7 @@ async def create_inventory_customer(
 ):
     try:
         as_of = _parse_iso_date(row.as_of_date)
-        product_id, why = product_id_for_code(
+        product_id, why, note = product_id_for_code(
             await load_catalogue_async(db, tenant_id_from_user(user)), row.sku, as_of=as_of
         )
         if why:
@@ -108,7 +108,7 @@ async def create_inventory_customer(
         db.add(inv)
         await db.commit()
         await db.refresh(inv)
-        return {"id": inv.id}
+        return {"id": inv.id, "note": note}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -118,11 +118,12 @@ async def bulk_create_inventory_customer(body: InventoryCustomerBulkBody, db: As
     if len(body.rows) > 5000:
         raise HTTPException(status_code=400, detail="Too many rows (max 5000)")
     n = 0
+    notes: list[str] = []
     catalogue = await load_catalogue_async(db)
     for row in body.rows:
         try:
             as_of = _parse_iso_date(row.as_of_date)
-            product_id, why = product_id_for_code(catalogue, row.sku, as_of=as_of)
+            product_id, why, note = product_id_for_code(catalogue, row.sku, as_of=as_of)
             if why:
                 raise ValueError(f"Row {n + 1}: {why}")
             cust = await get_or_create_customer(db, row.customer_code)
@@ -135,10 +136,12 @@ async def bulk_create_inventory_customer(body: InventoryCustomerBulkBody, db: As
             )
             db.add(inv)
             n += 1
+            if note:
+                notes.append(f"Row {n}: {note}")
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
     await db.commit()
-    return {"created": n}
+    return {"created": n, "notes": notes}
 
 
 @router.delete("/customer/{row_id}", status_code=204)

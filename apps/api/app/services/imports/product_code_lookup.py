@@ -37,11 +37,11 @@ async def load_catalogue_async(db: AsyncSession, tenant_id: str | None = None) -
 
 def product_id_for_code(
     index: ProductResolutionIndex, code: str, *, as_of: date | None = None, tie_break: TieBreaker | None = None
-) -> tuple[int | None, str | None]:
-    """(product id, None), or (None, why not in plain words)."""
+) -> tuple[int | None, str | None, str | None]:
+    """(product id, None, what a person should know or None), or (None, why not, None), in plain words."""
     match = resolve_product_by_identifiers(index, [(SLOT_ANY, code)], as_of=as_of, tie_break=tie_break)
     if match.product_id is not None:
-        return int(match.product_id), None
+        return int(match.product_id), None, match_note(match, index)
     if match.result == RESULT_UNMATCHED or not match.outcomes:
-        return None, f"No product in the catalogue has the code {code.strip()!r}. No product was created."
-    return None, f"{code.strip()!r} is not one product. {match_note(match, index)} Use the SKU of one product."
+        return None, f"No product in the catalogue has the code {code.strip()!r}. No product was created.", None
+    return None, f"{code.strip()!r} is not one product. {match_note(match, index)} Use the SKU of one product.", None

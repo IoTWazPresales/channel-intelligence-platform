@@ -65,8 +65,11 @@ def _key(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
-def resolve_product_id(row: dict[str, str], idx: ProductResolutionIndex) -> tuple[int | None, str | None]:
-    """(product id, None) or (None, why not), from the one product matcher (D-068)."""
+def resolve_product_id(
+    row: dict[str, str], idx: ProductResolutionIndex
+) -> tuple[int | None, str | None, str | None]:
+    """(product id, None, what a person should know or None) or (None, why not, None), from the one
+    product matcher (D-068)."""
     match = resolve_product_by_identifiers(
         idx,
         [
@@ -77,12 +80,12 @@ def resolve_product_id(row: dict[str, str], idx: ProductResolutionIndex) -> tupl
         ],
     )
     if match.product_id is not None:
-        return int(match.product_id), None
+        return int(match.product_id), None, match_note(match, idx)
     if not match.outcomes:
-        return None, "The row has no SKU, part number or model."
+        return None, "The row has no SKU, part number or model.", None
     if match.result == RESULT_UNMATCHED:
-        return None, f"No product with {match.outcomes[0].token}."
-    return None, f"{match_note(match, idx)} Use the SKU of one product."
+        return None, f"No product with {match.outcomes[0].token}.", None
+    return None, f"{match_note(match, idx)} Use the SKU of one product.", None
 
 
 def _wrong_file(
@@ -232,15 +235,15 @@ def preview_upload(
 
     index = load_catalogue(session)
     found = {n: resolve_product_id(row, index) for n, row in rows}
-    ids = sorted({pid for pid, _why in found.values() if pid})
+    ids = sorted({pid for pid, _why, _note in found.values() if pid})
     by_id = {p.id: p for p in session.scalars(select(DimProduct).where(DimProduct.id == any_(literal(ids, ARRAY(Integer))))).all()}
-    book = load_values(session, {pid for pid, _why in found.values() if pid}, customer_ids=[customer_id])
+    book = load_values(session, set(ids), customer_ids=[customer_id])
 
     shown: list[dict[str, Any]] = []
     to_save: list[dict[str, Any]] = []
     first_row: dict[int, int] = {}
     for n, row in rows:
-        pid, why = found[n]
+        pid, why, note = found[n]
         status, changes, messages = REJECTED, [], []
         if why or pid is None:
             messages = [why or "No product found."]
@@ -271,7 +274,7 @@ def preview_upload(
                 "sku": product.sku if product else row.get("sku") or row.get("part_number"),
                 "product_name": (product.name or product.sales_model_name) if product else row.get("sales_model"),
                 "changes": changes,
-                "messages": messages,
+                "messages": [*messages, note] if note else messages,
             }
         )
     summary = {s: sum(1 for r in shown if r["status"] == s) for s in STATUSES}

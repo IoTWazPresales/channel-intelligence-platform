@@ -315,12 +315,13 @@ async def _upsert_manual_row(
     catalogue: ProductResolutionIndex,
     received: ReceivedProducts,
     tenant_id: str = "default",
-) -> FactDemandForecast:
+) -> tuple[FactDemandForecast, str | None]:
+    """The forecast, and what a person should know about how its product was found."""
     period = _parse_iso_date(row.period_start)
     cust_id = await _resolve_customer_id(db, row.customer_code)
     dist_id = await _resolve_distributor_id(db, row.distributor_code)
     # After the distributor: what it received comes before the catalogue dates (D-068).
-    product_id, why = product_id_for_code(
+    product_id, why, note = product_id_for_code(
         catalogue, row.sku, as_of=period, tie_break=received.tie_break(dist_id if row.distributor_code else None, period)
     )
     if why:
@@ -354,7 +355,7 @@ async def _upsert_manual_row(
             tenant_id=tid,
         )
         db.add(f)
-        return f
+        return f, note
     existing.forecast_units = units
     existing.method = "manual"
     existing.confidence_level = conf
@@ -362,7 +363,7 @@ async def _upsert_manual_row(
     if existing.is_override:
         existing.lower_band = units
         existing.upper_band = units
-    return existing
+    return existing, note
 
 
 @router.post("", status_code=201)
@@ -373,12 +374,12 @@ async def create_forecast(
 ):
     try:
         tid = tenant_id_from_user(user)
-        f = await _upsert_manual_row(
+        f, note = await _upsert_manual_row(
             db, row, catalogue=await load_catalogue_async(db, tid), received=ReceivedProducts(), tenant_id=tid
         )
         await db.commit()
         await db.refresh(f)
-        return {"id": f.id}
+        return {"id": f.id, "note": note}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -395,14 +396,17 @@ async def bulk_create_forecasts(
     n = 0
     catalogue = await load_catalogue_async(db, tid)
     received = ReceivedProducts()
+    notes: list[str] = []
     for row in body.rows:
         try:
-            await _upsert_manual_row(db, row, catalogue=catalogue, received=received, tenant_id=tid)
+            _f, note = await _upsert_manual_row(db, row, catalogue=catalogue, received=received, tenant_id=tid)
             n += 1
+            if note:
+                notes.append(f"Row {n}: {note}")
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
     await db.commit()
-    return {"created": n}
+    return {"created": n, "notes": notes}
 
 
 @router.delete("/{forecast_id}", status_code=204)

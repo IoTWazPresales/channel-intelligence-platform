@@ -354,7 +354,7 @@ def run_pm_commit_worker(db: Session, job_id: int, *, confirm_destructive: bool,
         try:
             from app.services.imports.product_master_gap_resolve import scan_open_gaps_for_matches
 
-            scan = scan_open_gaps_for_matches(db, limit=500)
+            scan = scan_open_gaps_for_matches(db, limit=500, tenant_id=job.tenant_id)
             matched_n = int(scan.get("matched_count") or 0)
             scanned = int(scan.get("scanned_tokens") or 0)
             total = int(scan.get("total_tokens") or scanned)

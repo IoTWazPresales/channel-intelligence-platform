@@ -170,7 +170,17 @@ def _process_inventory_sku_gate(db: Session, job: ImportJob, df: pd.DataFrame, m
                 )
             )
             continue
-        product_id, why = product_id_for_code(catalogue, raw_sku)
+        product_id, why, note = product_id_for_code(catalogue, raw_sku)
+        if note:
+            db.add(
+                ImportRowResult(
+                    job_id=job.id,
+                    row_number=int(idx) + 1,
+                    severity="info",
+                    code="product_match_note",
+                    message=note,
+                )
+            )
         if product_id is None:
             db.add(
                 ImportRowResult(

@@ -408,10 +408,11 @@ async def _merge_cst_product_flags(db: AsyncSession, rows_by_token: dict[str, di
     ``barcode_missing_in_catalogue``: the file's barcode is not in the catalogue for a product the
     other identifiers named. ``identifier_disagrees_with_barcode``: an identifier names another
     product than the row's barcode (a Product Master quality item; the row still resolved).
+    ``part_number_over_model``: the row was matched on its part number, its model name names another product.
     """
     from app.models.ingestion import ImportJob
     from app.services.imports.customer_sell_through import CST_PRODUCT_FLAGS_KEY
-    from app.services.imports.product_resolution_standard import FLAG_BARCODE_MISSING
+    from app.services.imports.product_resolution_standard import FLAG_BARCODE_MISSING, FLAG_PART_NUMBER_OVER_MODEL
 
     jobs = (
         await db.execute(
@@ -439,6 +440,11 @@ async def _merge_cst_product_flags(db: AsyncSession, rows_by_token: dict[str, di
                 sample = "no single product named by the row's other identifiers"
             elif code == FLAG_BARCODE_MISSING:
                 sample = f"product {pid} · catalogue barcode {', '.join(entry.get('catalogue_barcodes') or []) or 'none'}"
+            elif code == FLAG_PART_NUMBER_OVER_MODEL:
+                sample = (
+                    f"Matched on the part number {entry.get('part_number')}. "
+                    f"The model name {entry.get('token')} points to another product."
+                )
             else:
                 sample = f"barcode {entry.get('barcode')} → product {pid}; {entry.get('slot')} names {entry.get('identifier_product_ids')}"
             _upsert_token_row(

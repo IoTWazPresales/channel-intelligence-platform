@@ -22,10 +22,12 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from app.core.tenant_scope import request_tenant_id
 from app.models.customer_article_alias import CustomerArticleAlias
 from app.services.imports.cst_article_alias_import import alias_model_product
 from app.services.imports.cst_d1 import is_alias_barred, normalize_article_token
 from app.services.imports.distributor_sales_inventory import _load_product_resolution_index
+from app.services.imports.tenant_mapping_scope import effective_tenant_id
 from app.utils.json_safe import to_jsonable
 
 
@@ -112,13 +114,16 @@ def derive_alias_eras_from_shipping(
     *,
     multi_model_groups: list[dict[str, Any]],
     actor: str | None = None,
+    tenant_id: str | None = None,
 ) -> EraDeriveSummary:
     """Propose dated eras for multi-model SCM groups.
 
     Each group: {customer_id, article, sales_models: [str, ...]}
     """
     summary = EraDeriveSummary(groups=len(multi_model_groups))
-    idx = _load_product_resolution_index(session)
+    # The tenant given, else the one of the request.
+    tid = effective_tenant_id(tenant_id if tenant_id is not None else request_tenant_id.get())
+    idx = _load_product_resolution_index(session, tenant_id=tid)
     now = datetime.now(timezone.utc).isoformat()
 
     for group in multi_model_groups:
@@ -182,6 +187,7 @@ def derive_alias_eras_from_shipping(
             for c in undated:
                 session.add(
                     CustomerArticleAlias(
+                        tenant_id=tid,
                         customer_id=cid,
                         article_no_normalized=art,
                         product_id=c["product_id"],
@@ -209,6 +215,7 @@ def derive_alias_eras_from_shipping(
             vt = dated_sorted[i + 1]["valid_from"] if i + 1 < len(dated_sorted) else None
             session.add(
                 CustomerArticleAlias(
+                    tenant_id=tid,
                     customer_id=cid,
                     article_no_normalized=art,
                     product_id=c["product_id"],
@@ -234,6 +241,7 @@ def derive_alias_eras_from_shipping(
         for c in undated:
             session.add(
                 CustomerArticleAlias(
+                    tenant_id=tid,
                     customer_id=cid,
                     article_no_normalized=art,
                     product_id=c["product_id"],

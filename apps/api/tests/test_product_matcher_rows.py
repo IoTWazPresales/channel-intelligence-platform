@@ -84,7 +84,7 @@ def test_a_forecast_takes_what_its_distributor_received_before_the_dates(monkeyp
     found.scalar_one_or_none.return_value = None
     db.execute = AsyncMock(return_value=found)
     row = forecasts.ForecastRowIn(sku="TWIN-7000", period_start="2024-09-01", forecast_units=3, distributor_code=code)
-    made = asyncio.run(forecasts._upsert_manual_row(db, row, catalogue=IDX, received=_received()))
+    made, _note = asyncio.run(forecasts._upsert_manual_row(db, row, catalogue=IDX, received=_received()))
     assert made.product_id == product
 
 
@@ -214,6 +214,76 @@ def test_a_confirmed_article_link_against_the_part_number_stays_with_a_person() 
 
 
 def test_a_link_saved_on_the_model_name_does_not_override_the_part_number() -> None:
-    assert _older_row(None, {"BRAVO-2000": 2}, Model="BRAVO-2000")[0] == 1
+    assert _older_row(None, {"BRAVO-2000": 2}, sales_model="BRAVO-2000")[0] == 1
     # An article number that nobody linked is only another code of the row.
     assert _older_row("BRAVO-2000", {})[0] == 1
+
+
+def test_an_article_only_in_the_uploaded_row_is_still_the_customers_article() -> None:
+    assert _older_row(None, {"BRAVO-2000": 2}, Article="BRAVO-2000", sales_model="BRAVO-2000")[0] is None
+
+
+# ------------------------------------------------------------------ what a person should know
+
+
+NOTE = "Matched on the part number. The model name points to another product."
+
+
+def test_the_note_of_a_part_number_over_a_model_reaches_the_cost_preview(monkeypatch) -> None:
+    from app.services.commercial_planner import sku_economics_import as costs
+
+    product, why, note = costs.resolve_product_id({"part_number": "PN-0001-AA", "sales_model": "BRAVO-2000"}, IDX)
+    assert (product, why) == (1, None) and note.startswith(NOTE)
+
+    row = {"part_number": "PN-0001-AA", "sales_model": "BRAVO-2000", "quarter": "2024 Q3", "customer": "All customers"}
+    monkeypatch.setattr(costs, "read_file", lambda _content: ([(2, row)], None))
+    monkeypatch.setattr(costs, "_wrong_file", lambda *_a: None)
+    monkeypatch.setattr(costs, "load_catalogue", lambda _s: IDX)
+    monkeypatch.setattr(costs, "load_values", lambda *_a, **_k: None)
+    session = MagicMock()
+    session.scalars.return_value.all.return_value = [MagicMock(id=1, sku="A", product_line="NB")]
+    shown, to_save = costs.preview_upload(session, b"", quarter="2024 Q3")
+    assert to_save == [] and shown["rows"][0]["status"] == "empty"  # the note is no reason to refuse
+    assert shown["rows"][0]["messages"] == [note]
+
+
+def test_a_sku_only_entry_says_when_the_product_is_outside_its_dates() -> None:
+    from app.services.imports.product_code_lookup import product_id_for_code
+
+    assert product_id_for_code(IDX, "PN-0011-OLD", as_of=SEPTEMBER) == (
+        11, None, "The product is retired or outside its catalogue dates."
+    )
+    assert product_id_for_code(IDX, "PN-0001-AA", as_of=SEPTEMBER) == (1, None, None)
+
+
+def test_sell_through_counts_a_part_number_over_a_model_for_the_worklist() -> None:
+    from app.services.imports.customer_sell_through import product_flag_summary, tally_product_flags
+
+    product, check = _older_row(None, {}, sales_model="BRAVO-2000")
+    tally: dict = {}
+    for _ in range(2):
+        tally_product_flags(tally, check, customer_id=7)
+    (entry,) = product_flag_summary(tally)["entries"]
+    assert product == 1
+    assert (entry["code"], entry["part_number"], entry["token"], entry["rows"]) == (
+        "part_number_over_model", "PN-0001-AA", "BRAVO-2000", 2
+    )
+
+
+# ------------------------------------------------------------------ catalogue gaps: the whole row decides
+
+
+def test_a_gap_resolve_leaves_a_row_whose_barcode_names_another_product() -> None:
+    from app.services.imports import product_master_gap_resolve as gap
+
+    class Line:
+        has_payload = True
+        item_code, ean_code, upc_code, sales_model_name = "PN-0001-AA", "4711000000026", None, None
+        pod_date = est_pod_date = promise_date = schedule_ship_date = None
+        ship_confirm_date = erd_date = exwork_date = None
+
+    line = Line()
+    assert not gap._shipment_line_names(IDX, line, "PN-0001-AA", 1)
+    assert gap._shipment_line_names(IDX, line, "4711000000026", 2)
+    line.ean_code = None
+    assert gap._shipment_line_names(IDX, line, "PN-0001-AA", 1)

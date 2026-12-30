@@ -118,7 +118,9 @@ async def bulk_upsert_lineup_items(
         cust = customers.get(cc.lower()) if cc else None
         if cc and not cust:
             errs.append(f"Unknown customer_code {cc!r}")
-        product_id, why = product_id_for_code(catalogue, sku, as_of=period_start) if sku else (None, None)
+        product_id, why, note = (
+            product_id_for_code(catalogue, sku, as_of=period_start) if sku else (None, None, None)
+        )
         if why:
             errs.append(why)
 
@@ -135,12 +137,12 @@ async def bulk_upsert_lineup_items(
         succ_id: int | None = None
         pred_sku = str(raw.get("predecessor_sku") or "").strip()
         if pred_sku:
-            pred_id, why = product_id_for_code(catalogue, pred_sku)
+            pred_id, why, _note = product_id_for_code(catalogue, pred_sku)
             if why:
                 errs.append(f"predecessor_sku: {why}")
         succ_sku = str(raw.get("successor_sku") or "").strip()
         if succ_sku:
-            succ_id, why = product_id_for_code(catalogue, succ_sku)
+            succ_id, why, _note = product_id_for_code(catalogue, succ_sku)
             if why:
                 errs.append(f"successor_sku: {why}")
 
@@ -227,7 +229,7 @@ async def bulk_upsert_lineup_items(
             db.add(row)
             await db.flush()
             inserted += 1
-            results.append({"row_index": row_index, "status": "inserted", "id": row.id, "errors": []})
+            results.append({"row_index": row_index, "status": "inserted", "id": row.id, "errors": [], "note": note})
             continue
 
         if not replace_matching:
@@ -258,7 +260,7 @@ async def bulk_upsert_lineup_items(
         if period_label_s is not None:
             existing.period_label = period_label_s
         updated += 1
-        results.append({"row_index": row_index, "status": "updated", "id": existing.id, "errors": []})
+        results.append({"row_index": row_index, "status": "updated", "id": existing.id, "errors": [], "note": note})
 
     await db.commit()
     return {

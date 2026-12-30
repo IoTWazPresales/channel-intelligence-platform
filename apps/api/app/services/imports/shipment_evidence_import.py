@@ -1287,7 +1287,7 @@ def process_shipment_evidence_import(
     _log_shipment_stage(int(job.id), "load_frames", stage_started)
 
     stage_started = time.perf_counter()
-    idx = _load_product_resolution_index(db)
+    idx = _load_product_resolution_index(db, tenant_id=job.tenant_id)
     source_id = int(job.source_id) if job.source_id else None
     # Pre-load distributor master + approved aliases once so per-row resolution is in-memory
     # (replaces a full dim_distributor table scan per row — the dominant validate cost).

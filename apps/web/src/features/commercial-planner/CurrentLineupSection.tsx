@@ -742,9 +742,11 @@ export function lineupIssuesCell(
   const bits = codes.filter((code) => code !== PART_NUMBER_OVER_MODEL);
   if (ln.sync_skip_detail) bits.push(ln.sync_skip_detail);
   else if (ln.sync_skip_reason) bits.push(`sync preview: ${ln.sync_skip_reason}`);
-  const note = codes.includes(PART_NUMBER_OVER_MODEL)
-    ? (ln.product_match_note ?? 'Matched on the part number. The model name points to another product.')
-    : null;
+  const note =
+    ln.product_match_note ??
+    (codes.includes(PART_NUMBER_OVER_MODEL)
+      ? 'Matched on the part number. The model name points to another product.'
+      : null);
   return [note, bits.join(', ')].filter(Boolean).join(' ') || ln.row_status;
 }
 
