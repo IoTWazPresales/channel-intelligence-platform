@@ -287,3 +287,49 @@ def test_a_gap_resolve_leaves_a_row_whose_barcode_names_another_product() -> Non
     assert gap._shipment_line_names(IDX, line, "4711000000026", 2)
     line.ean_code = None
     assert gap._shipment_line_names(IDX, line, "PN-0001-AA", 1)
+
+
+# ------------------------------------------------------------------ the tenant of the job
+
+
+class _Stop(Exception):
+    pass
+
+
+def _asked_tenant(monkeypatch, module) -> list:
+    asked: list = []
+
+    def load(_db, *, tenant_id=None):
+        asked.append(tenant_id)
+        raise _Stop
+
+    monkeypatch.setattr(module, "_load_product_resolution_index", load)
+    return asked
+
+
+def test_a_shipment_job_reads_the_catalogue_of_its_own_tenant(monkeypatch) -> None:
+    from app.services.imports import shipment_evidence_import as shipments
+
+    asked = _asked_tenant(monkeypatch, shipments)
+    monkeypatch.setattr(shipments, "get_storage_backend", MagicMock())
+    monkeypatch.setattr(shipments, "_load_frames_for_job", lambda *_a: [])
+    for tenant in ("t-one", "t-two"):
+        with pytest.raises(_Stop):
+            shipments.process_shipment_evidence_import(
+                MagicMock(), MagicMock(id=1, tenant_id=tenant, field_mapping={}), pd.DataFrame(), {}
+            )
+    assert asked == ["t-one", "t-two"]
+
+
+def test_rechecking_a_sell_through_job_reads_the_catalogue_of_its_own_tenant(monkeypatch) -> None:
+    from app.api.v1.endpoints import cst_steward
+    from app.services.imports import distributor_sales_inventory
+
+    asked = _asked_tenant(monkeypatch, distributor_sales_inventory)
+    session = MagicMock()
+    monkeypatch.setattr(cst_steward, "SessionLocal", MagicMock(return_value=MagicMock(__enter__=lambda _s: session)))
+    for tenant in ("t-one", "t-two"):
+        session.get.return_value = MagicMock(tenant_id=tenant, staged_metadata={"customer_id": 1})
+        with pytest.raises(_Stop):
+            cst_steward.reresolve_job_residuals(job_id=1, apply=False, x_user_id=None)
+    assert asked == ["t-one", "t-two"]
