@@ -3,12 +3,14 @@
 import { Alert, Box, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
 
 import { formatCporAmounts, formatCporNumber } from './CporBulkActions';
-import type { CporPaymentAccountData, CporPaymentApplyResult, CporPaymentGroup } from './cporPaymentImportApi';
+import type { CporPaymentAccountData, CporPaymentApplyResult, CporPaymentCheckGroup, CporPaymentGroup } from './cporPaymentImportApi';
 
-const GROUPS: Array<{ id: CporPaymentGroup; before: string; after: string }> = [
+const GROUPS: Array<{ id: CporPaymentGroup | CporPaymentCheckGroup; before: string; after: string }> = [
   { id: 'with_case', before: 'With a case', after: 'Loaded with a case' },
   { id: 'new_case', before: 'With a new case', after: 'Loaded with a new case' },
   { id: 'without_case', before: 'Without a case (can be linked later)', after: 'Loaded without a case (can be linked later)' },
+  { id: 'to_check', before: 'Waits for you: same payment, another amount', after: 'Not loaded: same payment, another amount' },
+  { id: 'not_used', before: 'Left out: you chose another amount', after: 'Left out: another amount was chosen' },
   { id: 'ignored', before: 'Left out: a name was ignored', after: 'Left out: a name was ignored' },
   { id: 'no_case_id', before: 'Left out: no case ID', after: 'Left out: no case ID' },
   { id: 'repeated', before: 'Left out: the same row twice', after: 'Left out: the same row twice' },
@@ -30,18 +32,18 @@ export function CporPaymentAccount({ account, applied = false }: { account?: Cpo
           </TableRow>
         </TableHead>
         <TableBody>
-          {GROUPS.filter((g) => g.id === 'file' || (account[g.id]?.rows ?? 0) > 0).map((g) => (
+          {GROUPS.map((g) => ({ ...g, sum: account[g.id] })).map((g) => g.sum && (g.id === 'file' || g.sum.rows > 0) ? (
             <TableRow key={g.id} sx={g.id === 'file' ? { '& td, & th': { fontWeight: 700 } } : undefined}>
               <TableCell component="th" scope="row" sx={{ minWidth: 140 }}>{applied ? g.after : g.before}</TableCell>
-              <TableCell align="right">{formatCporNumber(account[g.id].rows)}</TableCell>
-              <TableCell align="right">{formatCporNumber(account[g.id].cases)}</TableCell>
+              <TableCell align="right">{formatCporNumber(g.sum.rows)}</TableCell>
+              <TableCell align="right">{formatCporNumber(g.sum.cases)}</TableCell>
               {currencies.map((c) => (
                 <TableCell key={c} align="right">
-                  {(account[g.id].amounts[c] ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  {(g.sum?.amounts[c] ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 </TableCell>
               ))}
             </TableRow>
-          ))}
+          ) : null)}
         </TableBody>
       </Table>
     </Box>

@@ -12,6 +12,7 @@ from app.services.cpor.payment_evidence.profile_defaults import (
     asus_pending_report_profile_dict,
     normalize_header,
 )
+from app.services.cpor.payment_evidence.same_payment import payment_key
 
 
 def _cell_str(value: Any) -> str | None:
@@ -87,13 +88,6 @@ def _normalize_payment_status(raw: str | None, value_map: dict[str, str]) -> str
     return value_map.get(cleaned) or key.replace(" ", "_")
 
 
-def _source_key(*, case_code: str, credit_note_id: str | None, row_number: int, sheet: str) -> str:
-    cn = (credit_note_id or "").strip()
-    if cn:
-        return f"pay:{case_code}:{cn}"
-    return f"pay:{case_code}:row:{sheet}:{row_number}"
-
-
 def _load_payment_workbook(data: bytes):
     from io import BytesIO
 
@@ -167,9 +161,9 @@ _ROW_ONLY = ("source_key", "source_row_number", "raw_source_row")
 
 
 def _keys_for_repeated(rows: list[dict[str, Any]], left_out: dict[str, Any]) -> list[dict[str, Any]]:
-    """One case and credit note can be on several rows. A row that says exactly the same is the same
-    payment and is kept once. A row with other values is a payment of its own and gets its own key,
-    so no amount of the file is lost."""
+    """One payment key can be on several rows. A row that says exactly the same is the same payment
+    and is kept once. A row with other values stays a row of its own, so no amount of the file is
+    lost; whether it is a payment of its own is decided in ``same_payment``."""
     seen: dict[str, list[tuple[Any, ...]]] = {}
     out = []
     for row in rows:
@@ -268,6 +262,7 @@ def parse_payment_workbook(data: bytes, profile: dict[str, Any] | None = None) -
                 continue
 
             credit_note_id = _cell_str(get("credit_note_id"))
+            application_no = _cell_str(get("application_no"))
             deduction_no = _cell_str(get("deduction_no"))
             cn_status_raw = _cell_str(get("cn_status_raw"))
             cn_closed_date = _as_date(get("cn_closed_date"))
@@ -287,6 +282,8 @@ def parse_payment_workbook(data: bytes, profile: dict[str, Any] | None = None) -
             flags_json: dict[str, Any] = {}
             if owed_file is not None:
                 flags_json["owed_amount_file"] = float(owed_file)
+            if application_no:
+                flags_json["application_no"] = application_no
             if deduction_no:
                 flags_json["deduction_no"] = deduction_no
             if cn_status_raw:
@@ -312,11 +309,14 @@ def parse_payment_workbook(data: bytes, profile: dict[str, Any] | None = None) -
 
             rows_out.append(
                 {
-                    "source_key": _source_key(
+                    "source_key": payment_key(
                         case_code=case_code,
+                        application_no=application_no,
+                        deduction_no=deduction_no,
                         credit_note_id=credit_note_id,
-                        row_number=i,
-                        sheet=sheet_name,
+                        content=(
+                            amount, currency, customer_token, distributor_token, description, window_start, window_end,
+                        ),
                     ),
                     "source_row_number": i,
                     "sheet_name": sheet_name,

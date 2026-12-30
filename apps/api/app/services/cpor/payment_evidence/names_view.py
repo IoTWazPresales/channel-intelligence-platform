@@ -44,6 +44,7 @@ from app.services.cpor.historical_import.resolve import (
 )
 from app.services.cpor.historical_import.token_surrogate import load_token_surrogate_ids, surrogate_key
 from app.services.cpor.payment_evidence.case_link import EXACT, Fit, find_fits, parties_of_cases
+from app.services.cpor.payment_evidence.same_payment import left_out_by_check
 from app.services.imports.distributor_sales_inventory import _norm_key
 from app.services.imports.dsi_customer_name_normalization import normalize_customer_name_for_similarity
 from app.services.imports.provisional_entity_identity import customer_source_token_alias_key
@@ -55,7 +56,7 @@ _COLUMNS = (
     _Line.id, _Line.source_key, _Line.external_case_code, _Line.customer_token, _Line.distributor_token,
     _Line.resolved_customer_id, _Line.resolved_distributor_id, _Line.linked_case_id,
     _Line.create_shell_case, _Line.skip_apply, _Line.flags_json, _Line.amount, _Line.currency_code,
-    _Line.payment_status, _Line.window_start, _Line.window_end, _Line.promotion_type_raw,
+    _Line.source_row_number, _Line.credit_note_id, _Line.payment_status, _Line.window_start, _Line.window_end, _Line.promotion_type_raw,
 )
 #: From this share of the linked cases on, their customer or distributor is a suggestion of its own.
 _MOST = 0.6
@@ -417,7 +418,7 @@ def _names_of(db: Session, model: Any, ids: set[int]) -> dict[int, str]:
 
 def _group(row: Any, fits: Mapping[str, list[Fit]]) -> str:
     if row.skip_apply:
-        return "ignored"
+        return left_out_by_check(row) or "ignored"
     if row.create_shell_case and row.linked_case_id is None:
         return "new_case"
     return "with_case" if _case_of(row, fits) is not None else "without_case"

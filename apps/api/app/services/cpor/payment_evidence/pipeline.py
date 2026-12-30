@@ -18,6 +18,7 @@ from app.services.cpor.payment_evidence.apply_sync import ProgressFn, run_cpor_p
 from app.services.cpor.payment_evidence.parser import parse_payment_workbook
 from app.services.cpor.payment_evidence.profile_defaults import asus_pending_report_profile_dict
 from app.services.cpor.payment_evidence.resolve import payment_job_summary, resolve_payment_staging
+from app.services.cpor.payment_evidence.same_payment import recognise
 from app.services.cpor.payment_evidence.staging import (
     carry_person_choices,
     drop_other_lines,
@@ -186,6 +187,7 @@ def process_cpor_payment_evidence_import(db: Session, job: ImportJob, data: byte
         return meta["cpor_payment_evidence"]
 
     rows = list(result.get("rows") or [])
+    recognised = recognise(db, job, rows)
     carried = carry_person_choices(db, job, rows)
     # A row that is not in the file any more must not be applied from an earlier validate.
     drop_other_lines(db, job.id, [r["source_key"] for r in rows])
@@ -204,6 +206,7 @@ def process_cpor_payment_evidence_import(db: Session, job: ImportJob, data: byte
         "staged_rows": n,
         "row_count": n,
         "carried": carried,
+        "recognised": recognised,
         # Rows of the file that are no payment of their own: without a case ID, or said twice.
         "left_out": to_jsonable(result.get("left_out") or {}),
         "resolve": resolve_stats,

@@ -14,7 +14,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -23,12 +23,13 @@ from app.models.cpor_payment import CporPaymentEvidence, ImportCporPaymentStagin
 from app.models.ingestion import ImportJob
 from app.services.budget_ledger import sync_paid_evidence
 from app.services.commercial_tenant_profile import tenant_currency_code
-from app.services.cpor.historical_import.ignored_names import IGNORED_KEY, NEW_CASE_KEY
+from app.services.cpor.historical_import.ignored_names import IGNORED_KEY, NEW_CASE_KEY, PAYMENT_CHECK
 from app.services.cpor.historical_import.product_versions import UNMATCHED_KEY
 from app.services.cpor.lifecycle import workflow_status_for
 from app.services.cpor.payment_evidence.account import account_for_payments
 from app.services.cpor.payment_evidence.case_link import find_fits, parties_of_cases
 from app.services.cpor.payment_evidence.resolve import link_open_cases
+from app.services.cpor.payment_evidence.same_payment import left_out_by_check, recognise_before_apply
 from app.services.cpor.promotion_type_vocab import require_channel
 from app.utils.json_safe import to_jsonable
 
@@ -39,6 +40,7 @@ CREATED, UPDATED, UNCHANGED = "created", "updated", "unchanged"
 #: How a payment got its case, when that was not the import (:mod:`...link_existing`).
 LINK_KEY = "case_link"
 _CHUNK = 500
+_PAYMENTS_LOCK = "cpor_payments_apply"
 #: Not part of what a payment says: where it was read last, and when.
 _RECORD_ONLY = ("import_job_id", "applied_at")
 
@@ -137,7 +139,8 @@ def _make_new_cases(
 
 
 def _evidence_values(ln: _Line, *, tenant_id: str, job_id: int, currency: str) -> dict[str, Any]:
-    flags = {k: v for k, v in (ln.flags_json or {}).items() if k not in (IGNORED_KEY, UNMATCHED_KEY, NEW_CASE_KEY)}
+    own = (IGNORED_KEY, UNMATCHED_KEY, NEW_CASE_KEY, PAYMENT_CHECK)
+    flags = {k: v for k, v in (ln.flags_json or {}).items() if k not in own}
     return {
         "tenant_id": tenant_id,
         "source_key": ln.source_key,
@@ -163,6 +166,7 @@ def _evidence_values(ln: _Line, *, tenant_id: str, job_id: int, currency: str) -
             "flags": flags,
             "owed_amount_file": flags.get("owed_amount_file"),
             "latest_comment": flags.get("latest_comment"),
+            "application_no": flags.get("application_no"),
             "deduction_no": flags.get("deduction_no"),
             "cn_status_raw": flags.get("cn_status_raw"),
             "cn_closed_date": flags.get("cn_closed_date"),
@@ -262,6 +266,8 @@ def run_cpor_payment_apply_sync(
         if on_progress is not None:
             on_progress("applying_payments", "Applying payments", done, total)
 
+    # Two files at once could both add the same new payment.
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"{_PAYMENTS_LOCK}:{tenant_id}"))))
     link_open_cases(db, job)
     staged = list(
         db.scalars(
@@ -271,6 +277,7 @@ def run_cpor_payment_apply_sync(
             .execution_options(populate_existing=True)
         )
     )
+    recognise_before_apply(db, job, staged)
     lines = [ln for ln in staged if not ln.skip_apply]
     tenant_ccy = tenant_currency_code(tenant_id)
 
@@ -300,7 +307,7 @@ def run_cpor_payment_apply_sync(
     ledger_rows = sync_paid_evidence(db, ids, actor=actor)
 
     groups = {
-        int(ln.id): "ignored" if ln.skip_apply
+        int(ln.id): (left_out_by_check(ln) or "ignored") if ln.skip_apply
         else "new_case" if ln.create_shell_case and ln.linked_case_id is not None
         else "with_case" if ln.source_key in linked
         else "without_case"

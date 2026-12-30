@@ -15,6 +15,7 @@ import { CporMatchingWorkspace } from './CporHistoricalImportJobResolutionSectio
 import type { CporHistoricalSummary } from './cporHistoricalSteward.config';
 import { CPOR_PAYMENTS_IMPORTER, CporImporterProvider } from './cporImporter';
 import { CporPaymentAccount } from './CporPaymentAccount';
+import { CporPaymentChecks } from './CporPaymentChecks';
 import { asPaymentSummary, cporPaymentQueryKeys, fetchCporPaymentFocus } from './cporPaymentImportApi';
 
 function About({ summary }: { summary: CporHistoricalSummary }) {
@@ -76,7 +77,17 @@ export function CporPaymentImportJobResolutionSection({
         pipelineRunning={pipelineRunning}
         onAsyncPipelineStarted={onAsyncPipelineStarted}
         focusCode={focusCode}
-        about={(summary) => <About summary={summary} />}
+        about={(summary) => (
+          <>
+            <CporPaymentChecks
+              importJobId={importJobId}
+              checks={asPaymentSummary(summary).payment_checks ?? []}
+              revision={summary.revision}
+              busy={pipelineRunning}
+            />
+            <About summary={summary} />
+          </>
+        )}
       />
     </CporImporterProvider>
   );

@@ -6,9 +6,34 @@ import type { CporAmounts, CporHistoricalSummary } from './cporHistoricalSteward
 /** Payment-evidence endpoints (`/api/v1/cpor/payment-evidence/...`). Matching uses the shared calls. */
 
 export type CporPaymentGroup = 'with_case' | 'new_case' | 'without_case' | 'ignored' | 'no_case_id' | 'repeated' | 'file';
+/** Only there when the file has such rows: they wait for a person, or a person did not choose them. */
+export type CporPaymentCheckGroup = 'to_check' | 'not_used';
+
+type CporPaymentGroupSum = { rows: number; cases: number; amounts: CporAmounts };
 
 /** Every row of a payment file by where it goes. The groups add up to ``file``, per currency. */
-export type CporPaymentAccountData = Record<CporPaymentGroup, { rows: number; cases: number; amounts: CporAmounts }>;
+export type CporPaymentAccountData = Record<CporPaymentGroup, CporPaymentGroupSum> &
+  Partial<Record<CporPaymentCheckGroup, CporPaymentGroupSum>>;
+
+type CporCheckedPayment = {
+  amount: number | null;
+  currency_code: string | null;
+  credit_note_id: string | null;
+  payment_status: string | null;
+};
+
+/** One payment with another amount in the file than in CIP, or twice in the file. */
+export type CporPaymentCheck = {
+  group: string;
+  why: 'same_numbers' | 'other_amount' | 'not_sure';
+  external_case_code: string;
+  application_no: string | null;
+  deduction_no: string | null;
+  rows: Array<CporCheckedPayment & { line_id: number; row_number: number; customer: string | null; loads: boolean }>;
+  stored: Array<CporCheckedPayment & { id: number }>;
+  options: Array<{ value: string; label: string }>;
+  decided: { choice: string; by: string | null; at: string } | null;
+};
 
 export type CporPaymentApplyResult = {
   upserted: number;
@@ -24,6 +49,7 @@ export type CporPaymentApplyResult = {
 /** The shared summary, with what only a payment file has. */
 export type CporPaymentSummary = Omit<CporHistoricalSummary, 'file_account'> & {
   file_account: CporPaymentAccountData;
+  payment_checks?: CporPaymentCheck[];
   apply?: CporPaymentApplyResult | null;
 };
 
@@ -54,6 +80,13 @@ export function applyCporPaymentJob(jobId: number, revision: string | undefined)
     { confirm: true, revision }
   );
 }
+
+export const decideCporPaymentChecks = (
+  jobId: number,
+  revision: string | undefined,
+  decisions: Array<{ group: string; choice: string }>
+) =>
+  apiPost<{ decided: number }>(`/api/v1/cpor/payment-evidence/jobs/${jobId}/payment-checks`, { revision, decisions });
 
 export function fetchCporPaymentFocus(code: string, signal?: AbortSignal) {
   return apiGet<{ focus_code?: string; focus_rows?: CporPaymentFocusRow[] }>(

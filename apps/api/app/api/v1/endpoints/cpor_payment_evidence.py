@@ -54,6 +54,8 @@ from app.services.cpor.payment_evidence.pipeline import (
 )
 from app.services.cpor.promotion_type_vocab import channels
 from app.services.cpor.payment_evidence.resolve import payment_job_summary, resolve_payment_staging
+from app.services.cpor.payment_evidence.same_payment import decide, open_checks
+from app.services.steward_audit import record_steward_audit_sync
 from app.services.imports.import_background_slots import SLOT_MAIN, set_task_slot_on_job
 from app.services.imports.import_pipeline_dispatch_claim import (
     PipelineDispatchBusyError,
@@ -264,6 +266,8 @@ def job_summary(
             "unresolved_counts": {k: len(v) for k, v in found.items()},
             "plan_class_counts": plan_class_counts(found),
             "ignored": {"names": view.ignored},
+            # Payments whose numbers CIP or the file has with another amount: a person decides.
+            "payment_checks": open_checks(view.staged),
             # Every row of the file, by where it goes when the payments are applied now.
             "file_account": account_for_payments(
                 view.staged, view.groups, meta.get("left_out"), tenant_currency_code(job.tenant_id) or "?"
@@ -407,6 +411,36 @@ def payment_plan_task(
     with SessionLocal() as db:
         _store_job(db, job_id, user)
     return shared.plan_task_status(job_id, task_id)
+
+
+class PaymentDecision(BaseModel):
+    group: str = Field(max_length=512)
+    #: One of the options of the summary.
+    choice: str = Field(max_length=64)
+
+
+class PaymentChecksBody(BaseModel):
+    revision: str | None = None
+    decisions: list[PaymentDecision] = Field(min_length=1, max_length=1000)
+
+
+@router.post("/payment-evidence/jobs/{job_id}/payment-checks")
+def decide_payment_checks(
+    job_id: int, body: PaymentChecksBody, user: Annotated[dict, Depends(_require_cpor_steward)] = None
+) -> dict[str, Any]:
+    """What a person says about payments with the same numbers and another amount. All of it or nothing."""
+    with SessionLocal() as db:
+        job = _claim(db, job_id, user)
+        _refuse_old_list(db, job_id, body.revision)
+        answers = {d.group: d.choice for d in body.decisions}
+        who = str(user.get("display_name") or user.get("email") or user.get("id") or "") or None
+        done = shared._run_bulk(lambda: {"decided": decide(db, job, answers, actor=who)})
+        record_steward_audit_sync(
+            {**user, "tenant_id": job.tenant_id}, db=db, action="cpor_payment_check", importer="cpor_payment",
+            entity_type="import_job", import_job_id=job_id, payload={"answers": answers},
+        )
+        db.commit()
+        return done
 
 
 @router.post("/payment-evidence/jobs/{job_id}/re-resolve")

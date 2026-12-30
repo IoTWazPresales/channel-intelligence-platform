@@ -80,6 +80,7 @@ def carry_person_choices(db: Session, job: ImportJob, rows: list[dict[str, Any]]
                     continue
                 if mark := ((old.flags_json or {}).get(UNMATCHED_KEY) or {}).get(entity):
                     flags[UNMATCHED_KEY] = {**(flags.get(UNMATCHED_KEY) or {}), entity: mark}
+                    row[id_name] = None
                 if (ignored := ignored_entities(old.flags_json).get(entity)) is not None:
                     row["skip_apply"] = True
                     flags = with_ignores(flags, {entity: ignored})

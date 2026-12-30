@@ -27,8 +27,10 @@ from app.models.cpor_payment import ImportCporPaymentStagingLine
 IGNORED_KEY = "steward_ignored"
 #: What an earlier version wrote for a product. ``diagnostics`` held nothing else.
 _OLD_PRODUCT_KEYS = ("steward_ignore_reason_code", "diagnostics")
-#: Parser flags of the rows the file itself leaves out.
-FILE_LEAVES_OUT = ("under_discussion_skipped", "unknown_status")
+#: A payment whose numbers CIP has with another amount: it waits for a person (:mod:`...same_payment`).
+PAYMENT_CHECK = "payment_check"
+#: Flags of the rows that are left out for another reason than an ignored name.
+FILE_LEAVES_OUT = ("under_discussion_skipped", "unknown_status", PAYMENT_CHECK)
 
 NAME_FIELDS: dict[str, tuple[str, str]] = {
     "product": ("sales_model_token", "resolved_product_id"),

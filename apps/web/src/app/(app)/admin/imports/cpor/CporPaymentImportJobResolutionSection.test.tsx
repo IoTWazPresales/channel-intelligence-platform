@@ -39,6 +39,7 @@ const medium = (id: number, token: string, target: number): Name => name(id, 'cu
 /** Answers like the payment endpoints and keeps which names are open or ignored. */
 class Server {
   posts: Array<{ path: string; body: Body }> = [];
+  checks: Array<Record<string, unknown>> = [];
   constructor(public names: Name[], public channels = ['Retail', 'Online']) {}
 
   of = (entity: Entity) => this.names.filter((n) => n.entity === entity && n.state === 'open').map((n) => ({
@@ -55,6 +56,7 @@ class Server {
         id: 7, stage: 'validated', status: 'completed', revision: String(this.posts.length), plan: { summary: {}, rows: [] },
         candidate_snapshot: open, unresolved_counts: Object.fromEntries(Object.entries(open).map(([k, v]) => [k, v.length])),
         case_channels: this.channels,
+        payment_checks: this.checks,
         file_account: {
           with_case: group(3, 300, 50), new_case: group(0, 0), without_case: group(2, 200), ignored: group(1, 10),
           no_case_id: group(0, 0), repeated: group(0, 0), file: group(6, 510, 50),
@@ -79,6 +81,10 @@ class Server {
 
   post = async (path: string, body: Body) => {
     this.posts.push({ path, body });
+    if (path.endsWith('/payment-checks')) {
+      this.checks = this.checks.map((c) => ({ ...c, decided: { choice: 'keep', by: 'Steward One', at: '2026-12-31T08:00:00+00:00' } }));
+      return { decided: 1 };
+    }
     if (path.endsWith('/undo-preview')) {
       return {
         results: [{ key: 'k1', ok: true, entity: 'case', token: 'C-7', target: 'C-7>C-8', row_count: 2, stay_loaded: 3, stay_other: 0, remembered: false, detail: null }],
@@ -170,6 +176,30 @@ describe('CPOR payment matching', () => {
       'RowsCase codesUSDZAR', 'With a case33300.0050.00', 'Without a case (can be linked later)22200.000.00',
       'Left out: a name was ignored1110.000.00', 'Whole file66510.0050.00',
     ]);
+  });
+
+  it('asks which amount counts when CIP has the payment with another amount, and saves the answer', async () => {
+    const server = new Server([name(1, 'customer', 'ACME')]);
+    const paid = { currency_code: 'USD', credit_note_id: null, payment_status: 'closed' };
+    server.checks = [{
+      group: 'pay:C-9:app:A1:1', why: 'other_amount', external_case_code: 'C-9', application_no: 'A1', deduction_no: '1',
+      rows: [{ ...paid, line_id: 5, row_number: 12, amount: 70, customer: 'ACME', loads: false }],
+      stored: [{ ...paid, id: 3, amount: 100 }], decided: null,
+      options: [{ value: 'use:5:3', label: 'Change USD 100.00 in CIP to USD 70.00 (row 12)' }, { value: 'keep', label: 'Keep what is in CIP' }],
+    }];
+    const user = await show(server);
+    const panel = within(screen.getByTestId('cpor-payment-checks'));
+    expect(panel.getByText(/1 wait for you. They are not loaded, and CIP keeps what it has/)).toBeInTheDocument();
+    expect(panel.getByTestId('cpor-payment-checks-save')).toBeDisabled();
+    fireEvent.mouseDown(panel.getByRole('combobox', { name: 'Answer for C-9' }));
+    await user.click(await screen.findByRole('option', { name: 'Keep what is in CIP' }));
+    await user.click(panel.getByTestId('cpor-payment-checks-save'));
+    await waitFor(() => expect(server.posts).toHaveLength(1));
+    expect(server.posts[0]).toEqual({
+      path: `${JOB}/payment-checks`, body: { revision: '0', decisions: [{ group: 'pay:C-9:app:A1:1', choice: 'keep' }] },
+    });
+    expect(await panel.findByText(/Answered by Steward One/)).toBeInTheDocument();
+    expect(panel.getByText(/All of them are answered/)).toBeInTheDocument();
   });
 
   it('maps a name with 200 rows in two clicks', async () => {

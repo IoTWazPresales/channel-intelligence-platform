@@ -17,6 +17,8 @@ PAYMENT_COLUMN_MAP: dict[str, list[str]] = {
         "CN ID",
         "CN No",
     ],
+    # With the case and the deduction number this says which payment a row is (``same_payment``).
+    "application_no": ["Application No", "Application Number"],
     "deduction_no": ["Deduction No"],
     "cn_status_raw": ["CN Status"],
     "cn_closed_date": ["CN Closed Date"],
@@ -143,6 +145,7 @@ def normalize_header(value: str | None) -> str:
 FIELD_LABELS: dict[str, str] = {
     "external_case_code": "Case ID",
     "credit_note_id": "Credit note ID",
+    "application_no": "Application number",
     "deduction_no": "Deduction number",
     "cn_status_raw": "Credit note status",
     "cn_closed_date": "Credit note closed date",

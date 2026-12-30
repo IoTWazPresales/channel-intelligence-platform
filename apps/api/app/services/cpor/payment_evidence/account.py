@@ -8,6 +8,8 @@ from typing import Any
 
 #: Each row is in exactly one. The last two were never a payment of their own.
 GROUPS = ("with_case", "new_case", "without_case", "ignored", "no_case_id", "repeated")
+#: Only when there are such rows: they wait for a person, or a person said they are not the payment.
+CHECKED = ("to_check", "not_used")
 
 
 def account_for_payments(
@@ -17,7 +19,7 @@ def account_for_payments(
     a currency counts in the tenant's own, as it is stored."""
     count: dict[str, int] = defaultdict(int)
     codes: dict[str, set[str]] = defaultdict(set)
-    amounts: dict[str, dict[str, float]] = {g: defaultdict(float) for g in (*GROUPS, "file")}
+    amounts: dict[str, dict[str, float]] = {g: defaultdict(float) for g in (*GROUPS, *CHECKED, "file")}
     for row in rows:
         currency = (row.currency_code or "").strip().upper() or own_currency
         for g in (groups[int(row.id)], "file"):
@@ -35,5 +37,5 @@ def account_for_payments(
             "cases": len(codes[g] - {""}),
             "amounts": {c: round(v, 4) for c, v in sorted(amounts[g].items())},
         }
-        for g in (*GROUPS, "file")
+        for g in (*GROUPS, *(c for c in CHECKED if count[c]), "file")
     }
