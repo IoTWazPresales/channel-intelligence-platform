@@ -9,6 +9,8 @@ row (customer, distributor, promotion dates) by the shared scoring in
   left of a name together or some of them.
 - A person's earlier choice is never replaced: a matched row is not touched, and an earlier choice
   for the name, or the version the case already has in CIP, comes before the history.
+- For a row that is not High, what the case's distributor received is the first suggestion
+  (:mod:`...received_versions`). It is Medium: a person confirms it.
 
 The choice and its evidence are kept on the staged row (``flags_json.product_choice``) and in the
 steward audit. Nothing is stored for a suggestion, so it is worked out again on every read and
@@ -34,6 +36,11 @@ from app.models.dimensions import DimCustomer, DimDistributor, DimProduct
 from app.models.ingestion import ImportJob
 from app.models.steward_audit import StewardAuditEvent
 from app.services.cpor.historical_import.ignored_names import name_column
+from app.services.cpor.historical_import.received_versions import (
+    BY_RECEIPTS,
+    ReceivedVersion,
+    ReceivedVersions,
+)
 from app.services.imports.distributor_sales_inventory import ProductResolutionIndex, _product_token_key
 from app.services.imports.product_version_evidence import (
     HIGH,
@@ -46,6 +53,7 @@ from app.services.imports.product_version_evidence import (
     first_on_record,
     load_version_evidence,
 )
+from app.services.imports.received_products import ReceivedProducts
 from app.services.steward_audit import record_steward_audit_sync
 
 if TYPE_CHECKING:
@@ -151,8 +159,18 @@ def _prefer(decision: VersionDecision, product_id: int, why: str) -> VersionDeci
     """A known choice comes first. History can agree with it, but never replaces it."""
     if decision.product_id == product_id:
         return replace(decision, level=HIGH if decision.level == HIGH else MEDIUM, reason=f"{why} {decision.reason}")
-    note = f" History points to another version: {decision.reason}" if decision.product_id else ""
+    what = "What was received" if decision.source == BY_RECEIPTS else "History"
+    note = f" {what} points to another version: {decision.reason}" if decision.product_id else ""
     return replace(decision, level=MEDIUM, product_id=product_id, reason=f"{why}{note}")
+
+
+def _received_first(decision: VersionDecision, received: ReceivedVersion) -> VersionDecision:
+    """What the distributor received, before what history suggests. Only for rows a person decides."""
+    reason = received.reason
+    if decision.level == MEDIUM:
+        agrees = decision.product_id == received.product_id
+        reason += f" {decision.reason}" if agrees else f" History points to another version: {decision.reason}"
+    return replace(decision, level=MEDIUM, product_id=received.product_id, source=BY_RECEIPTS, reason=reason)
 
 
 def decide_rows(
@@ -191,6 +209,7 @@ def decide_rows(
             until=until,
         )
         on_record, decided = first_on_record(evidence), {}
+    received: ReceivedVersions | None = None
     chosen = _earlier_choices(db, job, set(versions))
     loaded = _loaded_versions(db, {(r.case_code or "").strip() for r in open_rows}, product_ids)
 
@@ -209,6 +228,23 @@ def decide_rows(
                 level=MEDIUM,
                 reason=f"The catalogue does not have this name's ending. {decision.reason}",
             )
+        # An open row that carries a choice had it taken back, by undo or by unmatching the name.
+        flags = row.flags_json or {}
+        if decision.level == HIGH and (flags.get(UNDONE_KEY) or flags.get(CHOICE_KEY)):
+            decision = replace(
+                decision, level=MEDIUM, reason=f"An earlier choice was undone here. {decision.reason}"
+            )
+        if decision.level != HIGH and scope.distributor_id is not None and scope.start is not None:
+            if received is None:
+                received = (
+                    history.received_versions(db, job.tenant_id, index)
+                    if history is not None
+                    else ReceivedVersions(ReceivedProducts(db), index)
+                )
+            pick = received.suggestion(token, scope.distributor_id, scope.start, scope.end)
+            # What a person took off this row is not put first again.
+            if pick is not None and pick.product_id in ids and pick.product_id != undone_target(flags, "product"):
+                decision = _received_first(decision, pick)
         there = loaded.get((row.case_code or "").strip(), set()) & set(ids)
         if token in chosen and chosen[token][0] in ids:
             pid, event = chosen[token]
@@ -216,12 +252,6 @@ def decide_rows(
             decision = _prefer(decision, pid, f"{event.actor} chose this version for this name{when}.")
         elif len(there) == 1:
             decision = _prefer(decision, next(iter(there)), "This case is already in CIP with this version.")
-        # An open row that carries a choice had it taken back, by undo or by unmatching the name.
-        flags = row.flags_json or {}
-        if decision.level == HIGH and (flags.get(UNDONE_KEY) or flags.get(CHOICE_KEY)):
-            decision = replace(
-                decision, level=MEDIUM, reason=f"An earlier choice was undone here. {decision.reason}"
-            )
         out[int(row.id)] = decision
     return out
 

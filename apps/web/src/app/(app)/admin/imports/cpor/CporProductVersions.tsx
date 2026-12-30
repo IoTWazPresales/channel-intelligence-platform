@@ -122,8 +122,8 @@ export function CporVersionBar({
             </Stack>
             <Typography variant="caption" color="text.secondary">
               The version is chosen per customer, distributor and promotion dates, from units sold, in stock and
-              shipped up to the end of the promotion. High is part of Apply all ready. Medium is ticked for you to
-              confirm. Low has no suggestion: choose a version for those rows in the same review, or open Map on a name.
+              shipped up to the end of the promotion. When a case names a distributor, what that distributor received is
+              suggested first. High is part of Apply all ready. Medium is ticked for you to confirm. Low has no suggestion: choose a version for those rows in the same review, or open Map on a name.
             </Typography>
           </>
         ) : null}
@@ -229,8 +229,9 @@ function MediumDialog({
         {groups.length ? <>
         <Typography variant="body2" sx={{ mb: 1 }}>
           All are ticked. Untick what you doubt; it stays open, and Map on that name shows every row with its own
-          reason. Checked against past sales with a barcode (Dec 2026), about 8 in 10 suggestions like these were
-          right, so look for any you know to be wrong. This updates staged rows only. Cases are applied separately.
+          reason. A name with several versions has one line per version. Suggestions from past sales alone were right
+          about 8 in 10 times when checked against sales with a barcode (Dec 2026), so look for any you know to be
+          wrong. This updates staged rows only. Cases are applied separately.
         </Typography>
         <Button
           size="small"

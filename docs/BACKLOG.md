@@ -4613,6 +4613,12 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 - **Stored rows are not filled** by this work (BACKLOG-347).
 - **Fault fixed:** two earlier weekly files that disagree no longer write into the evidence object as if it were a dict.
 
+**30 Dec 2026, CPOR: receipts as first suggestion (same branch, NOT deployed).** `cpor/historical_import/received_versions.py`; rules in D-068.
+- **Gate** on `cip`, read only, 46,564 rows: 0 automatic matches change (396 rows open now; 838 with every row set back to open).
+- **Open rows now:** 3,739 carry what the distributor received, in 153 groups. For 3,691 of them the case is already in CIP, so the case's product stays first; 129 of those differ from the receipts. For 48 the receipts lead.
+- **Check on rows that already have a product:** the receipts name the saved product for 3,029 of 3,188 rows (95%).
+- **Speed** (job 978, 18,287 rows, old and new in turn): first load 9.8 s against 10.0 s, later loads 2.3 to 2.8 s against 2.2 to 3.0 s (medians of three; later loads as a range).
+
 **30 Dec 2026, deployed (`b165ff77`) for every importer except distributor sales.**
 
 **Decided by Warren, 30 Dec 2026** (D-068 addendum of that date):

@@ -41,7 +41,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Any
 
-from sqlalchemy import and_, func, inspect, or_, select
+from sqlalchemy import Boolean, and_, func, inspect, literal_column, or_, select
 from sqlalchemy.orm import Session
 
 HIGH, MEDIUM, LOW = "high", "medium", "low"
@@ -409,16 +409,48 @@ def load_shipments(db: Session, tenant_id: str) -> list[Shipment]:
     stmt = (
         select(*days, func.sum(ship.quantity))
         .join(ImportJob, ImportJob.id == ship.import_job_id)
-        .where(
-            tenant_scope_predicate(ImportJob, tenant_id),
-            ship.product_id.is_not(None),
-            ship.line_state == "shipped",
-            ship.quantity > 0,
-            ship.product_resolution_status.in_(("resolved", "resolved_unique")),
-        )
+        .where(tenant_scope_predicate(ImportJob, tenant_id), *_shipped_and_named(ship))
         .group_by(*days)
     )
     return [(did, pid, shipped, landed, float(units)) for did, pid, shipped, landed, units in db.execute(stmt)]
+
+
+def _shipped_and_named(ship: Any) -> tuple[Any, ...]:
+    return (
+        ship.product_id.is_not(None),
+        ship.line_state == "shipped",
+        ship.quantity > 0,
+        ship.product_resolution_status.in_(("resolved", "resolved_unique")),
+    )
+
+
+def load_shipments_and_receipts(db: Session, tenant_id: str) -> tuple[list[Shipment], list[Any]]:
+    """:func:`load_shipments` and the receipt lines of every distributor, for who needs both: working
+    out the current state of the lines takes most of the time, and is done once here."""
+    from app.models.ingestion import ImportJob
+    from app.services.imports.dsi_distributor_receipt_disambiguation import (
+        RECEIPT_COLUMNS_SQL,
+        RECEIPT_LINE_SQL,
+    )
+    from app.services.imports.shipment_evidence_read import shipment_evidence_read_model
+    from app.services.imports.tenant_mapping_scope import tenant_scope_predicate
+
+    ship = shipment_evidence_read_model()
+    own_jobs = select(ImportJob.id).where(tenant_scope_predicate(ImportJob, tenant_id))
+    shipped = and_(ship.import_job_id.in_(own_jobs), *_shipped_and_named(ship))
+    receipt = literal_column(f"({RECEIPT_LINE_SQL})", Boolean)
+    stmt = select(
+        shipped, receipt, ship.ship_confirm_date, ship.pod_date, ship.quantity,
+        *(literal_column(column) for column in RECEIPT_COLUMNS_SQL),
+    ).where(or_(shipped, receipt))
+    units: dict[tuple[Any, ...], Any] = defaultdict(int)
+    receipts = []
+    for is_shipped, is_receipt, sent, landed, quantity, *line in db.execute(stmt):
+        if is_shipped:
+            units[line[0], line[1], sent, landed] += quantity
+        if is_receipt:
+            receipts.append(line)
+    return [(*key, float(total)) for key, total in units.items()], receipts
 
 
 def load_version_evidence(
@@ -470,17 +502,25 @@ def load_version_evidence(
         target.setdefault(key, []).append(record)
 
     if cids != [] and has(St.__tablename__) and has(StLine.__tablename__):
-        by_code = func.bool_or(StLine.product_match_tier.in_(_CODE_TIERS))
-        text_only = or_(StLine.product_match_tier.is_(None), StLine.product_match_tier == "sales_model_name")
-        token = func.min(
-            func.coalesce(StLine.raw_barcode_token, StLine.raw_part_number_token,
-                          StLine.raw_product_token, StLine.raw_sales_model_token)
-        ).filter(text_only)
+        # The lines of these products first: joined line by line, PostgreSQL reads the whole table by index.
+        lines = (
+            select(
+                StLine.fact_sellthrough_row_id, StLine.resolved_product_id, StLine.product_match_tier,
+                func.coalesce(StLine.raw_barcode_token, StLine.raw_part_number_token,
+                              StLine.raw_product_token, StLine.raw_sales_model_token).label("token"),
+            )
+            .where(StLine.resolved_product_id.in_(pids), StLine.fact_sellthrough_row_id.is_not(None))
+            .cte("lines")
+            .prefix_with("MATERIALIZED")
+        )
+        tier = lines.c.product_match_tier
+        by_code = func.bool_or(tier.in_(_CODE_TIERS))
+        token = func.min(lines.c.token).filter(or_(tier.is_(None), tier == "sales_model_name"))
         stmt = (
             select(St.customer_id, St.product_id, St.period_start_date, St.period_type, St.period_grain,
                    St.units_sold, St.is_mtd_estimate, St.reported_soh, by_code, token)
-            .join(StLine, and_(StLine.fact_sellthrough_row_id == St.id,
-                               StLine.resolved_product_id == St.product_id))
+            .join(lines, and_(lines.c.fact_sellthrough_row_id == St.id,
+                              lines.c.resolved_product_id == St.product_id))
             .where(tenant_scope_predicate(St, tenant_id), St.product_id.in_(pids))
             .group_by(St.id)
         )

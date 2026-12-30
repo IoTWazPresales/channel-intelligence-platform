@@ -8,6 +8,7 @@ Does not alter earlier resolution tiers or month-grain shipment corroboration.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -27,6 +28,28 @@ STATUS_AMBIGUOUS_OVERLAP = "ambiguous_overlap"
 STATUS_NO_ELIGIBLE_RECEIPT_INTERSECTION = "no_eligible_receipt_intersection"
 STATUS_RESOLVED_SINGLE = "resolved_single"
 STATUS_RESOLVED_OVERLAP_REFINED = "resolved_overlap_refined"
+
+
+#: What a receipt line is, and what is read of it, for every query that reads receipts.
+RECEIPT_LINE_SQL = """
+    product_resolution_status IN ('resolved', 'resolved_unique')
+    AND product_id IS NOT NULL
+    AND distributor_id IS NOT NULL
+    AND line_state = 'shipped'
+    AND COALESCE(quantity, 0) > 1
+    AND btrim(coalesce(sales_model_name, '')) <> ''
+    AND lower(btrim(coalesce(sales_model_name, ''))) NOT LIKE '%-demo'
+    AND lower(btrim(coalesce(sales_model_name, ''))) NOT LIKE '%-dem'
+    AND COALESCE(ship_confirm_date, schedule_ship_date, promise_date) IS NOT NULL
+"""
+RECEIPT_COLUMNS_SQL = (
+    "distributor_id",
+    "product_id",
+    "lower(btrim(coalesce(sales_model_name, '')))",
+    "COALESCE(ship_confirm_date, schedule_ship_date, promise_date)::date",
+    "COALESCE(pod_date, est_pod_date)::date",
+    "COALESCE(quantity, 0)::numeric",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,31 +100,19 @@ class DistributorReceiptProductIndex:
     @classmethod
     def load(cls, db: Session, dist_id_to_canonical: dict[int, str]) -> "DistributorReceiptProductIndex":
         """Load receipt evidence for disambiguation (shipped lines with qty>1; no demo sales models)."""
-        idx = cls()
-        rel = shipment_evidence_read_relation()
         rows = db.execute(
             text(
-                f"""
-                SELECT
-                    distributor_id,
-                    product_id,
-                    lower(btrim(coalesce(sales_model_name, ''))) AS sm_key,
-                    COALESCE(ship_confirm_date, schedule_ship_date, promise_date)::date AS ship_dt,
-                    COALESCE(pod_date, est_pod_date)::date AS pod_dt,
-                    COALESCE(quantity, 0)::numeric AS qty
-                FROM {rel}
-                WHERE product_resolution_status IN ('resolved', 'resolved_unique')
-                  AND product_id IS NOT NULL
-                  AND distributor_id IS NOT NULL
-                  AND line_state = 'shipped'
-                  AND COALESCE(quantity, 0) > 1
-                  AND btrim(coalesce(sales_model_name, '')) <> ''
-                  AND lower(btrim(coalesce(sales_model_name, ''))) NOT LIKE '%-demo'
-                  AND lower(btrim(coalesce(sales_model_name, ''))) NOT LIKE '%-dem'
-                  AND COALESCE(ship_confirm_date, schedule_ship_date, promise_date) IS NOT NULL
-                """
+                f"SELECT {', '.join(RECEIPT_COLUMNS_SQL)} FROM {shipment_evidence_read_relation()} WHERE {RECEIPT_LINE_SQL}"
             )
         ).fetchall()
+        return cls.from_rows(rows, dist_id_to_canonical)
+
+    @classmethod
+    def from_rows(
+        cls, rows: Iterable[Sequence[Any]], dist_id_to_canonical: dict[int, str]
+    ) -> "DistributorReceiptProductIndex":
+        """The index from receipt lines already read, in the order of ``RECEIPT_COLUMNS_SQL``."""
+        idx = cls()
         for dist_id, pid, sm_key, ship_dt, pod_dt, qty in rows:
             if not sm_key or pid is None or ship_dt is None:
                 continue

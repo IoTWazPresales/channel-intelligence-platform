@@ -27,15 +27,18 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.services.cpor.historical_import.product_evidence import SupportHistory, load_support_history
+from app.services.cpor.historical_import.received_versions import ReceivedVersions
 from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
 from app.services.imports.product_version_evidence import (
     Shipment,
     VersionEvidence,
     exact_namer,
     first_on_record,
-    load_shipments,
+    load_shipments_and_receipts,
     load_version_evidence,
 )
+from app.services.imports.provisional_entity_consolidation import build_distributor_id_to_canonical_key
+from app.services.imports.received_products import ReceivedProducts
 
 #: Every table the two readings use, also the ones behind ``shipment_evidence_current``.
 HISTORY_TABLES = (
@@ -82,6 +85,8 @@ class HistoryStore:
 
     def _clear(self) -> None:
         self._shipments: list[Shipment] | None = None
+        self._receipts: list[Any] = []
+        self._received: ReceivedVersions | None = None
         self._evidence: VersionEvidence | None = None
         self._evidence_products: frozenset[int] = frozenset()
         self._evidence_until: date | None = None
@@ -118,8 +123,22 @@ class HistoryStore:
 
     def _shipped(self, db: Session, tenant_id: str) -> list[Shipment]:
         if self._shipments is None:
-            self._shipments = load_shipments(db, tenant_id)
+            self._shipments, self._receipts = load_shipments_and_receipts(db, tenant_id)
         return self._shipments
+
+    def received_versions(
+        self, db: Session, tenant_id: str, index: ProductResolutionIndex
+    ) -> ReceivedVersions:
+        """What each distributor received, read once. A distributor that got another name reads it again."""
+        with self._lock:
+            index = self.catalogue(index)
+            read = self._received.received if self._received is not None else None
+            if read is None or not read.still_holds_for(build_distributor_id_to_canonical_key(db)):
+                self._shipped(db, tenant_id)
+                read = ReceivedProducts(db, self._receipts).read_now()
+            if self._received is None or self._received.received is not read or self._received.index is not index:
+                self._received = ReceivedVersions(read, index)
+            return self._received
 
     def name_tables(self, index: ProductResolutionIndex, build: Callable[[ProductResolutionIndex], Any]) -> Any:
         """What matching derives from the catalogue, built once for it."""
