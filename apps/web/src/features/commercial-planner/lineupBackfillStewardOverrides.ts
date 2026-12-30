@@ -101,7 +101,8 @@ export function collectPendingStewardDeltas(
     if (period && period !== (p.period_label ?? '').trim()) {
       entry.period_label = period;
     }
-    if (bu && bu.toUpperCase() !== (p.business_unit ?? '').toUpperCase()) {
+    // Emptied: back to the unit that is worked out, which needs a re-run too.
+    if (bu !== undefined && bu.toUpperCase() !== (p.business_unit ?? '').toUpperCase()) {
       entry.business_unit = bu.toUpperCase();
     }
     if (Object.keys(entry).length) {

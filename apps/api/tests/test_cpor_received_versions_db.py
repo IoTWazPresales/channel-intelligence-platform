@@ -186,6 +186,11 @@ def test_an_old_answer_is_refused_when_a_row_got_another_suggestion(env, monkeyp
     assert refused.value.status_code == 409 and "The suggestions changed" in refused.value.detail
     env.db.expire_all()
     assert (a.resolved_product_id, b.resolved_product_id) == (None, None)
+    # A row whose suggestion is gone does not take the old one either.
+    c = _case(env, resolved_distributor_id=_distributor(env))
+    assert _decision(env, c).level == "low"
+    with pytest.raises(HTTPException):
+        confirm(a, c)
     assert confirm(a) == {"updated": 1}
 
 

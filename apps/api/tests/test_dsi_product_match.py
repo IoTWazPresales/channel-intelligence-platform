@@ -353,28 +353,31 @@ def test_the_quantity_counts_as_it_is_stored() -> None:
 
 def test_a_choice_for_an_unknown_distributor_or_twice_from_one_file_is_no_choice() -> None:
     assert _ask(_ctx(priors={"same-8000": [(1, 13, None), (2, 13, None)]}), "SAME-8000").product_id is None
+    assert _ask(_ctx(priors={"same-8000": [(1, 13, 8), (2, 13, 9)]}), "SAME-8000", dist=None).product_id is None
     assert _ask(_ctx(priors={"same-8000": [(2, 13, 7), (2, 13, 7)]}), "SAME-8000").product_id is None
     assert _ask(_ctx(priors={"same-8000": [(2, 13, 7), (1, 13, 7)]}), "SAME-8000").product_id == 13
 
 
-def test_earlier_weekly_choices_know_their_distributor_and_leave_out_later_files(dsi_source_id: int, monkeypatch) -> None:
+def test_earlier_weekly_choices_know_their_distributor_and_leave_out_later_and_other_files(dsi_source_id: int, monkeypatch) -> None:
     monkeypatch.setattr("app.services.imports.dsi_weekly_auto_resolution.weekly_auto_resolution_active", lambda job: True)
     monkeypatch.setattr("app.services.imports.dsi_weekly_auto_resolution.intelligence_tier_from_job", lambda job: "automatic")
     code = f"weekly-{uuid4().hex}"
     with SessionLocal() as db:
         product = db.scalar(select(DimProduct.id).limit(1))
         jobs = []
-        for context in ({"dominant_unresolved_distributor_id": 8}, {"unresolved_distributor_ids": [7, 8]}, {}, {}, None):
-            job = ImportJob(source_id=dsi_source_id, tenant_id="default", status="completed", file_name=f"{code}.csv")
+        for context in ({"dominant_unresolved_distributor_id": 8}, {"unresolved_distributor_ids": [7, 8]}, {},
+                        {"dominant_unresolved_distributor_id": 9}, {}, None):
+            job = ImportJob(source_id=dsi_source_id, tenant_id="default", status="completed", file_name=f"{code}.csv",
+                            staged_metadata={"dsi_workflow_mode": "historical" if context == {"dominant_unresolved_distributor_id": 9} else "weekly"})
             db.add(job)
             db.flush()
             jobs.append(job)
-            if len(jobs) != 4:
+            if len(jobs) != 5:
                 db.add(ImportEntityMappingCandidate(
                     import_job_id=job.id, source_definition_id=dsi_source_id, entity_type="product_identifier",
                     normalized_key=code, status="resolved", suggested_entity_id=product, context=context or {"later": True}))
         db.flush()
-        found = m._earlier_weekly_choices(db, jobs[3])[code]
+        found = m._earlier_weekly_choices(db, jobs[4])[code]
         assert sorted(found, key=str) == sorted([
             (jobs[0].id, product, 8), (jobs[1].id, product, 7), (jobs[1].id, product, 8), (jobs[2].id, product, None),
         ], key=str)
@@ -432,3 +435,30 @@ def test_confirming_an_existing_link_makes_it_a_saved_choice(dsi_source_id: int)
 
     asyncio.run(confirm())
     invalidate_product_resolution_index_cache()
+
+
+def test_a_saved_link_stays_when_its_text_is_a_barcode_or_another_column_says_otherwise() -> None:
+    barcode = "4711081465669"
+    index = _index([_row(11, part_number="PN-0011", ean=barcode), _row(12, part_number="PN-0012", ean=barcode),
+                    _row(13, part_number="PN-0013", ean="4711081465676")], steward={barcode: 12, "4711081465676": 12})
+    for month in ((11,), ()):
+        ctx = m.DsiProductMatchContext(index=index, corr_cache=_month(*month))
+        assert [_ask(ctx, *codes).product_id for codes in (
+            (barcode,), ("4711081465676",), (barcode, "PN-0011"), (barcode, "4711081465676"))] == [12] * 4
+
+
+def test_the_months_of_a_file_are_those_of_its_rows() -> None:
+    import pandas as pd
+    from app.services.imports.distributor_sales_inventory import _evidence_months_from_df
+
+    file = pd.DataFrame({"date": ["2026-06-01", "07/15/2026", "no date", None]})
+    assert _evidence_months_from_df(file, "date") == {"2026-06", "2026-07"}
+
+
+def test_what_only_other_distributors_received_is_no_evidence_in_the_plan() -> None:
+    from app.services.imports.dsi_product_shipment_tiebreak import parse_candidate_shipment_evidence
+
+    found = parse_candidate_shipment_evidence({
+        "shipment_distinct_product_ids": [11, 12], "dominant_unresolved_distributor_id": 7,
+        "shipment_cross_distributor_corroboration": {"distinct_resolved_product_ids": [11]}})
+    assert found.stored_distinct_product_ids == (12,)

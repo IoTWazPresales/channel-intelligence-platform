@@ -656,10 +656,14 @@ def historical_choose_versions(
                     raise product_versions.VersionChoiceError(
                         "This product does not have that name. Use Map to choose any other product."
                     )
-                # Without a count the screen showed none: the answer is for rows that all suggest it.
-                if (choice.other_rows or 0) != product_versions.rows_of_another(
-                    choice.line_ids, choice.product_id, decisions
-                ):
+                # Without a count a person confirms what the rows suggest, so each must still suggest it.
+                if choice.other_rows is None:
+                    unchanged = product_versions.all_suggest(choice.line_ids, choice.product_id, decisions)
+                else:
+                    unchanged = choice.other_rows == product_versions.rows_of_another(
+                        choice.line_ids, choice.product_id, decisions
+                    )
+                if not unchanged:
                     raise product_versions.VersionChoiceError(
                         "The suggestions changed since they were shown, so nothing was saved. Look at the name again."
                     )

@@ -984,6 +984,8 @@ Warren's decisions of 30 Dec 2026:
 - **Import and re-check:** both use the quantity as it is stored (four decimals), and the re-check keeps a distributor the import found by itself.
 - **A saved link** that a person confirms counts as that person's choice, also when it existed before. Two links that differ only in their spaces keep their own product.
 - **CPOR:** an answer for a group is refused when one of its rows got another suggestion in the meantime. "Received in" is said only of an arrival that is on record; otherwise it says "was sent". A name of several words that fits several products without its ending now shows them (2 open rows on `cip`).
+- **Round 2:** a saved link decides before a barcode in a column that may hold any code, and before the row's other product column. Only weekly files count as earlier weekly files. The import reads the shipment months from the dates as each row reads them. What only other distributors received is no evidence in the resolution plan. A CPOR answer is also refused when a row lost its suggestion. Rows of one line-up sheet that a changed period or unit makes one case wait for a person instead of replacing each other. An emptied business unit is worked out again.
+- **Measured again after both rounds** on `cip`, read only: no stored row of any importer gets another product because of these fixes, and the gate of distributor sales is unchanged.
 - **Open, Warren decides:** the step "received in the month" also counts orders that are planned for that month and not sent yet, as it always did. See BACKLOG-302.
 
 

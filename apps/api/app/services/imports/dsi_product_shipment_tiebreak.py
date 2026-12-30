@@ -151,6 +151,10 @@ def parse_candidate_shipment_evidence(ctx: dict[str, Any] | None) -> CandidateSh
                 continue
             if v > 0:
                 ids.append(v)
+    # Older candidates also list what only other distributors received.
+    others = ctx.get("shipment_cross_distributor_corroboration")
+    if isinstance(others, dict):
+        ids = [i for i in ids if i not in (others.get("distinct_resolved_product_ids") or ())]
     return CandidateShipmentEvidence(em, dist_id, tuple(sorted(set(ids))))
 
 

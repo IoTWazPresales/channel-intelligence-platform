@@ -364,10 +364,6 @@ def _match_code(
     A steward-approved ProductAlias binds the token unless the row's customer holds its own alias
     for it: the customer's memory is unchanged and is applied by the caller.
     """
-    if slot == SLOT_ANY:
-        as_barcode = _match_barcode(maps, slot, token)
-        if as_barcode.product_ids:
-            return as_barcode
     raw = _product_token_key(token)
     steward = idx.steward_alias_by_key.get(raw) if use_steward_alias else None
     if steward is not None and customer_memory is not None and customer_memory(token) is not None:
@@ -383,6 +379,11 @@ def _match_code(
             raw,
             kind=_kind(maps, slot, exact_key(token)),
         )
+    # After the saved link: what a person chose for this very text stays, also when it is a barcode.
+    if slot == SLOT_ANY:
+        as_barcode = _match_barcode(maps, slot, token)
+        if as_barcode.product_ids:
+            return as_barcode
 
     # Every field this slot may name, together: an exact hit is unique only when one product holds
     # the key across all of them (full codes, and for a sales model the model and marketing names).

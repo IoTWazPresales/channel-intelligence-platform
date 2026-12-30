@@ -107,6 +107,13 @@ type PreviewPayload = {
   };
 };
 
+/** Why a proposal waits after a person changed its period or unit. */
+const WAITS_FOR_A_PERSON: Record<string, string> = {
+  several_units_in_changed_period: 'In this period the rows belong to several business units. Choose one.',
+  same_case_as_other_rows_of_sheet:
+    'Other rows of this sheet now belong to the same case. Applying both would drop one part, so neither is applied.',
+};
+
 function statusChip(status: string) {
   if (status === 'ready') return <Chip size="small" color="success" label="Ready" />;
   if (status === 'needs_attention') return <Chip size="small" color="warning" label="Needs attention" />;
@@ -723,7 +730,12 @@ export function BulkLineupBackfillDialog({ open, onClose }: BulkLineupBackfillDi
                                 ...prev,
                                 [p.proposal_key]: e.target.value,
                               }));
-                              setChosenUnits((prev) => new Set(prev).add(p.proposal_key));
+                              setChosenUnits((prev) => {
+                                const next = new Set(prev);
+                                if (e.target.value) next.add(p.proposal_key);
+                                else next.delete(p.proposal_key);
+                                return next;
+                              });
                             }}
                             sx={{ minWidth: 88 }}
                           >
@@ -739,7 +751,14 @@ export function BulkLineupBackfillDialog({ open, onClose }: BulkLineupBackfillDi
                           ))}
                         </TableCell>
                         <TableCell>{p.row_count}</TableCell>
-                        <TableCell>{statusChip(p.status)}</TableCell>
+                        <TableCell>
+                          {statusChip(p.status)}
+                          {p.attention_reasons.filter((r) => WAITS_FOR_A_PERSON[r]).map((r) => (
+                            <Typography key={r} variant="caption" display="block" color="text.secondary">
+                              {WAITS_FOR_A_PERSON[r]}
+                            </Typography>
+                          ))}
+                        </TableCell>
                       </TableRow>
                     );
                   })}

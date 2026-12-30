@@ -481,6 +481,8 @@ def build_case_proposals_for_file(
         order = list(dict.fromkeys(c[0] for c in cases))
         cases.sort(key=lambda c: order.index(c[0]))
 
+        #: (period of the sheet, case) -> this sheet's proposals for it.
+        same_case: dict[tuple[Any, str], list[CaseProposal]] = {}
         for bu_slice, slice_rows, period, sheet_bu_flags, slice_count in cases:
             source_total_units = _sum_row_quantities(slice_rows) if half_split_active else 0.0
             file_allocation_summary = (
@@ -587,6 +589,14 @@ def build_case_proposals_for_file(
                     slice_source_rows=slice_source_rows,
                 )
             )
+            if sgk:
+                same_case.setdefault((period.period_start, sgk), []).append(proposals[-1])
+        for parts in same_case.values():
+            # Different rows of one sheet that a changed period or unit makes one case. As two versions of
+            # it, one would replace the other and its rows would be lost; a person decides.
+            for part in parts if len(parts) > 1 else ():
+                part.status = "needs_attention"
+                part.attention_reasons.append("same_case_as_other_rows_of_sheet")
 
         file_report.setdefault("sheets", []).append(
             {

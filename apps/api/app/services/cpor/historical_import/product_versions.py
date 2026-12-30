@@ -453,6 +453,12 @@ def describe_products(
     return sorted(out, key=lambda p: (-(p["rows"] + p["saved_rows"]), str(p["part_number"])))
 
 
+def all_suggest(line_ids: Iterable[int], product_id: int, decisions: dict[int, VersionDecision]) -> bool:
+    """Whether each of these rows still has this product as its suggestion."""
+    found = (decisions.get(int(i)) for i in line_ids)
+    return all(d is not None and d.level != LOW and d.product_id == product_id for d in found)
+
+
 def rows_of_another(line_ids: Iterable[int], product_id: int, decisions: dict[int, VersionDecision]) -> int:
     """How many of these rows have a suggestion for another product."""
     return sum(

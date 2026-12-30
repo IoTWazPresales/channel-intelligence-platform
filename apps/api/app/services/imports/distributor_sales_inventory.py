@@ -1371,12 +1371,12 @@ def _dsi_validate_profile_enabled() -> bool:
 
 
 def _evidence_months_from_df(df: pd.DataFrame, date_col: str | None) -> set[str]:
-    """Vectorized evidence-month extraction (avoids Python loop over 169k cells)."""
+    """The months of a date column. Each different value is read as its row reads it: a column read as a
+    whole takes one notation for all and drops the other dates."""
     if not date_col or date_col not in df.columns:
         return set()
-    parsed = pd.to_datetime(df[date_col], errors="coerce")
-    months = parsed.dropna().dt.strftime("%Y-%m").unique()
-    return {str(m) for m in months if m}
+    days = (_parse_date(v) for v in df[date_col].dropna().unique())
+    return {d.strftime("%Y-%m") for d in days if d is not None}
 
 
 def _raw_payload_at_index(df: pd.DataFrame, row_index: int) -> dict[str, Any]:
@@ -2642,7 +2642,7 @@ def process_distributor_sales_inventory(
                             ),
                         }
                     dps = cp.get("distinct_resolved_product_ids")
-                    if isinstance(dps, list):
+                    if isinstance(dps, list) and cp_scope != "cross_distributor":
                         sid_set = a.setdefault("shipment_distinct_product_ids", set())
                         if not isinstance(sid_set, set):
                             sid_set = set()

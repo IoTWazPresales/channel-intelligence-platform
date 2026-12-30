@@ -25,7 +25,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.import_distributor_si import ImportEntityMappingCandidate
@@ -172,6 +172,8 @@ class DsiProductMatchContext:
     def _decide(
         self, raw: str, second: str | None, evidence_date: date | None, asked: _Asked
     ) -> DsiProductResult:
+        if second and resolve_product_by_identifiers(self.index, [(SLOT_ANY, raw)]).decided_by == DECIDED_SAVED_LINK:
+            second = None  # what a person chose for the first code stays, whatever the other column says
         match = resolve_product_by_identifiers(
             self.index, [(SLOT_ANY, raw), (SLOT_ANY, second)], as_of=evidence_date, tie_break=asked
         )
@@ -286,8 +288,8 @@ class _Asked:
         """The product chosen for this code in both of the last two weekly files; ``ids`` limits it."""
         chosen: list[_Prior] = []
         for prior in self.ctx.priors.get(_norm_key(self.raw)[:512], ()):
-            # Never what was chosen for another distributor, or for one that is not known.
-            if self.distributor_id is not None and prior[2] != int(self.distributor_id):
+            # Never what was chosen for another distributor, nor when only one of the two is known.
+            if prior[2] != (int(self.distributor_id) if self.distributor_id is not None else None):
                 continue
             if chosen and chosen[0][0] == prior[0]:
                 continue
@@ -367,7 +369,7 @@ def second_product_code(raw: str | None, first_cell: str | None, second_cell: st
 
 
 def _earlier_weekly_choices(db: Session, job: ImportJob) -> dict[str, list[_Prior]]:
-    """Per code, the products people chose in earlier files of this source, newest file first."""
+    """Per code, the products people chose in earlier weekly files of this source, newest file first."""
     from app.services.imports.dsi_weekly_auto_resolution import intelligence_tier_from_job, weekly_auto_resolution_active
 
     if job.source_id is None or not weekly_auto_resolution_active(job) or intelligence_tier_from_job(job) != "automatic":
@@ -384,6 +386,7 @@ def _earlier_weekly_choices(db: Session, job: ImportJob) -> dict[str, list[_Prio
             c.source_definition_id == int(job.source_id),
             # Not a later file: the re-check of this one must find what its import found.
             c.import_job_id < int(job.id),
+            func.lower(func.btrim(ImportJob.staged_metadata["dsi_workflow_mode"].astext)) == "weekly",
             c.status == "resolved",
             c.suggested_entity_id.isnot(None),
         )

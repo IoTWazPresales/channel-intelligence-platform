@@ -101,6 +101,46 @@ describe('BulkLineupBackfillDialog', () => {
     expect(fd.getAll('folder_paths')).toEqual(['PT\\2026\\Q1']);
   });
 
+  it('a unit that is emptied is worked out again, and a waiting proposal says why', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithProviders(
+      <QueryClientProvider client={qc}>
+        <BulkLineupBackfillDialog open onClose={() => {}} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Select archive folder' })).toBeEnabled());
+    const folderInput = document.querySelector('input[webkitdirectory]') as HTMLInputElement;
+    const file = new File(['x'], 'lineup.xlsx');
+    Object.defineProperty(file, 'webkitRelativePath', { value: 'Product Lineup/PT/2026/Q1/lineup.xlsx' });
+    fireEvent.change(folderInput, { target: { files: [file] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run preview' }));
+    const unit = async () =>
+      within((await screen.findByText('lineup.xlsx / PT')).closest('tr') as HTMLElement).getByRole('combobox');
+    const sent = () => (mockState.apiPostFormData.mock.calls.at(-1)![1] as FormData).get('manual_overrides');
+
+    fireEvent.change(await unit(), { target: { value: 'NB' } });
+    const first = await mockState.apiPostFormData('/preview');
+    const [proposal] = (first as { preview: { case_proposals: Record<string, unknown>[] } }).preview.case_proposals;
+    mockState.apiPostFormData.mockImplementationOnce(async () => ({
+      ...first,
+      preview: {
+        ...(first as { preview: object }).preview,
+        case_proposals: [{
+          ...proposal, business_unit: 'NB', status: 'needs_attention',
+          attention_reasons: ['same_case_as_other_rows_of_sheet'],
+        }],
+      },
+    }) as never);
+    fireEvent.click(screen.getByRole('button', { name: /re-run/i }));
+    expect(await screen.findByText(/Other rows of this sheet now belong to the same case/)).toBeInTheDocument();
+    expect(JSON.parse(String(sent()))).toEqual({ 'f0:PT': { business_unit: 'NB' } });
+
+    fireEvent.change(await unit(), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /re-run/i }));
+    await waitFor(() => expect(sent()).toBeNull());
+    await waitFor(async () => expect(await unit()).toHaveValue('PT'));
+  });
+
   it('keeps the dialog open after Apply and shows the completion summary', async () => {
     const onClose = vi.fn();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

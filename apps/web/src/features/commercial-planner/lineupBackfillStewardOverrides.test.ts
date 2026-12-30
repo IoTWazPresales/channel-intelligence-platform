@@ -82,6 +82,15 @@ describe('lineupBackfillStewardOverrides', () => {
     });
   });
 
+  it('sees an emptied unit as a change that needs a re-run', () => {
+    const [first] = proposals;
+    const key = first.proposal_key;
+    const shown = [{ ...first, business_unit: 'PF' }];
+    expect(hasPendingStewardDeltas(shown, { [key]: '2025 Q1' }, { [key]: '' })).toBe(true);
+    // Nothing is sent for it, so the unit is worked out again.
+    expect(buildCumulativeStewardPayload(shown, { [key]: '2025 Q1' }, { [key]: '' }, buildAutoBaseline([first]))).toEqual({});
+  });
+
   it('detects pending deltas only before re-run', () => {
     const pending = collectPendingStewardDeltas(
       [{ proposal_key: 'a', period_label: 'Q1', business_unit: 'NB' }],

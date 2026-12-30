@@ -163,6 +163,7 @@ def _one_quarter(rows: list[list[str]], overrides: dict | None = None, sheet: st
         _row(21, part_number="PN-21", sales_model_name="SPLIT-1", retired=march),
         _row(22, part_number="PN-22", sales_model_name="SPLIT-1", launch=april),
         _row(23, part_number="PN-23", sales_model_name="STAYS-1"),
+        _row(24, part_number="PN-24", sales_model_name="ALWAYS-NR"),
     ])
     out = io.BytesIO()
     with pd.ExcelWriter(out, engine="openpyxl") as writer:
@@ -171,7 +172,7 @@ def _one_quarter(rows: list[list[str]], overrides: dict | None = None, sheet: st
         "f0",
         BulkFileInput(filename="lineup.xlsx", file_bytes=out.getvalue(), folder_path=r"Plans\2026\26Q1"),
         product_index=catalogue,
-        business_unit_by_product_id={21: "NB", 22: "NR", 23: "NB"},
+        business_unit_by_product_id={21: "NB", 22: "NR", 23: "NB", 24: "NR"},
         customer_map={},
         manual_overrides=overrides,
     )
@@ -200,6 +201,18 @@ def test_a_changed_period_with_rows_of_several_units_waits_for_a_person() -> Non
     again = _after_changing_the_period([["SPLIT-1", "11", "Shop"], ["STAYS-1", "4", "Shop"]])
     assert (again.business_unit, again.status) == (None, "needs_attention")
     assert "several_units_in_changed_period" in again.attention_reasons
+
+
+def test_rows_of_one_sheet_that_become_one_case_do_not_replace_each_other() -> None:
+    from app.services.commercial_planner.lineup_bulk_backfill_preview import detect_supersession_collisions
+
+    rows = [["SPLIT-1", "11", "Shop"], ["ALWAYS-NR", "4", "Shop"]]
+    parts = _one_quarter(rows)
+    assert {p.business_unit for p in parts} == {"NB", "NR"} and len(parts) == 2
+    moved = _one_quarter(rows, {p.proposal_key: {"period_label": "2026 Q2"} for p in parts})
+    assert [(p.business_unit, p.status) for p in moved] == [("NR", "needs_attention")] * 2
+    assert all("same_case_as_other_rows_of_sheet" in p.attention_reasons for p in moved)
+    assert detect_supersession_collisions(moved) == []
 
 
 # ------------------------------------------------------------------ claim files: every column counts

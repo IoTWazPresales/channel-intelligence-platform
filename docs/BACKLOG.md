@@ -4615,7 +4615,7 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 **30 Dec 2026, CPOR: receipts as first suggestion (same branch, NOT deployed).** `cpor/historical_import/received_versions.py`; rules in D-068.
 - **Gate** on `cip`, read only, 46,564 rows: 0 automatic matches change (396 rows open now; 838 with every row set back to open).
-- **Open rows now:** 3,739 carry what the distributor received, in 153 groups. For 3,691 of them the case is already in CIP, so the case's product stays first; 129 of those differ from the receipts. For 48 the receipts lead.
+- **Open rows now:** for 3,741 the receipts point to one product, in 154 groups. For 3,693 of them the case is already in CIP, so the case's product stays first; 129 of those differ from the receipts. For 48 the receipts lead.
 - **Check on rows that already have a product:** the receipts name the saved product for 3,029 of 3,188 rows (95%).
 - **Speed** (job 978, 18,287 rows, old and new in turn): first load 9.8 s against 10.0 s, later loads 2.3 to 2.8 s against 2.2 to 3.0 s (medians of three; later loads as a range).
 
@@ -4641,6 +4641,7 @@ The "To decide" lines below are answered by these three. The work for 1 and 2 is
   - **Fixed 30 Dec 2026 (branch `feat/matcher-finish-20261230`, not deployed).** The unit is worked out again from the new period, unless a person chose it by hand. When the rows then belong to several units, the proposal has no unit and waits for a person. The dialog no longer sends a worked-out unit back as a person's choice.
 - **Open after the review of 30 Dec 2026, Warren decides:**
   - **An open order counts as received.** For distributor sales the step "received in the month" reads every shipment line planned for that month, also orders that are not sent yet. Counting only sent lines changes one of the 241,922 rows on `cip`: row 5958208 (job 1670, `FA608UHI-716512G0W`, 50 units, 7 Oct 2026) would get 90NR0KS1-M00EX0 instead of 90NR0KS1-M010N0. By that day 82 units of the first and 24 of the second had arrived; an order for the second is planned for 26 Oct. The gate allowed only two rows to differ, so the old behaviour stays. The row has 90NR0KS1-M00EX0 now, and the next re-check (old code or new) changes it to 90NR0KS1-M010N0.
+  - **One product for the whole company in the plan:** the resolution plan of distributor sales still offers a product as ready when only one product was ever shipped under that name, to any distributor. That is its older rule "global shipment identity"; a person applies the plan. The matcher itself never uses other distributors.
   - **CPOR rows whose case is already in CIP:** the product of the case stays first, also where the receipts point to another one (129 open rows). The reason says so.
 - **Queries inside loops:** the article import, the article periods and the catalogue-gap apply ask the database once per code or group, so a large selection is slow (500 codes read the open claim lines 500 times).
 
