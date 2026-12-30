@@ -33,8 +33,10 @@ from app.services.imports.product_resolution_standard import (
     SLOT_PART_NUMBER,
     SLOT_SALES_MODEL,
     ProductIdentifierMatch,
+    TieBreaker,
     resolve_product_by_identifiers,
 )
+from app.services.imports.received_products import ReceivedProducts
 
 #: ``raw_row_payload`` key of a line-up line: which step chose its product, and the note for a person.
 PRODUCT_MATCH_KEY = "product_match"
@@ -131,6 +133,7 @@ class LineupRowProductTokens:
     sku_raw: str | None = None
     part_number_raw: str | None = None
     model_raw: str | None = None
+    distributor_id: int | None = None
 
 
 def _majority_vote(counts: dict[str, int]) -> tuple[str | None, dict[str, int]]:
@@ -147,16 +150,18 @@ def lineup_row_product(
     part_number: str | None,
     model: str | None,
     as_of: date | None = None,
+    tie_break: TieBreaker | None = None,
 ) -> ProductIdentifierMatch:
     """The product of one line-up row, from the one product matcher (D-068).
 
     ``sku`` is a column of older layouts that holds a SKU, a part number or a model name.
-    ``as_of`` is the start of the line-up's period.
+    ``as_of`` is the start of the line-up's period; ``tie_break`` what the row's distributor received.
     """
     return resolve_product_by_identifiers(
         index,
         [(SLOT_PART_NUMBER, part_number), (SLOT_SALES_MODEL, model), (SLOT_ANY, sku)],
         as_of=as_of,
+        tie_break=tie_break,
     )
 
 
@@ -165,10 +170,16 @@ def resolve_row_product_id(
     row: LineupRowProductTokens,
     *,
     as_of: date | None = None,
+    received: ReceivedProducts | None = None,
 ) -> int | None:
     """``dim_product.id`` of one line-up row, or None."""
     return lineup_row_product(
-        index, sku=row.sku_raw, part_number=row.part_number_raw, model=row.model_raw, as_of=as_of
+        index,
+        sku=row.sku_raw,
+        part_number=row.part_number_raw,
+        model=row.model_raw,
+        as_of=as_of,
+        tie_break=received.tie_break(row.distributor_id, as_of) if received is not None else None,
     ).product_id
 
 
@@ -177,6 +188,7 @@ def _derive_product_tier(
     index: ProductResolutionIndex,
     business_unit_by_product_id: dict[int, str],
     as_of: date | None = None,
+    received: ReceivedProducts | None = None,
 ) -> tuple[str | None, float, dict[str, int], list[str]]:
     """Product-derived BU + resolution rate + per-BU vote counts + tier-local flags."""
     flags: list[str] = []
@@ -187,7 +199,7 @@ def _derive_product_tier(
     resolved_bus: list[str] = []
     resolved_count = 0
     for row in rows:
-        pid = resolve_row_product_id(index, row, as_of=as_of)
+        pid = resolve_row_product_id(index, row, as_of=as_of, received=received)
         if pid is None:
             continue
         resolved_count += 1
@@ -247,6 +259,7 @@ def resolve_lineup_business_unit(
     manual_business_unit: str | None = None,
     tenant_bu_codes: frozenset[str] | None = None,
     as_of: date | None = None,
+    received: ReceivedProducts | None = None,
 ) -> LineupBuResolutionReport:
     """Ordered fallback BU resolver. Never raises; low confidence → flags only."""
     flags: list[str] = []
@@ -265,7 +278,7 @@ def resolve_lineup_business_unit(
         )
 
     product_bu, rate, bu_counts, product_flags = _derive_product_tier(
-        rows, product_index, business_unit_by_product_id, as_of
+        rows, product_index, business_unit_by_product_id, as_of, received
     )
     flags.extend(product_flags)
     per_tier["product"] = {

@@ -29,6 +29,7 @@ from app.services.commercial_planner.lineup_bulk_period_inference import (
     scan_title_band_from_workbook_rows,
 )
 from app.services.commercial_planner.lineup_business_unit_resolution import (
+    LineupBuResolutionReport,
     LineupRowProductTokens,
     load_business_unit_by_product_id,
     resolve_lineup_business_unit,
@@ -36,6 +37,7 @@ from app.services.commercial_planner.lineup_business_unit_resolution import (
 from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
 from app.services.imports.historical_lineup import parse_historical_workbook
 from app.services.imports.product_resolution_index_cache import get_product_resolution_index
+from app.services.imports.received_products import ReceivedProducts
 
 BULK_TEMPLATE_SLUG = "bulk_lineup_backfill"
 BULK_SOURCE_CODE = "bulk_lineup_backfill_system"
@@ -160,6 +162,7 @@ def _rows_to_product_tokens(rows: list[dict[str, Any]]) -> list[LineupRowProduct
                 sku_raw=_clean_token(row.get("sku_raw")),
                 part_number_raw=_clean_token(row.get("part_number_raw")),
                 model_raw=_clean_token(row.get("model_raw")),
+                distributor_id=row.get("distributor_id"),
             )
         )
     return out
@@ -177,19 +180,15 @@ def _resolve_rows_products(
     rows: list[dict[str, Any]],
     index: ProductResolutionIndex,
     as_of: date | None = None,
+    received: ReceivedProducts | None = None,
 ) -> tuple[int, int, list[dict[str, Any]]]:
     from app.services.commercial_planner.lineup_business_unit_resolution import resolve_row_product_id
 
     resolved = 0
     unresolved = 0
     catalogue_misses: list[dict[str, Any]] = []
-    for row in rows:
-        tokens = LineupRowProductTokens(
-            sku_raw=_clean_token(row.get("sku_raw")),
-            part_number_raw=_clean_token(row.get("part_number_raw")),
-            model_raw=_clean_token(row.get("model_raw")),
-        )
-        pid = resolve_row_product_id(index, tokens, as_of=as_of)
+    for tokens in _rows_to_product_tokens(rows):
+        pid = resolve_row_product_id(index, tokens, as_of=as_of, received=received)
         if pid is not None:
             resolved += 1
         else:
@@ -215,18 +214,14 @@ def _split_rows_by_bu(
     index: ProductResolutionIndex,
     bu_by_pid: dict[int, str],
     as_of: date | None = None,
+    received: ReceivedProducts | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     from app.services.commercial_planner.lineup_business_unit_resolution import resolve_row_product_id
 
     buckets: dict[str, list[dict[str, Any]]] = {}
     unassigned: list[dict[str, Any]] = []
-    for row in rows:
-        tokens = LineupRowProductTokens(
-            sku_raw=_clean_token(row.get("sku_raw")),
-            part_number_raw=_clean_token(row.get("part_number_raw")),
-            model_raw=_clean_token(row.get("model_raw")),
-        )
-        pid = resolve_row_product_id(index, tokens, as_of=as_of)
+    for row, tokens in zip(rows, _rows_to_product_tokens(rows), strict=True):
+        pid = resolve_row_product_id(index, tokens, as_of=as_of, received=received)
         bu = bu_by_pid.get(int(pid)) if pid is not None else None
         if bu:
             buckets.setdefault(bu, []).append(row)
@@ -301,6 +296,7 @@ def build_case_proposals_for_file(
     tenant_bu_codes: frozenset[str] | None = None,
     manual_overrides: dict[str, Any] | None = None,
     parser_ctx: dict[str, Any] | None = None,
+    received: ReceivedProducts | None = None,
 ) -> tuple[list[CaseProposal], list[dict[str, Any]], dict[str, Any]]:
     """Parse one workbook into case proposals + per-file catalogue misses."""
     parsed_sheets, schema = parse_historical_workbook(spec.filename, spec.file_bytes)
@@ -414,9 +410,10 @@ def build_case_proposals_for_file(
             manual_period_label=manual_period_label,
         )
 
-        # The same date the saved rows are matched with: the start of the period.
+        # A sheet split over two periods gives two cases, and each saves its rows with the start of
+        # its own period: so does each proposal below. The sheet's report uses the first period.
         as_of = next((p.period_start for p in period_assignments if p.period_start), None)
-        resolved_n, unresolved_n, misses = _resolve_rows_products(identity_rows, product_index, as_of)
+        _resolved_n, _unresolved_n, misses = _resolve_rows_products(identity_rows, product_index, as_of, received)
         for m in misses:
             catalogue_misses.append(
                 {
@@ -427,18 +424,25 @@ def build_case_proposals_for_file(
                 }
             )
 
-        bu_report = resolve_lineup_business_unit(
-            rows=_rows_to_product_tokens(identity_rows),
-            product_index=product_index,
-            business_unit_by_product_id=business_unit_by_product_id,
-            sheet_name=sheet.sheet_name,
-            folder_path=spec.folder_path,
-            manual_business_unit=manual_business_unit,
-            tenant_bu_codes=tenant_bu_codes,
-            as_of=as_of,
-        )
+        def business_unit(
+            rows: list[dict[str, Any]],
+            manual: str | None,
+            day: date | None,
+        ) -> LineupBuResolutionReport:
+            return resolve_lineup_business_unit(
+                rows=_rows_to_product_tokens(rows),
+                product_index=product_index,
+                business_unit_by_product_id=business_unit_by_product_id,
+                sheet_name=sheet.sheet_name,
+                folder_path=spec.folder_path,
+                manual_business_unit=manual,
+                tenant_bu_codes=tenant_bu_codes,
+                as_of=day,
+                received=received,
+            )
+
+        bu_report = business_unit(identity_rows, manual_business_unit, as_of)
         bu_dict = bu_report.to_dict()
-        sheet_bu_flags = list(bu_dict.get("flags") or [])
 
         attention: list[str] = []
         status = "ready"
@@ -456,130 +460,112 @@ def build_case_proposals_for_file(
 
         cust_token, cust_id = _majority_customer(identity_rows, customer_map)
 
-        row_groups: list[tuple[str, list[dict[str, Any]]]] = []
-        if "bu_multi_bu_in_sheet" in bu_report.flags and not manual_business_unit:
-            buckets = _split_rows_by_bu(identity_rows, product_index, business_unit_by_product_id, as_of)
-            for bu_key, group_rows in buckets.items():
-                if bu_key == "_unresolved":
-                    row_groups.append(("_unresolved", group_rows))
-                else:
-                    row_groups.append((bu_key, group_rows))
-        else:
-            row_groups.append((bu_report.business_unit or sheet.sheet_name, identity_rows))
+        half_split_active = any("period_scope=1h_split" in (p.flags or []) for p in period_assignments)
+        # Per period: (slice, its rows, the period, the sheet's business-unit flags, the number of slices).
+        cases: list[tuple[str, list[dict[str, Any]], Any, list[str], int]] = []
+        for period in period_assignments:
+            day = period.period_start
+            sheet_bu = bu_report if day == as_of else business_unit(identity_rows, manual_business_unit, day)
+            if "bu_multi_bu_in_sheet" in sheet_bu.flags and not manual_business_unit:
+                groups = list(
+                    _split_rows_by_bu(identity_rows, product_index, business_unit_by_product_id, day, received).items()
+                )
+            else:
+                groups = [(sheet_bu.business_unit or sheet.sheet_name, identity_rows)]
+            cases.extend((name, rows, period, list(sheet_bu.flags), len(groups)) for name, rows in groups)
+        order = list(dict.fromkeys(c[0] for c in cases))
+        cases.sort(key=lambda c: order.index(c[0]))
 
-        for bu_slice, slice_rows in row_groups:
-            slice_resolved, slice_unresolved, _ = _resolve_rows_products(slice_rows, product_index, as_of)
-            slice_bu_report = resolve_lineup_business_unit(
-                rows=_rows_to_product_tokens(slice_rows),
-                product_index=product_index,
-                business_unit_by_product_id=business_unit_by_product_id,
-                sheet_name=sheet.sheet_name,
-                folder_path=spec.folder_path,
-                manual_business_unit=manual_business_unit or (
-                    bu_slice if bu_slice not in ("_unresolved", sheet.sheet_name) else None
-                ),
-                tenant_bu_codes=tenant_bu_codes,
-                as_of=as_of,
-            )
-            half_split_active = any(
-                "period_scope=1h_split" in (p.flags or []) for p in period_assignments
-            )
+        for bu_slice, slice_rows, period, sheet_bu_flags, slice_count in cases:
             source_total_units = _sum_row_quantities(slice_rows) if half_split_active else 0.0
             file_allocation_summary = (
                 half_year_allocation_summary(source_total_units) if half_split_active else None
             )
 
-            for period in period_assignments:
-                pk = f"{file_key}:{sheet.sheet_name}:{bu_slice}:{period.period_label or 'unknown'}"
-                pk_over = (manual_overrides or {}).get(pk) or {}
-                effective_period = period
-                if pk_over.get("period_label"):
-                    ov_assignments, _ = resolve_layered_period(
-                        folder_path=spec.folder_path,
-                        filename=spec.filename,
-                        title_band=title_band,
-                        manual_period_label=str(pk_over["period_label"]),
-                    )
-                    if ov_assignments:
-                        effective_period = ov_assignments[0]
+            pk = f"{file_key}:{sheet.sheet_name}:{bu_slice}:{period.period_label or 'unknown'}"
+            pk_over = (manual_overrides or {}).get(pk) or {}
+            effective_period = period
+            if pk_over.get("period_label"):
+                ov_assignments, _ = resolve_layered_period(
+                    folder_path=spec.folder_path,
+                    filename=spec.filename,
+                    title_band=title_band,
+                    manual_period_label=str(pk_over["period_label"]),
+                )
+                if ov_assignments:
+                    effective_period = ov_assignments[0]
 
-                effective_bu_report = slice_bu_report
-                manual_bu = pk_over.get("business_unit") or manual_business_unit
-                if manual_bu or pk_over.get("business_unit"):
-                    effective_bu_report = resolve_lineup_business_unit(
-                        rows=_rows_to_product_tokens(slice_rows),
-                        product_index=product_index,
-                        business_unit_by_product_id=business_unit_by_product_id,
-                        sheet_name=sheet.sheet_name,
-                        folder_path=spec.folder_path,
-                        manual_business_unit=str(manual_bu) if manual_bu else None,
-                        tenant_bu_codes=tenant_bu_codes,
-                        as_of=as_of,
-                    )
+            # With the period this case is saved with, also when a person changed it.
+            day = effective_period.period_start
+            slice_resolved, slice_unresolved, _ = _resolve_rows_products(slice_rows, product_index, day, received)
+            manual_bu = pk_over.get("business_unit") or manual_business_unit or (
+                bu_slice if bu_slice not in ("_unresolved", sheet.sheet_name) else None
+            )
+            effective_bu_report = business_unit(slice_rows, str(manual_bu) if manual_bu else None, day)
 
-                flags = list(effective_bu_report.flags) + list(effective_period.flags) + [
-                    f for f in sheet_bu_flags if f not in effective_bu_report.flags
-                ]
-                if pk_over:
-                    flags.append("steward_manual_override")
-                alloc_summary = None
-                if _half_year_split_half(list(effective_period.flags)) and file_allocation_summary:
-                    alloc_summary = dict(file_allocation_summary)
-                    if HALF_YEAR_ALLOCATION_FLAG not in flags:
-                        flags.append(HALF_YEAR_ALLOCATION_FLAG)
-                prop_status = status
-                prop_attention = list(attention)
-                if prop_status == "ready" and "period_unknown" in effective_period.flags:
+            flags = list(effective_bu_report.flags) + list(effective_period.flags) + [
+                f for f in sheet_bu_flags if f not in effective_bu_report.flags
+            ]
+            if pk_over:
+                flags.append("steward_manual_override")
+            alloc_summary = None
+            if _half_year_split_half(list(effective_period.flags)) and file_allocation_summary:
+                alloc_summary = dict(file_allocation_summary)
+                if HALF_YEAR_ALLOCATION_FLAG not in flags:
+                    flags.append(HALF_YEAR_ALLOCATION_FLAG)
+            prop_status = status
+            prop_attention = list(attention)
+            if prop_status == "ready" and "period_unknown" in effective_period.flags:
+                prop_status = "needs_attention"
+                prop_attention.append("period_unknown")
+
+            # D-034: native source_row_number from apply-parser rows — never cross-parser align.
+            slice_source_rows: list[int] | None = None
+            if slice_count > 1 and parser2:
+                missing_nums = [r for r in slice_rows if r.get("source_row_number") is None]
+                if missing_nums:
                     prop_status = "needs_attention"
-                    prop_attention.append("period_unknown")
+                    prop_attention.append("slice_row_missing_source_row_number")
+                else:
+                    slice_source_rows = sorted(int(r["source_row_number"]) for r in slice_rows)
+            if bu_slice == "_unresolved":
+                prop_status = "needs_attention"
+                if "slice_row_unclassified_bu" not in prop_attention:
+                    prop_attention.append("slice_row_unclassified_bu")
 
-                # D-034: native source_row_number from apply-parser rows — never cross-parser align.
-                slice_source_rows: list[int] | None = None
-                if len(row_groups) > 1 and parser2:
-                    missing_nums = [r for r in slice_rows if r.get("source_row_number") is None]
-                    if missing_nums:
-                        prop_status = "needs_attention"
-                        prop_attention.append("slice_row_missing_source_row_number")
-                    else:
-                        slice_source_rows = sorted(int(r["source_row_number"]) for r in slice_rows)
-                if bu_slice == "_unresolved":
-                    prop_status = "needs_attention"
-                    if "slice_row_unclassified_bu" not in prop_attention:
-                        prop_attention.append("slice_row_unclassified_bu")
-
-                sgk = supersession_group_key_from_period_start(
-                    effective_period.period_start.isoformat() if effective_period.period_start else None,
-                    customer_id=cust_id,
+            sgk = supersession_group_key_from_period_start(
+                effective_period.period_start.isoformat() if effective_period.period_start else None,
+                customer_id=cust_id,
+                customer_token=cust_token,
+                business_unit=effective_bu_report.business_unit,
+                normalize_customer_token=_norm_customer_token,
+            )
+            proposals.append(
+                CaseProposal(
+                    proposal_key=pk,
+                    file_key=file_key,
+                    filename=spec.filename,
+                    folder_path=spec.folder_path,
+                    sheet_name=sheet.sheet_name,
+                    period_label=effective_period.period_label,
+                    period_start=effective_period.period_start.isoformat() if effective_period.period_start else None,
+                    period_source_tier=effective_period.source_tier if not pk_over.get("period_label") else "manual",
+                    period_flags=list(effective_period.flags),
+                    business_unit=effective_bu_report.business_unit if bu_slice != "_unresolved" else None,
+                    bu_report=effective_bu_report.to_dict(),
                     customer_token=cust_token,
-                    business_unit=effective_bu_report.business_unit,
-                    normalize_customer_token=_norm_customer_token,
+                    customer_id=cust_id,
+                    row_count=len(slice_rows),
+                    resolved_product_count=slice_resolved,
+                    unresolved_product_count=slice_unresolved,
+                    status=prop_status,
+                    attention_reasons=prop_attention,
+                    flags=flags,
+                    supersession_group_key=sgk,
+                    allocation_summary=alloc_summary,
+                    slice_source_rows=slice_source_rows,
                 )
-                proposals.append(
-                    CaseProposal(
-                        proposal_key=pk,
-                        file_key=file_key,
-                        filename=spec.filename,
-                        folder_path=spec.folder_path,
-                        sheet_name=sheet.sheet_name,
-                        period_label=effective_period.period_label,
-                        period_start=effective_period.period_start.isoformat() if effective_period.period_start else None,
-                        period_source_tier=effective_period.source_tier if not pk_over.get("period_label") else "manual",
-                        period_flags=list(effective_period.flags),
-                        business_unit=effective_bu_report.business_unit if bu_slice != "_unresolved" else None,
-                        bu_report=effective_bu_report.to_dict(),
-                        customer_token=cust_token,
-                        customer_id=cust_id,
-                        row_count=len(slice_rows),
-                        resolved_product_count=slice_resolved,
-                        unresolved_product_count=slice_unresolved,
-                        status=prop_status,
-                        attention_reasons=prop_attention,
-                        flags=flags,
-                        supersession_group_key=sgk,
-                        allocation_summary=alloc_summary,
-                        slice_source_rows=slice_source_rows,
-                    )
-                )
+            )
 
         file_report.setdefault("sheets", []).append(
             {
@@ -775,6 +761,7 @@ async def build_bulk_lineup_preview(
     if tenant_bu_codes is None:
         tenant_bu_codes = await sellable_line_codes(db)
     parser_ctx = await asyncio.to_thread(load_lineup_parser_context_sync)
+    received = ReceivedProducts()
 
     customers = (await db.execute(select(DimCustomer))).scalars().all()
     from app.services.merge_redirect import index_by_code_and_name
@@ -815,6 +802,7 @@ async def build_bulk_lineup_preview(
             tenant_bu_codes=tenant_bu_codes,
             manual_overrides=overrides,
             parser_ctx=parser_ctx,
+            received=received,
         )
         all_proposals.extend(proposals)
         all_misses.extend(misses)

@@ -16,6 +16,7 @@ from app.services.imports.product_resolution_index_cache import get_product_reso
 from app.services.imports.product_resolution_standard import (
     RESULT_UNMATCHED,
     SLOT_ANY,
+    TieBreaker,
     match_note,
     resolve_product_by_identifiers,
 )
@@ -35,10 +36,10 @@ async def load_catalogue_async(db: AsyncSession, tenant_id: str | None = None) -
 
 
 def product_id_for_code(
-    index: ProductResolutionIndex, code: str, *, as_of: date | None = None
+    index: ProductResolutionIndex, code: str, *, as_of: date | None = None, tie_break: TieBreaker | None = None
 ) -> tuple[int | None, str | None]:
     """(product id, None), or (None, why not in plain words)."""
-    match = resolve_product_by_identifiers(index, [(SLOT_ANY, code)], as_of=as_of)
+    match = resolve_product_by_identifiers(index, [(SLOT_ANY, code)], as_of=as_of, tie_break=tie_break)
     if match.product_id is not None:
         return int(match.product_id), None
     if match.result == RESULT_UNMATCHED or not match.outcomes:

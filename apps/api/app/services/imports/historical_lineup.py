@@ -498,7 +498,10 @@ def process_historical_lineup_import(db: Session, job: ImportJob, filename: str,
     )
     from app.services.imports.product_code_lookup import load_catalogue
 
+    from app.services.imports.received_products import ReceivedProducts
+
     product_resolution_index = load_catalogue(db, job.tenant_id)
+    received = ReceivedProducts(db)
 
     for sheet in parsed_sheets:
         accepted_rows = [r for r in sheet.rows if r.status != "dropped"]
@@ -654,12 +657,15 @@ def process_historical_lineup_import(db: Session, job: ImportJob, filename: str,
                     diagnostics.append("missing_key_fields")
                 errors += 1
             else:
+                # The row's own period; the sheet's (its first row) when the row has none.
+                row_day = _parse_period_start(payload.get("period_start") or payload.get("period_label")) or period_start
                 match = lineup_row_product(
                     product_resolution_index,
                     sku=sku_raw,
                     part_number=part_number_raw,
                     model=model_raw,
-                    as_of=period_start,
+                    as_of=row_day,
+                    tie_break=received.tie_break(distributor_id, row_day),
                 )
                 product_id = match.product_id
                 note = match_note(match, product_resolution_index)
@@ -684,7 +690,7 @@ def process_historical_lineup_import(db: Session, job: ImportJob, filename: str,
                         import_type="historical_lineup",
                         job_id=int(job.id),
                     )
-                    if suggestion is not None:
+                    if suggestion is not None and suggestion.best_match_id is not None:
                         payload[PRODUCT_MATCH_KEY]["ai_suggested_product_id"] = int(suggestion.best_match_id)
                     diagnostics.append("unknown_product")
                     errors += 1

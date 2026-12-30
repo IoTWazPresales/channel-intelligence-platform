@@ -22,6 +22,7 @@ from app.services.demand_forecast.velocity_compute import (
 )
 from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
 from app.services.imports.product_code_lookup import load_catalogue_async, product_id_for_code
+from app.services.imports.received_products import ReceivedProducts
 from app.services.grid_fields import customer_labels, distributor_labels, fact_row_dict, reference_fields
 
 router = APIRouter()
@@ -308,14 +309,22 @@ async def forecast_rollups(
 
 
 async def _upsert_manual_row(
-    db: AsyncSession, row: ForecastRowIn, *, catalogue: ProductResolutionIndex, tenant_id: str = "default"
+    db: AsyncSession,
+    row: ForecastRowIn,
+    *,
+    catalogue: ProductResolutionIndex,
+    received: ReceivedProducts,
+    tenant_id: str = "default",
 ) -> FactDemandForecast:
     period = _parse_iso_date(row.period_start)
-    product_id, why = product_id_for_code(catalogue, row.sku, as_of=period)
-    if why:
-        raise ValueError(why)
     cust_id = await _resolve_customer_id(db, row.customer_code)
     dist_id = await _resolve_distributor_id(db, row.distributor_code)
+    # After the distributor: what it received comes before the catalogue dates (D-068).
+    product_id, why = product_id_for_code(
+        catalogue, row.sku, as_of=period, tie_break=received.tie_break(dist_id if row.distributor_code else None, period)
+    )
+    if why:
+        raise ValueError(why)
     conf = _confidence_for_manual(is_override=row.is_override, placeholder=row.confidence_placeholder)
     units = float(row.forecast_units)
     tid = (tenant_id or "default").strip() or "default"
@@ -364,7 +373,9 @@ async def create_forecast(
 ):
     try:
         tid = tenant_id_from_user(user)
-        f = await _upsert_manual_row(db, row, catalogue=await load_catalogue_async(db, tid), tenant_id=tid)
+        f = await _upsert_manual_row(
+            db, row, catalogue=await load_catalogue_async(db, tid), received=ReceivedProducts(), tenant_id=tid
+        )
         await db.commit()
         await db.refresh(f)
         return {"id": f.id}
@@ -383,9 +394,10 @@ async def bulk_create_forecasts(
     tid = tenant_id_from_user(user)
     n = 0
     catalogue = await load_catalogue_async(db, tid)
+    received = ReceivedProducts()
     for row in body.rows:
         try:
-            await _upsert_manual_row(db, row, catalogue=catalogue, tenant_id=tid)
+            await _upsert_manual_row(db, row, catalogue=catalogue, received=received, tenant_id=tid)
             n += 1
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e

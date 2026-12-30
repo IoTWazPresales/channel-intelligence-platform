@@ -1,0 +1,219 @@
+"""What each importer hands to the one product matcher (D-068): every code of the row, from its own
+column, the row's own date, and what the row's distributor received. Pure: no database.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+from datetime import date
+from unittest.mock import AsyncMock, MagicMock
+
+import pandas as pd
+import pytest
+
+from app.services.imports.dsi_distributor_receipt_disambiguation import (
+    DistributorReceiptProductIndex,
+    ReceiptLineEvidence,
+)
+from app.services.imports.dsi_temporal_supersession import ProductShipmentWindowIndex, ShipmentWindow
+from app.services.imports.received_products import ReceivedProducts
+from tests.test_product_resolution_d068 import _index, _row
+
+CATALOGUE = [
+    _row(1, part_number="PN-0001-AA", sales_model_name="ALPHA-1000", ean="4711000000019"),
+    _row(2, part_number="PN-0002-BB", sales_model_name="BRAVO-2000", ean="4711000000026"),
+    _row(11, part_number="PN-0011-OLD", sales_model_name="TWIN-7000", retired=date(2024, 6, 30)),
+    _row(12, part_number="PN-0012-NEW", sales_model_name="TWIN-7000", launch=date(2024, 7, 1)),
+]
+IDX = _index(CATALOGUE)
+SEPTEMBER = date(2024, 9, 1)
+MINE, OTHER = 5, 6  # distributors: MINE received only version 11
+
+
+def _received() -> ReceivedProducts:
+    receipts = DistributorReceiptProductIndex()
+    receipts._dist[("mine", "twin-7000")][11].append(
+        ReceiptLineEvidence(product_id=11, ship_date=date(2024, 5, 2), pod_date=date(2024, 6, 1), quantity=20.0)
+    )
+    windows = ProductShipmentWindowIndex.from_windows(
+        distributor_windows={("mine", 11): ShipmentWindow(11, date(2024, 5, 2), date(2024, 5, 2))}
+    )
+    out = ReceivedProducts()
+    out._loaded = (receipts, windows, {MINE: "mine", OTHER: "other"})
+    return out
+
+
+class _Distributor:
+    def __init__(self, id: int) -> None:
+        self.id = id
+
+
+# ------------------------------------------------------------------ received comes before the dates
+
+
+@pytest.mark.parametrize(("distributor", "product"), [("Mine", 11), ("Other", 12), ("", 12)])
+def test_a_line_up_row_takes_what_its_distributor_received_before_the_dates(distributor: str, product: int) -> None:
+    from app.services.commercial_planner.lineup_case_parser import _parse_file_to_row_dicts
+
+    rows, *_ = _parse_file_to_row_dicts(
+        "lineup.csv",
+        f"Model,Distributor,Qty\nTWIN-7000,{distributor},5\n".encode(),
+        product_index=IDX,
+        customer_map={},
+        distributor_map={"mine": _Distributor(MINE), "other": _Distributor(OTHER)},
+        period_start=SEPTEMBER,
+        received=_received(),
+    )
+    assert rows[0]["product_id"] == product
+    note = rows[0]["raw_row_payload"]["product_match"]["note"]
+    if product == 11:
+        assert "the one the distributor received" in note
+    else:
+        assert "valid on the date" in note
+
+
+@pytest.mark.parametrize(("code", "product"), [("MINE", 11), ("OTHER", 12), (None, 12)])
+def test_a_forecast_takes_what_its_distributor_received_before_the_dates(monkeypatch, code, product) -> None:
+    from app.api.v1.endpoints import forecasts
+
+    monkeypatch.setattr(forecasts, "_resolve_customer_id", AsyncMock(return_value=1))
+    monkeypatch.setattr(forecasts, "_resolve_distributor_id", AsyncMock(return_value=MINE if code != "OTHER" else OTHER))
+    db = MagicMock()
+    found = MagicMock()
+    found.scalar_one_or_none.return_value = None
+    db.execute = AsyncMock(return_value=found)
+    row = forecasts.ForecastRowIn(sku="TWIN-7000", period_start="2024-09-01", forecast_units=3, distributor_code=code)
+    made = asyncio.run(forecasts._upsert_manual_row(db, row, catalogue=IDX, received=_received()))
+    assert made.product_id == product
+
+
+def test_receipts_are_read_once_per_file_and_only_when_a_row_needs_them(monkeypatch) -> None:
+    from app.services.imports import received_products
+    from app.services.imports.product_resolution_standard import SLOT_ANY, resolve_product_by_identifiers
+
+    ready, reads = _received()._loaded, []
+    monkeypatch.setattr(received_products, "_read", lambda session: reads.append(session) or ready)
+    received = ReceivedProducts(MagicMock())
+
+    def product(code: str) -> int | None:
+        tie_break = received.tie_break(MINE, SEPTEMBER)
+        return resolve_product_by_identifiers(IDX, [(SLOT_ANY, code)], as_of=SEPTEMBER, tie_break=tie_break).product_id
+
+    assert product("ALPHA-1000") == 1 and reads == []
+    assert [product("TWIN-7000"), product("TWIN-7000")] == [11, 11]
+    assert len(reads) == 1
+
+
+# ------------------------------------------------------------------ each case with its own period
+
+
+def _workbook(rows: list[list[str]]) -> bytes:
+    out = io.BytesIO()
+    with pd.ExcelWriter(out, engine="openpyxl") as writer:
+        pd.DataFrame(rows).to_excel(writer, sheet_name="NB", index=False, header=False)
+    return out.getvalue()
+
+
+def _half_year_proposals(overrides: dict | None = None):
+    from app.services.commercial_planner.lineup_bulk_backfill_preview import (
+        BulkFileInput,
+        build_case_proposals_for_file,
+    )
+
+    catalogue = _index([
+        _row(21, part_number="PN-21", sales_model_name="SPLIT-1", retired=date(2026, 3, 31)),
+        _row(22, part_number="PN-22", sales_model_name="SPLIT-1", launch=date(2026, 4, 1)),
+    ])
+    content = _workbook([["2026 1H NEW PLAN", "", ""], ["Model", "Qty", "Customer"], ["SPLIT-1", "11", "Shop"]])
+    proposals, _misses, _report = build_case_proposals_for_file(
+        "f0",
+        BulkFileInput(filename="lineup.xlsx", file_bytes=content, folder_path=r"NB\2026\26Q1"),
+        product_index=catalogue,
+        business_unit_by_product_id={21: "NB", 22: "NR"},
+        customer_map={},
+        manual_overrides=overrides,
+    )
+    return proposals
+
+
+def test_the_bulk_preview_matches_each_case_with_its_own_period() -> None:
+    by_period = {p.period_label: p for p in _half_year_proposals()}
+    assert by_period["2026 Q1"].business_unit == "NB"
+    assert by_period["2026 Q2"].business_unit == "NR"
+    assert all(p.resolved_product_count == 1 for p in by_period.values())
+
+
+def test_the_bulk_preview_uses_the_period_a_person_chose() -> None:
+    q1 = next(p for p in _half_year_proposals() if p.period_label == "2026 Q1")
+    changed = {q1.proposal_key: {"period_label": "2025 Q4"}}
+    again = next(p for p in _half_year_proposals(changed) if p.proposal_key == q1.proposal_key)
+    assert (again.period_label, again.resolved_product_count, again.business_unit) == ("2025 Q4", 1, "NB")
+
+
+# ------------------------------------------------------------------ claim files: every column counts
+
+
+def _claim_products(content: str) -> list[tuple[str, int | None]]:
+    from app.services.cpor.claim_evidence import resolve_claim_product_id
+    from app.services.cpor.claim_evidence_apply import load_claim_evidence_frames, parse_claim_evidence_dataframe
+
+    rows, errors = parse_claim_evidence_dataframe(load_claim_evidence_frames("claim.csv", content.encode()))
+    assert errors == []
+    return [
+        (r["source_model_token"], resolve_claim_product_id(IDX, **r["identifiers"], as_of=r["sale_date"])[0])
+        for r in rows
+    ]
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("Part Number,Model,Date,Qty\nPN-0001-AA,BRAVO-2000,2024-09-01,1\n", [("BRAVO-2000", 1)]),
+        ("SKU,EAN,Date,Qty\n,4711000000019,2024-09-01,1\n", [("4711000000019", 1)]),
+        ("EAN,Date,Qty\n4711000000026,2024-09-01,1\n", [("4711000000026", 2)]),
+        ("Part Number,Date,Qty\nPN-0001-AA,2024-09-01,1\n", [("PN-0001-AA", 1)]),
+        # The file's one product column may hold any code, whatever its header says.
+        ("Model,Date,Qty\nPN-0001-AA,2024-09-01,1\nALPHA-1000,2024-09-01,1\n", [("PN-0001-AA", 1), ("ALPHA-1000", 1)]),
+        ("SKU,EAN,Model,Date,Qty\nPN-0001-AA,4711000000026,ALPHA-1000,2024-09-01,1\n", [("PN-0001-AA", 2)]),
+        ("SKU,Date,Qty\n,2024-09-01,1\n", []),  # nothing says which product
+    ],
+)
+def test_a_claim_file_uses_every_product_column(content: str, expected: list) -> None:
+    assert _claim_products(content) == expected
+
+
+def test_a_claim_file_without_any_product_column_is_refused() -> None:
+    from app.services.cpor.claim_evidence_apply import parse_claim_evidence_dataframe
+
+    rows, errors = parse_claim_evidence_dataframe(pd.DataFrame({"Date": ["2024-09-01"], "Qty": [1]}))
+    assert rows == [] and [e["code"] for e in errors] == ["missing_product"]
+
+
+# ------------------------------------------------------------------ the customer's own article link
+
+
+def _older_row(article: str | None, links: dict[str, int], **payload: str):
+    from app.services.imports.customer_sell_through import older_column_match
+
+    return older_column_match(
+        IDX,
+        "PN-0001-AA",
+        article_token=article,
+        raw_row_payload=payload or None,
+        customer_alias=lambda token: links.get(token),
+        as_of=SEPTEMBER,
+    )
+
+
+def test_a_confirmed_article_link_against_the_part_number_stays_with_a_person() -> None:
+    """Also when the customer's article number is the model name of the product it is linked to."""
+    product, check = _older_row("BRAVO-2000", {"BRAVO-2000": 2})
+    assert product is None and check["result"] == "conflict"
+    assert check["customer_alias_disagrees_with_part_number"] == [{"token": "BRAVO-2000", "product_id": 2}]
+
+
+def test_a_link_saved_on_the_model_name_does_not_override_the_part_number() -> None:
+    assert _older_row(None, {"BRAVO-2000": 2}, Model="BRAVO-2000")[0] == 1
+    # An article number that nobody linked is only another code of the row.
+    assert _older_row("BRAVO-2000", {})[0] == 1

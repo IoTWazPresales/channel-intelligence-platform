@@ -57,6 +57,7 @@ from app.services.commercial_planner.lineup_case_supersession import (
 from app.services.imports.distributor_sales_inventory import ProductResolutionIndex
 from app.services.imports.product_code_lookup import load_catalogue_async
 from app.services.imports.product_resolution_standard import FLAG_PART_NUMBER_OVER_MODEL, match_note
+from app.services.imports.received_products import ReceivedProducts
 from app.services.lineup.new_customer_proposal import reporting_customer_ids
 from app.services.lineup.reporting_gate import (
     cap_refused_rows,
@@ -267,6 +268,7 @@ def _parse_file_to_row_dicts(
     sheet_name: str | None = None,
     period_label: str | None = None,
     period_start: date | None = None,
+    received: ReceivedProducts | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], int, int, int, int, int, list[str]]:
     """Parse tabular file into serialisable row dicts. Returns rows, warnings, counts, header.
 
@@ -325,20 +327,6 @@ def _parse_file_to_row_dicts(
         if open_channel_row:
             customer_token_val = None
 
-        match = lineup_row_product(
-            product_index, sku=sku_raw, part_number=part_number_raw, model=model_raw, as_of=as_of
-        )
-        resolved_product = product_index.products_by_id[match.product_id] if match.product_id is not None else None
-        product_note = match_note(match, product_index)
-        if any(f.get("code") == FLAG_PART_NUMBER_OVER_MODEL for f in match.flags):
-            diag.append(FLAG_PART_NUMBER_OVER_MODEL)
-
-        if resolved_product is None:
-            diag.append("unresolved_product")
-            unresolved_products += 1
-        else:
-            resolved_products += 1
-
         resolved_customer: DimCustomer | None = None
         if customer_token_val:
             resolved_cid = resolve_lineup_customer_id_from_token(
@@ -364,6 +352,28 @@ def _parse_file_to_row_dicts(
             if resolved_distributor is None:
                 diag.append("unknown_distributor")
                 unknown_distributor_rows += 1
+
+        # After the distributor: what it received comes before the catalogue dates (D-068).
+        match = lineup_row_product(
+            product_index,
+            sku=sku_raw,
+            part_number=part_number_raw,
+            model=model_raw,
+            as_of=as_of,
+            tie_break=received.tie_break(resolved_distributor.id, as_of)
+            if received is not None and resolved_distributor is not None
+            else None,
+        )
+        resolved_product = product_index.products_by_id[match.product_id] if match.product_id is not None else None
+        product_note = match_note(match, product_index)
+        if any(f.get("code") == FLAG_PART_NUMBER_OVER_MODEL for f in match.flags):
+            diag.append(FLAG_PART_NUMBER_OVER_MODEL)
+
+        if resolved_product is None:
+            diag.append("unresolved_product")
+            unresolved_products += 1
+        else:
+            resolved_products += 1
 
         uploaded_by_header: dict[str, str] = {}
         for col in data_df.columns:
@@ -486,6 +496,7 @@ async def preview_current_lineup_file(
             customer_alias_map=customer_alias_map,
             customers_by_id=customers_by_id,
             row_limit=sample_limit,
+            received=ReceivedProducts(),
         )
     )
     refused_n = 0
@@ -602,6 +613,7 @@ async def parse_current_lineup_file(
         customer_alias_map = await load_approved_customer_alias_id_by_token_async(db)
         distributor_map = _build_distributor_map(list(distributors))
 
+        received = ReceivedProducts()
         row_dicts, warnings, total_rows, resolved_products, unresolved_products, _, _, header_cols = (
             _parse_file_to_row_dicts(
                 filename,
@@ -615,6 +627,7 @@ async def parse_current_lineup_file(
                 sheet_name=effective_sheet,
                 period_label=case.period_label,
                 period_start=case.inferred_period_start,
+                received=received,
             )
         )
 
@@ -820,6 +833,7 @@ async def parse_current_lineup_file(
                     sku_raw=ln.sku_raw,
                     part_number_raw=ln.part_number_raw,
                     model_raw=ln.model_raw,
+                    distributor_id=ln.distributor_id,
                 )
                 for ln in lines_to_add
             ]
@@ -832,6 +846,7 @@ async def parse_current_lineup_file(
                 manual_business_unit=parse_opts.get("business_unit"),
                 tenant_bu_codes=await sellable_line_codes(db),
                 as_of=case.inferred_period_start or inferred_start,
+                received=received,
             )
             if bu_report.business_unit:
                 case.business_unit = bu_report.business_unit
