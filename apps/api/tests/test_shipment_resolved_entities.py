@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pandas as pd
 import pytest
@@ -113,36 +114,33 @@ def test_raw_tokens_unchanged_after_resolved_apply():
 
 
 def test_branch_bill_to_variants_resolve_same_root_distributor():
-    """MUSTEK-ZA-BB and MUSTEK-ZA-C aliases collapse to the same dim via approved aliases."""
-    try:
-        with SessionLocal() as db:
-            _require_unit1_schema(db)
-            source_id = db.scalar(
-                select(SourceDefinition.id).where(SourceDefinition.code == "inbound_default")
+    """Two branch names approved for one distributor give that distributor. Rolled back."""
+    tag = uuid4().hex[:8].upper()
+    branches = [f"DIST-{tag}-BB", f"DIST-{tag}-C"]
+    with SessionLocal() as db:
+        _require_unit1_schema(db)
+        source_id = db.scalar(select(SourceDefinition.id).where(SourceDefinition.code == "inbound_default"))
+        assert source_id is not None
+        dist = DimDistributor(code=f"DIST-{tag}", name=f"Distributor {tag}")
+        db.add(dist)
+        db.flush()
+
+        def resolved(bill_to):
+            return resolve_shipment_distributor_id_from_line(
+                db, bill_to_raw=bill_to, ship_to_raw=None, source_definition_id=source_id
             )
-            bb_alias = db.scalar(
-                select(DistributorSourceTokenAlias.distributor_id).where(
-                    DistributorSourceTokenAlias.normalized_token == _norm_key("MUSTEK-ZA-BB")
-                )
+
+        assert [resolved(b) for b in branches] == [None, None]
+        db.add_all(
+            DistributorSourceTokenAlias(
+                distributor_id=dist.id, raw_token=b, normalized_token=_norm_key(b),
+                source_definition_id=source_id, status="approved",
             )
-            c_alias = db.scalar(
-                select(DistributorSourceTokenAlias.distributor_id).where(
-                    DistributorSourceTokenAlias.normalized_token == _norm_key("MUSTEK-ZA-C")
-                )
-            )
-            if bb_alias is None or c_alias is None:
-                pytest.skip("MUSTEK branch aliases not present on this DB")
-            did_bb = resolve_shipment_distributor_id_from_line(
-                db, bill_to_raw="MUSTEK-ZA-BB", ship_to_raw=None, source_definition_id=source_id
-            )
-            did_c = resolve_shipment_distributor_id_from_line(
-                db, bill_to_raw="MUSTEK-ZA-C", ship_to_raw=None, source_definition_id=source_id
-            )
-            assert did_bb is not None
-            assert did_c is not None
-            assert did_bb == did_c
-    except Exception:
-        pytest.skip("DB not available for distributor alias integration test")
+            for b in branches
+        )
+        db.flush()
+        assert [resolved(b) for b in branches] == [dist.id, dist.id]
+        db.rollback()
 
 
 def test_customer_remark_alias_resolves_resolved_customer_id():

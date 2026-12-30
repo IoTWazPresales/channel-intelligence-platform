@@ -27,7 +27,7 @@ def test_auto_review_and_undo_roll_back_on_cip_test():
         if name != "cip_test":
             pytest.skip(f"database is {name}")
         version = session.execute(text("select version_num from alembic_version")).scalar_one()
-        if version != "20261218_0071":
+        if version < "20261218_0071":  # ids start with the date
             pytest.skip(f"alembic is {version}")
         tenant_id = session.execute(text("select id from tenant order by id limit 1")).scalar_one()
         tag = secrets.token_hex(4)
@@ -108,7 +108,7 @@ def test_one_page_and_one_price_observation_and_the_stored_shelf_price():
         if name != "cip_test":
             pytest.skip(f"database is {name}")
         version = session.execute(text("select version_num from alembic_version")).scalar_one()
-        if version != "20261218_0071":
+        if version < "20261218_0071":  # ids start with the date
             pytest.skip(f"alembic is {version}")
         tenant_id = session.execute(text("select id from tenant order by id limit 1")).scalar_one()
         tag = secrets.token_hex(4)
