@@ -43,6 +43,7 @@ import {
   hasPendingStewardDeltas,
   mergeCollisionWinners,
   type AutoBaseline,
+  refreshAutoBaseline,
   type StewardOverrides,
 } from '@/features/commercial-planner/lineupBackfillStewardOverrides';
 import { BulkLineup1hRederivationSection } from '@/features/commercial-planner/BulkLineup1hRederivationSection';
@@ -207,6 +208,7 @@ export function BulkLineupBackfillDialog({ open, onClose }: BulkLineupBackfillDi
     const display = displayFieldsFromPreview(proposals, cumulativePayload);
     setPeriodOverrides(display.periodOverrides);
     setBuOverrides(display.buOverrides);
+    setAutoBaseline((prev) => refreshAutoBaseline(prev, proposals, cumulativePayload));
     setCollisionWinners((prev) =>
       mergeCollisionWinners(data.preview.supersession_collisions ?? [], prev),
     );

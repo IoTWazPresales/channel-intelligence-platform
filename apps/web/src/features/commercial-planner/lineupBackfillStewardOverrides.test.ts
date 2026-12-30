@@ -5,6 +5,7 @@ import {
   buildCumulativeStewardPayload,
   collectPendingStewardDeltas,
   hasPendingStewardDeltas,
+  refreshAutoBaseline,
 } from './lineupBackfillStewardOverrides';
 
 const proposals = [
@@ -50,6 +51,23 @@ describe('lineupBackfillStewardOverrides', () => {
     );
     expect(afterFixB[proposals[0].proposal_key]).toEqual({ business_unit: 'PF' });
     expect(afterFixB[proposals[1].proposal_key]).toEqual({ period_label: '2026 Q1' });
+  });
+
+  it('does not send a unit back that was worked out again after a changed period', () => {
+    const [first] = proposals;
+    const key = first.proposal_key;
+    const sent = { [key]: { period_label: '2025 Q2' } };
+    // The server worked out NR for the new period; the screen shows it.
+    const after = [{ ...first, period_label: '2025 Q2', business_unit: 'NR' }];
+    const baseline = refreshAutoBaseline(buildAutoBaseline([first]), after, sent);
+    expect(buildCumulativeStewardPayload(after, { [key]: '2025 Q3' }, { [key]: 'NR' }, baseline)).toEqual({
+      [key]: { period_label: '2025 Q3' },
+    });
+    // A unit a person chose is sent every time.
+    const chosen = { [key]: { period_label: '2025 Q2', business_unit: 'PF' } };
+    const shown = [{ ...first, period_label: '2025 Q2', business_unit: 'PF' }];
+    const kept = refreshAutoBaseline(buildAutoBaseline([first]), shown, chosen);
+    expect(buildCumulativeStewardPayload(shown, { [key]: '2025 Q2' }, { [key]: 'PF' }, kept)).toEqual(chosen);
   });
 
   it('detects pending deltas only before re-run', () => {

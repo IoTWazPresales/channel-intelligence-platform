@@ -31,6 +31,26 @@ export function buildAutoBaseline(proposals: ProposalLike[]): AutoBaseline {
 }
 
 /**
+ * After a re-run: a unit no person chose is what the system worked out for the period now, so it is
+ * the new baseline. Without this the next re-run would send it back as a person's choice.
+ */
+export function refreshAutoBaseline(
+  previous: AutoBaseline,
+  proposals: ProposalLike[],
+  sent: StewardOverrides,
+): AutoBaseline {
+  const out: AutoBaseline = { ...previous };
+  for (const p of proposals) {
+    const base = previous[p.proposal_key];
+    out[p.proposal_key] = {
+      period: base ? base.period : p.period_label,
+      business_unit: base && sent[p.proposal_key]?.business_unit ? base.business_unit : p.business_unit,
+    };
+  }
+  return out;
+}
+
+/**
  * Full override map for API: every row whose UI value differs from first-preview auto baseline.
  * Re-send on every re-run so earlier fixes are not dropped.
  */

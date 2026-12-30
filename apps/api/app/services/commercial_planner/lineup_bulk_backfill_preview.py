@@ -463,15 +463,20 @@ def build_case_proposals_for_file(
         half_split_active = any("period_scope=1h_split" in (p.flags or []) for p in period_assignments)
         # Per period: (slice, its rows, the period, the sheet's business-unit flags, the number of slices).
         cases: list[tuple[str, list[dict[str, Any]], Any, list[str], int]] = []
+
+        def slices(
+            rows: list[dict[str, Any]], report: LineupBuResolutionReport, day: date | None
+        ) -> list[tuple[str, list[dict[str, Any]]]]:
+            if "bu_multi_bu_in_sheet" in report.flags and not manual_business_unit:
+                return list(
+                    _split_rows_by_bu(rows, product_index, business_unit_by_product_id, day, received).items()
+                )
+            return [(report.business_unit or sheet.sheet_name, rows)]
+
         for period in period_assignments:
             day = period.period_start
             sheet_bu = bu_report if day == as_of else business_unit(identity_rows, manual_business_unit, day)
-            if "bu_multi_bu_in_sheet" in sheet_bu.flags and not manual_business_unit:
-                groups = list(
-                    _split_rows_by_bu(identity_rows, product_index, business_unit_by_product_id, day, received).items()
-                )
-            else:
-                groups = [(sheet_bu.business_unit or sheet.sheet_name, identity_rows)]
+            groups = slices(identity_rows, sheet_bu, day)
             cases.extend((name, rows, period, list(sheet_bu.flags), len(groups)) for name, rows in groups)
         order = list(dict.fromkeys(c[0] for c in cases))
         cases.sort(key=lambda c: order.index(c[0]))
@@ -498,8 +503,19 @@ def build_case_proposals_for_file(
             # With the period this case is saved with, also when a person changed it.
             day = effective_period.period_start
             slice_resolved, slice_unresolved, _ = _resolve_rows_products(slice_rows, product_index, day, received)
+            several_units = False
+            if day != period.period_start and not (pk_over.get("business_unit") or manual_business_unit):
+                # A person changed the period: the unit of the first period may not be the unit of this one.
+                again = (
+                    list(_split_rows_by_bu(slice_rows, product_index, business_unit_by_product_id, day, received).items())
+                    if slice_count > 1
+                    else slices(slice_rows, business_unit(slice_rows, None, day), day)
+                )
+                several_units = len(again) > 1
+                if not several_units:
+                    bu_slice = again[0][0]
             manual_bu = pk_over.get("business_unit") or manual_business_unit or (
-                bu_slice if bu_slice not in ("_unresolved", sheet.sheet_name) else None
+                bu_slice if bu_slice not in ("_unresolved", sheet.sheet_name) and not several_units else None
             )
             effective_bu_report = business_unit(slice_rows, str(manual_bu) if manual_bu else None, day)
 
@@ -533,11 +549,16 @@ def build_case_proposals_for_file(
                 if "slice_row_unclassified_bu" not in prop_attention:
                     prop_attention.append("slice_row_unclassified_bu")
 
+            if several_units:
+                prop_status = "needs_attention"
+                prop_attention.append("several_units_in_changed_period")
+            shown_bu = None if several_units or bu_slice == "_unresolved" else effective_bu_report.business_unit
+
             sgk = supersession_group_key_from_period_start(
                 effective_period.period_start.isoformat() if effective_period.period_start else None,
                 customer_id=cust_id,
                 customer_token=cust_token,
-                business_unit=effective_bu_report.business_unit,
+                business_unit=None if several_units else effective_bu_report.business_unit,
                 normalize_customer_token=_norm_customer_token,
             )
             proposals.append(
@@ -551,7 +572,7 @@ def build_case_proposals_for_file(
                     period_start=effective_period.period_start.isoformat() if effective_period.period_start else None,
                     period_source_tier=effective_period.source_tier if not pk_over.get("period_label") else "manual",
                     period_flags=list(effective_period.flags),
-                    business_unit=effective_bu_report.business_unit if bu_slice != "_unresolved" else None,
+                    business_unit=shown_bu,
                     bu_report=effective_bu_report.to_dict(),
                     customer_token=cust_token,
                     customer_id=cust_id,

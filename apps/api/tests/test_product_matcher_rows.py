@@ -93,7 +93,7 @@ def test_receipts_are_read_once_per_file_and_only_when_a_row_needs_them(monkeypa
     from app.services.imports.product_resolution_standard import SLOT_ANY, resolve_product_by_identifiers
 
     ready, reads = _received()._loaded, []
-    monkeypatch.setattr(received_products, "_read", lambda session: reads.append(session) or ready)
+    monkeypatch.setattr(received_products, "_read", lambda session, lines=None: reads.append(session) or ready)
     received = ReceivedProducts(MagicMock())
 
     def product(code: str) -> int | None:
@@ -149,6 +149,57 @@ def test_the_bulk_preview_uses_the_period_a_person_chose() -> None:
     changed = {q1.proposal_key: {"period_label": "2025 Q4"}}
     again = next(p for p in _half_year_proposals(changed) if p.proposal_key == q1.proposal_key)
     assert (again.period_label, again.resolved_product_count, again.business_unit) == ("2025 Q4", 1, "NB")
+
+
+def _one_quarter(rows: list[list[str]], overrides: dict | None = None, sheet: str = "Plan"):
+    """A sheet for 2026 Q1 whose name says nothing about the business unit."""
+    from app.services.commercial_planner.lineup_bulk_backfill_preview import (
+        BulkFileInput,
+        build_case_proposals_for_file,
+    )
+
+    march, april = date(2026, 3, 31), date(2026, 4, 1)
+    catalogue = _index([
+        _row(21, part_number="PN-21", sales_model_name="SPLIT-1", retired=march),
+        _row(22, part_number="PN-22", sales_model_name="SPLIT-1", launch=april),
+        _row(23, part_number="PN-23", sales_model_name="STAYS-1"),
+    ])
+    out = io.BytesIO()
+    with pd.ExcelWriter(out, engine="openpyxl") as writer:
+        pd.DataFrame([["Model", "Qty", "Customer"], *rows]).to_excel(writer, sheet_name=sheet, index=False, header=False)
+    proposals, _misses, _report = build_case_proposals_for_file(
+        "f0",
+        BulkFileInput(filename="lineup.xlsx", file_bytes=out.getvalue(), folder_path=r"Plans\2026\26Q1"),
+        product_index=catalogue,
+        business_unit_by_product_id={21: "NB", 22: "NR", 23: "NB"},
+        customer_map={},
+        manual_overrides=overrides,
+    )
+    return proposals
+
+
+def _after_changing_the_period(rows: list[list[str]], **also):
+    [first] = _one_quarter(rows)
+    assert (first.period_label, first.business_unit) == ("2026 Q1", "NB")
+    [again] = _one_quarter(rows, {first.proposal_key: {"period_label": "2026 Q2", **also}})
+    assert (again.proposal_key, again.period_label) == (first.proposal_key, "2026 Q2")
+    return again
+
+
+def test_a_changed_period_gets_the_business_unit_of_that_period() -> None:
+    again = _after_changing_the_period([["SPLIT-1", "11", "Shop"]])
+    assert (again.business_unit, again.status) == ("NR", "ready")
+    assert "NR" in str(again.supersession_group_key)
+
+
+def test_a_changed_period_keeps_the_business_unit_a_person_chose() -> None:
+    assert _after_changing_the_period([["SPLIT-1", "11", "Shop"]], business_unit="PF").business_unit == "PF"
+
+
+def test_a_changed_period_with_rows_of_several_units_waits_for_a_person() -> None:
+    again = _after_changing_the_period([["SPLIT-1", "11", "Shop"], ["STAYS-1", "4", "Shop"]])
+    assert (again.business_unit, again.status) == (None, "needs_attention")
+    assert "several_units_in_changed_period" in again.attention_reasons
 
 
 # ------------------------------------------------------------------ claim files: every column counts
