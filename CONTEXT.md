@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-30 — CPOR support below zero (`7f760f55`, `9993ba23`, `1511ba4f`) deployed at 04:06 SAST: worker, API and web healthy for 10 minutes, no errors in the logs.
 - 2026-12-30 — CPOR support below zero, second review (`1511ba4f`, pushed, not yet deployed, BACKLOG-307): totals of which nothing is known are empty instead of 0, USD-only lines follow their quantity, and "Outstanding below zero" has its own Case book list. Figures on `cip` unchanged.
 - 2026-12-30 — CPOR support below zero, after an independent review (`9993ba23`, pushed, not yet deployed, BACKLOG-307): a recompute with nothing changed keeps every stored figure, budget reads keep to one tenant, support that is not known leaves an average with its units, a case where no line has support due has its own Case book list, and the tenant setting is part of the query cache keys. Figures on `cip` unchanged from the entry below.
 - 2026-12-30 — CPOR support below zero counts as 0 and lowers nothing else (`7f760f55`, pushed, not yet deployed, BACKLOG-307). One rule in `services/cpor/pivot.py`, in Python and SQL, for every reader; the stored figure stays and shows as "No support due". Tenant setting to claim the money back, off by default. On `cip` the open book goes from ZAR 35,109,454.11 to 36,175,506.37, explained by five cases. No migration. Figures: `docs/audits/CPOR_NEGATIVE_SUPPORT_20261230.md`.

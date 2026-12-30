@@ -4686,7 +4686,7 @@ AGENTS.md, MEMORY_PALACE.md and the project rules refer to `.cursor/rules/engine
 
 ## BACKLOG-307 — CPOR Import Centre: blocked rows from the 11 Dec move (open, 11 Dec 2026)
 
-**30 Dec 2026, support below zero never lowers what is owed** (`7f760f55`, `9993ba23`, `1511ba4f`, pushed, not yet deployed). No migration. Readers and figures: `docs/audits/CPOR_NEGATIVE_SUPPORT_20261230.md`.
+**30 Dec 2026, support below zero never lowers what is owed** (`7f760f55`, `9993ba23`, `1511ba4f`, deployed 30 Dec 2026, 04:06 SAST). No migration. Readers and figures: `docs/audits/CPOR_NEGATIVE_SUPPORT_20261230.md`.
 - **Rule:** `counted_support` and `counted_support_sql` in `services/cpor/pivot.py`. Support per unit below zero counts as 0, planned and result, local and USD, line by line. A return (negative quantity) still lowers the total. Below zero without a cost is unknown, not 0.
 - **Stored figures stay.** A recompute of a line below zero keeps every one of them, unless the caller names a changed input (`changed_input`); then only the figures of that input follow. The API sends the counted figures in `counted`, beside the stored ones.
 - **Setting:** `claim_back_negative_support` in the tenant profile, off by default.
