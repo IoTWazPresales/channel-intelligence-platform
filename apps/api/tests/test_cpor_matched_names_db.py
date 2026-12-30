@@ -162,7 +162,8 @@ def test_one_version_for_all_says_how_many_have_another(match):
 def test_bulk_map_warns_only_for_the_shared_name(match):
     env, act = match.env, match.act  # noqa: F811
     _three_levels(env)
-    [plain] = _named(act, "product", _tag(act, "Plain"))
+    # Without the whole model name in it: a catalogue code inside longer text is a match (D-068).
+    [plain] = _named(act, "product", f"Plain {env.name[2:6]}")
     names = [env.name, plain.sales_model_token]
     shown = act.preview("resolve_product", "product", names, product_id=env.new)
     assert shown.by[env.name]["shared_name"]["other_rows"] == 0

@@ -38,7 +38,8 @@ def test_cpor_case_workbook_stores_a_formula_looking_name_as_text():
     prod = SimpleNamespace(id=9, sku="SKU-1", name=EVIL, product_line="NB")
     session = MagicMock()
     session.get = MagicMock(side_effect=lambda model, pk: case if pk == 1 else cust)
-    session.scalars = MagicMock(side_effect=[MagicMock(all=MagicMock(return_value=[line])), MagicMock(all=MagicMock(return_value=[prod]))])
+    # The third query is the names of the lines' customers.
+    session.scalars = MagicMock(side_effect=[MagicMock(all=MagicMock(return_value=[line])), MagicMock(all=MagicMock(return_value=[prod])), [cust]])
     data, _digest, _meta = build_cpor_case_workbook_bytes(session, 1)
     cells = _text_cells(data)
     assert cells, "the formula-looking name must be in the file"

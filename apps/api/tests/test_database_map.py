@@ -21,6 +21,7 @@ from app.services.database_map import DatabaseMap, DatabaseMapReader, readonly_c
 from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from tests._private_schema import assert_shared_tables_unlocked, use_private_schema
 from tests.rolled_back_async_session import rolled_back_async_session
 
 
@@ -65,6 +66,7 @@ def test_engine():
 async def tx(test_engine):
     # Create storage using the real migration, on the same rolled-back connection
     # the endpoint receives. No permanent migration or Alembic stamp is needed.
+    # In a private schema: cip_test has the table already, and another role owns it there.
     migration_path = (
         Path(__file__).resolve().parents[1]
         / "alembic"
@@ -77,9 +79,11 @@ async def tx(test_engine):
     spec.loader.exec_module(migration)
 
     def prepare_storage(connection):
+        use_private_schema(connection, ["tenant", "app_user"])
         with Operations.context(MigrationContext.configure(connection)):
             migration.upgrade()
             migration.upgrade()  # Exercise idempotent creation and conditional grants.
+        assert_shared_tables_unlocked(connection)
 
     async with rolled_back_async_session() as session:
         connection = await session.connection()

@@ -77,7 +77,7 @@ def test_counts_are_summed_from_the_grouped_statuses_and_never_capped(monkeypatc
 
 def test_no_cases_is_a_real_zero(monkeypatch):
     out, _sql = _call(monkeypatch, [])
-    assert out == {"total_current": 0, "status_counts_current": {}}
+    assert out == {"total_current": 0, "status_counts_current": {}, "no_support_due_current": 0}
 
 
 def test_replaced_cases_are_excluded_by_the_pointer_not_by_status(monkeypatch):
@@ -110,7 +110,9 @@ def test_status_window_and_excluded_status_filters_reach_the_statement(monkeypat
 
 def test_product_line_and_customer_scope_filters_match_the_list(monkeypatch):
     _out, sql = _call(monkeypatch, [], customer_id=9, business_unit="Audio")
-    assert "cpor_case.customer_id = 9" in sql
+    # A case counts for the customer it belongs to and for the customer of any of its lines in use.
+    assert "FROM cpor_case AS cpor_case_1 WHERE cpor_case_1.customer_id = 9 UNION" in sql
+    assert "cpor_case_line_1.customer_id = 9 AND cpor_case_line_1.voided_at IS NULL" in sql
     assert "dim_product.business_unit ILIKE '%%Audio%%'" in sql
     assert "dim_product.product_line ILIKE '%%Audio%%'" in sql
 
