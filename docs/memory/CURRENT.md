@@ -1,6 +1,16 @@
 # CURRENT state
 
-## 31 Dec 2026: sell-through loads, payments and stored rows, built and tested, NOT live (newest; branch `feat/sell-through-payments-20261231`, from `bf0e0f10`)
+## 31 Dec 2026: sell-through loads, payments and stored rows are LIVE (newest; code `e4f4ba8a`, deployed 11:09 to 11:11 SAST)
+
+- **Live now:** everything in the section below ("built and tested"). No migration, no data change on `cip`. "Stored rows to fill" was not run, no file was loaded again, job 918 was not corrected.
+- **Deployed:** `feat/cpor-import-centre-20261211` fast-forwarded from `bf0e0f10` to `e4f4ba8a` and pushed. Web BUILD_ID `jPLE0tgVQ5Sp5B-3DxNS1`; worker, API and web restarted one by one through the supervisor (supervisor pid 27292, public address unchanged). No import and no worker task was running. At 11:21 all six components were healthy, API and worker on `cip`, public login 200, and there were no errors in the logs of the first 10 minutes. `cip-deploy.ps1` was not used: it refuses while `apps/web/tsconfig.listing-recovery-e2e.json` shows as changed.
+- **Settings file:** the same hash before and after the deploy (`03e81152...`).
+- **Decided by Warren, 31 Dec (BACKLOG-349):** ignoring a code does not take out figures that are already loaded. The history files are loaded again later, together with the customer sell-through forecast, after a preview and his approval.
+- **Way back:** code `24c58292` (docs `bf0e0f10`) with web BUILD_ID `6xxb-2DsEt6km2fOio3G0`, kept in `docs/.tmp/finish/web-live-24c58292` (local, not in git). No database step.
+- **Not checked:** the live app in a signed-in browser, the new screens included.
+- **Next (Warren):** look at the new screens; pick the codes in "Stored rows to fill" (Product catalogue gaps page).
+
+## 31 Dec 2026: sell-through loads, payments and stored rows, built and tested (went live the same day, see above; branch `feat/sell-through-payments-20261231`, from `bf0e0f10`)
 
 - **Where:** worktree `.worktrees/sell-through-payments-20261231`, pushed, not merged and not deployed. The live app runs the main folder (section below). **No migration.** Nothing written on `cip`.
 - **Sell-through, a code matched later (`553ed2fc`):** a later apply adds to what the file already loaded; before, it replaced it. The order of matching, loading twice, copies and ignored lines no longer change the result, and an older load does not replace a newer figure, for units and stock separately. When the newer file is deleted, the older figure comes back (`153892e8`).

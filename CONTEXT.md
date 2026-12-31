@@ -12,6 +12,7 @@ Read [memory palace](docs/memory/MEMORY_PALACE.md), then [CURRENT](docs/memory/C
 
 ## Changelog ? newest first
 
+- 2026-12-31 — Sell-through loads, payments and stored rows are live (`e4f4ba8a`, web `jPLE0tgVQ5Sp5B-3DxNS1`, no migration, no data change). Warren decided: ignoring a code leaves loaded figures in place, and the history files are loaded again later with the customer sell-through forecast (BACKLOG-349). See CURRENT.
 - 2026-12-31 — Sell-through loads, payments and stored rows on `feat/sell-through-payments-20261231` (`553ed2fc` to `0af87be5`, pushed, NOT deployed, no migration, BACKLOG-347 to 349). A code matched later adds to what the file loaded; rows with stock and no units are kept; ignored codes can be brought back; a payment is known by case, application and deduction number and never counts twice; stored rows without a product can be filled, with an undo. See CURRENT.
 - 2026-12-30 — The product matcher is finished on `feat/matcher-finish-20261230` (`f21d54c4` to `76c437ed`, pushed, NOT deployed, D-068 addendum of 30 Dec, BACKLOG-289, 302 and 303). Distributor sales takes the same steps in import, weekly files and re-check; what a distributor received is the first suggestion for a CPOR case; two small faults fixed; reviewed in two rounds.
 - 2026-12-30 — Job D deployed (`b165ff77`): one product matcher for every importer except distributor sales is live.
