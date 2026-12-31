@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.models.customer_report_config import CustomerReportConfig
 from app.models.dimensions import CustomerLocation, DimCustomer, DimProduct
-from app.models.fact_customer_sellthrough import FactCustomerSellthrough
+from app.models.fact_customer_sellthrough import FactCustomerSellthrough, reported_units
 from app.models.store_dc import SiteCandidate
 from app.services import tenant_settings
 from app.services.customer_reporting import reporting_customer_ids_select
@@ -70,7 +70,7 @@ def build_store_map(
         FactCustomerSellthrough.period_start_date,
         FactCustomerSellthrough.period_grain,
         FactCustomerSellthrough.period_type,
-        FactCustomerSellthrough.units_sold,
+        reported_units(FactCustomerSellthrough),
         FactCustomerSellthrough.reported_soh,
         FactCustomerSellthrough.site_label,
         FactCustomerSellthrough.raw_source_row,
@@ -91,7 +91,7 @@ def build_store_map(
         if not key_norm or key_norm in dc_labels.get(int(customer_id), set()):
             continue
         key = (int(customer_id), key_norm)
-        grouped[key].append((product_id, period, grain, kind, float(units or 0), None if soh is None else float(soh)))
+        grouped[key].append((product_id, period, grain, kind, None if units is None else float(units), None if soh is None else float(soh)))
         display.setdefault(key, label)
         place = place_name_from_raw(raw if isinstance(raw, dict) else None)
         if place and key not in places:
@@ -168,18 +168,19 @@ def build_store_map(
         pool = weekly or rows
         last_period = max(r[1] for r in pool)
         last_rows = [r for r in pool if r[1] == last_period]
-        units = sum(r[4] for r in last_rows)
+        # A week with stock only says nothing about sales: that is not 0 sold.
+        units = _sum_known(r[4] for r in last_rows)
         soh_rows = [r[5] for r in last_rows if r[5] is not None]
         soh = None if not soh_rows else sum(soh_rows)
-        rate = units if units > 0 else None
+        rate = units if units and units > 0 else None
         loc = by_customer_label.get(key)
         pinned = loc is not None and loc.latitude is not None and loc.longitude is not None
         lines = []
         by_product: dict[int, list] = defaultdict(list)
         for row in last_rows:
             by_product[int(row[0])].append(row)
-        for pid, group in sorted(by_product.items(), key=lambda item: -sum(r[4] for r in item[1])):
-            p_units = sum(r[4] for r in group)
+        for pid, group in sorted(by_product.items(), key=lambda item: -(_sum_known(r[4] for r in item[1]) or 0)):
+            p_units = _sum_known(r[4] for r in group)
             p_soh_vals = [r[5] for r in group if r[5] is not None]
             p_soh = None if not p_soh_vals else sum(p_soh_vals)
             prod = products.get(pid)
@@ -188,10 +189,10 @@ def build_store_map(
                     "product_id": pid,
                     "sku": prod.sku if prod else None,
                     "product_name": prod.name if prod else None,
-                    "units": round(p_units, 2),
+                    "units": None if p_units is None else round(p_units, 2),
                     "stock_on_hand": None if p_soh is None else round(p_soh, 2),
                     "weeks_of_cover": None
-                    if weeks_of_cover(p_soh, p_units if p_units > 0 else None) is None
+                    if weeks_of_cover(p_soh, p_units if p_units and p_units > 0 else None) is None
                     else round(weeks_of_cover(p_soh, p_units) or 0, 2),
                 }
             )
@@ -217,7 +218,7 @@ def build_store_map(
                 ),
                 "location_id": loc.id if loc is not None else None,
                 "last_week_start": last_period.isoformat() if last_period else None,
-                "last_week_units": round(units, 2),
+                "last_week_units": None if units is None else round(units, 2),
                 "stock_on_hand": None if soh is None else round(soh, 2),
                 "weeks_of_cover": None if woc is None else round(woc, 2),
                 "sell_through": None if ratio is None else round(ratio, 4),
@@ -226,6 +227,11 @@ def build_store_map(
             }
         )
     return {"customers": customers, "stores": stores, "legend": _legend()}
+
+
+def _sum_known(values: Any) -> float | None:
+    known = [v for v in values if v is not None]
+    return sum(known) if known else None
 
 
 def _legend() -> dict[str, str]:

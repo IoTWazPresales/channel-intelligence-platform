@@ -145,7 +145,8 @@ def _changed(before: dict[str, list[str]], after: dict[str, list[str]]) -> set[s
 @pytest.fixture
 def world():
     engine = create_engine(sqlalchemy_sync_engine_url(get_settings().database_url_sync))
-    with engine.connect() as conn:
+    # Repeatable read: what other tests save meanwhile is not in ``_all_rows``.
+    with engine.connect().execution_options(isolation_level="REPEATABLE READ") as conn:
         if conn.execute(text("select current_database()")).scalar() != "cip_test":
             pytest.skip("cip_test only")
         conn.rollback()
@@ -502,3 +503,17 @@ def test_the_audit_list_leaves_out_the_rows_kept_for_the_undo(world: World) -> N
         select(payload, payload.op("-")(base.IMAGES)).where(StewardAuditEvent.tenant_id == world.tenant)
     ).one()
     assert base.IMAGES in stored and set(shown) == set(stored) - {base.IMAGES}
+
+
+def test_a_file_that_gave_way_to_a_filled_row_comes_in_when_the_step_is_undone(world: World) -> None:
+    one = world.code("MODELONE")
+    world.cst((one, 8, 30, None), created=T0 + timedelta(days=1))
+    done = world.fill(CST)
+    world.cst((one, 5, 20, world.p1), created=T0)
+    assert world.figures() == {(world.p1, WEEK): (8, 30)}
+    world.undo(done["fill_id"])
+    assert world.figures() == {(world.p1, WEEK): (5, 20)}
+    position = world.db.execute(
+        text("select reported_on_hand from customer_stock_position where tenant_id = :t"), {"t": world.tenant}
+    ).all()
+    assert [float(p[0]) for p in position] == [20.0]

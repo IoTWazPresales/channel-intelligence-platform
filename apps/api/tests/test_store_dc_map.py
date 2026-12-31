@@ -490,3 +490,24 @@ def test_store_map_and_board_customers_default_to_reporting_only_when_asked(worl
     board_reporting = {c["id"] for c in list_board_customers(world.db, world.tenant, reporting_only=True)}
     assert board_all == {reporting.id, other.id}
     assert board_reporting == {reporting.id}
+
+def test_a_week_with_stock_only_says_nothing_about_sales(world: World):
+    """No sales reported is not 0 sold: no lowest score on the map and no question about a warehouse."""
+    from app.models.fact_customer_sellthrough import FactCustomerSellthrough as Fact
+    from tests.store_dc_fixture import WEEK0
+
+    customer, product = world.customer("STOCKONLY"), world.product("P1")
+    world.sell(customer, product, WEEK0, 0, soh=5000, site="Shop 1")
+    world.db.flush()
+    fact = world.db.query(Fact).filter(Fact.tenant_id == world.tenant).one()
+    fact.figure_import_jobs = {"reported_soh": 1}
+    world.db.flush()
+    (store,) = build_store_map(world.db, world.tenant)["stores"]
+    assert (store["last_week_units"], store["sell_through"], store["stock_on_hand"]) == (None, None, 5000)
+    assert store["lines"][0]["units"] is None
+    assert refresh_candidates(world.db, world.tenant)["inserted"] == 0
+    fact.figure_import_jobs = {"reported_soh": 1, "units_sold": 1}
+    world.db.flush()
+    (store,) = build_store_map(world.db, world.tenant)["stores"]
+    assert (store["last_week_units"], store["sell_through"]) == (0, 0)
+    assert refresh_candidates(world.db, world.tenant)["inserted"] == 1

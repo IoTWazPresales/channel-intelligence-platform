@@ -310,5 +310,8 @@ class DistributorSales:
                 raise FillError("The figures could not be stored: " + " · ".join(errors)[:400])
         close_candidates(db, ENTITY, filled)
 
+    def after_undo(self, db: Session, tenant_id: str, gone: dict[str, list[dict[str, Any]]]) -> list[dict[str, int]]:
+        return []
+
     def rework_derived(self, db: Session, tenant_id: str, touched: list[dict[str, int]]) -> None:
         """Nothing here is kept as worked out."""

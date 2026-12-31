@@ -129,6 +129,10 @@ class Importer(Protocol):
 
     def rework_derived(self, db: Session, tenant_id: str, touched: list[dict[str, int]]) -> None: ...
 
+    def after_undo(self, db: Session, tenant_id: str, gone: dict[str, list[dict[str, Any]]]) -> list[dict[str, int]]:
+        """``gone``: per table the rows as they were just before the undo. Returns what to work out again."""
+        ...
+
     def others(self, db: Session, tenant_id: str) -> Iterable[Other]: ...
 
     def account_names(self, db: Session, ids: set[int]) -> dict[int, str]: ...
@@ -417,6 +421,7 @@ def undo(db: Session, fill_id: int, *, tenant_id: str, user: dict[str, Any] | No
     payload = event.payload_json or {}
     rework: list[dict[str, int]] = []
     todo = []
+    gone: dict[str, list[dict[str, Any]]] = {}
     for image in payload.get(IMAGES) or []:
         t = _named(image["table"])
         left = {int(r["id"]): r["after"] for r in (*image["added"], *image["changed"])}
@@ -426,6 +431,7 @@ def undo(db: Session, fill_id: int, *, tenant_id: str, user: dict[str, Any] | No
         )
         if same:
             todo.append(image)
+            gone[image["table"]] = [json.loads(row) for row in stored.values()]
         elif image["derived"]:
             rework += image["about"]
         else:
@@ -442,6 +448,7 @@ def undo(db: Session, fill_id: int, *, tenant_id: str, user: dict[str, Any] | No
             "This step cannot be undone any more: a later load stored the same figures again. Nothing was changed."
         ) from exc
     db.expire_all()
+    rework += importer_for(event.importer).after_undo(db, tenant_id, gone)
     if rework:
         importer_for(event.importer).rework_derived(db, tenant_id, rework)
     summary = payload.get("summary") or {}

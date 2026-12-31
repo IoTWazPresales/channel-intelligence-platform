@@ -321,3 +321,79 @@ def test_a_late_line_adds_to_an_older_chain_row_that_holds_a_named_shop(session:
     _apply(session, job, only_line_ids={lines[1].id})
     assert _totals(session) == (55.0, 170.0)
     assert len(_facts(session)) == 1
+
+
+def test_a_late_match_beside_an_older_chain_row_that_moves_to_its_shop(session: Session) -> None:
+    """The full apply re-keys the older chain row while another product of the job gets a late line."""
+    one, two = _ids(session)[2]
+    job, lines = _job(
+        session, {**ROWS[0], "site": "Shop 1"}, ROWS[1], ROWS[2], {"code": "D", "units_sold": 2, "reported_soh": 1},
+    )
+    for line, product in zip(lines[:3], (one, one, two), strict=True):
+        _match(session, line, product)
+    lines[0].site_label = None
+    _apply(session, job)
+    lines[0].site_label = "Shop 1"
+    _match(session, lines[3], two)
+    _apply(session, job)
+    assert sorted((p, site or "", units, soh) for p, _w, site, units, soh, *_r in _facts(session)) == sorted(
+        [(one, "", 7.0, 20.0), (one, "Shop 1", 48.0, 150.0), (two, "", 7.0, 21.0)]
+    )
+    before = _facts(session)
+    _apply(session, job)
+    assert _facts(session) == before
+
+
+@pytest.mark.parametrize("site", [None, "Shop 1"])
+def test_a_figure_held_back_for_a_newer_file_comes_in_when_that_file_is_deleted(session: Session, site: str | None) -> None:
+    from app.services.imports.import_job_delete_figures import remove_job_data
+
+    product = _ids(session)[2][0]
+    old, (late,) = _job(session, ROWS[0])
+    new, (line,) = _job(session, {"code": "A", "units_sold": 60, "reported_soh": 99, "site": site}, created=T0 + timedelta(days=1))
+    _match(session, line, product)
+    _apply(session, new)
+    _match(session, late, product)
+    _apply(session, old)
+    assert _totals(session) == (60.0, 99.0)
+    remove_job_data(session, [new])
+    session.expire_all()
+    assert _totals(session) == (48.0, 150.0)
+    assert [f[2] for f in _facts(session)] == [None]
+
+
+def test_two_files_held_back_come_in_as_if_the_newest_never_was(session: Session) -> None:
+    from app.services.imports.import_job_delete_figures import remove_job_data
+
+    product = _ids(session)[2][0]
+    oldest, (a,) = _job(session, ROWS[1])
+    middle, (b,) = _job(session, {**ROWS[0], "site": "Shop 1"}, created=T0 + timedelta(days=1))
+    newest, (c,) = _job(session, {"code": "A", "units_sold": 60, "site": "Shop 2"}, created=T0 + timedelta(days=2))
+    for job, line in ((newest, c), (middle, b), (oldest, a)):
+        _match(session, line, product)
+        _apply(session, job)
+    assert _totals(session) == (60.0, 150.0)  # the newest file has no stock
+    remove_job_data(session, [newest])
+    session.expire_all()
+    assert _totals(session) == (48.0, 150.0)
+    remove_job_data(session, [middle])
+    session.expire_all()
+    assert _totals(session) == (7.0, 20.0)
+
+
+def test_a_held_back_figure_of_another_week_stays_as_it_is(session: Session) -> None:
+    """Only rows of the weeks the deleted file held are looked at again."""
+    from app.services.imports.import_job_delete_figures import remove_job_data
+
+    product = _ids(session)[2][0]
+    old, (late, other) = _job(session, ROWS[0], {**ROWS[1], "start": WEEK - timedelta(days=70)})
+    new, (line,) = _job(session, {"code": "A", "units_sold": 60, "reported_soh": 99}, created=T0 + timedelta(days=1))
+    _match(session, line, product)
+    _apply(session, new)
+    for x in (late, other):
+        _match(session, x, product)
+    _apply(session, old)
+    session.execute(text("delete from fact_customer_sellthrough where tenant_id = :t and period_start_date < :w"), {"t": TENANT, "w": WEEK})
+    remove_job_data(session, [new])
+    session.expire_all()
+    assert _totals(session) == (48.0, 150.0)

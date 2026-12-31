@@ -1,7 +1,8 @@
 """Which rows of a payment file are payments that CIP has already.
 
 A payment is known by its case, application number and deduction number. A file without those numbers
-goes by case and credit note, and a row without a credit note by its case and amount. The row number
+goes by case and credit note, and a row without a credit note by its case and amount. An application
+number without a deduction number says less: it can be any payment of that application. The row number
 of the file says nothing: the next file has other rows.
 
 A stored payment keeps its own ``source_key``, so its links and its budget row stay. A row that is
@@ -15,7 +16,7 @@ import hashlib
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -78,7 +79,10 @@ class Payment:
 
     def comparable(self, other: Payment) -> bool:
         """False when both have the numbers: those were compared first, so they are two payments."""
-        return self.numbers is None or other.numbers is None
+        if self.numbers is None or other.numbers is None:
+            return True
+        # Equal numbers were settled first, so here at most one of the two deduction numbers is missing.
+        return self.numbers[0] == other.numbers[0] and not (self.numbers[1] and other.numbers[1])
 
     def equals(self, other: Payment) -> bool:
         return self.amount == other.amount and (self.currency == other.currency or not self.amount)
@@ -96,21 +100,42 @@ def _amount(value: Any) -> Decimal:
     return Decimal(str(value or 0)).quantize(Decimal("0.0001"))
 
 
-def _payment(ref: Any, row: Mapping[str, Any], own_currency: str) -> Payment:
-    flags = row.get("flags_json") or {}
-    app = _number(flags.get("application_no"))
-    said = [
+def _print(row: Mapping[str, Any]) -> str:
+    """What a row says about its payment, comments and case dates left out."""
+    return _digest([_amount(row.get("amount")), *(
         row.get(k) for k in (
             "credit_note_id", "currency_code", "payment_status", "payment_date", "customer_token",
             "distributor_token", "description",
         )
-    ]
+    )])
+
+
+def says_the_same(row: Mapping[str, Any]) -> str | None:
+    """Two rows of a file with one key are one payment when this is equal. None: only the whole row says so."""
+    flags = row.get("flags_json") or {}
+    return _print(row) if _number(flags.get("application_no")) and _number(flags.get("deduction_no")) else None
+
+
+def _told_apart(payments: list[Payment]) -> list[Payment]:
+    """Rows of one case that say the same each get a print of their own, so none hides another."""
+    seen: Counter[tuple[str, Any, str]] = Counter()
+    out = []
+    for p in payments:
+        seen[p.case, p.numbers, p.print] += 1
+        n = seen[p.case, p.numbers, p.print]
+        out.append(p if n == 1 else replace(p, print=f"{p.print}.{n}"))
+    return out
+
+
+def _payment(ref: Any, row: Mapping[str, Any], own_currency: str) -> Payment:
+    flags = row.get("flags_json") or {}
+    app = _number(flags.get("application_no"))
     return Payment(
         ref=ref, key=str(row["source_key"]), case=_code(row.get("external_case_code")),
         numbers=(app, _number(flags.get("deduction_no"))) if app else None,
         credit_note=str(row.get("credit_note_id") or "").strip(), amount=_amount(row.get("amount")),
         currency=str(row.get("currency_code") or "").strip().upper() or own_currency,
-        print=_digest([_amount(row.get("amount")), *said]), row=row,
+        print=_print(row), row=row,
     )
 
 
@@ -122,6 +147,7 @@ def _pairs(
     closest = (
         lambda r, t: r.key == t.key,
         lambda r, t: bool(r.credit_note) and r.credit_note == t.credit_note,
+        lambda r, t: bool(r.numbers and t.numbers),
         lambda r, t: True,
     )
     for near in closest:
@@ -364,7 +390,7 @@ def recognise(db: Session, job: ImportJob, rows: list[dict[str, Any]]) -> dict[s
     person decides; what they said about the same rows before still holds."""
     own = tenant_currency_code(job.tenant_id) or "?"
     stored, more = stored_payments(db, job.tenant_id, (r["external_case_code"] for r in rows), own)
-    same, checks = match([_payment(i, r, own) for i, r in enumerate(rows)], stored)
+    same, checks = match(_told_apart([_payment(i, r, own) for i, r in enumerate(rows)]), stored)
     decided = _earlier_decisions(db, job, checks) if checks else {}
     taken = {t.key for t in stored}
     by_key = {t.key: t.ref for t in stored}
@@ -443,7 +469,7 @@ def recognise_before_apply(db: Session, job: ImportJob, staged: Sequence[Any]) -
     own = tenant_currency_code(job.tenant_id) or "?"
     stored, more = stored_payments(db, job.tenant_id, (ln.external_case_code for ln in new), own)
     in_file = set(keys)
-    same, checks = match([_staged(ln, own) for ln in new], [t for t in stored if t.key not in in_file])
+    same, checks = match(_told_apart([_staged(ln, own) for ln in new]), [t for t in stored if t.key not in in_file])
     by_id = {int(ln.id): ln for ln in new}
     moves = {by_id[i]: t.key for i, t in same.items()}
     for check in checks:
@@ -551,7 +577,9 @@ def decide(db: Session, job: ImportJob, answers: Mapping[str, str], *, actor: st
             raise StewardOpError("This choice is not possible for these rows. Look at them again.", status_code=409)
         if any(s["id"] not in of or _amount(s["amount"]) != of[s["id"]].amount for s in shown["stored"]):
             raise StewardOpError(CHANGED, status_code=409)
-        payments = {int(ln.id): _staged(ln, own) for ln in rows}
+        payments = {
+            int(ln.id): replace(_staged(ln, own), print=(check_of(ln.flags_json) or {})["print"]) for ln in rows
+        }
         check = Check(group, shown["why"], list(payments.values()), [of[s["id"]] for s in shown["stored"]])
         if answer != SEPARATE and any(f"{group}~{p.print}" in taken for p in check.rows):
             raise StewardOpError("These rows are loaded as separate payments already.", status_code=409)

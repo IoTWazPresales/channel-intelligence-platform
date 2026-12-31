@@ -7,10 +7,10 @@ import json
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Callable, Iterable, Iterator
 
-from sqlalchemy import Integer, and_, any_, bindparam, func, not_, or_, select, text
+from sqlalchemy import Integer, and_, any_, bindparam, func, not_, or_, select, text, update
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
@@ -427,7 +427,118 @@ def _loaded_lines_on(
         )
     ):
         found[int(line.id)] = line
-    return [line for lid, line in found.items() if lid not in selected], stored_keys
+    # A line that is applied again now goes to the key it gets today, not to the one it was on.
+    return (
+        [line for lid, line in found.items() if lid not in selected],
+        {lid: key for lid, key in stored_keys.items() if lid not in selected},
+    )
+
+
+def load_held_back_figures(
+    db: Session, *, tenant_id: str, gone: Iterable[dict[str, Any]], gone_jobs: Iterable[int]
+) -> set[tuple[int, int]]:
+    """Load the figures that gave way to rows that are no longer there. Returns the (customer, product) touched.
+
+    An older load gives way to a newer one (``withhold_newer_figures``) and its lines are marked as
+    loaded. When the newer figure goes, because its import is deleted or a filling step is undone, those
+    lines are applied again by the normal route, so what is right now is stored. ``gone``: the removed or
+    changed facts (customer, product and period fields); ``gone_jobs``: the loads that had set them. Only
+    lines of older loads in the same periods are looked at, and only when their figure is neither stored
+    nor kept in the record of replaced figures: that record has its own way back.
+    """
+    from app.models.ingestion import ImportJob
+    from app.services.imports.customer_sell_through import customer_sellthrough_source_key
+    from app.services.imports.customer_sell_through_supersede import FIGURES, _range, carried_figures, figure_jobs
+
+    skip = {int(j) for j in gone_jobs}
+    periods: dict[tuple[int, int], set[tuple[Any, Any]]] = defaultdict(set)
+    for row in gone:
+        start = row.get("period_start_date")
+        if start is None or row.get("customer_id") is None or row.get("product_id") is None:
+            continue
+        values = {**row, "period_start_date": date.fromisoformat(start[:10]) if isinstance(start, str) else start}
+        periods[(int(row["customer_id"]), int(row["product_id"]))].add(_range(values))
+    newest = db.scalar(select(func.max(ImportJob.created_at)).where(ImportJob.id.in_(skip))) if skip else None
+    if not periods or newest is None:
+        return set()
+    jobs = {
+        int(i): created
+        for i, created in db.execute(
+            select(ImportJob.id, ImportJob.created_at).where(
+                ImportJob.tenant_id == tenant_id, ImportJob.template_slug == "customer_sell_through",
+                ImportJob.id.not_in(skip), ImportJob.created_at < newest,
+            )
+        )
+    }
+    stg, f = ImportCustomerSellthroughStagingLine, FactCustomerSellthrough
+    customers, products = (sorted({pair[i] for pair in periods}) for i in (0, 1))
+
+    def among(column: Any, values: list[int]) -> Any:
+        return column == any_(bindparam(None, value=values, type_=ARRAY(Integer), unique=True))
+
+    lines = [
+        ln
+        for ln in db.execute(
+            select(
+                stg.id, stg.import_job_id, stg.fact_sellthrough_row_id, stg.resolved_customer_id, stg.resolved_product_id,
+                stg.resolved_location_id, stg.site_label, stg.raw_location_token, stg.period_start_date,
+                stg.period_grain, stg.period_type, *[getattr(stg, fig) for fig in FIGURES],
+            ).where(
+                among(stg.import_job_id, sorted(jobs)), among(stg.resolved_customer_id, customers),
+                among(stg.resolved_product_id, products), stg.resolution_status == "resolved",
+                stg.apply_status.in_(("applied", "duplicate")),
+            )
+        )
+        if ln.period_start_date is not None and _overlaps(
+            _range(ln._mapping), periods.get((int(ln.resolved_customer_id), int(ln.resolved_product_id)), ())
+        )
+    ]
+    if not lines:
+        return set()
+    known: set[tuple[str, str, int]] = set()
+    key_of: dict[int, str] = {}
+    for row in db.execute(
+        select(f.id, f.source_key, f.import_job_id, f.figure_import_jobs, *[getattr(f, fig) for fig in FIGURES]).where(
+            f.tenant_id == tenant_id, among(f.customer_id, customers), among(f.product_id, products)
+        )
+    ):
+        key_of[int(row.id)] = row.source_key
+        known |= {(row.source_key, fig, job) for fig, job in figure_jobs(row._mapping).items()}
+    for key, state in db.execute(
+        text(
+            "SELECT source_key, row_json FROM fact_customer_sellthrough_superseded "
+            "WHERE tenant_id = :t AND customer_id = ANY(:c) AND product_id = ANY(:p)"
+        ),
+        {"t": tenant_id, "c": customers, "p": products},
+    ):
+        known |= {(key, fig, job) for fig, job in figure_jobs(state or {}).items()}
+
+    again: dict[int, set[int]] = defaultdict(set)
+    touched: set[tuple[int, int]] = set()
+    for ln in lines:
+        own = customer_sellthrough_source_key(
+            customer_id=int(ln.resolved_customer_id), product_id=int(ln.resolved_product_id),
+            customer_location_id=None if ln.resolved_location_id is None else int(ln.resolved_location_id),
+            period_start_date=ln.period_start_date, site_label=_line_site_label(ln),
+        )
+        stored_on = key_of.get(int(ln.fact_sellthrough_row_id or 0), own)
+        # A line that still counts on another row (an older chain-level one) stays there.
+        if stored_on == own and any((own, fig, int(ln.import_job_id)) not in known for fig in carried_figures(ln._mapping)):
+            again[int(ln.import_job_id)].add(int(ln.id))
+            touched.add((int(ln.resolved_customer_id), int(ln.resolved_product_id)))
+    for job_id in sorted(again, key=lambda j: (jobs[j], j)):
+        ids = again[job_id]
+        db.execute(update(stg).where(among(stg.id, sorted(ids))).values(apply_status=None))
+        db.expire_all()
+        out = apply_customer_sellthrough_staging(db, job_id, only_line_ids=ids, recompute_stock_gap=False)
+        if out.errors:
+            raise RuntimeError(f"held back figures of import {job_id}: {out.errors[0]}")
+        db.flush()
+    return touched
+
+
+def _overlaps(period: tuple[Any, Any], others: Iterable[tuple[Any, Any]]) -> bool:
+    return any(period[0] <= end and start <= period[1] for start, end in others)
 
 
 def _retire_rewritten_chain_facts(

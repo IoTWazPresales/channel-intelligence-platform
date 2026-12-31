@@ -53,7 +53,8 @@ export type StoreMapStore = {
   longitude: number | null;
   pinned: boolean;
   location_suggestion?: LocationSuggestion | null;
-  last_week_units: number;
+  /** null: no sales reported for that week, which is not 0. */
+  last_week_units: number | null;
   stock_on_hand: number | null;
   weeks_of_cover: number | null;
   sell_through: number | null;

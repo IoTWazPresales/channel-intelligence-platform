@@ -168,7 +168,7 @@ export function StoredRowFillView() {
       { field: 'part_number', headerName: 'Part number', width: 160 },
       { field: 'step', headerName: 'Matched by', width: 150 },
       { field: 'rows', headerName: 'Rows', width: 100, ...numeric },
-      { field: 'units', headerName: 'Units', width: 110, ...numeric },
+      { field: 'units', headerName: 'Units in the rows', width: 150, ...numeric },
       { field: 'facts_new', headerName: 'New figures', width: 130, ...numeric },
       { field: 'facts_changed', headerName: 'Changed figures', width: 150, ...numeric },
       { field: 'job_ids', headerName: 'Jobs', width: 120, valueFormatter: (p) => (p.value as number[])?.join(', ') ?? '' },
@@ -258,8 +258,8 @@ export function StoredRowFillView() {
       {list.data ? (
         <Box data-testid="srf-summary">
           <Typography variant="body2">
-            {count(list.data.codes.length, 'code')} · {count(list.data.rows, 'row')} · {num(list.data.units)} units,
-            of {count(list.data.open_rows, 'loaded row')} without a product
+            {count(list.data.codes.length, 'code')} · {count(list.data.rows, 'row')} · {num(list.data.units)} units in
+            these rows, of {count(list.data.open_rows, 'loaded row')} without a product
           </Typography>
           {list.data.left_out.map((x) => (
             <Typography key={x.reason} variant="body2" color="text.secondary">
@@ -304,7 +304,7 @@ export function StoredRowFillView() {
               <TableCell>Who</TableCell>
               <TableCell align="right">Codes</TableCell>
               <TableCell align="right">Rows</TableCell>
-              <TableCell align="right">Units</TableCell>
+              <TableCell align="right">Units in the rows</TableCell>
               <TableCell>Undo</TableCell>
             </TableRow>
           </TableHead>
@@ -367,10 +367,10 @@ export function StoredRowFillView() {
         <DialogTitle>Fill {count(confirm?.length ?? 0, 'code')}?</DialogTitle>
         <DialogContent dividers>
           <Typography variant="body2" data-testid="srf-confirm-text">
-            {count(total(confirm ?? [], 'rows'), 'row')} with {num(total(confirm ?? [], 'units'))} units get a product:{' '}
+            {count(total(confirm ?? [], 'rows'), 'row')} with {num(total(confirm ?? [], 'units'))} units in them get a product:{' '}
             {count(total(confirm ?? [], 'facts_new'), 'figure')} new,{' '}
-            {count(total(confirm ?? [], 'facts_changed'), 'figure')} changed. If anything changed since the list was
-            opened, nothing is filled.
+            {count(total(confirm ?? [], 'facts_changed'), 'figure')} changed. When two files hold the same week, only
+            the newest figure counts. If anything changed since the list was opened, nothing is filled.
           </Typography>
         </DialogContent>
         <DialogActions>

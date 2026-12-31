@@ -12,7 +12,7 @@ from app.services.cpor.payment_evidence.profile_defaults import (
     asus_pending_report_profile_dict,
     normalize_header,
 )
-from app.services.cpor.payment_evidence.same_payment import payment_key
+from app.services.cpor.payment_evidence.same_payment import payment_key, says_the_same
 
 
 def _cell_str(value: Any) -> str | None:
@@ -161,14 +161,15 @@ _ROW_ONLY = ("source_key", "source_row_number", "raw_source_row")
 
 
 def _keys_for_repeated(rows: list[dict[str, Any]], left_out: dict[str, Any]) -> list[dict[str, Any]]:
-    """One payment key can be on several rows. A row that says exactly the same is the same payment
-    and is kept once. A row with other values stays a row of its own, so no amount of the file is
-    lost; whether it is a payment of its own is decided in ``same_payment``."""
-    seen: dict[str, list[tuple[Any, ...]]] = {}
+    """One payment key can be on several rows. A row that says the same is the same payment and is
+    kept once; with an application and a deduction number a comment does not count. A row with other
+    values stays a row of its own, so no amount of the file is lost; whether it is a payment of its own
+    is decided in ``same_payment``."""
+    seen: dict[str, list[Any]] = {}
     out = []
     for row in rows:
         # The file's own row numbers do not make two rows different.
-        same = tuple(str(v) for k, v in sorted(row.items()) if k not in _ROW_ONLY)
+        same = says_the_same(row) or tuple(str(v) for k, v in sorted(row.items()) if k not in _ROW_ONLY)
         before = seen.setdefault(row["source_key"], [])
         if same in before:
             _leave_out(left_out, "repeated", row["amount"], row["currency_code"])

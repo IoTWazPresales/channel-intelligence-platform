@@ -313,3 +313,47 @@ def test_no_other_payment_is_touched(env):  # noqa: F811
     before = env.db.scalar(others)
     _import(env, _first(env))
     assert env.db.scalar(others) == before + 5
+
+
+def test_a_deduction_number_that_comes_later_is_the_same_payment(env):  # noqa: F811
+    one = _code(env, 1)
+    _import(env, [_row(env, one, "01", None)])
+    ids = [p.id for p in _paid(env, one)]
+    assert _import(env, [_row(env, one, "01", 1, cn="CN")]).outcomes == {"created": 0, "updated": 1, "unchanged": 0}
+    assert [p.id for p in _paid(env, one)] == ids
+    assert _said(env, one) == [(one, 100.0, f"CN{env.tag}", "closed")]
+    # And a file where the number is missing again.
+    assert _import(env, [_row(env, one, "01", None, cn="CN")]).outcomes["created"] == 0
+
+
+def test_a_missing_deduction_number_with_another_amount_waits_for_a_person(env):  # noqa: F811
+    one = _code(env, 1)
+    _import(env, [_row(env, one, "01", None)])
+    again = _import(env, [_row(env, one, "01", 1, amount=60), _row(env, one, "01", 2, amount=40), _row(env, one, "02", amount=5)])
+    assert again.outcomes["created"] == 1  # application 02
+    assert [len(c["rows"]) for c in _checks(env, again.job)] == [2]
+    assert _said(env, one) == [(one, 5.0, None, "closed"), (one, 100.0, None, "closed")]
+
+
+def test_rows_that_differ_only_in_a_comment_are_one_payment_and_counted_as_repeated(env):  # noqa: F811
+    one = _code(env, 1)
+    headers = [*HEADERS, "Latest Comment"]
+    rows = [[*_row(env, one, "01"), "first"], [*_row(env, one, "01"), "second"], [*_row(env, one, "02", amount=5), None]]
+    got = _import(env, rows, headers=headers)
+    assert got.outcomes["created"] == 2 and _checks(env, got.job) == []
+    assert _said(env, one) == [(one, 5.0, None, "closed"), (one, 100.0, None, "closed")]
+    assert _summary(env, got.job)["file_account"]["repeated"]["rows"] == 1
+
+
+def test_equal_rows_without_numbers_that_wait_for_a_person_are_all_shown(env):  # noqa: F811
+    """Nothing says they are one payment, so none may disappear behind another."""
+    one = _code(env, 1)
+    headers = [*HEADERS, "Latest Comment"]
+    _import(env, [_row(env, one, "01", cn="CN", amount=30)])
+    rows = [[*_row(env, one, None, cn="CN"), "first"], [*_row(env, one, None, cn="CN"), "second"]]
+    got = _import(env, rows, headers=headers)
+    (check,) = _checks(env, got.job)
+    assert [r["amount"] for r in check["rows"]] == [100.0, 100.0]
+    _decide(env, got.job, (check["group"], "separate"))
+    assert _load(env, got.job)["outcomes"]["created"] == 2
+    assert sum(amount for _c, amount, *_r in _said(env, one)) == 230.0

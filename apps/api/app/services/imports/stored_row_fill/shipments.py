@@ -153,5 +153,8 @@ class Shipments:
             )
         db.expire_all()
 
+    def after_undo(self, db: Session, tenant_id: str, gone: dict[str, list[dict[str, Any]]]) -> list[dict[str, int]]:
+        return []
+
     def rework_derived(self, db: Session, tenant_id: str, touched: list[dict[str, int]]) -> None:
         """Nothing is worked out from a shipment's product and stored."""

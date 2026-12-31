@@ -9,7 +9,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.dimensions import CustomerLocation, DimCustomer, DimDistributor, DistributorLocation
-from app.models.fact_customer_sellthrough import FactCustomerSellthrough
+from app.models.fact_customer_sellthrough import FactCustomerSellthrough, reported_units
 from app.models.facts import FactInboundShipment
 from app.models.store_dc import DcServedAccount, SiteCandidate, StoreDcTenantConfig
 from app.services.store_dc.rules import (
@@ -185,7 +185,7 @@ def refresh_candidates(db: Session, tenant_id: str) -> dict[str, int]:
         select(
             FactCustomerSellthrough.customer_id,
             FactCustomerSellthrough.site_label,
-            func.sum(FactCustomerSellthrough.units_sold),
+            func.sum(reported_units(FactCustomerSellthrough)),
             func.max(FactCustomerSellthrough.reported_soh),
         )
         .where(
@@ -209,7 +209,8 @@ def refresh_candidates(db: Session, tenant_id: str) -> dict[str, int]:
                 blocked=blocked,
             )
         soh_value = float(soh or 0)
-        if float(units or 0) == 0 and soh_value >= float(cfg["stock_behaviour_min_soh"]):
+        # Stock without any reported sales says nothing about whether the site sells.
+        if units is not None and float(units) == 0 and soh_value >= float(cfg["stock_behaviour_min_soh"]):
             _remember(
                 db,
                 tenant_id=tenant_id,

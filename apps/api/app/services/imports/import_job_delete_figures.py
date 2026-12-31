@@ -323,6 +323,7 @@ class JobDataRemoval:
             [j for r in rows.values() for j in figure_jobs(r).values()]
             + [int(r["superseded_by_import_job_id"]) for r in records]
         )
+        gone = [dict(row) for row in rows.values()]
         for key, row in rows.items():
             self._st_restore_row(key, row, by_record)
         self._st_relink(records, by_record)
@@ -343,6 +344,18 @@ class JobDataRemoval:
         for rec in records:
             owner = int(rec["superseded_by_import_job_id"])
             self.summary.add(owner if owner in self.d else self._st_record_owner(rec), "superseded_records_removed")
+        self._st_held_back(gone)
+
+    def _st_held_back(self, gone: list[dict[str, Any]]) -> None:
+        """An older load that was applied after a deleted one had given way to it: its figures come in now."""
+        from app.services.imports.customer_sell_through_apply import load_held_back_figures
+
+        by_tenant: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for row in gone:
+            by_tenant[str(row.get("tenant_id") or "default")].append(row)
+        for tenant, rows in by_tenant.items():
+            for customer, product in load_held_back_figures(self.db, tenant_id=tenant, gone=rows, gone_jobs=self.d):
+                self.customers[tenant][customer].add(product)
 
     def _st_record_owner(self, rec: dict[str, Any]) -> int | None:
         for j in figure_jobs(rec.get("row_json") or {}).values():

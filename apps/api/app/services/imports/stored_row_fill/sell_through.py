@@ -31,6 +31,7 @@ from app.services.imports.customer_sell_through_apply import (
     ApplySummary,
     apply_customer_sellthrough_staging,
     group_with_loaded_lines,
+    load_held_back_figures,
 )
 from app.services.imports.customer_sell_through_supersede import carried_figures, figure_jobs
 from app.services.imports.distributor_sales_inventory import _product_token_key
@@ -406,6 +407,14 @@ class SellThrough:
                 for name in (token, scoped_key(line.raw_customer_token, token)):
                     filled[(int(line.import_job_id), name)].append(line.units_sold)
         close_candidates(db, CST_PRODUCT_ENTITY, filled)
+
+    def after_undo(self, db: Session, tenant_id: str, gone: dict[str, list[dict[str, Any]]]) -> list[dict[str, int]]:
+        """An older file loaded since had given way to a filled row: its figures come in now."""
+        facts = gone.get(Fact.__tablename__) or []
+        touched = load_held_back_figures(
+            db, tenant_id=tenant_id, gone=facts, gone_jobs={j for f in facts for j in figure_jobs(f).values()}
+        )
+        return [{"customer_id": c, "product_id": p} for c, p in sorted(touched)]
 
     def rework_derived(self, db: Session, tenant_id: str, touched: list[dict[str, int]]) -> None:
         from app.services.channel_intelligence.customer_stock_gap import recompute_customer_stock_positions

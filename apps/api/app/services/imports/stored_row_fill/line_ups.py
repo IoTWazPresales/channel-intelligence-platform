@@ -124,5 +124,8 @@ class LineUps:
             refresh_diagnostics_after_entity_update(line)
         db.flush()
 
+    def after_undo(self, db: Session, tenant_id: str, gone: dict[str, list[dict[str, Any]]]) -> list[dict[str, int]]:
+        return []
+
     def rework_derived(self, db: Session, tenant_id: str, touched: list[dict[str, int]]) -> None:
         """Nothing is worked out from a line-up row and stored."""
