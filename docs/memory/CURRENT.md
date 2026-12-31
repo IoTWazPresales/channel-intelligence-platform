@@ -1,6 +1,22 @@
 # CURRENT state
 
-## 30 Dec 2026: the finished product matcher is LIVE, and the nightly backup also covers files (newest; code `24c58292`, deployed 20:09 to 20:11 SAST)
+## 31 Dec 2026: sell-through loads, payments and stored rows, built and tested, NOT live (newest; branch `feat/sell-through-payments-20261231`, from `bf0e0f10`)
+
+- **Where:** worktree `.worktrees/sell-through-payments-20261231`, pushed, not merged and not deployed. The live app runs the main folder (section below). **No migration.** Nothing written on `cip`.
+- **Sell-through, a code matched later (`553ed2fc`):** a later apply adds to what the file already loaded; before, it replaced it. The order of matching, loading twice, copies and ignored lines no longer change the result, and an older load does not replace a newer figure, for units and stock separately. When the newer file is deleted, the older figure comes back (`153892e8`).
+- **Sell-through, stock without units (`35e4c7aa`):** the row is kept, with units "not reported".
+- **Sell-through, screens (`2bf602c5`):** ignored codes can be brought back, one or many, with who and when. The apply step shows the job's own loaded figure and the weeks in the file.
+- **Tests (`24b9392c`)** keep their uploads in a temporary folder; writing in an upload folder of a checkout fails the test.
+- **Payments (`bf5042fd`, `153892e8`):** a payment is known by case, application number and deduction number, not by its row. The same numbers with another amount wait for a person. Preview on `cip`, read only, all 3,375 stored payments: 0 added, 0 lost, 0 links lost. The code before would add 1,186 second payments (USD 7,835,287) when the rows are in another order.
+- **Stored rows to fill (`77feff62`, `0af87be5`, BACKLOG-347):** a tab on the Product catalogue gaps page. List, pick, confirm, undo. Not run on `cip`. Preview: sell-through 401 rows, shipments 1,571, line-ups 7, distributor sales 0.
+- **Small (`32ca1e48`):** BACKLOG-348 done; the setting "Stock promote type" is now "Promotion type for cases made from slow stock"; the decision on "Run shipment confirmer" is in BACKLOG-302.
+- **Reviewed** by one fresh reviewer: 8 findings, 6 fixed, 1 is a question for Warren (BACKLOG-349 c), 1 was these documents.
+- **Tests on the final code:** API on `cip_test`, all files, 7,019 tests, 26 skipped. 13 failed in the full run: 3 because the new routes were missing in the role lists (fixed after the run), 10 only beside other test files (they pass alone). None is left. Web: 2,427 tests in 360 files, 0 failed; `tsc` 0 errors.
+- **Not checked:** the new screens in a browser.
+- **Go live:** bring the branch into `feat/cpor-import-centre-20261211` (it follows directly on `bf0e0f10`), build the web, restart worker, API and web through the supervisor. No migration.
+- **Next (Warren):** BACKLOG-349 (a) and (c); after the deploy pick the codes in "Stored rows to fill".
+
+## 30 Dec 2026: the finished product matcher is LIVE, and the nightly backup also covers files (code `24c58292`, deployed 20:09 to 20:11 SAST)
 
 - **Live now:** the section below ("built and tested, NOT live") and `06306a46`, `18f17343`, `8e544a6c`, `24c58292`. No migration, nothing written on `cip`.
 - **Not sent is not received** (Warren, 30 Dec): in every step that asks what a distributor received, a shipment line counts only with a ship confirm date. One place: `shipment_evidence_read.py`. See the second D-068 addendum of 30 Dec. **Gate** on `cip`, read only, 241,922 distributor rows: 0 newly held, 1,154 newly matched, 3 with another product (5602598, 5603826, and 5958208, which gives 90NR0KS1-M00EX0). Other importers and 46,564 CPOR rows: no row changes product.

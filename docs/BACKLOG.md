@@ -4773,8 +4773,8 @@ The "To decide" lines below are answered by these three. The work for 1 and 2 is
 - **Apply:** `imports.cpor_payment_apply` in the worker, one at a time, refused from an old list. A payment that did not change is not written.
 - **Per customer:** the case page shows owed and paid per customer; the rows add up to the case. A payment whose customer is not on the case is flagged and still counted.
 - **Closed by this:** W3, W5, W6, W7 and W10 of the audit table.
-- **Regression traps:** a payment without a credit note is recognised by its file row number. New code that reads a payment's case must use `linked_case_id` of the row or `case_id` of the payment, not the code. A shell case is a case with `origin = payment_evidence`; the historical import may fill it.
-- **Open:** (o) 1,023 payments on `cip` wait for "Review and link". (p) 1,186 of the 3,375 payments have no credit note; the same payment in a later file with other row numbers would count twice. (q) `C25221830` and `c25221830` are read as two codes. (r) The 283 payments linked on 12 Aug 2026 have no paid row in the budget; only newly linked ones get it. (s) No undo for a link; the data for it is stored. (t) On a phone the drawer opens under the list, so a person has to scroll. This is the shared matching screen, so also in the other imports. (u) A new case that is empty after its payments moved stays. **TRIGGER** — (o) Warren links; (p) before the next payment file is loaded; (q) a payment stays without its case for this reason; (r) the budget must show earlier payments; (s) a wrong link is found; (t) matching on a phone is needed; (u) unwanted cases pile up.
+- **Regression traps:** a payment without a credit note was recognised by its file row number; from 31 Dec 2026 (point p) it is not. New code that reads a payment's case must use `linked_case_id` of the row or `case_id` of the payment, not the code. A shell case is a case with `origin = payment_evidence`; the historical import may fill it.
+- **Open:** (o) 1,023 payments on `cip` wait for "Review and link". (p) **Done 31 Dec 2026 on branch `feat/sell-through-payments-20261231`, not deployed:** a payment is known by case, application number and deduction number, no longer by its row (`payment_evidence/same_payment.py`). 1,186 of the 3,375 payments have no credit note. (q) `C25221830` and `c25221830` are read as two codes. (r) The 283 payments linked on 12 Aug 2026 have no paid row in the budget; only newly linked ones get it. (s) No undo for a link; the data for it is stored. (t) On a phone the drawer opens under the list, so a person has to scroll. This is the shared matching screen, so also in the other imports. (u) A new case that is empty after its payments moved stays. **TRIGGER** — (o) Warren links; (q) a payment stays without its case for this reason; (r) the budget must show earlier payments; (s) a wrong link is found; (t) matching on a phone is needed; (u) unwanted cases pile up.
 
 **29 Dec 2026, the held cases can load, lines can be voided, and ended rows without a result do not keep a case open** (`79ab3389`, `1afedeaf`). Migration `20261228_0072`, on `cip` since 29 Dec. Readers: `docs/audits/CPOR_LINE_CUSTOMER_READERS_20261228.md`.
 - **Lines:** `cpor_case_line.customer_id` (the line's own customer) and `split_no` (rows with one key and different figures are each a line). The unique index covers live lines only. A case with several customers stays one case; `cpor_case.customer_id` is only its first customer.
@@ -5397,7 +5397,7 @@ Closed earlier on this branch: mixed-url details `c622f731` r3 PASS; discovery f
 
 ---
 
-## BACKLOG-347 — Stored rows that would get a product now (open, 30 Dec 2026)
+## BACKLOG-347 — Stored rows that would get a product now (built 31 Dec 2026, branch `feat/sell-through-payments-20261231`, not deployed and not run on `cip`)
 
 **What** — The one product matcher (D-068) decides new imports. Stored rows, facts and links were not matched again. Some stored rows without a product would get one.
 
@@ -5417,13 +5417,26 @@ Measured again after the review with the acceptance rules of each importer, peop
 
 Claim files and historical line-ups have no stored rows on `cip`. Costs, plan items, forecasts and hand-entered stock had no comparable stored rows.
 
-**How it could work (not built)** — One screen per importer, preview first:
+**Built, 31 Dec 2026** — `services/imports/stored_row_fill/`; the tab "Stored rows to fill" on the Product catalogue gaps page. No migration: the undo data is kept in the audit event of the step. Works as described below. CPOR cases have no tab entry (all 7 rows are ignored) and article links have nothing to fill.
+
+Preview on `cip`, read only, 31 Dec 2026. Only files that were really loaded count: 64 of the 114 sell-through files were only checked, which is why there are fewer rows than on 30 Dec.
+
+| Importer | Open rows | Codes | Rows to fill | Units in the rows | Stored figures | Left out | First opening, then |
+|---|---:|---:|---:|---:|---|---|---|
+| Customer sell-through | 79,674 | 51 | 401 (Evetech 368, Computer Mania 33) | 3,080 | 380 new, 6 changed | 3,024 ignored, 462 replaced | 3.7 to 4.1 s, 2.4 s |
+| Shipments | 2,216 | 125 | 1,571 | 41,647 | 428 shipments get their product | 4,681 replaced | 2.5 s, 0.2 s |
+| Distributor sales | 31,904 | 0 | 0 | 0 | none | 2,170 ignored | 2.5 s, 0.5 s |
+| Line-ups | 53 | 3 | 7 | 126 | 7 rows | none | 1.6 s, 0.1 s |
+
+"Another product today", a list that changes nothing: sell-through 326 rows, shipments 196, distributor sales 451 (26 to 30 s to open), line-ups 1.
+
+**How it works** — One list per importer, preview first:
 1. The preview runs the matcher over the rows without a product and shows, per code, the product, the step that decided, rows and units, and which facts would be added. It writes nothing.
 2. A person picks codes and confirms. Only rows that still have no product change, in one step that can be undone.
 3. Rows a person matched or ignored, and rows replaced by a later file, are left out.
 4. Rows that have another product today are a separate list and are never changed here.
 
-**TRIGGER** — Warren wants the open rows filled, or a report misses units that sit in such rows.
+**TRIGGER** — After the deploy Warren picks the codes. Speed of sale and weeks of stock of a distributor follow with its next file.
 
 ---
 
@@ -5432,3 +5445,17 @@ Claim files and historical line-ups have no stored rows on `cip`. Costs, plan it
 **What** — The Settings screen lets a person choose the columns of the line-up export, but the choice is not stored. The save request drops it, because `lineup_export_columns` is missing in `TenantCommercialProfileUpdate` (`endpoints/auth.py`). Read in code; the live settings file has never held this key.
 
 **Fix** — Add the field to the request, with a test that saves columns and reads them back. Done as written; the export uses the saved columns.
+
+---
+
+## BACKLOG-349 — Sell-through: what the work of 31 Dec 2026 left open (open, 31 Dec 2026)
+
+Branch `feat/sell-through-payments-20261231`. All figures read on `cip`, nothing corrected.
+
+- **(a) Stock rows of the history files that were dropped.** Rows with stock and an empty units cell are kept from now on. The files loaded before keep their gap: about 84,000 rows with stock above 0 (Incredible Connection 37,030, Amazon 15,776, Game 12,435, Hifi 11,078, Pepkor shops without a matched customer 4,886, Evetech 2,245, OK Furniture 318, Computer Mania 187, House & Home 37, Makro 1). Loading those files again would add about 60,000 stock figures. The stock tile (22,855 units) and aged stock would not change, because all these rows are older than the newest stock date. **TRIGGER** — Warren wants stock history per week.
+- **(b) One stored figure is 2 units short** through the old fault: job 918, product 11045, week of 1 April 2025. Job 1715 lost nothing. Job 1723 lost 48 units and 214 stock and was repaired by loading the same file again on 30 Dec (job 1732). **TRIGGER** — job 918 is loaded again or the figure is asked for.
+- **(c) A code that is ignored after its rows were loaded keeps its figures,** and they still count when another code of the same product is matched later. **To decide (Warren):** should ignoring take loaded figures out?
+- **(d) Distributor stock:** two rows of one file for the same product and date do not add up; the last one counts. Older behaviour, not measured. **TRIGGER** — a distributor sends stock per warehouse without a warehouse column.
+- **(e) The weeks shown on the apply step** count every row of the file, identical copies included, so before loading the units can be higher than what is stored.
+- **(f) Pivoted files:** a cell with 0 stays left out, as an existing test demands.
+- **(g) An older file is still added beside a newer row** when the newer file has no staged rows any more.
