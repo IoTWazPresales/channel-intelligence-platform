@@ -72,6 +72,7 @@ _WRITE_MATRIX: dict[tuple[str, str], frozenset[Role]] = {
     ("PATCH", f"{_I}/cst/feeds/{{source_id}}"): _STEWARD,
     ("POST", f"{_I}/jobs/{{job_id}}/cst-retry-archive"): _STEWARD,
     ("POST", f"{_I}/jobs/{{job_id}}/cst-revalidate"): _STEWARD,
+    ("POST", f"{_I}/jobs/{{job_id}}/cst-candidates/{{candidate_id}}/restore"): _STEWARD,
     ("PATCH", f"{_I}/cst/layouts/{{layout_id}}"): _STEWARD,  # N-0111 layouts
     ("POST", f"{_I}/jobs/{{job_id}}/cst-confirm-year"): _STEWARD,  # N-0111
     ("POST", f"{_I}/jobs/{{job_id}}/shipment-sheets"): _STEWARD,
@@ -146,6 +147,8 @@ _WRITE_MATRIX: dict[tuple[str, str], frozenset[Role]] = {
     ("POST", "/api/v1/product-master-gaps/scan"): _STEWARD,
     ("POST", "/api/v1/product-master-gaps/preview"): _STEWARD,
     ("POST", "/api/v1/product-master-gaps/apply"): _STEWARD,
+    ("POST", "/api/v1/product-master-gaps/stored-rows/{importer}/fill"): _STEWARD,  # BACKLOG-347
+    ("POST", "/api/v1/product-master-gaps/stored-rows/steps/{fill_id}/undo"): _STEWARD,
     # exceptions.py
     ("DELETE", "/api/v1/exceptions/{item_id}"): _STEWARD,
     ("POST", "/api/v1/exceptions/clear-all"): _STEWARD,

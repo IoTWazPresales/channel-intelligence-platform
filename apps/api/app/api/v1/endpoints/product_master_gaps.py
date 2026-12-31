@@ -162,21 +162,21 @@ def _tenant_of(user: dict) -> str:
     return (user.get("tenant_id") or "default").strip() or "default"
 
 
-@router.get("/stored-rows/{importer}", dependencies=_STEWARD_WRITE)
+@router.get("/stored-rows/{importer}")
 def get_stored_rows(importer: str = _Importer, user: dict = Depends(get_current_user)):
     """Stored rows without a product that would get one now, per code. Writes nothing."""
     with SessionLocal() as session:
         return stored_rows.preview(session, importer, _tenant_of(user))
 
 
-@router.get("/stored-rows/{importer}/other-products", dependencies=_STEWARD_WRITE)
+@router.get("/stored-rows/{importer}/other-products")
 def get_stored_rows_other_products(importer: str = _Importer, user: dict = Depends(get_current_user)):
     """Stored rows that have a product and would get another one now. A list only; nothing changes them."""
     with SessionLocal() as session:
         return stored_rows.other_products(session, importer, _tenant_of(user))
 
 
-@router.get("/stored-rows/{importer}/steps", dependencies=_STEWARD_WRITE)
+@router.get("/stored-rows/{importer}/steps")
 def get_stored_row_steps(importer: str = _Importer, user: dict = Depends(get_current_user)):
     """Earlier filling steps, newest first, with who undid them."""
     with SessionLocal() as session:

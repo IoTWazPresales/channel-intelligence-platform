@@ -55,11 +55,10 @@ def test_the_list_uses_the_tenant_of_the_user(log, monkeypatch) -> None:
     assert log == []
 
 
-def test_a_viewer_may_not_see_fill_or_undo(log) -> None:
+def test_a_viewer_may_look_but_not_fill_or_undo(log, monkeypatch) -> None:
     _as(Role.VIEWER)
-    assert client.get(f"{ROOT}/shipments").status_code == 403
-    assert client.get(f"{ROOT}/shipments/other-products").status_code == 403
-    assert client.get(f"{ROOT}/shipments/steps").status_code == 403
+    monkeypatch.setattr(base, "preview", lambda _db, importer, tenant: {})
+    assert client.get(f"{ROOT}/shipments").status_code == 200
     assert client.post(f"{ROOT}/shipments/fill", json={"picks": PICKS, "confirm": True}).status_code == 403
     assert client.post(f"{ROOT}/steps/1/undo").status_code == 403
     assert log == []

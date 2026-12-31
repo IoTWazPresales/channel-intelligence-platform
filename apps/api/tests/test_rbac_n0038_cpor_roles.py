@@ -88,6 +88,7 @@ _CPOR_WRITE_MATRIX: dict[tuple[str, str], frozenset[Role]] = {
     ("POST", f"{_P}/payment-evidence/links/apply"): _STEWARD_PLANNER,
     ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/re-resolve"): _STEWARD_PLANNER,
     ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/apply"): _STEWARD_PLANNER,
+    ("POST", f"{_P}/payment-evidence/jobs/{{job_id}}/payment-checks"): _STEWARD_PLANNER,
 }
 
 
