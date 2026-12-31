@@ -3618,8 +3618,13 @@ def upsert_dsi_facts_for_staging_job(
     job: ImportJob,
     *,
     on_progress: Any = None,
+    only_line_ids: set[int] | None = None,
 ) -> tuple[int, int, int, list[str]]:
     """Apply sell-out / returns / inventory fact upserts for staging lines (import_mode apply).
+
+    ``only_line_ids``: store only these lines of a job that is already loaded (BACKLOG-347). A sale or
+    return they share with other lines of the file is the sum of all of them, as in a whole load; no
+    other stored figure is written, and the job keeps its own load summary.
 
     ``on_progress(phase, label, current, total)`` gets real line counts (every 500 lines) for the
     Background tasks screen; the log gets a line with the counts every 5,000 lines.
@@ -3644,6 +3649,14 @@ def upsert_dsi_facts_for_staging_job(
         for ln in lines
         if not (dated_after(ln.transaction_date, uploaded_on) or dated_after(ln.snapshot_date, uploaded_on))
     ]
+    if only_line_ids is not None:
+        shared = {t[:2] for ln in lines if int(ln.id) in only_line_ids and (t := _dsi_sale_target(ln)) is not None}
+        lines = [
+            ln
+            for ln in lines
+            if int(ln.id) in only_line_ids
+            or (ln.apply_status and (t := _dsi_sale_target(ln)) is not None and t[:2] in shared)
+        ]
     applied_sell = 0
     applied_inv = 0
     applied_ret = 0
@@ -3843,6 +3856,12 @@ def upsert_dsi_facts_for_staging_job(
             and line.snapshot_date is not None
             and line.stock_on_hand is not None
         ):
+            if only_line_ids is not None and int(line.id) not in only_line_ids:
+                # Its own stock figure is stored; only the shared sale was written again.
+                if line.fact_inventory_row_id is not None:
+                    line.apply_status = "+".join([*parts, "inventory"])
+                db.add(line)
+                continue
             try:
                 dist_id = int(line.resolved_distributor_id)
                 prod_id = int(line.resolved_product_id)
@@ -3884,6 +3903,8 @@ def upsert_dsi_facts_for_staging_job(
         if parts:
             line.apply_status = "+".join(parts)
         db.add(line)
+    if only_line_ids is not None:
+        return applied_sell, applied_inv, applied_ret, errors
     meta = dict(job.staged_metadata or {})
     meta["distributor_si"] = to_jsonable(
         {

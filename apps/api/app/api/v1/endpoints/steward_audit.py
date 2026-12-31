@@ -5,10 +5,12 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.api.deps import get_db
 from app.core.security import Role, get_current_user, require_roles
 from app.models.steward_audit import StewardAuditEvent
+from app.services.imports.stored_row_fill.base import IMAGES
 
 router = APIRouter()
 
@@ -23,8 +25,11 @@ async def list_steward_audit(
     limit: int = Query(default=100, ge=1, le=500),
 ):
     tenant_id = (user.get("tenant_id") or "default").strip() or "default"
+    # The rows a filling step keeps for its undo can be large and tell a reader nothing.
+    payload = StewardAuditEvent.payload_json.op("-")(IMAGES)
     stmt = (
-        select(StewardAuditEvent)
+        select(StewardAuditEvent, payload)
+        .options(defer(StewardAuditEvent.payload_json))
         .where(StewardAuditEvent.tenant_id == tenant_id)
         .order_by(StewardAuditEvent.id.desc())
         .limit(limit)
@@ -37,7 +42,7 @@ async def list_steward_audit(
         stmt = stmt.where(StewardAuditEvent.action == action.strip().lower())
 
     result = await db.execute(stmt)
-    rows = result.scalars().all()
+    rows = result.all()
     return {
         "tenant_id": tenant_id,
         "count": len(rows),
@@ -55,8 +60,8 @@ async def list_steward_audit(
                 "candidate_id": r.candidate_id,
                 "target_dim": r.target_dim,
                 "target_id": r.target_id,
-                "payload_json": r.payload_json,
+                "payload_json": shown,
             }
-            for r in rows
+            for r, shown in rows
         ],
     }
