@@ -573,7 +573,7 @@ async def accept_user_invite(body: AcceptInviteRequest, db: AsyncSession = Depen
 
 
 class TenantCommercialProfileUpdate(BaseModel):
-    """BACKLOG-096 (P6) — onboarding-editable subset; lineup export sheets/columns are Lane B tenant law."""
+    """BACKLOG-096 (P6) — the settings an admin can save. The service checks each value."""
 
     constraint_axis: str | None = None
     over_budget_action: str | None = None
@@ -582,6 +582,7 @@ class TenantCommercialProfileUpdate(BaseModel):
     line_identifier_preference: str | None = None
     lineup_export_net_requirement_sheet: str | None = None
     lineup_export_draft_sheet: str | None = None
+    lineup_export_columns: list[dict[str, Any]] | None = None
     reporting_cadence: str | None = None
     woc_min_velocity_days: int | None = None
     stock_gap_highlight_units: float | None = None

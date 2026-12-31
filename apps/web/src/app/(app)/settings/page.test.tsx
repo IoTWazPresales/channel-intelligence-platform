@@ -148,6 +148,31 @@ describe('SettingsPage semantic overlay gate', () => {
     expect(types.value).toBe('');
     expect(channels.value).toBe('');
     expect(promote.value).toBe('');
+    expect(screen.getByLabelText('Promotion type for cases made from slow stock')).toBe(promote);
+  });
+
+  it('sends the renamed and reordered line-up export columns (BACKLOG-348)', async () => {
+    const usual = apiGet.getMockImplementation() as (path: string) => Promise<unknown>;
+    const columns = [
+      { field: 'customer_code', header: 'Customer Code' },
+      { field: 'sku', header: 'SKU' },
+    ];
+    apiGet.mockImplementation(async (path: string) =>
+      String(path).includes('tenant-commercial-profile') ? { ...PROFILE, lineup_export_columns: columns } : usual(path),
+    );
+    apiPut.mockClear();
+    wrap();
+    fireEvent.change(await screen.findByTestId('tenant-profile-export-col-header-sku'), { target: { value: 'Model' } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Down' })[0]);
+    fireEvent.click(screen.getByTestId('tenant-profile-save'));
+    await waitFor(() => expect(apiPut).toHaveBeenCalled());
+    expect(apiPut.mock.calls[0][1]).toMatchObject({
+      lineup_export_columns: [
+        { field: 'sku', header: 'Model' },
+        { field: 'customer_code', header: 'Customer Code' },
+      ],
+    });
+    apiPut.mockClear();
   });
 
   it('leaves currency, time zone, VAT by country and margins empty until set (Warren 2026-11-27)', async () => {

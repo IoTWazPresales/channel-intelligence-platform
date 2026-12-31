@@ -4646,7 +4646,7 @@ The "To decide" lines below are answered by these three. The work for 1 and 2 is
   - **An order that is not sent yet does not count as received.** Built the same day in one place (`shipment_evidence_read.py`) for distributor sales, line-ups, forecasts and the CPOR suggestion. Row 5958208 gives 90NR0KS1-M00EX0.
   - **A CPOR case already in CIP keeps its product as the first suggestion,** also when the receipts point to another one.
 - **Found by the review of the second addendum (30 Dec 2026), not changed:**
-  - **To decide (Warren): "Run shipment confirmer" on line-ups also accepts orders that are not sent yet.** It asks whether the distributor of a line-up row *ordered* the product for that quarter, and reads the requested and planned ship dates first (D-040), so it is not a step about what was received. Measured on `cip`, read only: of the 54 rows marked "shipment confirmed", 17 have a sent line and 37 have open orders only. The choice of the *product* of a line-up does count sent lines only.
+  - **Decided by Warren, 30 Dec 2026: it stays as it is.** "Run shipment confirmer" on line-ups may count orders that are not sent yet. It asks whether the distributor of a line-up row *ordered* the product for that quarter, and reads the requested and planned ship dates first (D-040), so it is not a step about what was received. Measured on `cip`, read only: of the 54 rows marked "shipment confirmed", 17 have a sent line and 37 have open orders only. The choice of the *product* of a line-up does count sent lines only.
   - **A name in several months:** when a name of a distributor file is open for two months, and one month points to two products and the other to one, the resolution plan offers that one. A person applies the plan. Older than this work.
 - **Open after the review of 30 Dec 2026, Warren decides:**
   - **An open order counts as received.** For distributor sales the step "received in the month" reads every shipment line planned for that month, also orders that are not sent yet. Counting only sent lines changes one of the 241,922 rows on `cip`: row 5958208 (job 1670, `FA608UHI-716512G0W`, 50 units, 7 Oct 2026) would get 90NR0KS1-M00EX0 instead of 90NR0KS1-M010N0. By that day 82 units of the first and 24 of the second had arrived; an order for the second is planned for 26 Oct. The gate allowed only two rows to differ, so the old behaviour stays. The row has 90NR0KS1-M00EX0 now, and the next re-check (old code or new) changes it to 90NR0KS1-M010N0.
@@ -5427,8 +5427,8 @@ Claim files and historical line-ups have no stored rows on `cip`. Costs, plan it
 
 ---
 
-## BACKLOG-348 — The columns of the line-up export are not saved (open, 30 Dec 2026)
+## BACKLOG-348 — The columns of the line-up export are not saved (done 31 Dec 2026, branch `feat/sell-through-payments-20261231`, not deployed)
 
 **What** — The Settings screen lets a person choose the columns of the line-up export, but the choice is not stored. The save request drops it, because `lineup_export_columns` is missing in `TenantCommercialProfileUpdate` (`endpoints/auth.py`). Read in code; the live settings file has never held this key.
 
-**Fix** — Add the field to the request, with a test that saves columns and reads them back. **TRIGGER** — someone wants other columns in the export.
+**Fix** — Add the field to the request, with a test that saves columns and reads them back. Done as written; the export uses the saved columns.

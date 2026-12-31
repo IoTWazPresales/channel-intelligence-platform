@@ -74,3 +74,25 @@ def test_put_requires_admin_role() -> None:
         json={"constraint_axis": "dual"},
     )
     assert r.status_code == 403
+
+
+def test_the_chosen_columns_of_the_line_up_export_are_saved_and_read_back() -> None:
+    """BACKLOG-348: the request dropped them, so the export kept the default columns."""
+    app.dependency_overrides[get_current_user] = _stub_user()
+    first, second, *_rest = profile.default_lineup_export_columns()
+    chosen = [{"field": second["field"], "header": "My name"}, first]
+    r = client.put("/api/v1/auth/tenant-commercial-profile", json={"lineup_export_columns": chosen})
+    assert r.status_code == 200
+    assert r.json()["lineup_export_columns"] == chosen
+    assert client.get("/api/v1/auth/tenant-commercial-profile").json()["lineup_export_columns"] == chosen
+    from app.services.lineup.export_apply import _draft_export_columns
+
+    assert _draft_export_columns("default") == chosen
+
+    # Saving something else keeps them; a column that does not exist is refused.
+    client.put("/api/v1/auth/tenant-commercial-profile", json={"over_budget_action": "warn"})
+    assert client.get("/api/v1/auth/tenant-commercial-profile").json()["lineup_export_columns"] == chosen
+    bad = client.put(
+        "/api/v1/auth/tenant-commercial-profile", json={"lineup_export_columns": [{"field": "nope", "header": "x"}]}
+    )
+    assert bad.status_code == 400

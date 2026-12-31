@@ -633,13 +633,13 @@ export default function SettingsPage() {
               inputProps={{ 'data-testid': 'tenant-profile-channels' }}
             />
             <TextField
-              label="Stock promote type"
+              label="Promotion type for cases made from slow stock"
               value={stockPromoteType}
               onChange={(ev) => setStockPromoteType(ev.target.value)}
               disabled={!isAdmin}
               fullWidth
               placeholder="Not set"
-              helperText="Must be one of the promotion types. Aged-stock promote, move and return write this type. Empty means those actions are not configured."
+              helperText="When someone promotes, moves or returns slow or unsold stock, CIP makes a case with this promotion type. It must be one of the promotion types above. Empty: those actions cannot make a case. This is not about Stock PP."
               inputProps={{ 'data-testid': 'tenant-profile-stock-promote-type' }}
             />
             <TextField

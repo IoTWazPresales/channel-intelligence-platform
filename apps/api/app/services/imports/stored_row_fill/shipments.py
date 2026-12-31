@@ -76,7 +76,7 @@ class Shipments:
         for row in read_lines(db, tenant_id, Line.product_id.is_(None)):
             replaced = row.corpus_superseded_at is not None
             open_rows += not replaced
-            product, status, token, detail = match = match_line(index, row, memo)
+            product, status, token, detail = match_line(index, row, memo)
             if product is None:
                 continue
             if replaced:
