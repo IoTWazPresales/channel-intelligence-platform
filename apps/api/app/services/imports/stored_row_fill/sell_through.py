@@ -152,6 +152,7 @@ def matcher(db: Session, tenant_id: str):
             names_nothing.add(codes)
         return product, tier, evidence
 
+    match.names_nothing = lambda customer_id, line: (customer_id, *(line[t] for t in _TOKENS)) in names_nothing
     return match
 
 
@@ -166,9 +167,11 @@ class SellThrough:
             return Found([], context=context)
         columns = [Line.import_job_id, Line.resolved_customer_id, Line.raw_customer_token, *(getattr(Line, t) for t in _TOKENS)]
         groups = db.execute(
-            select(*columns, Line.period_start_date, func.array_agg(Line.id).label("ids"))
+            select(
+                *columns, func.array_agg(Line.id).label("ids"), func.array_agg(Line.period_start_date).label("days"),
+            )
             .where(ids_in(Line.import_job_id, jobs), *open_line_where())
-            .group_by(*columns, Line.period_start_date)
+            .group_by(*columns)
         ).all()
         decided = {
             (int(j), key): status
@@ -187,10 +190,21 @@ class SellThrough:
         for g in groups:
             tokens = {t: getattr(g, t) for t in _TOKENS}
             older = not any(tokens[t] for t in _TOKENS[1:4])
-            base = {**tokens, "period_start_date": g.period_start_date, "raw_row_payload": None}
-            each = [(ids, payloads.get(ids[0])) for ids in ([i] for i in g.ids)] if older else [(g.ids, None)]
-            for ids, payload in each:
-                product, tier, evidence = match(g.resolved_customer_id, {**base, "raw_row_payload": payload})
+            base = {**tokens, "period_start_date": None, "raw_row_payload": None}
+            of_day: dict[date | None, list[int]] = defaultdict(list)
+            for i, day in zip(g.ids, g.days, strict=True):
+                of_day[day].append(i)
+            each = [
+                (day, ids, payloads.get(ids[0]))
+                for day, same_day in of_day.items()
+                for ids in ([[i] for i in same_day] if older else [same_day])
+            ]
+            for day, ids, payload in each:
+                if payload is None and match.names_nothing(g.resolved_customer_id, tokens):
+                    continue
+                product, tier, evidence = match(
+                    g.resolved_customer_id, {**base, "period_start_date": day, "raw_row_payload": payload}
+                )
                 if product is None:
                     continue
                 shown = line_primary_token(base) or ""
@@ -200,7 +214,7 @@ class SellThrough:
                 if status is not None:
                     left_out[IGNORED if status == "ignored" else MATCHED_BY_PERSON] += len(ids)
                     continue
-                if g.resolved_customer_id is None or g.period_start_date is None:
+                if g.resolved_customer_id is None or day is None:
                     left_out[NOTHING_TO_LOAD] += len(ids)
                     continue
                 for i in ids:
