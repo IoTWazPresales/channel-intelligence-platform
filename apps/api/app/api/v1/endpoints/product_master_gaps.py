@@ -183,6 +183,15 @@ def get_stored_row_steps(importer: str = _Importer, user: dict = Depends(get_cur
         return {"steps": stored_rows.steps(session, importer, _tenant_of(user))}
 
 
+def _recompute(out: dict, tenant_id: str) -> None:
+    """Distributor sales changed: work out again what is derived from them, in the worker."""
+    distributor_ids = out.pop("distributor_ids", None)
+    if distributor_ids:
+        from app.services.imports.dsi_follow_up import recompute_after_change
+
+        recompute_after_change(distributor_ids, tenant_id=tenant_id)
+
+
 @router.post("/stored-rows/{importer}/fill", dependencies=_STEWARD_WRITE)
 def post_stored_rows_fill(body: StoredRowFillBody, importer: str = _Importer, user: dict = Depends(get_current_user)):
     """Fill the picked codes in one step: all of them or none."""
@@ -194,6 +203,7 @@ def post_stored_rows_fill(body: StoredRowFillBody, importer: str = _Importer, us
                 session, importer, [p.model_dump() for p in body.picks], tenant_id=_tenant_of(user), user=user
             )
             session.commit()
+            _recompute(out, _tenant_of(user))
             return out
         except stored_rows.FillError as exc:
             session.rollback()
@@ -207,6 +217,7 @@ def post_stored_rows_undo(fill_id: int, user: dict = Depends(get_current_user)):
         try:
             out = stored_rows.undo(session, fill_id, tenant_id=_tenant_of(user), user=user)
             session.commit()
+            _recompute(out, _tenant_of(user))
             return out
         except stored_rows.FillError as exc:
             session.rollback()

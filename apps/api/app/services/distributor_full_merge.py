@@ -248,6 +248,11 @@ def confirm_distributor_full_merge_sync(
     repoint_stats: list[dict[str, Any]] = []
     soft_redirected: list[int] = []
 
+    from app.services.imports.dsi_follow_up import recompute_after_change
+    from app.services.imports.dsi_own_file_rule import lock_distributors, settle
+
+    tenant_id = str(survivor.tenant_id or "default")
+    lock_distributors(db, [kid, *losers])
     try:
         for lid in losers:
             lp = next((x for x in preview["loser_plans"] if int(x["distributor_id"]) == lid), None)
@@ -277,7 +282,11 @@ def confirm_distributor_full_merge_sync(
         db.rollback()
         raise DistributorFullMergeError(str(exc)) from exc
 
+    # One of them can have the own file and the other the combined rows.
+    counting_changed = settle(db, [kid], tenant_id=tenant_id)
     db.commit()
+    if counting_changed:
+        recompute_after_change(counting_changed, tenant_id=tenant_id)
     return {
         "dry_run": False,
         "merge_kind": "distributor_full",

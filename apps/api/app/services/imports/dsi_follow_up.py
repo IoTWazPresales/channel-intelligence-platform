@@ -47,11 +47,14 @@ def _table_exists(db: Session, name: str) -> bool:
     return bool(db.scalar(text("SELECT to_regclass(:t) IS NOT NULL"), {"t": f"public.{name}"}))
 
 
-def recompute_distributor(db: Session, distributor_id: int, *, tenant_id: str, every_period: bool) -> Counter:
+def recompute_distributor(
+    db: Session, distributor_id: int, *, tenant_id: str, every_period: bool, job_id: int | None = None
+) -> Counter:
     """Work out again what is derived from one distributor's facts, in the caller's transaction.
 
     ``every_period``: also the stock reconciliation of the earlier stock days, for when sales of
-    those days changed. Otherwise only the newest stock day.
+    those days changed. Otherwise only the newest stock day. ``job_id``: a file that was just loaded; its
+    newest stock day is worked out too.
     """
     from app.services.demand_forecast.velocity_compute import generate_velocity_demand_forecasts
     from app.services.imports.dsi_forecasting import generate_distributor_forecasts
@@ -98,6 +101,12 @@ def recompute_distributor(db: Session, distributor_id: int, *, tenant_id: str, e
     newest = db.scalar(text("SELECT max(as_of_date) FROM fact_inventory_distributor WHERE distributor_id = :dist"), {"dist": dist})
     if _table_exists(db, "fact_inventory_reconciliation"):
         periods = {newest: int(stamp)} if newest is not None else {}
+        loaded_day = job_id and db.scalar(
+            text("SELECT max(as_of_date) FROM fact_inventory_distributor WHERE distributor_id = :dist AND source_import_job_id = :job"),
+            {"dist": dist, "job": int(job_id)},
+        )
+        if loaded_day:
+            periods[loaded_day] = int(job_id or stamp)
         if every_period:
             for period, job in db.execute(
                 text("SELECT period_end_date, max(import_job_id) FROM fact_inventory_reconciliation WHERE distributor_id = :dist GROUP BY 1"),
@@ -123,7 +132,7 @@ def run_recompute_sync(job_id: int, payload: dict[str, Any]) -> dict[str, Any]:
     for dist in payload["distributor_ids"]:
         with SessionLocal() as db:
             try:
-                recompute_distributor(db, int(dist), tenant_id=str(payload.get("tenant_id") or "default"), every_period=True)
+                recompute_distributor(db, int(dist), tenant_id=str(payload.get("tenant_id") or "default"), every_period=True, job_id=int(job_id))
                 db.commit()
             except Exception:
                 db.rollback()
@@ -139,6 +148,23 @@ def enqueue_recompute(job_id: int, distributor_ids: Iterable[int], *, tenant_id:
     if not dists:
         return None
     return _enqueue(RECOMPUTE_TASK, job_id, {"distributor_ids": dists, "tenant_id": tenant_id}, run_recompute_sync)
+
+
+def recompute_after_change(distributor_ids: Iterable[int], *, tenant_id: str) -> None:
+    """After a committed change that is not a load (a merge, filled rows). Never fails that change."""
+    try:
+        with SessionLocal() as db:
+            jobs = dict(
+                db.execute(
+                    text("SELECT distributor_id, max(source_import_job_id) FROM fact_sales_sellout WHERE distributor_id = ANY(:d) GROUP BY 1"),
+                    {"d": sorted({int(d) for d in distributor_ids})},
+                ).all()
+            )
+        for dist, job_id in jobs.items():
+            if job_id is not None:
+                enqueue_recompute(int(job_id), [int(dist)], tenant_id=tenant_id)
+    except Exception:
+        logger.exception("recompute not started for distributors %s", sorted(distributor_ids))
 
 
 def _enqueue(task: str, job_id: int, payload: dict[str, Any], run: Callable[[int, dict[str, Any]], Any]) -> str:

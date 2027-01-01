@@ -29,6 +29,7 @@ const distributor: FileKinds['distributors'][number] = {
   last_date: '2026-01-31',
   open_customer_rows: 0,
   open_customer_units: 0,
+  files_of_two_kinds: false,
   gave_way_to: [],
   took_over_from: [],
 };
@@ -110,6 +111,25 @@ describe('DsiFileKinds (BACKLOG-349)', () => {
       expect(api.put).toHaveBeenCalledWith('/api/v1/imports/jobs/7/file-kinds', { kinds: [{ distributor_id: 3, kind: 'own' }] })
     );
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).toBeNull());
+  });
+
+  it('keeps a kind chosen before applying at once, so that Apply uses it', async () => {
+    api.get.mockResolvedValue(answer(false));
+    api.put.mockResolvedValue(answer(false, { kind: 'own' }));
+    show();
+    await screen.findByText('North Supply');
+    fireEvent.mouseDown(screen.getByRole('combobox'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Own file' }));
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith('/api/v1/imports/jobs/7/file-kinds', { kinds: [{ distributor_id: 3, kind: 'own' }] })
+    );
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  });
+
+  it('warns when one upload holds two kinds of file for a distributor', async () => {
+    api.get.mockResolvedValue(answer(false, { files_of_two_kinds: true }));
+    show();
+    expect(await screen.findByTestId('dsi-files-of-two-kinds')).toHaveTextContent('North Supply');
   });
 
   it('adds the matched rows of a loaded file on request', async () => {

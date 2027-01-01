@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 from app.models.ingestion import ImportJob
 from app.services.commercial_tenant_profile import reporting_timezone
-from app.services.imports.dsi_line_supersede import RETURNS, SELLOUT
+from app.services.imports.dsi_line_supersede import RETURNS, SELLOUT, SOURCE_FILE_KEY
 from app.services.imports.upload_date_rule import UPLOAD_DAY_SQL
 
 logger = logging.getLogger(__name__)
@@ -177,6 +177,16 @@ def kinds_of(db: Session, job: ImportJob) -> dict[int, str]:
     return {now[d]: kind for d, kind in kept.items()}
 
 
+def _chosen_kinds(db: Session, job: ImportJob) -> dict[int, str]:
+    """The kinds a person chose. A kind that was only suggested follows the content: a customer matched
+    later can make it another one."""
+    kept = (job.staged_metadata or {}).get(META_KEY)
+    by_person = {k: v for k, v in (kept or {}).items() if isinstance(v, dict) and v.get("set_by")} if isinstance(kept, dict) else {}
+    chosen = stored_kinds(by_person)
+    now = _distributors_now(db, chosen)
+    return {now[d]: kind for d, kind in chosen.items()}
+
+
 def _keep_kinds(job: ImportJob, kinds: Mapping[int, str], *, by: str | None) -> None:
     meta = dict(job.staged_metadata or {})
     entries = dict(meta.get(META_KEY) or {})
@@ -188,10 +198,11 @@ def _keep_kinds(job: ImportJob, kinds: Mapping[int, str], *, by: str | None) -> 
 
 def keep_suggested_kinds(db: Session, job: ImportJob) -> dict[int, str]:
     """The kinds this job is loaded with: what a person chose, else what its content says. Kept on the job."""
-    chosen = kinds_of(db, job)
+    chosen = _chosen_kinds(db, job)
+    kept = kinds_of(db, job)
     found = distributors_in_file(db, job)
     missing = {d: f.suggested for d, f in found.items() if d not in chosen}
-    if missing:
+    if any(kept.get(d) != kind for d, kind in missing.items()):
         _keep_kinds(job, missing, by=None)
         db.add(job)
     return {d: chosen.get(d) or missing[d] for d in found}
@@ -267,20 +278,24 @@ def _plan(
     rank_of = {j: RANK[k] for j, k in jobs}
     cover: list[tuple[int, int, date, date, int, int, int]] = []
     if covering:
-        parts: dict[int, list[Any]] = defaultdict(list)
+        # Each file of an upload covers its own days and products: a gap between two files is not covered.
+        # A row that is left out never counts, so it covers nothing.
+        parts: dict[tuple[int, str | None], list[Any]] = defaultdict(list)
         for row in db.execute(
             text(
                 f"""
-                SELECT l.import_job_id, l.resolved_product_id, min(l.transaction_date), max(l.transaction_date), min(l.id)
+                SELECT l.import_job_id, l.resolved_product_id, min(l.transaction_date), max(l.transaction_date), min(l.id),
+                       l.raw_row_payload ->> '{SOURCE_FILE_KEY}'
                 FROM import_distributor_si_staging_line l JOIN import_job j ON j.id = l.import_job_id
                 WHERE l.import_job_id = ANY(:jobs) AND l.resolved_distributor_id = ANY(:dists) AND {_SALE_LINE}
-                GROUP BY 1, 2
+                  AND NOT (l.resolution_status = 'staged_only' AND l.resolved_customer_id IS NULL)
+                GROUP BY 1, 2, 6
                 """
             ),
             {"jobs": list(covering), "dists": ids, "reporting_tz": reporting_timezone(tenant_id)},
         ).all():
-            parts[int(row[0])].append(row)
-        for job_id, rows in parts.items():
+            parts[(int(row[0]), row[5])].append(row)
+        for (job_id, _file), rows in parts.items():
             first, last = min(r[2] for r in rows), max(r[3] for r in rows)
             cover += [
                 (job_id, rank_of[job_id], first, last, int(r[1]), int(r[4]), covering[job_id])
@@ -618,6 +633,7 @@ def job_file_kinds(db: Session, job: ImportJob) -> dict[str, Any]:
     took = _moved_by_file(db, int(job.id), mine="superseded_by_import_job_id", other="previous_import_job_id")
     names = _names(db, found)
     loaded = is_stored(job)
+    two_kinds = _with_files_of_two_kinds(db, job)
     return {
         "job_id": int(job.id),
         "loaded": loaded,
@@ -637,12 +653,32 @@ def job_file_kinds(db: Session, job: ImportJob) -> dict[str, Any]:
                 "last_date": f.last.isoformat(),
                 "open_customer_rows": f.open_customer_rows,
                 "open_customer_units": f.open_customer_units,
+                "files_of_two_kinds": d in two_kinds,
                 "gave_way_to": gave.get(d, []),
                 "took_over_from": took.get(d, []),
             }
             for d, f in sorted(found.items(), key=lambda kv: (names.get(kv[0]) or "", kv[0]))
         ],
     }
+
+
+def _with_files_of_two_kinds(db: Session, job: ImportJob) -> set[int]:
+    """Distributors of which this upload holds one file with invoice numbers and one without. They share one
+    kind, so a sale that is in both would count twice; the files have to be loaded apart."""
+    rows = db.execute(
+        text(
+            f"""
+            SELECT l.resolved_distributor_id, l.raw_row_payload ->> '{SOURCE_FILE_KEY}', 2 * count({_INVOICE}) >= count(*)
+            FROM import_distributor_si_staging_line l JOIN import_job j ON j.id = l.import_job_id
+            WHERE l.import_job_id = :job AND {_SALE_LINE} GROUP BY 1, 2
+            """
+        ),
+        {"job": int(job.id), "reporting_tz": reporting_timezone(_tenant(job))},
+    ).all()
+    seen: dict[int, set[bool]] = defaultdict(set)
+    for dist, _file, with_invoices in rows:
+        seen[int(dist)].add(bool(with_invoices))
+    return {d for d, kinds in seen.items() if len(kinds) > 1}
 
 
 def _wanted(db: Session, job: ImportJob, found: Mapping[int, DistributorInFile], kinds: Mapping[int, str]) -> dict[int, str]:

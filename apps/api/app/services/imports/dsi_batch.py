@@ -266,6 +266,11 @@ def set_dsi_file_exclusions_sync(
     job = db.get(ImportJob, job_id)
     if job is None or job.template_slug != "distributor_inventory":
         raise ValueError("DSI file exclusions require a distributor_inventory job")
+    from app.services.imports.dsi_own_file_rule import is_stored
+
+    if is_stored(job):
+        # Its figures would stay while its rows, and with them the days and products it covers, go.
+        raise ValueError("This import is loaded already. Delete it and load the file again without the files you want to leave out.")
 
     cleaned = sorted({str(x).strip() for x in excluded_filenames if str(x).strip()})
     sm = dict(job.staged_metadata or {})

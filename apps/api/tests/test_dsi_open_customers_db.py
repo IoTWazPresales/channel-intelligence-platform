@@ -155,6 +155,7 @@ def test_a_guessed_customer_is_open_at_validation_as_at_the_load(w: World, monke
     question = w.db.scalars(select(ImportEntityMappingCandidate).where(ImportEntityMappingCandidate.import_job_id == job.id)).one()
     assert question.status == "needs_review"
     assert question.context["guessed_customer_id"] == w.customers[5]
+    assert question.context["guessed_customer_name"] == "OFR C5"
     import json
 
     summary = json.loads(w.db.scalar(select(ImportRowResult.message).where(

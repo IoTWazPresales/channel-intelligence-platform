@@ -2,7 +2,7 @@
 
     python -m scripts.correct_own_file_counting                       preview, reads only
     python -m scripts.correct_own_file_counting --apply cip           does it; the name must be the database it is connected to
-    python -m scripts.correct_own_file_counting --recompute 21 29     works out again what is derived from sales
+    python -m scripts.correct_own_file_counting --recompute cip 21 29 works out again what is derived from sales
 
 ``--kind JOB:DISTRIBUTOR:KIND`` sets a kind other than the suggested one (own, combined,
 own_without_customer_names). Make a backup first; the old figures are also kept in the steward audit.
@@ -64,10 +64,12 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--tenant", default="default")
     p.add_argument("--apply", metavar="DATABASE")
-    p.add_argument("--recompute", nargs="+", type=int, metavar="DISTRIBUTOR")
+    p.add_argument("--recompute", nargs="+", metavar=("DATABASE", "DISTRIBUTOR"))
     p.add_argument("--kind", action="append", default=[], metavar="JOB:DISTRIBUTOR:KIND")
     p.add_argument("--without-stock", action="store_true", help="leave stored stock figures as they are")
     args = p.parse_args()
+    if args.apply and args.recompute:
+        p.error("--apply and --recompute are two steps")
     from app.services.imports import dsi_own_file_correction as fix
     from app.services.imports.dsi_own_file_rule import RANK
 
@@ -82,17 +84,18 @@ def main() -> None:
     with Session(_engine(read_only=not (args.apply or args.recompute))) as db:
         name, read_only = db.execute(text("SELECT current_database(), current_setting('transaction_read_only')")).one()
         print(f"database: {name}   read only: {read_only}   {time.strftime('%Y-%m-%d %H:%M')}", flush=True)
+        target = args.apply or (args.recompute[0] if args.recompute else None)
+        if target and target != name:
+            sys.exit(f"Connected to {name}, not to {target}. Nothing was changed.")
         if args.recompute:
             from app.services.imports.dsi_follow_up import recompute_distributor
 
-            for dist in args.recompute:
+            for dist in map(int, args.recompute[1:]):
                 t = time.monotonic()
                 recompute_distributor(db, dist, tenant_id=args.tenant, every_period=True)
                 db.commit()
                 print(f"distributor {dist}: worked out again in {time.monotonic() - t:.1f} s", flush=True)
             return
-        if args.apply and args.apply != name:
-            sys.exit(f"Connected to {name}, not to {args.apply}. Nothing was changed.")
         if not args.apply:
             jobs = fix.loaded_files(db, args.tenant)
             todo = fix.kinds_to_set(db, jobs, chosen)
@@ -110,7 +113,7 @@ def main() -> None:
         )
         db.commit()
         print(f"kinds set on {len(out['kinds'])} files, {len(out['changed'])} figures with repeated rows corrected, {time.monotonic() - started:.1f} s")
-        print("Now work out again what is derived:  --recompute " + " ".join(map(str, out["distributor_ids"])))
+        print(f"Now work out again what is derived:  --recompute {name} " + " ".join(map(str, out["distributor_ids"])))
 
 
 if __name__ == "__main__":

@@ -37,6 +37,7 @@ type DistributorFileKind = {
   last_date: string;
   open_customer_rows: number;
   open_customer_units: number;
+  files_of_two_kinds: boolean;
   gave_way_to: MovedRows[];
   took_over_from: MovedRows[];
 };
@@ -92,8 +93,12 @@ export function DsiFileKinds({ importJobId, disabled = false }: { importJobId: n
   const { data, error } = useQuery({
     queryKey: key,
     queryFn: ({ signal }) => apiGet<FileKinds>(`${root}/file-kinds`, { signal }),
+    // An apply in the worker or a matched customer changes this while the page is open.
+    staleTime: 0,
+    refetchInterval: 15_000,
   });
-  const kinds = Object.entries(draft).map(([d, kind]) => ({ distributor_id: Number(d), kind }));
+  const asList = (by: Record<number, string>) => Object.entries(by).map(([d, kind]) => ({ distributor_id: Number(d), kind }));
+  const kinds = asList(draft);
   const changed = kinds.length > 0;
   const preview = useQuery({
     queryKey: [...key, 'preview', draft],
@@ -101,7 +106,7 @@ export function DsiFileKinds({ importJobId, disabled = false }: { importJobId: n
     enabled: Boolean(data?.distributors.length) && (changed || !data?.loaded),
   });
   const save = useMutation({
-    mutationFn: () => apiPut<FileKinds>(`${root}/file-kinds`, { kinds }),
+    mutationFn: (by: Record<number, string>) => apiPut<FileKinds>(`${root}/file-kinds`, { kinds: asList(by) }),
     onSuccess: (next) => {
       qc.setQueryData(key, next);
       setDraft({});
@@ -136,6 +141,13 @@ export function DsiFileKinds({ importJobId, disabled = false }: { importJobId: n
           {data.loaded ? 'are not in the figures yet' : 'will not be loaded yet'}. The other rows{' '}
           {data.loaded ? 'are loaded' : 'can be applied now'}. Once you match a customer, its rows are added.
           {addRows.isSuccess ? ' Adding the rows that are matched by now; this can take a few minutes.' : ''}
+        </Alert>
+      ) : null}
+      {data.distributors.some((d) => d.files_of_two_kinds) ? (
+        <Alert severity="error" data-testid="dsi-files-of-two-kinds">
+          This upload holds a file with invoice numbers and a file without them for{' '}
+          {data.distributors.filter((d) => d.files_of_two_kinds).map((d) => d.distributor_name ?? 'a distributor').join(', ')}. A sale that is in
+          both would count twice. Load these files as separate imports.
         </Alert>
       ) : null}
       {addRows.isError ? <Alert severity="error">{safeDisplayError(addRows.error)}</Alert> : null}
@@ -177,6 +189,8 @@ export function DsiFileKinds({ importJobId, disabled = false }: { importJobId: n
                           if (e.target.value === d.kind) delete next[d.distributor_id];
                           else next[d.distributor_id] = e.target.value;
                           setDraft(next);
+                          // Nothing is stored yet, so the choice is kept at once and "Apply" uses it.
+                          if (!data.loaded && next[d.distributor_id]) save.mutate({ [d.distributor_id]: e.target.value });
                         }}
                         slotProps={{ htmlInput: { 'aria-label': `Kind of file for ${d.distributor_name ?? 'this distributor'}` } }}
                         helperText={
@@ -231,13 +245,13 @@ export function DsiFileKinds({ importJobId, disabled = false }: { importJobId: n
           <Alert severity="info" sx={{ mt: 1 }}>No figures change.</Alert>
         ) : null}
         {save.isError ? <Alert severity="error" sx={{ mt: 1 }}>{safeDisplayError(save.error)}</Alert> : null}
-        {changed ? (
+        {changed && data.loaded ? (
           <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
             <Button
               variant="contained"
               size="small"
               disabled={disabled || save.isPending || !preview.isSuccess}
-              onClick={() => save.mutate()}
+              onClick={() => save.mutate(draft)}
             >
               Save
             </Button>

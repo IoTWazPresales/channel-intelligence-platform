@@ -258,10 +258,20 @@ def stock_on_hand(lines: Iterable[Any]) -> float:
 
     Different lines add up: one product can be in the file under two names. A line identical in every
     source column counts once. On a sale line the stock is a note beside the sale, repeated on every
-    sale of the product: it is used once per product name, and only when no line gives the stock itself.
+    sale of the product: it is used once per product name (the last one), and only when no line gives the
+    stock itself. Two files of one upload are two reports of the same stock: the later one counts.
     """
-    lines = list(lines)
+    lines = sorted(lines, key=lambda ln: int(ln.id or 0))
+    if not lines:
+        return 0.0
+    last = _source_file(lines[-1])
+    lines = [ln for ln in lines if _source_file(ln) == last]
     own = {source_identity(ln): float(ln.stock_on_hand) for ln in lines if not float(ln.quantity_sold or 0)}
     if own:
         return sum(own.values())
-    return sum(float(soh) for _name, soh in {(ln.raw_product_token, ln.stock_on_hand) for ln in lines})
+    return sum({ln.raw_product_token: float(ln.stock_on_hand) for ln in lines}.values())
+
+
+def _source_file(line: Any) -> Any:
+    payload = line.raw_row_payload
+    return payload.get(SOURCE_FILE_KEY) if isinstance(payload, dict) else None

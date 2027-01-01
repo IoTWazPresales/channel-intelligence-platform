@@ -752,6 +752,12 @@ export function DsiMappingStewardPanel({
           </Typography>
         </Alert>
       ) : null}
+      {typeof ctx?.guessed_customer_name === 'string' && !isTerminal ? (
+        <Alert severity="info" variant="outlined" data-testid="dsi-guessed-customer">
+          {ctx.guessed_customer_by === 'ai_guess' ? 'An AI answer' : 'Earlier weekly files'} suggested{' '}
+          <strong>{ctx.guessed_customer_name}</strong>. This is a guess: its rows wait until you choose the customer.
+        </Alert>
+      ) : null}
       {histRes ? (
         <Alert severity="warning" variant="outlined" data-testid="dsi-historical-resolution">
           <Typography variant="body2">

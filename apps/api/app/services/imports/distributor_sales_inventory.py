@@ -2999,6 +2999,7 @@ def process_distributor_sales_inventory(
         if etype == "customer_dealer_token" and not alias_scope_conflict and nkey_clean in guessed_customers:
             # Kept beside the question: a suggestion on the question itself would count as an answer for its siblings.
             ctx["guessed_customer_id"], ctx["guessed_customer_by"] = guessed_customers[nkey_clean]
+            ctx["guessed_customer_name"] = db.scalar(select(DimCustomer.name).where(DimCustomer.id == ctx["guessed_customer_id"]))
         pres = preserved_candidate_steward.get((etype, nkey_clean[:512]))
         if alias_scope_conflict:
             pres = None

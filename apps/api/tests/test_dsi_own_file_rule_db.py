@@ -447,3 +447,92 @@ def test_filling_a_product_later_follows_the_rule_and_can_be_undone(w: World) ->
     base.undo(w.db, done["fill_id"], tenant_id=w.tenant, user=None)
     assert w.state() == before
     assert c.id
+
+
+# ---------------------------------------------------------------------- found by the independent review
+
+
+def _in(lines: list[dict], name: str) -> list[dict]:
+    return [{**ln, "raw_row_payload": {**ln["raw_row_payload"], "_dsi_source_file": name}} for ln in lines]
+
+
+def test_a_gap_between_two_own_files_of_one_upload_is_not_covered(w: World) -> None:
+    w.load([w.sale(0, 2, 1), w.sale(0, 40, 5), w.sale(0, 70, 1)])
+    w.load(_in([w.sale(0, 0, 1, "A"), w.sale(0, 10, 1, "B")], "january.xlsx") + _in([w.sale(0, 60, 1, "C"), w.sale(0, 80, 1, "D")], "march.xlsx"))
+    assert (w.units(), w.kept()) == (4.0 + 5.0, 2.0)
+
+
+def test_rows_of_an_own_file_that_are_left_out_do_not_push_out_combined_rows(w: World) -> None:
+    left_out = {"resolution_status": "staged_only", "resolved_customer_id": None}
+    w.load([w.sale(0, 2, 7), w.sale(1, 2, 3), w.sale(1, 30, 4)])
+    w.load([w.sale(1, 1, 3, "A"), w.sale(1, 3, 1, "B"),
+            {**w.sale(0, 2, 7, "C"), **left_out}, {**w.sale(1, 40, 1, "D"), **left_out}])
+    assert (w.units(product=0), w.units(product=1), w.kept()) == (7.0, 4.0 + 4.0, 3.0)
+
+
+def test_a_suggested_kind_follows_the_content_and_a_chosen_kind_stays(w: World) -> None:
+    from app.services.imports import dsi_own_file_rule as rule
+
+    job = w.load([w.sale(0, 1, 2)])
+    assert rule.kinds_of(w.db, job) == {w.dist[0]: rule.COMBINED}
+    w.db.execute(text("UPDATE import_distributor_si_staging_line SET resolved_customer_id = :c WHERE import_job_id = :j"), {"c": w.open_channel(), "j": job.id})
+    w.db.expire_all()
+    rule.keep_suggested_kinds(w.db, job)
+    assert rule.kinds_of(w.db, job) == {w.dist[0]: rule.NO_CUSTOMER_NAMES}
+    rule.set_kinds(w.db, job, {w.dist[0]: rule.OWN}, user="someone")
+    rule.keep_suggested_kinds(w.db, job)
+    assert rule.kinds_of(w.db, job) == {w.dist[0]: rule.OWN}
+
+
+def test_merging_two_distributors_applies_the_rule(w: World, monkeypatch) -> None:
+    from app.services import distributor_full_merge as merge
+    from app.services.imports import dsi_follow_up
+
+    started: list = []
+    monkeypatch.setattr(dsi_follow_up, "recompute_after_change", lambda ids, *, tenant_id: started.append((set(ids), tenant_id)))
+    monkeypatch.setattr(merge, "preview_distributor_full_merge", lambda *_a, **_k: {
+        "survivor_id": w.dist[0], "loser_ids": [w.dist[1]], "loser_plans": []})
+
+    def repoint(db, *, loser_id, keeper_id, **_k):
+        for table, col in (("fact_sales_sellout", "distributor_id"), ("fact_returns", "distributor_id"),
+                           ("import_distributor_si_staging_line", "resolved_distributor_id")):
+            db.execute(text(f"UPDATE {table} SET {col} = :k WHERE {col} = :l"), {"k": keeper_id, "l": loser_id})
+        return {}
+
+    monkeypatch.setattr(merge, "repoint_distributor_footprint_full", repoint)
+    w.load([w.sale(0, 0, 4, "A"), w.sale(0, 5, 2, "B")])
+    w.load([w.sale(0, 2, 6, dist=1)])
+    assert w.units() + w.units(dist=1) == 12.0
+    merge.confirm_distributor_full_merge_sync(w.db, similarity_key="k", survivor_id=w.dist[0], audit_note="same company")
+    assert (w.units(), w.kept()) == (6.0, 6.0)
+    assert started == [({w.dist[0]}, w.tenant)]
+
+
+def test_files_cannot_be_left_out_of_a_loaded_import(w: World) -> None:
+    from app.services.imports.dsi_batch import set_dsi_file_exclusions_sync
+
+    job = w.load([w.sale(0, 0, 4, "A")])
+    with pytest.raises(ValueError, match="loaded already"):
+        set_dsi_file_exclusions_sync(w.db, int(job.id), excluded_filenames=["a.xlsx"])
+    assert w.db.scalar(select(func.count()).select_from(Line).where(Line.import_job_id == job.id)) == 1
+
+
+def test_an_upload_with_two_kinds_of_file_for_one_distributor_is_pointed_out(w: World) -> None:
+    from app.services.imports.dsi_own_file_rule import job_file_kinds
+
+    job = w.job(_in([w.sale(0, 0, 4, "A")], "own.xlsx") + _in([w.sale(0, 0, 4), w.sale(1, 0, 1, dist=1)], "all.xlsx"))
+    assert {d["distributor_id"]: d["files_of_two_kinds"] for d in job_file_kinds(w.db, job)["distributors"]} == {w.dist[0]: True, w.dist[1]: False}
+
+
+def test_stock_of_two_files_in_one_upload_and_stock_beside_sales_do_not_add_up() -> None:
+    from types import SimpleNamespace
+
+    from app.services.imports.dsi_line_supersede import stock_on_hand
+
+    def line(i: int, soh: float, file: str | None = None, sold: float = 0, token: str = "P"):
+        return SimpleNamespace(id=i, stock_on_hand=soh, quantity_sold=sold, raw_product_token=token,
+                               raw_row_payload={"n": i, **({"_dsi_source_file": file} if file else {})}, mapped_canonical={})
+
+    assert stock_on_hand([line(1, 10, "a"), line(2, 4, "b"), line(3, 5, "b")]) == 9.0
+    assert stock_on_hand([line(1, 10, sold=1), line(2, 8, sold=1)]) == 8.0
+    assert stock_on_hand([line(1, 10, sold=1), line(2, 8, sold=1, token="Q")]) == 18.0

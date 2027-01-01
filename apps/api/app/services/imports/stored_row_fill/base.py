@@ -416,7 +416,7 @@ def fill(
         },
         db=db,
     )
-    return {"fill_id": int(event.id), **summary}
+    return {"fill_id": int(event.id), **summary, "distributor_ids": sorted(accounts)}
 
 
 def undo(db: Session, fill_id: int, *, tenant_id: str, user: dict[str, Any] | None) -> dict[str, Any]:
@@ -479,7 +479,7 @@ def undo(db: Session, fill_id: int, *, tenant_id: str, user: dict[str, Any] | No
         payload={"summary": summary},
         db=db,
     )
-    return {"fill_id": int(fill_id), **summary}
+    return {"fill_id": int(fill_id), **summary, "distributor_ids": sorted(accounts)}
 
 
 def _put_back(db: Session, image: dict[str, Any]) -> None:

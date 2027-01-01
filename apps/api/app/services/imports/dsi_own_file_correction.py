@@ -259,7 +259,9 @@ def correct(
             if n != 1:
                 raise RuntimeError(f"{row['table']} {row['id']}: {n} rows changed")
             changed.append({"job_id": int(job.id), **row})
-        rule._keep_kinds(job, setting[int(job.id)], by=by)
+        picked = (chosen or {}).get(int(job.id), {})
+        rule._keep_kinds(job, {d: k for d, k in setting[int(job.id)].items() if d not in picked}, by=None)
+        rule._keep_kinds(job, {d: k for d, k in setting[int(job.id)].items() if d in picked}, by=by)
         db.add(job)
     db.flush()
     moved = rule.settle(db, distributors, tenant_id=tenant_id)
