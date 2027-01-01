@@ -44,6 +44,8 @@ BATCH_TASK_NAMES: frozenset[str] = frozenset(
         "imports.dsi_velocity_compute",
         "imports.woc_observation_reconstruct",
         "imports.dsi_forecasting",
+        "imports.dsi_recompute_distributors",
+        "imports.dsi_open_rows",
         "imports.reap_stale_running_jobs",
         "imports.flush_deferred_dsi_post_validate_auto_apply",
         "commercial_planner.parse_lineup_case",

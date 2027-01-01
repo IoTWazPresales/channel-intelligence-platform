@@ -57,6 +57,22 @@ def load_banner_grid(filename: str, raw_bytes: bytes, *, header_row: int = 19) -
         return None
 
 
+#: Headings of the two banner values themselves; the other headings come from the column mapping.
+_BANNER_HEADINGS = {
+    "company", "company name", "distributor", "distributor name", "application date", "as of", "as of date", "as-of date",
+    "snapshot date", "inventory date", "week",
+}
+
+
+def _is_column_heading(text: str) -> bool:
+    """True for a heading of the table itself: what follows "Distributor" there is the next heading, not a name."""
+    from app.services.imports.dsi_mapping_workflow import default_field_mapping, merge_dsi_template_aliases_from_code
+
+    if text.strip().lower() in _BANNER_HEADINGS:
+        return True
+    return bool(default_field_mapping([text], merge_dsi_template_aliases_from_code({})))
+
+
 def sniff_banner_label_value(grid: pd.DataFrame | None, label_hints: tuple[str, ...]) -> str | None:
     """Find label/value pairs above the data table (Company Name, Application Date, …)."""
     if grid is None or grid.empty:
@@ -71,7 +87,7 @@ def sniff_banner_label_value(grid: pd.DataFrame | None, label_hints: tuple[str, 
         if any(h == label or label.startswith(h) for h in hints):
             if len(non_empty) >= 2:
                 token = non_empty[1]
-                if token and token.lower() not in hints:
+                if token and token.lower() not in hints and not _is_column_heading(token):
                     return token
         for cell in non_empty:
             low = cell.lower()

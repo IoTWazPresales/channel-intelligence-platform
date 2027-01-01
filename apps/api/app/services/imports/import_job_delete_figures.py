@@ -46,7 +46,7 @@ from sqlalchemy.orm import Session
 from app.services.imports.customer_sell_through_supersede import FIGURES as ST_FIGURES
 from app.services.imports.customer_sell_through_supersede import figure_jobs
 from app.services.imports.dsi_line_supersede import FIGURES as LINE_FIGURES
-from app.services.imports.dsi_line_supersede import RETURNS, SELLOUT, RepeatedLines, changed_figures
+from app.services.imports.dsi_line_supersede import RETURNS, SELLOUT, RepeatedLines, _IDENTITY_COLUMNS, changed_figures, stock_on_hand
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +108,9 @@ class JobDataRemoval:
         # tenant -> customer -> products whose stock positions need a recompute
         self.customers: dict[str, dict[int, set[int]]] = defaultdict(lambda: defaultdict(set))
         self.distributors: dict[int, str] = {}
+        self._rank_of: dict[int, dict[int, int]] = {}
+        #: Distributors for which rows of other files count again, or stopped counting.
+        self._other_rows_count: set[int] = set()
 
     # ------------------------------------------------------------------ helpers
     def _order(self, job_ids: Iterable[int | None]) -> None:
@@ -140,9 +143,11 @@ class JobDataRemoval:
             return self.summary
         if _table_exists(self.db, "fact_customer_sellthrough"):
             self._sellthrough()
+        self._before_distributor_lines()
         for table in (SELLOUT, RETURNS):
             if _table_exists(self.db, table):
                 self._distributor_lines(table)
+        self._settle_distributor_lines()
         if _table_exists(self.db, "fact_inventory_distributor"):
             self._inventory()
         if _table_exists(self.db, "fact_inbound_shipment"):
@@ -605,7 +610,8 @@ class JobDataRemoval:
                     text(
                         """
                         SELECT * FROM fact_distributor_line_superseded
-                        WHERE fact_table = :t AND (superseded_by_import_job_id = ANY(:d) OR previous_import_job_id = ANY(:d))
+                        WHERE fact_table = :t AND (previous_import_job_id = ANY(:d)
+                            OR (superseded_by_import_job_id = ANY(:d) AND NOT jsonb_exists(figures, 'reason')))
                         ORDER BY id
                         """
                     ),
@@ -616,12 +622,14 @@ class JobDataRemoval:
             else []
         )
         by_record: dict[tuple[str, int], list[dict[str, Any]]] = defaultdict(list)
-        for rec in records:
+        # A whole row of a deleted job that gave way to another file goes with the job.
+        figures_of = [rec for rec in records if "reason" not in (rec["figures"] or {})]
+        for rec in figures_of:
             by_record[(rec["source_key"], int(rec["superseded_by_import_job_id"]))].append(rec)
         # Lines kept by a load that stays: they need the rows' identity for the staging search too.
         kept_keys = {
             rec["source_key"]
-            for rec in records
+            for rec in figures_of
             if int(rec["superseded_by_import_job_id"]) not in self.d and rec["source_key"] not in rows
         }
         kept_rows = (
@@ -657,7 +665,9 @@ class JobDataRemoval:
                         return None
                     holder, line_id = int(prev), rec.get("previous_staging_line_id")
                     continue
-                prev = self._latest_before(staged.get(key, {}).keys(), holder)
+                prev = self._latest_before(
+                    self._same_kind(staged.get(key, {}).keys(), holder, state.get("distributor_id")), holder
+                )
                 if prev is None:
                     return None
                 figs, line_id = self._figures_from_lines(table, key, staged[key][prev])
@@ -688,7 +698,7 @@ class JobDataRemoval:
             self.summary.add(owner, f"{table}_rows_restored")
 
         # A load that stays replaced a deleted job's figures: its record now points past that job.
-        for rec in records:
+        for rec in figures_of:
             by = int(rec["superseded_by_import_job_id"])
             prev = rec.get("previous_import_job_id")
             if by in self.d or prev is None or int(prev) not in self.d:
@@ -757,6 +767,74 @@ class JobDataRemoval:
                 owner = by if by in self.d else (int(prev) if prev is not None and int(prev) in self.d else None)
                 self.summary.add(owner, "superseded_records_removed")
 
+    # ------------------------------------------------------------------ one sale in two files counts once
+    def _before_distributor_lines(self) -> None:
+        """Rows of these jobs that do not count now are put back first, so they are removed like the others."""
+        from app.services.imports.dsi_own_file_rule import bring_back_for_delete, lock_distributors
+
+        self._rule: dict[str, set[int]] = defaultdict(set)
+        self._gave_way: list[tuple[int, str, int]] = []
+        if not _table_exists(self.db, "fact_distributor_line_superseded"):
+            return
+        for tenant, dist in self.db.execute(
+            text(
+                """
+                SELECT DISTINCT j.tenant_id, l.resolved_distributor_id FROM import_distributor_si_staging_line l
+                JOIN import_job j ON j.id = l.import_job_id
+                WHERE l.import_job_id = ANY(:d) AND l.resolved_distributor_id IS NOT NULL
+                """
+            ),
+            {"d": self.d_list},
+        ).all():
+            self._rule[str(tenant or "default")].add(int(dist))
+        lock_distributors(self.db, {d for dists in self._rule.values() for d in dists})
+        self._gave_way = [
+            (int(j), str(t), int(f))
+            for j, t, f in self.db.execute(
+                text(
+                    """
+                    SELECT superseded_by_import_job_id, fact_table, fact_id FROM fact_distributor_line_superseded
+                    WHERE superseded_by_import_job_id = ANY(:d) AND NOT coalesce(previous_import_job_id = ANY(:d), false)
+                      AND jsonb_exists(figures, 'reason')
+                    """
+                ),
+                {"d": self.d_list},
+            ).all()
+        ]
+        bring_back_for_delete(self.db, self.d_list)
+
+    def _settle_distributor_lines(self) -> None:
+        from app.services.imports.dsi_own_file_rule import settle
+
+        for tenant, dists in self._rule.items():
+            for dist in settle(self.db, dists, tenant_id=tenant, without=self.d_list):
+                self.distributors.setdefault(dist, tenant)
+                self._other_rows_count.add(dist)
+        for table in (SELLOUT, RETURNS):
+            by_fact = {fact: job for job, name, fact in self._gave_way if name == table}
+            if by_fact:
+                for (fact,) in self.db.execute(
+                    text(f"SELECT id FROM {table} WHERE id = ANY(:ids)"), {"ids": sorted(by_fact)}
+                ).all():
+                    self.summary.add(by_fact[int(fact)], f"{table}_rows_counting_again")
+
+    def _same_kind(self, jobs: Iterable[int], holder: int, distributor_id: Any) -> set[int]:
+        """The jobs whose file has the kind of ``holder``'s: a file of another kind never gives a row its figures."""
+        from app.services.imports.dsi_own_file_rule import ranks_of_jobs
+
+        jobs = {int(j) for j in jobs}
+        if not jobs or distributor_id is None:
+            return jobs
+        missing = {j for j in (*jobs, holder) if j not in self._rank_of}
+        if missing:
+            ranks = ranks_of_jobs(self.db, missing)
+            self._rank_of.update({j: {} for j in missing})
+            for (job, dist), rank in ranks.items():
+                self._rank_of[job][dist] = rank
+        dist = int(distributor_id)
+        mine = self._rank_of[holder].get(dist)
+        return {j for j in jobs if mine is None or self._rank_of[j].get(dist, mine) == mine}
+
     def _touch_distributor(self, row: dict[str, Any]) -> None:
         if row.get("distributor_id") is not None:
             self.distributors.setdefault(int(row["distributor_id"]), str(row.get("tenant_id") or "default"))
@@ -772,11 +850,11 @@ class JobDataRemoval:
         ]
         if not rows:
             return
-        by_row: dict[int, dict[int, tuple[int, float]]] = defaultdict(dict)
-        for row_id, job_id, line_id, soh in db.execute(
+        by_row: dict[int, dict[int, list[Any]]] = defaultdict(lambda: defaultdict(list))
+        for line in db.execute(
             text(
-                """
-                SELECT fact_inventory_row_id, import_job_id, id, stock_on_hand
+                f"""
+                SELECT fact_inventory_row_id, import_job_id, raw_row_payload, {", ".join(_IDENTITY_COLUMNS)}
                 FROM import_distributor_si_staging_line
                 WHERE fact_inventory_row_id = ANY(:rows) AND NOT (import_job_id = ANY(:d)) AND stock_on_hand IS NOT NULL
                 ORDER BY source_row_number
@@ -784,7 +862,7 @@ class JobDataRemoval:
             ),
             {"rows": [int(r["id"]) for r in rows], "d": self.d_list},
         ).all():
-            by_row[int(row_id)][int(job_id)] = (int(line_id), float(soh))  # last line of the load wins
+            by_row[int(line.fact_inventory_row_id)][int(line.import_job_id)].append(line)
         for row in rows:
             owner = int(row["source_import_job_id"])
             self._touch_distributor(row)
@@ -793,7 +871,7 @@ class JobDataRemoval:
                 db.execute(text("DELETE FROM fact_inventory_distributor WHERE id = :id"), {"id": int(row["id"])})
                 self.summary.add(owner, "fact_inventory_distributor_rows_removed")
                 continue
-            _line, soh = by_row[int(row["id"])][prev]
+            soh = stock_on_hand(by_row[int(row["id"])][prev])
             db.execute(
                 text(
                     """
@@ -941,57 +1019,12 @@ class JobDataRemoval:
             self.summary.totals[f"{table}_rows_removed"] += n
         if not self.distributors:
             return
-        from app.services.demand_forecast.velocity_compute import generate_velocity_demand_forecasts
-        from app.services.imports.dsi_forecasting import generate_distributor_forecasts
-        from app.services.imports.dsi_soh_reconciliation import reconcile_distributor_soh
-        from app.services.imports.dsi_velocity_intelligence import compute_distributor_velocity
-        from app.services.imports.woc_observation import reconstruct_woc_observations
+        from app.services.imports.dsi_follow_up import recompute_distributor
 
         for dist, tenant in sorted(self.distributors.items()):
-            stamp = db.scalar(
-                text(
-                    """
-                    SELECT max(j) FROM (
-                        SELECT max(source_import_job_id) AS j FROM fact_sales_sellout WHERE distributor_id = :dist
-                        UNION ALL SELECT max(source_import_job_id) FROM fact_inventory_distributor WHERE distributor_id = :dist
-                        UNION ALL SELECT max(import_job_id) FROM fact_returns WHERE distributor_id = :dist
-                    ) s
-                    """
-                ),
-                {"dist": dist},
+            self.summary.totals.update(
+                recompute_distributor(db, dist, tenant_id=tenant, every_period=dist in self._other_rows_count)
             )
-            if stamp is None:
-                # Nothing left to derive from: what was derived for this distributor goes too.
-                for table in ("fact_customer_velocity", "fact_dsi_forecast", "fact_inventory_reconciliation"):
-                    if _table_exists(db, table):
-                        n = int(db.execute(text(f"DELETE FROM {table} WHERE distributor_id = :dist"), {"dist": dist}).rowcount or 0)
-                        self.summary.totals[f"{table}_rows_removed"] += n
-                self.summary.totals["distributors_recomputed"] += 1
-                continue
-            if _table_exists(db, "fact_customer_velocity"):
-                db.execute(
-                    text(
-                        """
-                        DELETE FROM fact_customer_velocity v WHERE v.distributor_id = :dist AND NOT EXISTS (
-                            SELECT 1 FROM fact_sales_sellout s WHERE s.distributor_id = v.distributor_id
-                              AND s.product_id = v.product_id AND s.customer_id = v.customer_id)
-                        """
-                    ),
-                    {"dist": dist},
-                )
-            compute_distributor_velocity(db, dist, int(stamp))
-            generate_distributor_forecasts(db, dist, int(stamp))
-            generate_velocity_demand_forecasts(db, distributor_id=dist)
-            period_end = db.scalar(
-                text("SELECT max(as_of_date) FROM fact_inventory_distributor WHERE distributor_id = :dist"), {"dist": dist}
-            )
-            if period_end is not None and _table_exists(db, "fact_inventory_reconciliation"):
-                reconcile_distributor_soh(db, distributor_id=dist, period_end_date=period_end, import_job_id=int(stamp))
-            # The reconstruct sets a statement timeout for the rest of the transaction; put ours back.
-            timeout = db.scalar(text("SHOW statement_timeout"))
-            reconstruct_woc_observations(db, tenant_id=tenant, distributor_id=dist)
-            db.execute(text("SELECT set_config('statement_timeout', :t, true)"), {"t": str(timeout)})
-            self.summary.totals["distributors_recomputed"] += 1
 
     def _stock_positions(self) -> None:
         from app.services.channel_intelligence.customer_stock_gap import recompute_customer_stock_positions

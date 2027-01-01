@@ -560,6 +560,7 @@ def dsi_bulk_provisional_customers_task(self, job_id: int, payload: dict) -> dic
     """Batch provisional customer creates for DSI bulk steward (single commit, one replan on client)."""
     from app.db.session_sync import SessionLocal
     from app.services.imports.dsi_bulk_provisional_customers_sync import run_dsi_bulk_provisional_customers_sync
+    from app.services.imports.dsi_follow_up import after_customer_match
 
     def _on_progress(current: int, total: int) -> None:
         try:
@@ -588,6 +589,7 @@ def dsi_bulk_provisional_customers_task(self, job_id: int, payload: dict) -> dic
         with SessionLocal() as flush_db:
             if try_flush_deferred_dsi_post_validate_auto_apply(flush_db, job_id):
                 flush_db.commit()
+        after_customer_match(job_id)
         return result
     except Exception:
         logger.exception("dsi_bulk_provisional_customers failed job_id=%s", job_id)
@@ -598,6 +600,7 @@ def dsi_bulk_provisional_customers_task(self, job_id: int, payload: dict) -> dic
 def dsi_resolution_plan_apply_task(self, job_id: int, payload: dict) -> dict:
     """Apply DSI resolution-plan rows (steward map/provisional/product) with progress updates."""
     from app.services.imports.dsi_post_validate_auto_apply import try_flush_deferred_dsi_post_validate_auto_apply
+    from app.services.imports.dsi_follow_up import after_customer_match
     from app.services.imports.dsi_resolution_plan_apply_sync import run_dsi_resolution_plan_apply_sync
     from app.db.session_sync import SessionLocal
 
@@ -627,6 +630,7 @@ def dsi_resolution_plan_apply_task(self, job_id: int, payload: dict) -> dict:
         with SessionLocal() as db:
             if try_flush_deferred_dsi_post_validate_auto_apply(db, job_id):
                 db.commit()
+        after_customer_match(job_id)
         return result
     except Exception:
         logger.exception("dsi_resolution_plan_apply failed job_id=%s", job_id)
@@ -690,6 +694,22 @@ def dsi_velocity_compute_task(self, job_id: int, payload: dict) -> dict:
     except Exception:
         logger.exception("dsi_velocity_compute failed job_id=%s", job_id)
         raise
+
+
+@celery_app.task(name="imports.dsi_recompute_distributors", bind=True, ack_late=True)
+def dsi_recompute_distributors_task(self, job_id: int, payload: dict) -> dict:
+    """Everything derived from a distributor's sales, after other rows count than before."""
+    from app.services.imports.dsi_follow_up import run_recompute_sync
+
+    return run_recompute_sync(job_id, payload)
+
+
+@celery_app.task(name="imports.dsi_open_rows", bind=True, ack_late=True)
+def dsi_open_rows_task(self, job_id: int, payload: dict) -> dict:
+    """Load the rows of loaded files that waited for their customer."""
+    from app.services.imports.dsi_follow_up import run_open_rows_sync
+
+    return run_open_rows_sync(job_id, payload)
 
 
 @celery_app.task(name="imports.woc_observation_reconstruct", bind=True, ack_late=True)

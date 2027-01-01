@@ -28,6 +28,7 @@ from app.services.imports.dsi_fact_source_keys import (
     dsi_inventory_source_key,
     dsi_return_source_key,
     dsi_sellout_source_key,
+    invoice_no_of_line,
     normalize_dsi_invoice_no,
 )
 from app.models.import_distributor_si import (
@@ -2097,6 +2098,8 @@ def process_distributor_sales_inventory(
 
     _memo_dist: dict[str, tuple[int | None, str | None, list[str]]] = {}
     _ai_asked: set[tuple[Any, ...]] = set()
+    # Customer key as the question is kept -> the customer that is only guessed, and by what.
+    guessed_customers: dict[str, tuple[int, str]] = {}
     _memo_cust: dict[
         tuple[Any, ...],
         tuple[int | None, list[str], dict[str, Any] | None, list[str]],
@@ -2362,9 +2365,11 @@ def process_distributor_sales_inventory(
                         historical_index=weekly_historical_customers or None,
                     )
                     if cust_auto.outcome == "resolved" and cust_auto.entity_id is not None:
-                        rcustomer_id = int(cust_auto.entity_id)
-                        cust_diag.append("customer_resolved_weekly_auto")
-                        diag.append("customer_resolved_weekly_auto")
+                        # A guess, not a match: the load matches on names and aliases only and would
+                        # drop it. The name stays open and the guess is shown with it.
+                        guessed_customers[ckey_probe] = (int(cust_auto.entity_id), "earlier_weekly_files")
+                        cust_diag.append("customer_suggested_by_earlier_files")
+                        diag.append("customer_suggested_by_earlier_files")
                     elif cust_auto.outcome == "conflict":
                         customer_auto_conflict = {
                             "conflict_flag": True,
@@ -2385,10 +2390,8 @@ def process_distributor_sales_inventory(
                         job_id=int(job.id),
                     )
                     if ai_id is not None:
-                        rcustomer_id = ai_id
-                        cust_diag.append("customer_ai_auto_resolved")
-                        diag.append("customer_ai_auto_resolved")
-                    elif ai_suggestion is not None and ai_tag == "ai_suggested":
+                        guessed_customers.setdefault(_customer_candidate_identity_norm(cust_raw, dg_raw), (int(ai_id), "ai_guess"))
+                    if ai_suggestion is not None and (ai_id is not None or ai_tag == "ai_suggested"):
                         diag = append_ai_diagnostic(diag, token_type="customer", suggestion=ai_suggestion)
                 diag.extend(cust_res_notes)
                 _memo_cust[cust_memo_key] = (
@@ -2993,6 +2996,9 @@ def process_distributor_sales_inventory(
         cand_status = "needs_review"
         suggested_entity_id: int | None = None
         match_reason: str | None = None
+        if etype == "customer_dealer_token" and not alias_scope_conflict and nkey_clean in guessed_customers:
+            # Kept beside the question: a suggestion on the question itself would count as an answer for its siblings.
+            ctx["guessed_customer_id"], ctx["guessed_customer_by"] = guessed_customers[nkey_clean]
         pres = preserved_candidate_steward.get((etype, nkey_clean[:512]))
         if alias_scope_conflict:
             pres = None
@@ -3087,12 +3093,21 @@ def process_distributor_sales_inventory(
             f"inventory facts={applied_inv} (upsert by source_key)."
         )
 
+    db.flush()
+    from app.services.imports.dsi_own_file_rule import open_customer_rows
+
+    open_rows, open_units = open_customer_rows(db, int(job.id))
+    # A sale that waits only for its customer stays open; it does not hold up the other rows.
+    open_blocking = open_customer_rows(db, int(job.id), blocked_only=True)[0]
     steward_map_blocking_rows = max(0, int(blocking) - int(data_quality_blocking_rows))
     summary = {
         "staging_rows": int(len(df)),
         "blocking_rows": blocking,
-        # Apply / Continue still gate on all hard blocks (steward-map + blank-token data quality).
-        "human_fixable_blocking_rows": blocking,
+        # Apply / Continue gate on the hard blocks (steward-map + blank-token data quality) without the
+        # sales that wait only for their customer.
+        "human_fixable_blocking_rows": max(0, int(blocking) - open_blocking),
+        "open_customer_rows": open_rows,
+        "open_customer_units": open_units,
         "master_merge_excluded_rows": master_merge_excluded_rows,
         "steward_map_blocking_rows": steward_map_blocking_rows,
         "data_quality_blocking_rows": int(data_quality_blocking_rows),
@@ -3566,11 +3581,7 @@ def refresh_dsi_staging_lines_for_job(db: Session, job: ImportJob) -> None:
         refresh_dsi_staging_line_resolution(db, job, line, prod_idx, **ctx)
 
 
-def _invoice_no_for_staging_line(line: ImportDistributorSiStagingLine) -> str:
-    if line.invoice_no is not None and str(line.invoice_no).strip():
-        return normalize_dsi_invoice_no(line.invoice_no)
-    mapped = line.mapped_canonical if isinstance(line.mapped_canonical, dict) else {}
-    return normalize_dsi_invoice_no(mapped.get("invoice_no"))
+_invoice_no_for_staging_line = invoice_no_of_line
 
 
 def _dsi_sale_target(line: ImportDistributorSiStagingLine) -> tuple[str, str, dict[str, Any]] | None:
@@ -3613,18 +3624,35 @@ def _dsi_sale_target(line: ImportDistributorSiStagingLine) -> tuple[str, str, di
     return RETURNS, dsi_return_source_key(**key), {"return_quantity": abs(qty), "unit_price": unit_px}
 
 
+def _dsi_stock_key(line: ImportDistributorSiStagingLine) -> str | None:
+    """The stock figure a staged line gives, or None."""
+    if not (line.resolved_distributor_id and line.resolved_product_id) or line.snapshot_date is None:
+        return None
+    if line.stock_on_hand is None:
+        return None
+    return dsi_inventory_source_key(
+        distributor_id=int(line.resolved_distributor_id),
+        product_id=int(line.resolved_product_id),
+        as_of_date=line.snapshot_date,
+    )
+
+
 def upsert_dsi_facts_for_staging_job(
     db: Session,
     job: ImportJob,
     *,
     on_progress: Any = None,
     only_line_ids: set[int] | None = None,
+    settle_after: bool = True,
 ) -> tuple[int, int, int, list[str]]:
     """Apply sell-out / returns / inventory fact upserts for staging lines (import_mode apply).
 
     ``only_line_ids``: store only these lines of a job that is already loaded (BACKLOG-347). A sale or
     return they share with other lines of the file is the sum of all of them, as in a whole load; no
     other stored figure is written, and the job keeps its own load summary.
+
+    A sale also in another file of the distributor counts once (``dsi_own_file_rule``): the rows that
+    give way are moved aside at the end, unless the caller does that (``settle_after``).
 
     ``on_progress(phase, label, current, total)`` gets real line counts (every 500 lines) for the
     Background tasks screen; the log gets a line with the counts every 5,000 lines.
@@ -3649,6 +3677,7 @@ def upsert_dsi_facts_for_staging_job(
         for ln in lines
         if not (dated_after(ln.transaction_date, uploaded_on) or dated_after(ln.snapshot_date, uploaded_on))
     ]
+    in_file = lines
     if only_line_ids is not None:
         shared = {t[:2] for ln in lines if int(ln.id) in only_line_ids and (t := _dsi_sale_target(ln)) is not None}
         lines = [
@@ -3669,18 +3698,32 @@ def upsert_dsi_facts_for_staging_job(
         SELLOUT,
         LineSupersede,
         RepeatedLines,
+        stock_on_hand,
     )
+    from app.services.imports.dsi_own_file_rule import keep_suggested_kinds, kinds_of, lock_distributors, make_way, settle
+
+    distributors = {int(ln.resolved_distributor_id) for ln in lines if ln.resolved_distributor_id}
+    lock_distributors(db, distributors)
+    db.flush()
+    kinds = keep_suggested_kinds(db, job) if only_line_ids is None else kinds_of(db, job)
+    stock: dict[str, list[ImportDistributorSiStagingLine]] = {}
+    for ln in in_file:
+        stock_key = _dsi_stock_key(ln)
+        if stock_key is not None and (only_line_ids is None or int(ln.id) in only_line_ids or ln.fact_inventory_row_id):
+            stock.setdefault(stock_key, []).append(ln)
+    stock_rows: dict[str, int | None] = {}
 
     keeper = LineSupersede(db, job_id=int(job.id), tenant_id=tid)
     repeats = RepeatedLines()
-    pre_keys: dict[str, list[str]] = {SELLOUT: [], RETURNS: []}
+    pre_keys: dict[str, dict[str, tuple[int, int]]] = {SELLOUT: {}, RETURNS: {}}
     for line in lines:
         target = _dsi_sale_target(line)
         if target is None:
             continue
         table, sk, figures = target
-        pre_keys[table].append(sk)
+        pre_keys[table].setdefault(sk, (int(line.resolved_distributor_id), int(line.id)))
         repeats.add(table, sk, line, figures)
+    make_way(db, job, kinds, pre_keys)
     for table, keys in pre_keys.items():
         keeper.prefetch(table, keys)
     total_lines = len(lines)
@@ -3866,11 +3909,13 @@ def upsert_dsi_facts_for_staging_job(
                 dist_id = int(line.resolved_distributor_id)
                 prod_id = int(line.resolved_product_id)
                 snap = line.snapshot_date
-                inv_sk = dsi_inventory_source_key(
-                    distributor_id=dist_id,
-                    product_id=prod_id,
-                    as_of_date=snap,
-                )
+                inv_sk = str(_dsi_stock_key(line))
+                if inv_sk in stock_rows or (only_line_ids is not None and line.fact_inventory_row_id is not None):
+                    # The lines of the file that share this stock figure are added up in its first line.
+                    line.fact_inventory_row_id = stock_rows.get(inv_sk, line.fact_inventory_row_id)
+                    line.apply_status = "+".join([*parts, "inventory"])
+                    db.add(line)
+                    continue
                 inv_stmt = (
                     pg_insert(inv_tbl)
                     .values(
@@ -3878,7 +3923,7 @@ def upsert_dsi_facts_for_staging_job(
                         product_id=prod_id,
                         distributor_id=dist_id,
                         as_of_date=snap,
-                        on_hand_units=float(line.stock_on_hand),
+                        on_hand_units=stock_on_hand(stock[inv_sk]),
                         source_import_job_id=job.id,
                         tenant_id=tid,
                     )
@@ -3894,7 +3939,7 @@ def upsert_dsi_facts_for_staging_job(
                     .returning(inv_tbl.c.id)
                 )
                 iid = db.execute(inv_stmt).scalar_one()
-                line.fact_inventory_row_id = int(iid) if iid is not None else None
+                line.fact_inventory_row_id = stock_rows[inv_sk] = int(iid) if iid is not None else None
                 applied_inv += 1
                 parts.append("inventory")
             except Exception as exc:  # noqa: BLE001
@@ -3903,6 +3948,10 @@ def upsert_dsi_facts_for_staging_job(
         if parts:
             line.apply_status = "+".join(parts)
         db.add(line)
+    moved: set[int] = set()
+    if settle_after and not errors:
+        db.flush()
+        moved = settle(db, kinds, tenant_id=tid, including=int(job.id))
     if only_line_ids is not None:
         return applied_sell, applied_inv, applied_ret, errors
     meta = dict(job.staged_metadata or {})
@@ -3918,6 +3967,8 @@ def upsert_dsi_facts_for_staging_job(
             # N-0111 (D-0091): repeated lines of this load that differed (summed) or were identical (counted once).
             "summed_lines": repeats.summed_lines,
             "duplicate_lines": repeats.duplicate_lines,
+            # Distributors for which rows of one file gave way to another, or count again.
+            "counting_changed_for": sorted(moved),
             "apply_errors": errors[:50],
         }
     )

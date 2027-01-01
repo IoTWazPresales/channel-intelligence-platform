@@ -362,6 +362,13 @@ async def resolve_dsi_product_candidate(
     return out
 
 
+async def _add_rows_of_matched_customers(job_id: int | None) -> None:
+    """Rows of loaded distributor files that waited for the customers matched just now are added."""
+    from app.services.imports.dsi_follow_up import after_customer_match
+
+    await asyncio.to_thread(after_customer_match, job_id)
+
+
 @router.post("/import-candidates/{candidate_id}/map-customer", status_code=200, dependencies=_STEWARD_WRITE)
 async def map_dsi_candidate_to_customer(
     candidate_id: int,
@@ -388,6 +395,7 @@ async def map_dsi_candidate_to_customer(
         target_dim="customer",
         target_id=body.customer_id,
     )
+    await _add_rows_of_matched_customers(cand.import_job_id)
     return out
 
 
@@ -433,7 +441,7 @@ async def resolve_dsi_duplicate_same_entity(
 ):
     cand = await _get_dsi_candidate_or_404(candidate_id, db)
     try:
-        return await execute_dsi_duplicate_same_entity(
+        out = await execute_dsi_duplicate_same_entity(
             db,
             cand,
             peer_normalized_key=body.peer_normalized_key,
@@ -445,6 +453,8 @@ async def resolve_dsi_duplicate_same_entity(
         )
     except StewardOpError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await _add_rows_of_matched_customers(cand.import_job_id)
+    return out
 
 
 @router.post("/import-jobs/{job_id}/duplicate-review/cluster-same-entity", status_code=200, dependencies=_STEWARD_WRITE)
@@ -452,7 +462,7 @@ async def resolve_dsi_duplicate_cluster_same_entity(
     job_id: int, body: DsiDuplicateClusterSameEntityBody, db: AsyncSession = Depends(get_db)
 ):
     try:
-        return await execute_dsi_duplicate_cluster_same_entity(
+        out = await execute_dsi_duplicate_cluster_same_entity(
             db,
             job_id,
             normalized_keys=body.normalized_keys,
@@ -463,6 +473,8 @@ async def resolve_dsi_duplicate_cluster_same_entity(
         )
     except StewardOpError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    await _add_rows_of_matched_customers(job_id)
+    return out
 
 
 @router.post("/import-candidates/{candidate_id}/create-provisional-customer", status_code=200, dependencies=_STEWARD_WRITE)
@@ -514,6 +526,7 @@ async def create_provisional_customer_from_dsi_candidate(
         target_id=out.get("customer_id") if isinstance(out, dict) else None,
         payload={"display_name": body.display_name},
     )
+    await _add_rows_of_matched_customers(cand.import_job_id)
     return out
 
 
@@ -566,6 +579,7 @@ async def mark_dsi_candidate_open_channel(
     except IntegrityError:
         await db.rollback()
         raise HTTPException(status_code=409, detail="Could not create alias")
+    await _add_rows_of_matched_customers(cand.import_job_id)
     return {"ok": True, "alias_id": alias.id, "open_channel_customer_id": oc_id, "candidate_id": cand.id}
 
 
@@ -1310,6 +1324,8 @@ async def dsi_steward_bulk_apply(
             "distributor_id": body.distributor_id,
         },
     )
+    if ok_n and body.action == "map_customer":
+        await _add_rows_of_matched_customers(job_id)
     return response
 
 
@@ -1520,7 +1536,9 @@ async def dsi_resolution_plan_apply_endpoint(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     payload = _dsi_resolution_plan_apply_payload_from_body(body)
-    return run_dsi_resolution_plan_apply_sync(job_id, payload)
+    out = run_dsi_resolution_plan_apply_sync(job_id, payload)
+    await _add_rows_of_matched_customers(job_id)
+    return out
 
 
 @router.post("/import-jobs/{job_id}/dsi-apply-complete", status_code=200)

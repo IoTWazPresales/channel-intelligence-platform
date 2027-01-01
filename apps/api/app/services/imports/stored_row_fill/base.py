@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.models.dimensions import DimProduct
 from app.models.import_distributor_si import ImportEntityMappingCandidate as Candidate
 from app.models.steward_audit import StewardAuditEvent
+from app.services.imports.dsi_own_file_rule import bring_back_all, lock_distributors, settle
 from app.services.imports.product_resolution_index_cache import get_product_resolution_index
 from app.services.steward_audit import record_steward_audit_sync
 
@@ -32,6 +33,8 @@ IMAGES = "row_images"
 #: The records of replaced figures can be read, added and removed, never changed, so not locked either.
 _NEVER_CHANGED = {"fact_customer_sellthrough_superseded", "fact_distributor_line_superseded"}
 _CHUNK = 5000
+
+_DISTRIBUTOR_LINES = "import_distributor_si_staging_line"
 
 IGNORED = "ignored"
 MATCHED_BY_PERSON = "matched_by_person"
@@ -370,11 +373,17 @@ def fill(
             raise FillError(CHANGED_SINCE)
         picked.append(code)
 
+    # Distributor sales that gave way to another file are put back for the step and settled after it, so
+    # that the images hold what this step did and nothing else.
+    accounts = {int(a) for a in getattr(importer, "accounts_of", lambda *_: ())(found, picked)}
+    lock_distributors(db, accounts)
+    bring_back_all(db, accounts)
     scopes = importer.scopes(db, found, picked, tenant_id)
     before = [read_rows(db, s) for s in scopes]
     importer.fill(db, found, picked, tenant_id)
     after = [read_rows(db, s) for s in scopes]
     images = [d for d in map(_difference, scopes, before, after) if d is not None]
+    settle(db, accounts, tenant_id=tenant_id)
 
     labels = product_labels(db, (c.product_id for c in picked), tenant_id)
     figures = [i for i in images if i["table"].startswith("fact_") and not i["table"].endswith("_superseded")]
@@ -421,6 +430,13 @@ def undo(db: Session, fill_id: int, *, tenant_id: str, user: dict[str, Any] | No
     payload = event.payload_json or {}
     rework: list[dict[str, int]] = []
     todo = []
+    accounts = {
+        int(d)
+        for image in payload.get(IMAGES) or [] if image["table"] == _DISTRIBUTOR_LINES
+        for row in image["changed"] if (d := json.loads(row["before"]).get("resolved_distributor_id"))
+    }
+    lock_distributors(db, accounts)
+    bring_back_all(db, accounts)
     gone: dict[str, list[dict[str, Any]]] = {}
     for image in payload.get(IMAGES) or []:
         t = _named(image["table"])
@@ -448,6 +464,7 @@ def undo(db: Session, fill_id: int, *, tenant_id: str, user: dict[str, Any] | No
             "This step cannot be undone any more: a later load stored the same figures again. Nothing was changed."
         ) from exc
     db.expire_all()
+    settle(db, accounts, tenant_id=tenant_id)
     rework += importer_for(event.importer).after_undo(db, tenant_id, gone)
     if rework:
         importer_for(event.importer).rework_derived(db, tenant_id, rework)

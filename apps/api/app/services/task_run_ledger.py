@@ -71,6 +71,8 @@ TASK_CLASS_BY_NAME: dict[str, str] = {
     "imports.dsi_velocity_compute": "derive",
     "imports.woc_observation_reconstruct": "derive",
     "imports.dsi_forecasting": "derive",
+    "imports.dsi_recompute_distributors": "derive",
+    "imports.dsi_open_rows": "steward",
     "customers.alias_scope_merge_confirm": "master",
     "customers.full_merge_confirm": "master",
     "distributors.full_merge_confirm": "master",

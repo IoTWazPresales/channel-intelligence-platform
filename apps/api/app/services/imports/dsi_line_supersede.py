@@ -9,7 +9,9 @@ same figures replaces nothing and writes nothing, so re-applying a load changes 
 
 Lines of one load that repeat a key follow D-0091 (``RepeatedLines``): lines that differ are
 summed into the one stored row, and a line identical in every source column counts once and is
-marked ``duplicate``. They do not replace each other.
+marked ``duplicate``. They do not replace each other. Without an invoice number nothing tells a
+repeated line from a second sale, so identical lines are separate sales and add up too (Warren,
+31 Dec 2026); only the same lines in a second file of one upload are copies.
 """
 
 from __future__ import annotations
@@ -17,12 +19,14 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections import Counter
 from decimal import Decimal
 from typing import Any, Iterable
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.imports.dsi_fact_source_keys import invoice_no_of_line
 from app.utils.json_safe import to_jsonable
 
 logger = logging.getLogger(__name__)
@@ -170,6 +174,9 @@ _IDENTITY_COLUMNS = (
     "currency_code",
 )
 
+#: The file of the upload a row came from, kept on the row by the importer.
+SOURCE_FILE_KEY = "_dsi_source_file"
+
 LEAD = "lead"
 SUMMED = "summed"
 DUPLICATE = "duplicate"
@@ -187,8 +194,9 @@ class RepeatedLines:
     """Lines of one load that share a fact key (D-0091, applied to distributor files).
 
     Lines that differ in any source column are separate lines and their figures are summed into the
-    one stored row; a line identical in every source column to one already counted is kept once and
-    is marked ``duplicate``. The first line of a key writes the row (``lead``); later differing lines
+    one stored row; a line with an invoice number that is identical in every source column to one
+    already counted is kept once and is marked ``duplicate``. Identical lines without an invoice
+    number add up, except copies of them in another file of the same upload. The first line of a key writes the row (``lead``); later differing lines
     are ``summed`` into it and write nothing of their own.
     """
 
@@ -199,10 +207,18 @@ class RepeatedLines:
         self.summed_lines = 0
 
     def add(self, table: str, source_key: str, line: Any, figures: dict[str, Any]) -> None:
-        ident = source_identity(line)
+        ident: Any = source_identity(line)
         group = self._groups.get((table, source_key))
+        if not invoice_no_of_line(line):
+            # The nth identical line of one file is the nth sale; in a second file it is the same one.
+            payload = line.raw_row_payload if isinstance(line.raw_row_payload, dict) else {}
+            seen = group["seen"] if group else Counter()
+            seen[(ident, payload.get(SOURCE_FILE_KEY))] += 1
+            ident = (ident, seen[(ident, payload.get(SOURCE_FILE_KEY))])
+        else:
+            seen = group["seen"] if group else Counter()
         if group is None:
-            self._groups[(table, source_key)] = {"figures": dict(figures), "idents": {ident}, "fact_id": None}
+            self._groups[(table, source_key)] = {"figures": dict(figures), "idents": {ident}, "fact_id": None, "seen": seen}
             self._roles[int(line.id)] = LEAD
             return
         if ident in group["idents"]:
@@ -235,3 +251,17 @@ class RepeatedLines:
     def fact_id(self, table: str, source_key: str) -> int | None:
         group = self._groups.get((table, source_key))
         return group["fact_id"] if group else None
+
+
+def stock_on_hand(lines: Iterable[Any]) -> float:
+    """The stock of one distributor, product and day, from the lines of one file that give it.
+
+    Different lines add up: one product can be in the file under two names. A line identical in every
+    source column counts once. On a sale line the stock is a note beside the sale, repeated on every
+    sale of the product: it is used once per product name, and only when no line gives the stock itself.
+    """
+    lines = list(lines)
+    own = {source_identity(ln): float(ln.stock_on_hand) for ln in lines if not float(ln.quantity_sold or 0)}
+    if own:
+        return sum(own.values())
+    return sum(float(soh) for _name, soh in {(ln.raw_product_token, ln.stock_on_hand) for ln in lines})

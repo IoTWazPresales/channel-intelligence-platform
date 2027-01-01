@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import date
+from typing import Any
 
 
 def normalize_dsi_invoice_no(value: str | None) -> str:
@@ -20,7 +21,17 @@ def normalize_dsi_invoice_no(value: str | None) -> str:
     if not s:
         return ""
     s = re.sub(r"\s+", " ", s)
+    # A spreadsheet column read as decimals gives "1394913.0" for invoice 1394913.
+    s = re.sub(r"^(\d+)\.0+$", r"\1", s)
     return s[:128]
+
+
+def invoice_no_of_line(line: Any) -> str:
+    """The invoice number of a staged line, ``''`` when the file has none."""
+    if line.invoice_no is not None and str(line.invoice_no).strip():
+        return normalize_dsi_invoice_no(line.invoice_no)
+    mapped = line.mapped_canonical if isinstance(getattr(line, "mapped_canonical", None), dict) else {}
+    return normalize_dsi_invoice_no(mapped.get("invoice_no"))
 
 
 def _dsi_transaction_grain_digest(

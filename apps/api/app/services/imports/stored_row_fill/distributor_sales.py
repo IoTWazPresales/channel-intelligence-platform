@@ -14,7 +14,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from typing import Any
 
-from sqlalchemy import Integer, String, cast, column, false, func, select, table
+from sqlalchemy import Integer, String, cast, column, false, func, select, table, text
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
@@ -230,6 +230,17 @@ class DistributorSales:
                 stored.update(
                     ((name, key), by) for key, by in db.execute(select(model.source_key, by_job).where(model.source_key.in_(chunk)))
                 )
+        # A figure that gave way to another file is stored too: it is only kept apart.
+        for name, wanted in keys.items():
+            for chunk in in_chunks(wanted if name != _STOCK else ()):
+                stored.update(
+                    ((name, key), by) for key, by in db.execute(
+                        text("SELECT source_key, previous_import_job_id FROM fact_distributor_line_superseded "
+                             "WHERE fact_table = :t AND source_key = ANY(:keys) AND jsonb_exists(figures, 'reason')"),
+                        {"t": name, "keys": chunk},
+                    )
+                    if (name, key) not in stored
+                )
         this = (job.created_at, int(job.id))
         given = Counter(t for targets in writes.values() for t in targets if t[0] == _STOCK)
         for i, targets in writes.items():
@@ -252,6 +263,10 @@ class DistributorSales:
             for target in targets:
                 (fill.facts_changed if target in stored else fill.facts_new).add("|".join(target))
             context[i] = {**row, "targets": targets}
+
+    def accounts_of(self, found: Found, picked: list[CodeFill]) -> set[int]:
+        """The distributors of the picked rows."""
+        return {found.context[i]["distributor"] for fill in picked for i in fill.line_ids if found.context[i]["distributor"]}
 
     def scopes(self, db: Session, found: Found, picked: list[CodeFill], tenant_id: str) -> list[Scope]:
         chosen = {i for fill in picked for i in fill.line_ids}
@@ -305,7 +320,7 @@ class DistributorSales:
                     raise FillError(CHANGED_SINCE)
                 filled[(job_id, _norm_key(line.raw_product_token)[:512])].append(line.quantity_sold)
             db.flush()
-            *_counts, errors = upsert_dsi_facts_for_staging_job(db, job, only_line_ids=ids)
+            *_counts, errors = upsert_dsi_facts_for_staging_job(db, job, only_line_ids=ids, settle_after=False)
             if errors:
                 raise FillError("The figures could not be stored: " + " · ".join(errors)[:400])
         close_candidates(db, ENTITY, filled)
