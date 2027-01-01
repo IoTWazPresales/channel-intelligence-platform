@@ -476,6 +476,9 @@ export type DistributorSiSummary = {
   /** Blank product token / mapping data-quality hard blocks (no steward candidate). */
   data_quality_blocking_rows?: number;
   auto_excluded_rows?: number;
+  /** Rows that wait for a customer. They stay open and do not hold up the other rows. */
+  open_customer_rows?: number;
+  open_customer_units?: number;
   warning_rows?: number;
   aggregated_candidates?: number;
   import_mode?: string;
@@ -489,6 +492,11 @@ export type DistributorSiSummary = {
 export function dsiHumanFixableBlockingRows(summary: DistributorSiSummary | null | undefined): number {
   if (!summary) return 0;
   return summary.human_fixable_blocking_rows ?? summary.blocking_rows ?? 0;
+}
+
+/** Nothing holds up the file; only customers are still to be matched. */
+export function dsiOnlyCustomersOpen(summary: DistributorSiSummary | null | undefined): boolean {
+  return (summary?.open_customer_rows ?? 0) > 0 && dsiHumanFixableBlockingRows(summary) === 0;
 }
 
 /** Rows that need steward entity mapping (not blank-token data-quality). */

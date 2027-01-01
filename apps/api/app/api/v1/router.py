@@ -98,6 +98,7 @@ from app.api.v1.endpoints import (
     exceptions,
     forecasts,
     grid_fields,
+    import_file_kinds,
     imports,
     imports_product_master,
     inbound_shipments,
@@ -218,6 +219,7 @@ api_router.include_router(competition.router, prefix="/competition", tags=["comp
 api_router.include_router(roadmap.router, prefix="/roadmap", tags=["roadmap"])
 api_router.include_router(budgets.router, prefix="/budgets", tags=["budgets"])
 api_router.include_router(imports.router, prefix="/imports", tags=["imports"])
+api_router.include_router(import_file_kinds.router, prefix="/imports", tags=["imports"])
 api_router.include_router(
     imports_product_master.router,
     prefix="/imports/product-master",

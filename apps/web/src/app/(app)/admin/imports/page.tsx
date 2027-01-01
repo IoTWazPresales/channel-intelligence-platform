@@ -75,6 +75,7 @@ import { CstLayoutMoneyReviewDialog } from './CstLayoutMoneyReviewDialog';
 import { CstFileWeeks } from './CstFileWeeks';
 import { CstFilePeriodStrip, type CstFilePeriodRow } from './CstFilePeriodStrip';
 import { DsiCoveragePanel } from './DsiCoveragePanel';
+import { DsiFileKinds } from './DsiFileKinds';
 import { DsiFileReviewStrip } from './DsiFileReviewStrip';
 import { DsiHeaderRowStrip } from './DsiHeaderRowStrip';
 import { UnifiedLineupImportDialog } from './UnifiedLineupImportDialog';
@@ -145,6 +146,7 @@ import {
   dsiGateFromMapping,
   dsiGateFromNestedMapping,
   dsiHumanFixableBlockingRows,
+  dsiOnlyCustomersOpen,
   dsiLayoutReadiness,
   dsiMappingRequiredGroupsFromDraft,
   fanOutDsiLayoutDraft,
@@ -4846,6 +4848,8 @@ function AdminImportsPageContent() {
                       : ''}
                     .
                   </>
+                ) : distributorSiSummary != null && dsiOnlyCustomersOpen(distributorSiSummary) ? (
+                  `Validation finished. ${distributorSiSummary.open_customer_rows} row(s) with ${distributorSiSummary.open_customer_units ?? 0} units wait for a customer. You can apply the other rows now; the waiting rows are added once their customer is matched.`
                 ) : distributorSiSummary != null && dsiStewardMapBlockingRows(distributorSiSummary) > 0 ? (
                   'Validation finished with steward-map blockers. Resolve unmapped customers/products below, or merge master-data alias conflicts on the duplicates page, then re-run validation before applying.'
                 ) : distributorSiSummary != null &&
@@ -4902,6 +4906,9 @@ function AdminImportsPageContent() {
               </Alert>
             ) : null}
             {lastJobId != null && dsiValidationComplete ? <ImportJobLoadReport importJobId={lastJobId} /> : null}
+            {lastJobId != null && dsiValidationComplete ? (
+              <DsiFileKinds importJobId={lastJobId} disabled={dsiPipelineInFlight} />
+            ) : null}
             {lastJobId != null && dsiValidationComplete ? (
               <DsiImportJobResolutionSection
                 importJobId={lastJobId}
@@ -4975,6 +4982,7 @@ function AdminImportsPageContent() {
           <Stack spacing={2}>
             <Typography variant="subtitle2">Apply distributor sell-out and inventory</Typography>
             {importJobApplyIsLoaded(dsiJobSnapshotForRouting.stage, dsiJobSnapshotForRouting.status) ? (
+              <>
               <ImportJobLoadedSuccessCallout
                 importJobId={lastJobId ?? 0}
                 templateLabel={selectedTemplate.display_name}
@@ -4996,6 +5004,8 @@ function AdminImportsPageContent() {
                 }}
                 testId="dsi-import-loaded-success"
               />
+                {lastJobId != null ? <DsiFileKinds importJobId={lastJobId} /> : null}
+              </>
             ) : (
               <>
             {dsiJobFailedAlert}

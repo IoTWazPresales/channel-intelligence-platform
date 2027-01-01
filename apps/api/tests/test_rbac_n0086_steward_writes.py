@@ -81,6 +81,9 @@ _WRITE_MATRIX: dict[tuple[str, str], frozenset[Role]] = {
     ("PUT", f"{_I}/jobs/{{job_id}}/dsi-field-mapping"): _STEWARD,
     ("POST", f"{_I}/jobs/{{job_id}}/dsi-validate"): _STEWARD,
     ("POST", f"{_I}/jobs/{{job_id}}/dsi-apply"): _STEWARD,
+    ("POST", f"{_I}/jobs/{{job_id}}/file-kinds/preview"): _STEWARD,  # BACKLOG-349
+    ("PUT", f"{_I}/jobs/{{job_id}}/file-kinds"): _STEWARD,
+    ("POST", f"{_I}/jobs/{{job_id}}/add-matched-rows"): _STEWARD,
     ("POST", f"{_I}/jobs/{{job_id}}/cst-candidates/{{candidate_id}}/resolve"): _STEWARD,
     ("POST", f"{_I}/jobs/{{job_id}}/cst-candidates/{{candidate_id}}/ignore"): _STEWARD,
     ("POST", f"{_I}/jobs/{{job_id}}/cst-steward-bulk-preview"): _STEWARD,
