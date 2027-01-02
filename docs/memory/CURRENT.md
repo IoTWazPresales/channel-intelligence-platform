@@ -1,6 +1,21 @@
 # CURRENT state
 
-## 31 Dec 2026: sell-through loads, payments and stored rows are LIVE (newest; code `e4f4ba8a`, deployed 11:09 to 11:11 SAST)
+## 2 Jan 2027: a distributor sale counts once, built and tested, NOT live (newest; branch `feat/own-file-wins-20270101`, from `d487bc36`)
+
+- **Where:** worktree `.worktrees/own-file-wins-20270101`, pushed, not merged and not deployed. **No migration.** Nothing written on `cip`. The deploy by itself changes no stored figure; the one-time correction does, after a backup and Warren's approval.
+- **The rule (Warren, 31 Dec 2026):** own file, then combined file, then own file without customer names. For the days and products of an own file, combined rows move whole to `fact_distributor_line_superseded` with a reason, in both orders of loading, for sales and returns. They come back when the own file is deleted or gets another kind. Code: `dsi_own_file_rule.py`. No reader was changed.
+- **Kind of file:** kept per distributor in the job, suggested from the content, shown and changed on the import (`DsiFileKinds.tsx`), with a preview. Files loaded before have no kind until the correction gives them one.
+- **Identical rows** without an invoice number add up. **Stock:** two lines of one product and day add up.
+- **Unknown customers** stay open and do not hold up the file; a later match adds their rows. A guessed customer is open at validation too. "Snapshot Date" is no longer taken as the distributor.
+- **Preview on `cip`, read only, 19.8 s:** Mustek 132,281 units now, 44,150 stop counting, 111,388 left; Pinnacle 301,120, 91,516 and 233,153. "Left" includes rows of job 96 that were stored as the last of several (Mustek 23,257, Pinnacle 23,549, Rectron 6,860 sold and 7,384 returned). Per month: `docs/audits/OWN_FILE_COUNTS_ONCE_20270102.md`.
+- **Proven on `cip_test` with a copy of the 11 loaded jobs (removed again):** correction, undo and re-apply end with the same rows; a second correction changes nothing; applying all files from nothing gives the same units.
+- **Speed:** complete apply of a weekly file 18.6 to 22.5 s, before 17.8 to 18.0 s. Recompute after a change: about 3 minutes for Mustek or Pinnacle, in the worker.
+- **Reviewed** by one fresh reviewer: 16 findings. Eleven fixed and one (number 3) half. One has only a warning on the screen (an own and a combined file for one distributor in one upload). The others are in BACKLOG-349 (h) or do not occur on `cip`.
+- **Tests:** all 700 API test files and the 46 web test files of the import screens ran; type check 0 errors. Two tests still fail and failed before this work, since 1 January: `test_period_extracted_from_week_number_in_filename` and `test_multi_sheet_period_from_sheet_name` expect the week in the current year, while the parser gives 2026 for a week of 2027 that is still to come. Not changed here. Tests that failed side by side (deadlocks, one shared test row) pass alone. The payment matching tests need channels and a currency in the tenant settings file, which a new worktree does not have. One existing test got sale dates of its own, because an own file left behind by another test rightly replaced one of its rows; its checks are unchanged.
+- **Not checked:** the new panel in a browser.
+- **Next (Warren):** BACKLOG-349 (h), one question; then backup, deploy, correction.
+
+## 31 Dec 2026: sell-through loads, payments and stored rows are LIVE (code `e4f4ba8a`, deployed 11:09 to 11:11 SAST)
 
 - **Live now:** everything in the section below ("built and tested"). No migration, no data change on `cip`. "Stored rows to fill" was not run, no file was loaded again, job 918 was not corrected.
 - **Deployed:** `feat/cpor-import-centre-20261211` fast-forwarded from `bf0e0f10` to `e4f4ba8a` and pushed. Web BUILD_ID `jPLE0tgVQ5Sp5B-3DxNS1`; worker, API and web restarted one by one through the supervisor (supervisor pid 27292, public address unchanged). No import and no worker task was running. At 11:21 all six components were healthy, API and worker on `cip`, public login 200, and there were no errors in the logs of the first 10 minutes. `cip-deploy.ps1` was not used: it refuses while `apps/web/tsconfig.listing-recovery-e2e.json` shows as changed.

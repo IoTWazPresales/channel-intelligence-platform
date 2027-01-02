@@ -313,7 +313,8 @@ def test_refresh_pass_gives_same_results_with_far_fewer_queries(dsi_source_id: i
 def test_apply_reports_real_counts_for_refresh_and_fact_write(dsi_source_id: int) -> None:
     from app.services.imports.dsi_apply_completion import complete_dsi_import_job_to_loaded
 
-    rows = "".join(f"DIST-01,SKU-ALPHA-01,2024-07-{d:02d},2,Metro Market Group\n" for d in range(1, 13))
+    # A month no other test uses: an own file another test left behind for these days would rightly replace a row.
+    rows = "".join(f"DIST-01,SKU-ALPHA-01,2021-07-{d:02d},2,Metro Market Group\n" for d in range(1, 13))
     csv = "distributor_code,sku,date,qty,customer_name\n" + rows
     job = _run_dsi_job(dsi_source_id, _csv_bytes(csv), import_mode="validate", filename="dsi_apply_progress.csv")
     job_id = job.id

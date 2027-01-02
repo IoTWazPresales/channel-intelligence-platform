@@ -854,7 +854,7 @@ class JobDataRemoval:
         for line in db.execute(
             text(
                 f"""
-                SELECT fact_inventory_row_id, import_job_id, raw_row_payload, {", ".join(_IDENTITY_COLUMNS)}
+                SELECT id, fact_inventory_row_id, import_job_id, raw_row_payload, {", ".join(_IDENTITY_COLUMNS)}
                 FROM import_distributor_si_staging_line
                 WHERE fact_inventory_row_id = ANY(:rows) AND NOT (import_job_id = ANY(:d)) AND stock_on_hand IS NOT NULL
                 ORDER BY source_row_number
